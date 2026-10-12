@@ -2977,6 +2977,8 @@ APPS_SCHEMA = {
         "description": "Number of worker threads used to optimise the plan. Use 'auto' to match the host, 0 to disable parallel workers, or a fixed number to limit CPU use.",
     },
     "prediction_kernel_enable": {"type": "boolean", "description": "Uses Predbat's compiled prediction kernel for faster plan simulation. Disable only when diagnosing compatibility or calculation issues."},
+    "export_budget_mode": {"type": "string", "allowed": ["off", "pv_origin", "pv_equivalent"], "description": "Export energy budget: off, or only export battery energy that came from PV (pv_origin, tracked per kWh; pv_equivalent, by the day totals)."},
+    "export_budget_cap_kwh": {"type": "float", "zero": True, "description": "Upper limit in kWh on the PV-origin energy the export budget tracks in the battery (0 = the battery size)."},
     "log_count": {"type": "integer", "min": 2, "max": 100, "description": "Number of log files to retain, including the current predbat.log. Older rotated logs are deleted after this limit."},
     "ha_url": {"type": "string", "empty": False, "description": "Base URL of the Home Assistant instance used when Predbat runs outside the add-on environment."},
     "ha_key": {"type": "string", "empty": False, "description": "Home Assistant long-lived access token used to read entities and call services when Predbat connects remotely."},
