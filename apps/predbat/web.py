@@ -1187,7 +1187,7 @@ class WebInterface(ComponentBase):
 
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", self.web_port)
+        site = web.TCPSite(runner, self.get_arg("web_bind", default="0.0.0.0", indirect=False), self.web_port)
         await site.start()
 
         print("Web interface started")
