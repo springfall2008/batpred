@@ -68,7 +68,8 @@
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
 // ABI 16: site_import_limit follows pv_ac_limit in PkContext (#5490).
-#define PK_ABI_VERSION 16
+// ABI 17: PkContext carries optional shared DC conversion group rates and EV membership.
+#define PK_ABI_VERSION 17
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -97,7 +98,8 @@
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
 // Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
 // Parity 28: the site import limit caps the charge window's charge rate instead of clamping every battery charge (#5490).
-#define PK_PARITY_REVISION 28
+// Parity 29: EV delivery takes priority over grid-powered battery charging in a shared DC group.
+#define PK_PARITY_REVISION 29
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -407,6 +409,13 @@ struct PkContext {
     int32_t iboost_on_export;
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
+
+    // Each group has at least one distinct car, so there are no more groups than cars.
+    int32_t n_shared_power_groups;
+    int32_t shared_power_car_group[PK_MAX_CARS]; // -1 means ungrouped
+    double shared_power_group_limit[PK_MAX_CARS]; // combined DC rate, kWh/min
+    double shared_power_group_battery_rate[PK_MAX_CARS]; // battery charge rate, kWh/min
+    double shared_power_unconstrained_battery_rate;
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -790,6 +799,16 @@ int64_t pk_context_create(const PkContext *in)
 {
     if (!in || in->n_steps <= 0 || in->num_cars < 0 || in->num_cars > PK_MAX_CARS || in->cancel_count < 0 || in->cancel_count > PK_CANCEL_MAX_SLOTS) {
         return 0;
+    }
+    if (in->n_shared_power_groups < 0 || in->n_shared_power_groups > in->num_cars) {
+        return 0;
+    }
+    if (in->n_shared_power_groups > 0) {
+        for (int32_t car_n = 0; car_n < in->num_cars; car_n++) {
+            if (in->shared_power_car_group[car_n] < -1 || in->shared_power_car_group[car_n] >= in->n_shared_power_groups) {
+                return 0;
+            }
+        }
     }
     auto store = std::make_unique<ContextStore>();
     cached_soc_percent_thresholds(store->soc_percent_threshold, in->soc_max);
@@ -1240,6 +1259,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         double car_load_energy_bypass = 0;
         double car_gone_kwh = 0;  // Car energy in a dispatch that has gone away, kept off the battery
         double car_gone_cost = 0; // ...and what it costs at the rate the nominal case pays for it
+        double shared_power_ev_energy[PK_MAX_CARS];
+        std::fill_n(shared_power_ev_energy, c->n_shared_power_groups, 0.0);
         if (car_enable) {
             for (int32_t car_n = 0; car_n < c->num_cars; car_n++) {
                 const double car_load_now = c->car_load_flat[car_n * n_steps + k];
@@ -1261,6 +1282,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     }
                     car_load_scale = std::max(std::min(car_load_scale, c->car_charging_limit[car_n] - car_soc[car_n]), 0.0);
                     car_soc[car_n] = car_soc[car_n] + car_load_scale;
+                    if (c->n_shared_power_groups > 0 && c->shared_power_car_group[car_n] >= 0) {
+                        shared_power_ev_energy[c->shared_power_car_group[car_n]] += car_load_scale;
+                    }
 
                     if (dispatch_gone) {
                         // Worst case the dispatch has gone away: the car is still charged at the rate the
@@ -1626,6 +1650,18 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                     battery_draw = freeze_draw;
                 }
             }
+        }
+
+        // Leave solar charging outside the DC budget. AC-coupled ECO may also buy grid energy for losses.
+        if (c->n_shared_power_groups > 0 && battery_draw < 0) {
+            const double solar_charge = inverter_hybrid ? pv_dc : std::max(pv_ac - load_yesterday - car_load_energy_bypass - car_gone_kwh, 0.0) * inverter_loss;
+            const double battery_minutes = step * battery_rate_max_scaling;
+            double grid_charge_limit = c->shared_power_unconstrained_battery_rate * battery_minutes;
+            for (int32_t group = 0; group < c->n_shared_power_groups; group++) {
+                const double available = std::max(c->shared_power_group_limit[group] * step - shared_power_ev_energy[group], 0.0);
+                grid_charge_limit += std::min(c->shared_power_group_battery_rate[group] * battery_minutes, available);
+            }
+            battery_draw = std::max(battery_draw, -(solar_charge + grid_charge_limit));
         }
 
         // Clamp at inverter limit - prediction.py:999-1049

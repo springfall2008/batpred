@@ -229,6 +229,16 @@ pred_bat:
   # Defines the number of cars modelled by the system, set to 0 for no car
   num_cars: 1
 
+  # Optional: predict EV-first sharing of grid-to-DC conversion capacity with home batteries.
+  # limit_kw is combined DC output (example only), not the whole-site AC site_import_limit.
+  # Cars and inverters use zero-based indexes.
+  # shared_power_groups:
+  #   - id: grid_to_dc
+  #     limit_kw: 10.5
+  #     priority: ev_first
+  #     cars: [0]
+  #     inverters: [0]
+
   # Optional display names on Overview, in the same order as the car settings.
   # Use an empty string to keep the default label for an individual car.
   #car_names:
