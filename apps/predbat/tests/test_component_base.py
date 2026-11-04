@@ -1920,6 +1920,36 @@ def test_component_base_align_minute_defaults_off(my_predbat):
     return False
 
 
+def test_component_base_telemetry_observer(my_predbat):
+    """Observers are isolated, optional, detached and unable to change poll health."""
+    api = FoxAPI.__new__(FoxAPI)
+    events = []
+    api.base = SimpleNamespace(component_telemetry_observer=events.append)
+    api.log = MagicMock()
+    values = {"soc": {"value": 50}, "grid": 0}
+    api.report_telemetry("serial", values, source="test", updated_fields={"soc"})
+    event = events[0]
+    assert event["sample_time"] is None
+    assert event["received_at"].utcoffset() == timedelta(0)
+    assert event["updated_fields"] == {"soc"} and event["held_fields"] == {"grid"}
+    values["soc"]["value"] = 75
+    assert event["values"]["soc"]["value"] == 50
+    event["values"]["soc"]["value"] = 10
+    assert values["soc"]["value"] == 75
+    api.base.component_telemetry_observer = MagicMock(side_effect=RuntimeError("secret-token"))
+    api.report_telemetry("serial", values, source="test")
+    assert "secret-token" not in str(api.log.call_args)
+    assert not hasattr(api.base, "had_errors")
+    api.base = MagicMock()
+    api.report_telemetry("serial", values, source="test")
+    assert not api.base.mock_calls
+    other = FoxAPI.__new__(FoxAPI)
+    other.base = SimpleNamespace()
+    other.report_telemetry("other", values, source="test")
+    assert len(events) == 1
+    return False
+
+
 def test_component_base_all(my_predbat):
     """Run all component_base tests"""
     tests = [
@@ -1965,6 +1995,7 @@ def test_component_base_all(my_predbat):
         ("clock_isolated", test_component_base_clock_isolated_per_instance, "two instances' clocks are separate"),
         ("override_on_mock_base", test_component_base_override_on_mock_base, "an explicitly set override on a mock base is used, a made-up one is ignored"),
         ("import_skips_unittest_mock", test_component_base_import_skips_unittest_mock, "importing predbat does not load unittest.mock"),
+        ("telemetry_observer", test_component_base_telemetry_observer, "accepted observations are detached, optional and failure isolated"),
         ("write_methods", test_component_base_write_methods, "@writes marks a method and write_methods lists exactly the marked ones"),
         ("write_methods_components", test_component_base_write_methods_components, "component writer methods are listed and readers are not"),
         ("no_direct_clients", test_component_base_no_direct_client_construction, "components and their clients build HTTP sessions and MQTT clients only through the factories"),
