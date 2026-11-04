@@ -24,6 +24,7 @@ def provider(serials=("INV001",), soc=0):
         devices_dict={"battery": list(serials), "site_ids": {s.lower(): 7 for s in serials}, "battery_meters": {s.lower(): ["CT001"] for s in serials}},
         live_display_samples={s.lower(): copy.deepcopy(raw) for s in serials},
         info={s.lower(): {"info": {"battery": {"nominal_capacity": 100, "nominal_voltage": 50}}} for s in serials},
+        telemetry_observer=None,
     )
 
 
