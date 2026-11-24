@@ -50,7 +50,8 @@ KERNEL_ABI_VERSION = 19
 # Parity 29: the calculate_export_on_pv penalty on a forced export while PV is generating is removed (GH#6841).
 # Parity 30: with export-on-charge off, active exports clip charge windows out to whole plan slots (#6553).
 # Parity 31: the optional export energy budget (export_budget_mode) caps forced battery export.
-KERNEL_PARITY_REVISION = 31
+# Parity 32: pv_origin holds the PV part of the stored energy at the export budget cap.
+KERNEL_PARITY_REVISION = 32
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
