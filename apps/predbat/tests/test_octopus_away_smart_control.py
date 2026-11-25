@@ -148,8 +148,10 @@ def _state_tests(my_predbat):
     start_02 = my_predbat.octopus_smart_period(my_predbat.midnight_utc + timedelta(minutes=120))
     failed |= _check("record_in_progress_sticks", periods.get(start_02) is True, periods)
     failed |= _check("record_not_available", periods.get(start_02 + 1800) is False, periods)
-    # Kept OCTOPUS_SMART_KEEP_DAYS: a reading four days on drops the old half hours
-    _read(my_predbat, 120 + 4 * 24 * 60, "SMART_CONTROL_CAPABLE")
+    # Kept as long as completed dispatches are (5 days): a reading five days on keeps them, seven days on drops them
+    _read(my_predbat, 120 + 5 * 24 * 60, "SMART_CONTROL_CAPABLE")
+    failed |= _check("record_kept_5_days", start_02 in my_predbat.octopus_smart_periods[0], my_predbat.octopus_smart_periods)
+    _read(my_predbat, 120 + 7 * 24 * 60, "SMART_CONTROL_CAPABLE")
     failed |= _check("record_pruned", start_02 not in my_predbat.octopus_smart_periods[0], my_predbat.octopus_smart_periods)
 
     print("\n**** Away Smart Control: judging a dispatch ****")

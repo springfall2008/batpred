@@ -345,7 +345,7 @@ OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging 
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
 OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
 OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
-OCTOPUS_SMART_KEEP_DAYS = 3  # That record is kept this long, longer than Octopus lists completed dispatches for
+OCTOPUS_SMART_KEEP_DAYS = 6  # That record is kept this long, longer than the 5 days completed dispatches are kept for
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
 # whose settings query fails can carry the previous values forward rather than dropping the device.
