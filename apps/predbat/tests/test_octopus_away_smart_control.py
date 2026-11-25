@@ -224,6 +224,13 @@ def _eligibility_tests(my_predbat):
     _read(my_predbat, 660, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
     failed |= _check("planned_away_still_excluded", my_predbat.dispatch_billed_off_peak(0, "smart-charge", "AWAY", 660, 690) is False)
     failed |= _check("planned_home_still_eligible", my_predbat.dispatch_billed_off_peak(0, "smart-charge", "AT_HOME", 660, 690) is True)
+    # The reason given for each, which the slot log goes by
+    refusal = my_predbat.dispatch_off_peak_refusal
+    failed |= _check("refusal_not_charged", refusal(0, "unknown", "AWAY", 120, 150) == "not_charged")
+    failed |= _check("refusal_planned_away", refusal(0, "smart-charge", "AWAY", 660, 690) == "away")
+    failed |= _check("refusal_planned_away_held", refusal(0, "smart-charge", "AWAY", 660, 690, held=True) == "away")
+    failed |= _check("refusal_manual", refusal(0, "bump-charge", "AT_HOME", 120, 150) == "manual")
+    failed |= _check("refusal_eligible", refusal(0, "unknown", "AWAY", 180, 210) is None)
     return failed
 
 

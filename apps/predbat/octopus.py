@@ -344,6 +344,12 @@ OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the c
 OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
 OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
+# Why dispatch_off_peak_refusal() turns a dispatch down for the off-peak rate
+OFF_PEAK_REFUSED_MANUAL = "manual"  # A bump charge or boost, billed at the normal rate
+OFF_PEAK_REFUSED_CHARGER_SCHEDULE = "charger_schedule"  # The charger's own schedule, not an Octopus dispatch
+OFF_PEAK_REFUSED_SHORT = "short"  # Too short to trust (dispatch_too_short())
+OFF_PEAK_REFUSED_AWAY = "away"  # Still to come, and reported away from home
+OFF_PEAK_REFUSED_NOT_CHARGED = "not_charged"  # Over, reported away, and Smart Control was not running a charge in it (#6364)
 OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
 OCTOPUS_SMART_BRIDGE_SECONDS = 10 * 60  # Two readings of it this close watched it all the time between them: longer than a plan run holds up the 15 second poll
 OCTOPUS_SMART_UNSEEN_SECONDS = 2 * 60  # A dispatch the state was watched for all of bar this, one refresh of its sensor, was watched throughout
@@ -4310,19 +4316,28 @@ class Octopus:
         :param held: True for a held half hour from octopus_held_dispatches()
         :return: True if the dispatch is eligible for the off-peak rate
         """
+        return self.dispatch_off_peak_refusal(car_n, source, location, start_minutes, end_minutes, held) is None
+
+    def dispatch_off_peak_refusal(self, car_n, source, location, start_minutes, end_minutes, held=False):
+        """
+        Why a dispatch is not eligible for the off-peak rate, as one of the OFF_PEAK_REFUSED_* reasons, or None when it
+        is. The test itself is described in dispatch_billed_off_peak(); the reason lets the slot log say why.
+        """
         # Ignore bump-charge slots as their cost won't change
         if source in OCTOPUS_MANUAL_DISPATCH_SOURCES:
-            return False
+            return OFF_PEAK_REFUSED_MANUAL
         # A charger's own schedule on a tariff with no dispatch rate: car load only, never a cheap slot
         if source == DISPATCH_SOURCE_CHARGER_SCHEDULE:
-            return False
+            return OFF_PEAK_REFUSED_CHARGER_SCHEDULE
         if not held and self.dispatch_too_short(car_n, start_minutes, end_minutes):
-            return False
-        if end_minutes <= self.minutes_now:
-            if held or not location or location == "AT_HOME":
-                return True
-            return self.octopus_smart_control_ran(car_n, start_minutes, end_minutes) is not False
-        return not location or location == "AT_HOME"
+            return OFF_PEAK_REFUSED_SHORT
+        if end_minutes > self.minutes_now:
+            return None if not location or location == "AT_HOME" else OFF_PEAK_REFUSED_AWAY
+        if held or not location or location == "AT_HOME":
+            return None
+        if self.octopus_smart_control_ran(car_n, start_minutes, end_minutes) is False:
+            return OFF_PEAK_REFUSED_NOT_CHARGED
+        return None
 
     def octopus_smart_period(self, when):
         """
@@ -5475,7 +5490,8 @@ class Octopus:
 
                 # Off-peak eligibility (source, location and the completed-dispatch exemption for
                 # issue #4946) is shared with load_octopus_slots() so the two cap counters agree.
-                if self.dispatch_billed_off_peak(slot_car, source, location, dispatch_start, dispatch_end, held):
+                refusal = self.dispatch_off_peak_refusal(slot_car, source, location, dispatch_start, dispatch_end, held)
+                if refusal is None:
                     # Round slots to 30 minute boundary
                     # Floor the start (round down) and ceiling the end (round up)
                     # This ensures any partial overlap with a 30-min slot marks the entire slot as off-peak
@@ -5541,7 +5557,7 @@ class Octopus:
                                     self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), dp2(assumed_price), dp2(kwh), location, source, octopus_slot_low_rate
                                 )
                             )
-                elif slot_car == car_n and source not in OCTOPUS_MANUAL_DISPATCH_SOURCES and source != DISPATCH_SOURCE_CHARGER_SCHEDULE and not held and dispatch_start > -24 * 60 and self.dispatch_too_short(car_n, dispatch_start, dispatch_end):
+                elif slot_car == car_n and refusal == OFF_PEAK_REFUSED_SHORT and dispatch_start > -24 * 60:
                     # Only a dispatch Octopus bills off-peak can be turned down for being short; a charger's own
                     # schedule or a bump charge never was low rate, so this reason would mislead
                     slot_lines.append(
@@ -5549,17 +5565,7 @@ class Octopus:
                             self.time_abs_str(dispatch_start), self.time_abs_str(dispatch_end), OCTOPUS_SLOT_MIN_MINUTES, car_n
                         )
                     )
-                elif (
-                    slot_car == car_n
-                    and source not in OCTOPUS_MANUAL_DISPATCH_SOURCES
-                    and source != DISPATCH_SOURCE_CHARGER_SCHEDULE
-                    and not held
-                    and dispatch_end <= self.minutes_now
-                    and dispatch_start > -24 * 60
-                    and location
-                    and location != "AT_HOME"
-                    and self.octopus_smart_control_ran(car_n, dispatch_start, dispatch_end) is False
-                ):
+                elif slot_car == car_n and refusal == OFF_PEAK_REFUSED_NOT_CHARGED and dispatch_start > -24 * 60:
                     slot_lines.append(
                         "Octopus: Intelligent slot at {}-{} is reported {} and Smart Control was not running a charge for car {} in it, so it was not charged at home: not treated as low rate".format(
                             self.time_abs_str(dispatch_start), self.time_abs_str(dispatch_end), location, car_n
