@@ -675,6 +675,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.load_exclude_subtract = True
         self.load_exclude_warned = set()
         self.load_last_period_excluded = 0
+        # The half hours Octopus's Smart Control state was read in, per car, and whether it showed a smart charge in progress
+        # (octopus_smart_record()); the octopus_intelligent_slot sensor each car's state is read from; and the record as last saved
+        self.octopus_smart_periods = {}
+        self.octopus_smart_entities = {}
+        self.octopus_smart_saved = None
         # The record of the time no car charged in (octopus_cap_record()), as last saved, and its latest reading
         self.octopus_cap_runs = []
         self.octopus_cap_saved = None
@@ -2796,6 +2801,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.dynamic_load_car_load()
             # And the record of the time no car charged in, which the Octopus Intelligent daily cap is counted from
             self.octopus_cap_load()
+            # And the half hours Octopus's Smart Control ran a charge in, which completed dispatches away from home are judged by
+            self.octopus_smart_load()
             # And the half hours Octopus Intelligent dispatches ran in, so they keep the dispatch rate
             self.octopus_held_load()
             # And the half hours a dispatch was seen covering, so a stale rate feed is still checked after a restart
@@ -2872,6 +2879,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.car_charging_now_poll()
             # The time no car charged in, which uses none of the Octopus Intelligent daily cap
             self.octopus_cap_poll()
+            # And Octopus's Smart Control state, so a smart charge between two cycles is recorded
+            self.octopus_smart_poll()
         if self.ha_interface.states_refresh_pending and not self.prediction_started:
             # The web socket reconnected: once Home Assistant has finished starting, re-read every state so
             # entities it lost in a restart are seen as missing and published again, then replan on them (#6355).

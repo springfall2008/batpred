@@ -144,7 +144,10 @@ These features allow Predbat to know when you plan to charge your car.
 
 If you are on the Octopus Intelligent Tariff set the following entries in `apps.yaml`:
 
-- **octopus_slot_low_rate** - Default is `true`, meaning any Octopus Intelligent Slot reported will be at the lowest rate if at home. If `false` the existing rates only will be used which is only suitable for tariffs other than IOG.
+- **octopus_slot_low_rate** - Default is `true`, meaning any Octopus Intelligent Slot reported will be at the lowest rate if at home. If `false` the existing rates only will be used which is only suitable for tariffs other than IOG.<BR>
+Octopus also lists charging your car does away from home, for example at a public charger, as completed dispatches, and the location it gives them is not reliable: a dispatch that ran at home can be reported as `AWAY` or `UNABLE_TO_IDENTIFY` after it has finished.
+So for a completed dispatch reported anywhere but at home, Predbat goes by Octopus's Smart Control state instead, which it records every few minutes. The dispatch is only priced at the low rate if Smart Control was running a charge (`SMART_CONTROL_IN_PROGRESS`) during it. A charge away from home shows `SMART_CONTROL_NOT_AVAILABLE`, and `SMART_CONTROL_OFF` means Smart Control was switched off; neither makes your home's import cheap, and neither uses any of the daily cap (**octopus_slot_max**).<BR>
+The state is read from the `current_state` of Predbat's own Octopus component's dispatch sensor, or with the Octopus Energy integration from the `sensor.octopus_energy_<account>_intelligent_state` sensor that goes with your **octopus_intelligent_slot** sensor. A half hour Predbat was not running for, or with no state to read, is priced as before, at the low rate.
 
 - **octopus_slot_max** - Sets the maximum cheap rate dispatch time per midday-to-midday period, in 30-minute slots (12 is 6 hours). Octopus measures it from midday to midday, so last night's dispatches use the same allowance as this morning's.
 It is counted in the minutes of each dispatch as Octopus reports them, so a 10-minute dispatch uses 10 minutes of it. Octopus counts the time the car actually charges for, but reports a finished dispatch in whole half hours, so a minute that has passed in which no car was charging uses none of the limit.

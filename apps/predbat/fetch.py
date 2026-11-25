@@ -2832,12 +2832,19 @@ class Fetch:
             # keeps this cycle's, as the record is the same whatever the tariff
             self.octopus_cap_idle = None
 
+        if save:
+            # The sensor each car's Smart Control state is read from, for octopus_smart_poll() between cycles
+            self.octopus_smart_entities = {}
         if entity_id_list:
             # Process each car's intelligent slot configuration
             for car_n in range(min(len(entity_id_list), self.num_cars)):
                 entity_id = entity_id_list[car_n]
                 if not entity_id:
                     continue
+                if save:
+                    # Recorded as it happens: completed dispatches arrive later, and are judged by it (#6364)
+                    self.octopus_smart_entities[car_n] = entity_id
+                    self.octopus_smart_record(car_n, entity_id, datetime.now(timezone.utc))
 
                 completed = []
                 planned = None
@@ -3025,6 +3032,7 @@ class Fetch:
             if save:
                 # Stamped when read, not with the cycle's clock, which was taken before the fetch and the poll's last reading
                 self.octopus_cap_record(datetime.now(timezone.utc), save="cycle")
+                self.octopus_smart_save()
                 self.octopus_cap_idle = self.octopus_cap_idle_load()
                 self.octopus_cap_idle_midnight = self.midnight_utc
 
