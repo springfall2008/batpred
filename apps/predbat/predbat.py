@@ -675,9 +675,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.load_exclude_subtract = True
         self.load_exclude_warned = set()
         self.load_last_period_excluded = 0
-        # The half hours Octopus's Smart Control state was read in, per car, and whether it showed a smart charge in progress
-        # (octopus_smart_record()); the octopus_intelligent_slot sensor each car's state is read from; and the record as last saved
-        self.octopus_smart_periods = {}
+        # When Octopus's Smart Control state was watched, per car, and the half hours it showed a smart charge in progress
+        # in (octopus_smart_record()); the octopus_intelligent_slot sensor each car's state is read from; and the record as last saved
+        self.octopus_smart_seen = {}
         self.octopus_smart_entities = {}
         self.octopus_smart_saved = None
         # The record of the time no car charged in (octopus_cap_record()), as last saved, and its latest reading

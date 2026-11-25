@@ -345,6 +345,8 @@ OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging 
 OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
 OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
 OCTOPUS_SMART_PERIOD_SECONDS = 30 * 60  # The Smart Control state is recorded per half hour, as Octopus lists completed dispatches (#6364)
+OCTOPUS_SMART_BRIDGE_SECONDS = 10 * 60  # Two readings of it this close watched it all the time between them: longer than a plan run holds up the 15 second poll
+OCTOPUS_SMART_UNSEEN_SECONDS = 2 * 60  # A dispatch the state was watched for all of bar this, one refresh of its sensor, was watched throughout
 OCTOPUS_SMART_KEEP_DAYS = 6  # That record is kept this long, longer than the 5 days completed dispatches are kept for
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
@@ -4298,7 +4300,7 @@ class Octopus:
         cheap (#6364). So a completed dispatch reported anywhere but AT_HOME is only off-peak if Octopus's
         Smart Control was running a charge in it (octopus_smart_control_ran()): a home dispatch shows
         SMART_CONTROL_IN_PROGRESS, a charge away from home SMART_CONTROL_NOT_AVAILABLE, and with Smart
-        Control switched off SMART_CONTROL_OFF. With no reading of the state for it the exemption stands.
+        Control switched off SMART_CONTROL_OFF. Unless the state was watched for (nearly) all of it the exemption stands.
 
         :param car_n: Car the dispatch belongs to
         :param source: Dispatch source, e.g. smart-charge, bump-charge, BOOST or charger-schedule
@@ -4324,7 +4326,7 @@ class Octopus:
 
     def octopus_smart_period(self, when):
         """
-        The half hour a time falls in, as the epoch second it starts at: the key of octopus_smart_periods.
+        The half hour a time falls in, as the epoch second it starts at, as octopus_smart_seen records smart charges.
         """
         return int(when.timestamp() // OCTOPUS_SMART_PERIOD_SECONDS * OCTOPUS_SMART_PERIOD_SECONDS)
 
@@ -4348,68 +4350,94 @@ class Octopus:
             return None
         return state.upper()
 
+    def octopus_smart_merge(self, spans):
+        """
+        The stretches of time the Smart Control state was watched for, as sorted [start, end] epoch seconds, with any
+        two closer than OCTOPUS_SMART_BRIDGE_SECONDS joined into one.
+        """
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start - merged[-1][1] <= OCTOPUS_SMART_BRIDGE_SECONDS:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
     def octopus_smart_record(self, car_n, entity_id, now):
         """
-        Add a reading of Octopus's Smart Control state for car_n at now to octopus_smart_periods: for each half hour it
-        was read in, whether any reading showed a smart charge in progress. Called every cycle and from the 15 second poll.
+        Add a reading of Octopus's Smart Control state for car_n at now to octopus_smart_seen, which holds per car:
+        - charging: the half hours a reading showed a smart charge in progress in;
+        - seen: the stretches of time the state was watched for (see octopus_smart_merge()).
+        Called every cycle and from the 15 second poll.
 
         Completed dispatches arrive an hour or more after they ran, so the state has to be recorded as it happens for
         octopus_smart_control_ran() to judge them. Kept for OCTOPUS_SMART_KEEP_DAYS, longer than Octopus lists them for.
+
+        :return: True when this reading is the first to show a smart charge in its half hour, so it is worth saving now
         """
         state = self.octopus_smart_state(entity_id)
         if state is None:
-            return
-        period = self.octopus_smart_period(now)
-        periods = self.octopus_smart_periods.setdefault(car_n, {})
-        periods[period] = periods.get(period, False) or state == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS
-        oldest = period - OCTOPUS_SMART_KEEP_DAYS * 24 * 60 * 60
-        for old in [old for old in periods if old < oldest]:
-            del periods[old]
+            return False
+        when = int(now.timestamp())
+        record = self.octopus_smart_seen.setdefault(car_n, {"charging": set(), "seen": []})
+        started = False
+        if state == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS:
+            period = self.octopus_smart_period(now)
+            started = period not in record["charging"]
+            record["charging"].add(period)
+        oldest = when - OCTOPUS_SMART_KEEP_DAYS * 24 * 60 * 60
+        record["charging"] = {period for period in record["charging"] if period >= oldest}
+        record["seen"] = [span for span in self.octopus_smart_merge(record["seen"] + [[when, when]]) if span[1] >= oldest]
+        return started
 
     def octopus_smart_poll(self, now=None):
         """
         Called from the 15 second loop between plan cycles: read each car's Smart Control state into
-        octopus_smart_periods (see octopus_smart_record()), so a short smart charge between two cycles is not missed.
+        octopus_smart_seen (see octopus_smart_record()), so a short smart charge between two cycles is not missed.
+        A smart charge seen in a new half hour is saved at once, not at the next cycle, so a restart cannot lose it.
         """
         now = now if now is not None else datetime.now(timezone.utc)
+        started = False
         for car_n, entity_id in self.octopus_smart_entities.items():
-            self.octopus_smart_record(car_n, entity_id, now)
+            started |= self.octopus_smart_record(car_n, entity_id, now)
+        if started:
+            self.octopus_smart_save()
 
     def octopus_smart_control_ran(self, car_n, start_minutes, end_minutes):
         """
         Whether Octopus's Smart Control was running a charge for car_n in a past dispatch: True when it showed
-        SMART_CONTROL_IN_PROGRESS in any half hour the dispatch covers, False when every one of them was read and none
-        did, and None when there is no evidence - a half hour with no reading (Predbat not running, no state sensor) and
-        no smart charge seen.
+        SMART_CONTROL_IN_PROGRESS in any half hour the dispatch touches; False when it did not, and the state was
+        watched for all of the dispatch bar OCTOPUS_SMART_UNSEEN_SECONDS; and None otherwise, when there is no evidence
+        either way (Predbat not running for part of it, no state sensor).
 
         :param car_n: Car the dispatch belongs to
         :param start_minutes: Dispatch start in minutes from midnight
         :param end_minutes: Dispatch end in minutes from midnight
         """
-        periods = self.octopus_smart_periods.get(car_n)
-        if not periods or self.midnight_utc is None or end_minutes <= start_minutes:
+        record = self.octopus_smart_seen.get(car_n)
+        if not record or self.midnight_utc is None or end_minutes <= start_minutes:
             return None
-        period = self.octopus_smart_period(self.midnight_utc + timedelta(minutes=start_minutes))
+        start = self.midnight_utc + timedelta(minutes=start_minutes)
+        start_ts = start.timestamp()
         end_ts = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
-        unread = False
+        period = self.octopus_smart_period(start)
         while period < end_ts:
-            if period not in periods:
-                unread = True
-            elif periods[period]:
+            if period in record["charging"]:
                 return True
             period += OCTOPUS_SMART_PERIOD_SECONDS
-        return None if unread else False
+        watched = sum(max(0, min(span_end, end_ts) - max(span_start, start_ts)) for span_start, span_end in record["seen"])
+        return False if end_ts - start_ts - watched <= OCTOPUS_SMART_UNSEEN_SECONDS else None
 
     def octopus_smart_state_saved(self):
         """
-        octopus_smart_periods in a form storage can hold: per car, each half hour's start and whether a smart charge was
-        seen in it, oldest first.
+        octopus_smart_seen in a form storage can hold: per car, the half hours a smart charge was seen in and the
+        stretches of time the state was watched for, oldest first.
         """
-        return {str(car_n): [[period, periods[period]] for period in sorted(periods)] for car_n, periods in sorted(self.octopus_smart_periods.items()) if periods}
+        return {str(car_n): {"charging": sorted(record["charging"]), "seen": [list(span) for span in record["seen"]]} for car_n, record in sorted(self.octopus_smart_seen.items()) if record["charging"] or record["seen"]}
 
     def octopus_smart_save(self):
         """
-        Save octopus_smart_periods to storage when it has changed since the last save, so a restart does not forget
+        Save octopus_smart_seen to storage when it has changed since the last save, so a restart does not forget
         which half hours Smart Control ran a charge in before Octopus lists them as completed.
         """
         state = self.octopus_smart_state_saved()
@@ -4429,7 +4457,7 @@ class Octopus:
 
     def octopus_smart_load(self):
         """
-        Restore octopus_smart_periods, saved by octopus_smart_save(), at start up.
+        Restore octopus_smart_seen, saved by octopus_smart_save(), at start up.
         """
         storage = self.components.get_component("storage") if self.components else None
         if not storage:
@@ -4442,16 +4470,17 @@ class Octopus:
         cars = data.get("cars") if isinstance(data, dict) else None
         if not isinstance(cars, dict):
             return
-        for key, entries in cars.items():
+        for key, entry in cars.items():
             try:
                 car_n = int(key)
-                restored = {int(period): bool(in_progress) for period, in_progress in entries}
-            except (ValueError, TypeError):
+                charging = {int(period) for period in entry.get("charging", [])}
+                seen = [[int(start), int(end)] for start, end in entry.get("seen", [])]
+            except (ValueError, TypeError, AttributeError):
                 continue
-            if restored:
-                periods = self.octopus_smart_periods.setdefault(car_n, {})
-                for period, in_progress in restored.items():
-                    periods[period] = periods.get(period, False) or in_progress
+            if charging or seen:
+                record = self.octopus_smart_seen.setdefault(car_n, {"charging": set(), "seen": []})
+                record["charging"] |= charging
+                record["seen"] = self.octopus_smart_merge(record["seen"] + seen)
         self.octopus_smart_saved = self.octopus_smart_state_saved()
 
     def dispatch_too_short(self, car_n, start_minutes, end_minutes):

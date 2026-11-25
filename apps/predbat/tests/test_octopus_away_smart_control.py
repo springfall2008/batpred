@@ -13,9 +13,9 @@ Completed Octopus Intelligent dispatches reported away from home are judged by O
 Octopus lists the charging a car does away from home as completed dispatches, labelled AWAY or UNABLE_TO_IDENTIFY, and
 labels a dispatch that ran at home the same way after the event (#4946). So the label cannot tell them apart, but the
 Smart Control state can: SMART_CONTROL_IN_PROGRESS while Octopus runs a charge at home, SMART_CONTROL_NOT_AVAILABLE
-while the car charges elsewhere, SMART_CONTROL_OFF with Smart Control switched off. Predbat records the state for each
-half hour as it happens, and a completed dispatch reported anywhere but AT_HOME is only off-peak if Smart Control was
-running a charge in it. With no reading for it the dispatch is priced as before.
+while the car charges elsewhere, SMART_CONTROL_OFF with Smart Control switched off. Predbat records the state as it
+happens, and a completed dispatch reported anywhere but AT_HOME is only off-peak if Smart Control was running a charge
+in it. Unless the state was watched for nearly all of it the dispatch is priced as before.
 """
 
 import json
@@ -43,7 +43,7 @@ STATE_FIELDS = (
     "rate_max_base",
     "io_adjusted",
     "octopus_slots",
-    "octopus_smart_periods",
+    "octopus_smart_seen",
     "octopus_smart_entities",
     "octopus_smart_saved",
     "dynamic_load_car_effective",
@@ -83,6 +83,14 @@ def _read(my_predbat, minute, state, entity_id=COMPONENT_SENSOR, car_n=0):
     my_predbat.octopus_smart_record(car_n, entity_id, my_predbat.midnight_utc + timedelta(minutes=minute))
 
 
+def _watch(my_predbat, start_minute, end_minute, state, car_n=0):
+    """
+    Record car_n's Smart Control state every 2 minutes from start_minute to end_minute, as the sensor refreshes.
+    """
+    for minute in range(start_minute, end_minute + 1, 2):
+        _read(my_predbat, minute, state, car_n=car_n)
+
+
 def _reset(my_predbat):
     """
     One car, now 10:00, a 4p / 10p tariff, no record of the Smart Control state.
@@ -95,7 +103,7 @@ def _reset(my_predbat):
     my_predbat.rate_max_base = RATE_DAY
     my_predbat.io_adjusted = {}
     my_predbat.octopus_slots = [[]]
-    my_predbat.octopus_smart_periods = {}
+    my_predbat.octopus_smart_seen = {}
     my_predbat.octopus_smart_entities = {}
     my_predbat.octopus_smart_saved = None
     my_predbat.dynamic_load_car_effective = {}
@@ -136,29 +144,31 @@ def _state_tests(my_predbat):
     # Any other slot sensor (a charger's) has no Smart Control state, so nothing is recorded for it
     my_predbat.set_state_wrapper("binary_sensor.charger_slot", "off", attributes={})
     my_predbat.octopus_smart_record(0, "binary_sensor.charger_slot", my_predbat.midnight_utc + timedelta(minutes=120))
-    failed |= _check("state_other_sensor_not_recorded", my_predbat.octopus_smart_periods == {}, my_predbat.octopus_smart_periods)
+    failed |= _check("state_other_sensor_not_recorded", my_predbat.octopus_smart_seen == {}, my_predbat.octopus_smart_seen)
 
     print("\n**** Away Smart Control: recording per half hour ****")
     _reset(my_predbat)
     _read(my_predbat, 120, "SMART_CONTROL_CAPABLE")
     _read(my_predbat, 125, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
+    _read(my_predbat, 132, "SMART_CONTROL_CAPABLE")
     _read(my_predbat, 140, "SMART_CONTROL_CAPABLE")  # a later reading in the same half hour does not undo it
     _read(my_predbat, 150, "SMART_CONTROL_NOT_AVAILABLE")
-    periods = my_predbat.octopus_smart_periods.get(0, {})
+    record = my_predbat.octopus_smart_seen.get(0, {})
     start_02 = my_predbat.octopus_smart_period(my_predbat.midnight_utc + timedelta(minutes=120))
-    failed |= _check("record_in_progress_sticks", periods.get(start_02) is True, periods)
-    failed |= _check("record_not_available", periods.get(start_02 + 1800) is False, periods)
+    failed |= _check("record_in_progress_sticks", start_02 in record.get("charging", ()), record)
+    failed |= _check("record_not_available", start_02 + 1800 not in record.get("charging", ()), record)
+    # Readings up to 10 minutes apart watched the state all the time between them
+    failed |= _check("record_seen_bridged", record.get("seen") == [[int(start_02), int(start_02) + 30 * 60]], record)
     # Kept as long as completed dispatches are (5 days): a reading five days on keeps them, seven days on drops them
     _read(my_predbat, 120 + 5 * 24 * 60, "SMART_CONTROL_CAPABLE")
-    failed |= _check("record_kept_5_days", start_02 in my_predbat.octopus_smart_periods[0], my_predbat.octopus_smart_periods)
+    failed |= _check("record_kept_5_days", start_02 in my_predbat.octopus_smart_seen[0]["charging"], my_predbat.octopus_smart_seen)
     _read(my_predbat, 120 + 7 * 24 * 60, "SMART_CONTROL_CAPABLE")
-    failed |= _check("record_pruned", start_02 not in my_predbat.octopus_smart_periods[0], my_predbat.octopus_smart_periods)
+    failed |= _check("record_pruned", start_02 not in my_predbat.octopus_smart_seen[0]["charging"] and my_predbat.octopus_smart_seen[0]["seen"][0][0] > start_02 + 4 * 24 * 60 * 60, my_predbat.octopus_smart_seen)
 
     print("\n**** Away Smart Control: judging a dispatch ****")
     _reset(my_predbat)
-    _read(my_predbat, 120, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)  # 02:00-02:30
-    _read(my_predbat, 150, "SMART_CONTROL_NOT_AVAILABLE")  # 02:30-03:00
-    _read(my_predbat, 180, "SMART_CONTROL_NOT_AVAILABLE")  # 03:00-03:30
+    _watch(my_predbat, 120, 148, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)  # 02:00-02:30
+    _watch(my_predbat, 150, 210, "SMART_CONTROL_NOT_AVAILABLE")  # 02:30-03:30, then nothing
     failed |= _check("ran_true", my_predbat.octopus_smart_control_ran(0, 120, 150) is True)
     failed |= _check("ran_false", my_predbat.octopus_smart_control_ran(0, 150, 210) is False)
     failed |= _check("ran_any_half_hour", my_predbat.octopus_smart_control_ran(0, 120, 210) is True)
@@ -169,6 +179,23 @@ def _state_tests(my_predbat):
     failed |= _check("ran_straddle_true", my_predbat.octopus_smart_control_ran(0, 135, 165) is True)
     failed |= _check("ran_straddle_false", my_predbat.octopus_smart_control_ran(0, 165, 195) is False)
     failed |= _check("ran_straddle_unread", my_predbat.octopus_smart_control_ran(0, 195, 225) is None)
+
+    print("\n**** Away Smart Control: a dispatch only partly watched ****")
+    _reset(my_predbat)
+    # Predbat stopped from 00:50 and back at 01:27: one reading in the half hour says nothing about 01:00-01:20
+    _watch(my_predbat, 0, 50, "SMART_CONTROL_CAPABLE")
+    _read(my_predbat, 87, "SMART_CONTROL_CAPABLE")
+    failed |= _check("partly_restart_unread", my_predbat.octopus_smart_control_ran(0, 60, 80) is None)
+    # A gap of 8 minutes (a long plan run) is bridged, one of 12 minutes is not
+    _watch(my_predbat, 300, 320, "SMART_CONTROL_NOT_AVAILABLE")
+    _watch(my_predbat, 328, 360, "SMART_CONTROL_NOT_AVAILABLE")
+    failed |= _check("partly_short_gap_watched", my_predbat.octopus_smart_control_ran(0, 300, 360) is False)
+    _watch(my_predbat, 372, 390, "SMART_CONTROL_NOT_AVAILABLE")
+    failed |= _check("partly_long_gap_unread", my_predbat.octopus_smart_control_ran(0, 330, 390) is None)
+    # Up to 2 minutes of it unwatched is allowed, more is not
+    _watch(my_predbat, 482, 510, "SMART_CONTROL_NOT_AVAILABLE")
+    failed |= _check("partly_2_minutes_watched", my_predbat.octopus_smart_control_ran(0, 480, 510) is False)
+    failed |= _check("partly_4_minutes_unread", my_predbat.octopus_smart_control_ran(0, 478, 510) is None)
     return failed
 
 
@@ -181,9 +208,9 @@ def _eligibility_tests(my_predbat):
     _reset(my_predbat)
     # No record: the #4946 exemption stands, as before
     failed |= _check("eligible_no_record", my_predbat.dispatch_billed_off_peak(0, "unknown", "AWAY", 120, 150) is True)
-    _read(my_predbat, 120, "SMART_CONTROL_NOT_AVAILABLE")  # away charging, 02:00-02:30
+    _watch(my_predbat, 120, 150, "SMART_CONTROL_NOT_AVAILABLE")  # away charging, 02:00-02:30
     _read(my_predbat, 180, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)  # a home dispatch relabelled after it ran, 03:00-03:30
-    _read(my_predbat, 240, "SMART_CONTROL_OFF")  # Smart Control switched off, 04:00-04:30
+    _watch(my_predbat, 240, 270, "SMART_CONTROL_OFF")  # Smart Control switched off, 04:00-04:30
     failed |= _check("away_not_available", my_predbat.dispatch_billed_off_peak(0, "unknown", "AWAY", 120, 150) is False)
     failed |= _check("unidentified_not_available", my_predbat.dispatch_billed_off_peak(0, "unknown", "UNABLE_TO_IDENTIFY", 120, 150) is False)
     failed |= _check("away_relabelled_home", my_predbat.dispatch_billed_off_peak(0, "unknown", "AWAY", 180, 210) is True)
@@ -207,8 +234,7 @@ def _rate_tests(my_predbat):
     failed = False
     print("\n**** Away Smart Control: rates and the daily cap ****")
     _reset(my_predbat)
-    _read(my_predbat, 120, "SMART_CONTROL_NOT_AVAILABLE")
-    _read(my_predbat, 150, "SMART_CONTROL_NOT_AVAILABLE")
+    _watch(my_predbat, 120, 180, "SMART_CONTROL_NOT_AVAILABLE")
     _read(my_predbat, 180, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
     rates = _rates(my_predbat, [_dispatch(my_predbat, 120, 150), _dispatch(my_predbat, 150, 180), _dispatch(my_predbat, 180, 210)])
     failed |= _check("rates_away_day_rate", all(rates[minute] == RATE_DAY for minute in range(120, 180)), [rates[minute] for minute in (120, 179)])
@@ -221,13 +247,13 @@ def _rate_tests(my_predbat):
     my_predbat.args["octopus_slot_max"] = 2
     rates = _rates(my_predbat, slots)
     failed |= _check("cap_planned_home_still_cheap", all(rates[minute] == RATE_LOW for minute in range(660, 690)), rates[660])
-    my_predbat.octopus_smart_periods = {}
+    my_predbat.octopus_smart_seen = {}
     rates = _rates(my_predbat, slots)
     failed |= _check("cap_no_record_as_before", rates[660] == RATE_DAY and rates[120] == RATE_LOW, [rates[120], rates[660]])
 
     print("\n**** Away Smart Control: the log says why ****")
     _reset(my_predbat)
-    _read(my_predbat, 120, "SMART_CONTROL_NOT_AVAILABLE")
+    _watch(my_predbat, 120, 150, "SMART_CONTROL_NOT_AVAILABLE")
     lines = []
     missing = object()
     previous_log = my_predbat.__dict__.get("log", missing)
@@ -267,27 +293,36 @@ def _storage_tests(my_predbat):
     fake_storage = FakeStorage()
     _reset(my_predbat)
     my_predbat.components = type("Components", (), {"get_component": lambda self, name: fake_storage if name == "storage" else None})()
-    _read(my_predbat, 120, "SMART_CONTROL_NOT_AVAILABLE")
+    _watch(my_predbat, 120, 150, "SMART_CONTROL_NOT_AVAILABLE")
     _read(my_predbat, 180, OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS)
     my_predbat.octopus_smart_save()
     failed |= _check("saved", store.get(("predbat", "octopus_smart_control")) is not None, store)
-    before = dict(my_predbat.octopus_smart_periods[0])
-    my_predbat.octopus_smart_periods = {}
+    before = {"charging": set(my_predbat.octopus_smart_seen[0]["charging"]), "seen": [list(span) for span in my_predbat.octopus_smart_seen[0]["seen"]]}
+    my_predbat.octopus_smart_seen = {}
     my_predbat.octopus_smart_saved = None
     my_predbat.octopus_smart_load()
-    failed |= _check("restored", my_predbat.octopus_smart_periods.get(0) == before, my_predbat.octopus_smart_periods)
+    failed |= _check("restored", my_predbat.octopus_smart_seen.get(0) == before, my_predbat.octopus_smart_seen)
     failed |= _check("restored_judged", my_predbat.dispatch_billed_off_peak(0, "unknown", "AWAY", 120, 150) is False)
     # Nothing changed since the load, so nothing is written again
     store.clear()
     my_predbat.octopus_smart_save()
     failed |= _check("unchanged_not_saved", not store, store)
 
+    # The poll saves a smart charge the first time it sees one in a half hour, not at the next cycle
+    my_predbat.octopus_smart_entities = {0: COMPONENT_SENSOR}
+    my_predbat.set_state_wrapper(COMPONENT_SENSOR, "off", attributes={"current_state": OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS})
+    my_predbat.octopus_smart_poll(my_predbat.midnight_utc + timedelta(minutes=300))
+    failed |= _check("poll_saves_new_charge", 18000 in [period - int(my_predbat.midnight_utc.timestamp()) for period in (store.get(("predbat", "octopus_smart_control")) or {}).get("cars", {}).get("0", {}).get("charging", [])], store)
+    store.clear()
+    my_predbat.octopus_smart_poll(my_predbat.midnight_utc + timedelta(minutes=301))
+    failed |= _check("poll_waits_for_cycle", not store, store)
+
     print("\n**** Away Smart Control: the poll records between cycles ****")
     _reset(my_predbat)
     my_predbat.octopus_smart_entities = {0: COMPONENT_SENSOR}
     my_predbat.set_state_wrapper(COMPONENT_SENSOR, "off", attributes={"current_state": OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS})
     my_predbat.octopus_smart_poll(my_predbat.midnight_utc + timedelta(minutes=300))
-    failed |= _check("poll_recorded", my_predbat.octopus_smart_control_ran(0, 300, 330) is True, my_predbat.octopus_smart_periods)
+    failed |= _check("poll_recorded", my_predbat.octopus_smart_control_ran(0, 300, 330) is True, my_predbat.octopus_smart_seen)
     return failed
 
 
