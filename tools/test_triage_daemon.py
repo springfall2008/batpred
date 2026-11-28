@@ -3147,6 +3147,7 @@ class ForkHeadSkipTests(unittest.TestCase):
             "read_claim_blocked",
             "mark_pr_cleanup_claimed",
             "remove_force_label",
+            "resolve_addressed_threads",
         ]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
@@ -3187,6 +3188,7 @@ class ProcessBotCleanupPrTests(unittest.TestCase):
             "read_claim_blocked",
             "mark_pr_cleanup_claimed",
             "remove_force_label",
+            "resolve_addressed_threads",
         ]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
@@ -3204,6 +3206,30 @@ class ProcessBotCleanupPrTests(unittest.TestCase):
         self.patches["cleanup_pr"].assert_called_once_with(4742)
         self.patches["remove_pr_cleanup_label"].assert_called_once_with(4742)
         self.patches["mark_pr_cleanup_failed"].assert_not_called()
+
+    def test_resolves_the_addressed_threads_before_removing_the_label(self):
+        """A PR cannot merge with an unresolved thread, so a finished cleanup resolves the threads
+        it addressed - after the push is confirmed, and before BOT_CLEANUP goes."""
+        order = MagicMock()
+        order.attach_mock(self.patches["unfinished_cleanup_reason"], "unfinished")
+        order.attach_mock(self.patches["resolve_addressed_threads"], "resolve")
+        order.attach_mock(self.patches["remove_pr_cleanup_label"], "remove_label")
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.assertEqual([call[0] for call in order.mock_calls], ["unfinished", "resolve", "remove_label"])
+        self.patches["resolve_addressed_threads"].assert_called_once_with(4742)
+
+    def test_resolves_nothing_when_the_run_did_not_finish(self):
+        """Unpushed work means nothing is fixed on the PR yet, so every thread stays open - as it
+        does for a failed invocation or a claim held by someone else."""
+        self.patches["unfinished_cleanup_reason"].return_value = "The run exited cleanly but left uncommitted changes."
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["unfinished_cleanup_reason"].return_value = ""
+        self.patches["read_claim_blocked"].return_value = {"holder": "trefor", "until": None, "description": ""}
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["read_claim_blocked"].return_value = None
+        self.patches["cleanup_pr"].side_effect = subprocess.CalledProcessError(1, ["claude"])
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["resolve_addressed_threads"].assert_not_called()
 
     def test_stops_as_claimed_when_someone_else_holds_the_pr(self):
         """The skill found another member's claim on the PR's memory: BOT_CLEANUP_CLAIMED, label not just removed."""
@@ -3927,6 +3953,158 @@ class FlowFailedRaisedTests(DaemonPathsTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def graphql_thread(thread_id, first_comment_id, last_body, resolved=False):
+    """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY."""
+    return {"id": thread_id, "isResolved": resolved, "first": {"nodes": [{"databaseId": first_comment_id}]}, "last": {"nodes": [{"body": last_body}]}}
+
+
+def graphql_threads_page(nodes, end_cursor=None):
+    """A gh api graphql stdout for one page of review threads; a cursor means another page follows."""
+    page = {"pageInfo": {"hasNextPage": end_cursor is not None, "endCursor": end_cursor}, "nodes": nodes}
+    return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": page}}}})
+
+
+class ResolveAddressedThreadsTests(unittest.TestCase):
+    """Tests for resolve_addressed_threads() - the daemon resolving the review threads /pr-cleanup
+    listed as addressed, because a PR cannot merge while a thread is unresolved and the cleanup
+    flow is denied the GraphQL call that resolves one."""
+
+    BOT_REPLY = "_Automated reply from the triage bot._\n\nFixed in abc1234."
+
+    def setUp(self):
+        """Point SCRATCH_DIR at a temporary directory and fake every gh call."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = patch.object(triage_daemon, "SCRATCH_DIR", Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pages = []
+        self.mutation_returncode = 0
+        run_patcher = patch.object(triage_daemon.subprocess, "run", side_effect=self.fake_run)
+        self.mock_run = run_patcher.start()
+        self.addCleanup(run_patcher.stop)
+
+    def fake_run(self, cmd, **kwargs):
+        """Answer the threads query from self.pages, one page per call, and every mutation with self.mutation_returncode."""
+        if any(arg.startswith("query=mutation") for arg in cmd):
+            return subprocess.CompletedProcess(cmd, self.mutation_returncode, stdout="{}", stderr="forbidden")
+        return subprocess.CompletedProcess(cmd, 0, stdout=self.pages.pop(0), stderr="")
+
+    def write_list(self, content):
+        """Write the skill's resolved-threads.json into the scratch directory."""
+        (Path(self.tmp.name) / triage_daemon.RESOLVED_THREADS_FILENAME).write_text(content)
+
+    def resolved_ids(self):
+        """Return the thread ids every resolveReviewThread mutation was sent for, in order."""
+        ids = []
+        for call in self.mock_run.call_args_list:
+            cmd = call.args[0]
+            if any(arg.startswith("query=mutation") for arg in cmd):
+                ids += [arg[len("id=") :] for arg in cmd if arg.startswith("id=")]
+        return ids
+
+    def test_no_list_resolves_nothing_and_calls_nothing(self):
+        """A run that addressed no threads writes no file, and the daemon makes no GitHub call."""
+        self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+        self.mock_run.assert_not_called()
+
+    def test_a_malformed_list_resolves_nothing(self):
+        """Leaving a thread open is the safe failure, so anything unreadable resolves nothing."""
+        for content in ("not json", "[1, 2]", '{"comment_ids": "12"}'):
+            with self.subTest(content=content):
+                self.write_list(content)
+                self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+        self.mock_run.assert_not_called()
+
+    def test_only_integer_ids_are_taken(self):
+        """A string or boolean id is dropped rather than coerced, so `true` can never match comment 1."""
+        self.write_list(json.dumps({"comment_ids": [11, "12", True, 13.0]}))
+        self.assertEqual(triage_daemon.read_resolved_threads(), {11})
+
+    def test_resolves_a_listed_thread_whose_newest_comment_is_the_bot_reply(self):
+        """The plain case: listed, unresolved, and the bot's reply is the thread's last word."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a"])
+
+    def test_leaves_unlisted_resolved_and_answered_threads_open(self):
+        """Only a listed, unresolved thread whose newest comment is still the bot's reply is
+        resolved. Unlisted means the bot pushed back or did not fix it; a reviewer's later reply
+        means the conversation is still live."""
+        self.write_list(json.dumps({"comment_ids": [11, 12, 13]}))
+        self.pages = [
+            graphql_threads_page(
+                [
+                    graphql_thread("PRRT_listed", 11, self.BOT_REPLY),
+                    graphql_thread("PRRT_already", 12, self.BOT_REPLY, resolved=True),
+                    graphql_thread("PRRT_answered", 13, "That still breaks the midnight case."),
+                    graphql_thread("PRRT_unlisted", 14, self.BOT_REPLY),
+                ]
+            )
+        ]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_listed"])
+
+    def test_reads_every_page_of_threads(self):
+        """A PR with more than 100 threads spans pages; the second page is asked for by cursor."""
+        self.write_list(json.dumps({"comment_ids": [11, 21]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)], end_cursor="CURSOR1"), graphql_threads_page([graphql_thread("PRRT_b", 21, self.BOT_REPLY)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 2)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
+        second_query = self.mock_run.call_args_list[1].args[0]
+        self.assertIn("cursor=CURSOR1", second_query)
+        self.assertIn("pr=4742", second_query)
+
+    def test_a_failed_thread_listing_is_logged_not_raised(self):
+        """The fixes have already been pushed, so a GitHub error must not mark the run failed."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.mock_run.side_effect = subprocess.CalledProcessError(1, ["gh"])
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+
+    def test_a_failed_mutation_is_not_counted_and_does_not_stop_the_rest(self):
+        """One thread GitHub refuses to resolve does not stop the daemon trying the others."""
+        self.write_list(json.dumps({"comment_ids": [11, 12]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY), graphql_thread("PRRT_b", 12, self.BOT_REPLY)])]
+        self.mutation_returncode = 1
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
+
+
+class PrCleanupSkillTests(unittest.TestCase):
+    """Tests for .claude/skills/pr-cleanup/SKILL.md's side of thread resolution."""
+
+    SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "pr-cleanup" / "SKILL.md"
+
+    def test_lists_addressed_threads_in_the_file_the_daemon_reads(self):
+        """The skill writes the file name and shape read_resolved_threads() expects."""
+        text = self.SKILL.read_text()
+        self.assertIn(f"<scratch>/{triage_daemon.RESOLVED_THREADS_FILENAME}", text)
+        self.assertIn('{"comment_ids": [', text)
+
+    def test_replies_open_with_the_marker_the_daemon_checks(self):
+        """resolve_addressed_threads() only resolves a thread whose newest comment opens with
+        BOT_REPLY_MARKER, so the skill has to prescribe that exact line."""
+        self.assertIn(f"`{triage_daemon.BOT_REPLY_MARKER}`", self.SKILL.read_text())
+
+    def test_never_prescribes_a_graphql_call_under_the_daemon(self):
+        """The cleanup permission set denies gh api graphql; a bash block running it would be
+        denied on every daemon run."""
+        in_block = False
+        for line in self.SKILL.read_text().splitlines():
+            if line.startswith("```"):
+                in_block = line == "```bash"
+                continue
+            if in_block:
+                self.assertNotIn("graphql", line)
+        self.assertFalse(any(rule.startswith("Bash(gh api graphql") for rule in triage_daemon.ALLOWED_TOOLS_CLEANUP.split(",")))
 
 
 class ClaimHandlingTests(unittest.TestCase):

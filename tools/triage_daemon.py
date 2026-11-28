@@ -2349,6 +2349,101 @@ def unfinished_cleanup_reason():
     return ""
 
 
+# A PR cannot merge while a review thread is unresolved, so /pr-cleanup has to resolve the threads
+# it has addressed. GitHub only resolves a thread through GraphQL, and granting the cleanup flow
+# "gh api graphql" would grant every mutation with it - merging or closing the PR included - because
+# a permission rule cannot pin the query a command carries. Instead the skill lists the threads it
+# addressed in this scratch file, and the daemon resolves them itself once the push is confirmed,
+# the same hand-off as CLAIM_BLOCKED_FILENAME.
+RESOLVED_THREADS_FILENAME = "resolved-threads.json"
+# Every /pr-cleanup thread reply opens with this line. A listed thread is only resolved while the
+# bot's reply is still its newest comment: once a reviewer has answered, the conversation is live.
+BOT_REPLY_MARKER = "_Automated reply from the triage bot._"
+REVIEW_THREADS_QUERY = (
+    "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {"
+    " repository(owner: $owner, name: $name) { pullRequest(number: $pr) {"
+    " reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }"
+    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId } } last: comments(last: 1) { nodes { body } } } } } } }"
+)
+RESOLVE_THREAD_MUTATION = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
+
+
+def read_resolved_threads():
+    """Return the set of review comment ids /pr-cleanup listed as addressed, or an empty set.
+
+    The file holds {"comment_ids": [...]}, each the id of a thread's first comment - the id the
+    skill replied to. Anything malformed resolves nothing, since leaving a thread open is safe.
+    """
+    path = SCRATCH_DIR / RESOLVED_THREADS_FILENAME
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return set()
+    ids = data.get("comment_ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list):
+        return set()
+    return {value for value in ids if isinstance(value, int) and not isinstance(value, bool)}
+
+
+def fetch_review_threads(pr_number):
+    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "last_body"} dicts."""
+    owner, name = REPO.split("/")
+    threads, cursor = [], None
+    while True:
+        cmd = ["gh", "api", "graphql", "-f", f"query={REVIEW_THREADS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr_number}"]
+        if cursor:
+            cmd += ["-f", f"cursor={cursor}"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        connection = json.loads(result.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]
+        for node in connection["nodes"]:
+            first, last = node["first"]["nodes"], node["last"]["nodes"]
+            threads.append(
+                {
+                    "id": node["id"],
+                    "resolved": node["isResolved"],
+                    "first_comment_id": first[0]["databaseId"] if first else None,
+                    "last_body": (last[0]["body"] or "") if last else "",
+                }
+            )
+        if not connection["pageInfo"]["hasNextPage"]:
+            return threads
+        cursor = connection["pageInfo"]["endCursor"]
+
+
+def resolve_addressed_threads(pr_number):
+    """Resolve the review threads /pr-cleanup reported as addressed, and return how many it resolved.
+
+    Called only after the run's push is confirmed. A listed thread stays open if it is already
+    resolved, or if its newest comment is not the bot's reply, because a reviewer who has answered
+    since may not agree the fix is done. Best effort: the fixes have landed, so a GitHub error here
+    is logged rather than marking the run failed.
+    """
+    wanted = read_resolved_threads()
+    if not wanted:
+        return 0
+    try:
+        threads = fetch_review_threads(pr_number)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
+        print(f"[cleanup-pr] PR #{pr_number}: could not list review threads to resolve: {exc}", flush=True)
+        return 0
+    resolved = 0
+    for thread in threads:
+        if thread["resolved"] or thread["first_comment_id"] not in wanted:
+            continue
+        if not thread["last_body"].lstrip().startswith(BOT_REPLY_MARKER):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has a reply newer than the bot's, leaving it open", flush=True)
+            continue
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={RESOLVE_THREAD_MUTATION}", "-f", f"id={thread['id']}"], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            resolved += 1
+        else:
+            print(f"[cleanup-pr] PR #{pr_number}: could not resolve thread on comment {thread['first_comment_id']}: {result.stderr.strip()}", flush=True)
+    print(f"[cleanup-pr] PR #{pr_number}: resolved {resolved} of {len(wanted)} addressed review thread(s)", flush=True)
+    return resolved
+
+
 def process_new_issue(issue, state):
     """Triage one new issue. Returns False when the caller should stop for this poll cycle.
 
@@ -2395,7 +2490,9 @@ def process_bot_cleanup_pr(pr):
     """Run the BOT_CLEANUP flow for one PR: address review feedback and CI failures,
     then remove the trigger label. A failed run swaps to BOT_FAILED instead, with an
     explanatory comment - and so does one that exits 0 having left its work uncommitted
-    or unpushed (see unfinished_cleanup_reason()).
+    or unpushed (see unfinished_cleanup_reason()). A finished run then has its addressed
+    review threads resolved (see resolve_addressed_threads()), since an unresolved thread
+    blocks the merge.
 
     A PR still carrying BOT_REVIEW is left alone, label and all: the cleanup acts on the
     review's findings, so the review goes first and a later poll picks this PR up again.
@@ -2434,6 +2531,7 @@ def process_bot_cleanup_pr(pr):
         print(f"[cleanup-pr] PR #{pr_number}: exited cleanly but did not finish - {reason}", flush=True)
         mark_pr_cleanup_failed(pr_number, reason)
         return
+    resolve_addressed_threads(pr_number)
     remove_pr_cleanup_label(pr_number)
 
 
