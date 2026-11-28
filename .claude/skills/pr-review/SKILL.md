@@ -94,9 +94,9 @@ Rank what survives, most severe first: correctness bugs, then maintainer rules (
 
 Give the review exactly one verdict, so a maintainer knows from the first line what to do with the PR. Judge it on the findings that survived step 4, not on the size of the diff.
 
-- **🟢 Green - Recommend approval.** No findings, or only minor ones a maintainer could take or leave: a name, a docstring, a small simplification. The change does what it claims and its tests exercise it.
-- **🟡 Amber - Recommend addressing the feedback, then approval.** Every finding is clear and can be fixed inside this PR without changing its approach: a missing test, missing docs, a convention break, or a confirmed bug with an obvious local fix. Once those are dealt with, the PR should be fine to merge.
-- **🔴 Red - Needs a closer look.** Anything a maintainer has to judge for themselves:
+- **🟢 Green - Recommend approval**: no findings, or only ones a reviewer would not ask to be changed, such as the wording of a comment or prose, or formatting. The change does what it claims and its tests exercise it.
+- **🟡 Amber - Recommend addressing the feedback, then approval**: at least one finding needs a code change, and every such change can be made inside this PR without changing its approach. That includes a missing docstring, a badly named variable, a simplification, a missing test, missing docs, any other convention break, and a confirmed bug with an obvious local fix. Once those are dealt with, the PR should be fine to merge.
+- **🔴 Red - Needs a closer look**: anything a maintainer has to judge for themselves:
     - a correctness bug with no obvious fix, or one that could make Predbat charge, discharge or write to an inverter wrongly;
     - a serious finding you could not fully confirm;
     - an altitude finding that says the approach itself is wrong;
