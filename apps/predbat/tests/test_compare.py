@@ -55,6 +55,8 @@ class _FakePredbat:
         self.config_root = "."
         self.prefix = "predbat"
         self.currency_symbols = ["£", "p"]
+        # PredBat.reset() establishes this attribute before Compare is used.
+        self.currency_scale = 1.0
         self.comparisons = {}
         # As PredBat.__init__ sets it - fetch_rates() reads it for the Axle sessions (#4042)
         self.axle_sessions = []
