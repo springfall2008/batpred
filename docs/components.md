@@ -585,7 +585,10 @@ they are for, for every device including an EMS or Gateway:
   setting can revert after the first read; failures in between share that read. Predbat then rewrites anything that no
   longer matches its plan.
 
-Predbat keeps its copy of each register up to date when it writes one, so its own changes need no re-read. A change made
+Predbat keeps its copy of each register up to date when it writes one, so its own changes need no re-read. If a read of a
+register fails, Predbat keeps the value it last had but treats it as unconfirmed, and on its next cycle writes that value
+back to the inverter once, so the two agree again. Only registers Predbat controls are written back, and nothing is written
+while Predbat is in read only mode, with `ge_cloud_inverter_control` off, or while the inverter is held off after an error. A change made
 elsewhere, such as in the GivEnergy app, can take up to 12 hours to be seen (7 days for a register Predbat does not control).
 Set `ge_cloud_poll_settings: true` to go back to reading every register every 10 minutes.
 

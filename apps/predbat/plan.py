@@ -19,7 +19,6 @@ call to the C++ prediction kernel, which is where the threading now lives.
 """
 
 from datetime import datetime, timedelta, timezone
-from multiprocessing import cpu_count
 from const import (
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
@@ -42,6 +41,7 @@ from const import (
 )
 
 from utils import (
+    available_cpu_count,
     calc_percent_limit,
     clone_windows,
     dp0,
@@ -74,53 +74,6 @@ from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask
 # windows are the ones about to be executed, so a small budget keeps the common path cheap; raising it
 # picks up value further out at a proportional cost in planning time.
 PLAN_PASS_WINDOW_BUDGET = 8
-
-
-def available_cpu_count():
-    """Return how many CPUs this process may actually use.
-
-    cpu_count() reports the machine's cores, which is the wrong number inside a container. A Docker
-    --cpus or a Kubernetes CPU limit is a cgroup bandwidth quota, and the host's full core count
-    stays visible through both cpu_count() and sched_getaffinity() - so 'auto' sizes the pool to the
-    host and the CFS scheduler then throttles it. Measured on a Kubernetes pod with a 4-core limit on
-    a 12-core node: cpu_count() reports 12, cpu.max reports "400000 100000", and the pod sat pegged
-    at its quota with twelve lanes contending for four cores.
-
-    Falls back to cpu_count() on bare metal, in a container with no limit set, and on any platform
-    without cgroups, so behaviour outside a constrained container is unchanged.
-    """
-    quota = None
-
-    # cgroup v2: "$MAX $PERIOD", where $MAX is the string "max" when unlimited.
-    try:
-        with open("/sys/fs/cgroup/cpu.max") as handle:
-            field_max, field_period = handle.read().split()
-        if field_max != "max":
-            period = int(field_period)
-            if period > 0:
-                quota = int(field_max) / period
-    except (OSError, ValueError):
-        pass
-
-    # cgroup v1: a quota of -1 means unlimited.
-    if quota is None:
-        try:
-            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") as handle:
-                cfs_quota = int(handle.read())
-            with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us") as handle:
-                cfs_period = int(handle.read())
-            if cfs_quota > 0 and cfs_period > 0:
-                quota = cfs_quota / cfs_period
-        except (OSError, ValueError):
-            pass
-
-    host_count = max(cpu_count() or 1, 1)
-    if quota is None:
-        return host_count
-
-    # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
-    # above what the host actually has.
-    return max(1, min(host_count, int(quota)))
 
 
 def resolve_batch_threads(threads, cpu_count_value):
@@ -965,10 +918,15 @@ class Plan:
                 # Whole minutes stay ints, as the slots they are compared with are
                 self.dynamic_load_car_run[car_n] = {name: int(value) if value == int(value) else value for name, value in run.items()}
                 self.dynamic_load_car_cancelled[car_n] = bool(car.get("cancelled", False))
+                if self.dynamic_load_car_cancelled[car_n]:
+                    # The restored cancellation is no transition, so dynamic_load_car_check() will not arm the forced
+                    # replan, and the restored plan may predate it - made at the withdrawn rate (#6361). Re-arm it: if the
+                    # plan was already remade after the cancellation, this only costs one replan on the same rates
+                    self.plan_replace_forced = True
             if confirmed_current or run_current or periods:
                 restored.append(car_n)
         if restored:
-            self.log("Octopus Intelligent: restored the dispatch state of car(s) {} from storage".format(restored))
+            self.log("Octopus Intelligent: restored the dispatch state of car(s) {} from storage{}".format(restored, ", the next plan replaces the saved one as a dispatch is cancelled" if self.plan_replace_forced else ""))
 
     def dynamic_load_car_refresh_sensors(self):
         """
@@ -1057,6 +1015,8 @@ class Plan:
                     changed = True
                     if cancelled and self.dynamic_load_car_dispatch(car_n, minute) is not None:
                         reason = "is in a dispatch but not charging, cancelling its slots"
+                        # The incumbent plan was optimised while this dispatch's cheap rate applied (#6361)
+                        self.plan_replace_forced = True
                     elif cancelled:
                         reason = "has not been seen charging in its dispatches yet, not trusting them"
                     else:
@@ -2211,7 +2171,15 @@ class Plan:
         (cost_prev/cost_new, to a hundredth of a penny): the incumbent was optimised before the score-only
         credit existed, and the credit is far smaller than the band, so it would otherwise never take effect.
         Only that once - later in the run both plans carry the credit, and the band keeps the plan steady.
+
+        When dynamic_load_car_check() has just cancelled a dispatch (plan_replace_forced) the incumbent was
+        optimised at the dispatch's cheap rate, which has now been withdrawn, so its metric is not comparable:
+        metric_keep credits it for the early charge by more than the new plan saves in cost, and it would win
+        every cycle for the rest of the run while the battery grid-charges at the full rate (#6361). The new
+        plan, built on the rates as they now stand, is taken unconditionally - once, as with the tie-break.
         """
+        if self.plan_replace_forced:
+            return True
         improvement = metric_prev - metric_new
         if improvement >= self.metric_min_improvement_plan:
             return True
@@ -2741,6 +2709,8 @@ class Plan:
                     # Keeping the incumbent keeps its pre-clip snapshot too, so the next cycle still compares
                     # like for like
                     preclip_new = preclip_prev
+                elif self.plan_replace_forced:
+                    self.log("Octopus Intelligent dispatch was cancelled, so the previous plan was made at a rate that no longer applies - using new plan")
                 elif (metric_prev - metric) >= self.metric_min_improvement_plan:
                     self.log("New plan metric is significantly better from previous plan, using new plan")
                 elif fragmentation_new >= fragmentation_prev:
@@ -2754,6 +2724,8 @@ class Plan:
             self.plan_made_by_version = self.running_version
             # The plan now in force has been weighed with the bird-in-hand credit, so its one-off tie-break is spent
             self.io_confirmed_tiebreak = False
+            # ...and a cancelled dispatch has had its one replan
+            self.plan_replace_forced = False
 
             # Plan is now valid
             self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))
