@@ -90,6 +90,22 @@ A maintainer-rule finding has no crash to describe. Its failure scenario is the 
 
 Rank what survives, most severe first: correctness bugs, then maintainer rules (missing tests and missing docs first), then other convention breaks, then altitude. Keep at most 15. There is no minimum. If the PR is sound, a review saying so is the right result. Do not pad it.
 
+## 4a. Choose a verdict
+
+Give the review exactly one verdict, so a maintainer knows from the first line what to do with the PR. Judge it on the findings that survived step 4, not on the size of the diff.
+
+- **🟢 Green - Recommend approval.** No findings, or only minor ones a maintainer could take or leave: a name, a docstring, a small simplification. The change does what it claims and its tests exercise it.
+- **🟡 Amber - Recommend addressing the feedback, then approval.** Every finding is clear and can be fixed inside this PR without changing its approach: a missing test, missing docs, a convention break, or a confirmed bug with an obvious local fix. Once those are dealt with, the PR should be fine to merge.
+- **🔴 Red - Needs a closer look.** Anything a maintainer has to judge for themselves:
+    - a correctness bug with no obvious fix, or one that could make Predbat charge, discharge or write to an inverter wrongly;
+    - a serious finding you could not fully confirm;
+    - an altitude finding that says the approach itself is wrong;
+    - a PR that its body does not match, or that another change has superseded;
+    - a security concern, or a fork's PR that touches the bot, CI or permission files;
+    - a change to the plan, prediction or execute path whose safety reading alone cannot establish.
+
+When the call is between two colours, choose the more cautious one. The verdict is a recommendation in a comment. It never changes `event`, which stays `COMMENT` whatever the colour: Green is not an approval, and Red is not a request for changes.
+
 ## 5. Find each finding's anchor
 
 An inline review comment has to sit on a line inside a hunk on the new side of the diff; GitHub rejects the whole review otherwise. Work out each file's new-side line ranges from the `@@ -a,b +c,d @@` headers in `<scratch>/pr.diff` (lines `c` to `c+d-1`).
@@ -107,7 +123,7 @@ Write one JSON file with the Write tool at `<scratch>/review.json`:
 {
   "commit_id": "<headRefOid from step 1>",
   "event": "COMMENT",
-  "body": "_Automated comment from the triage bot._\n\n<summary line>\n\n<findings that could not be anchored inline, if any>",
+  "body": "_Automated comment from the triage bot._\n\n**Verdict: <colour emoji> <colour> - <recommendation>**\n\n<one sentence on why>\n\n<summary line>\n\n<findings that could not be anchored inline, if any>",
   "comments": [
     {"path": "apps/predbat/example.py", "line": 123, "side": "RIGHT", "body": "_Automated comment from the triage bot._\n\n<summary>\n\n<failure scenario, and what you verified>"}
   ]
@@ -116,8 +132,9 @@ Write one JSON file with the Write tool at `<scratch>/review.json`:
 
 - `event` is always `COMMENT`. Never `APPROVE` or `REQUEST_CHANGES`: a bot approving or blocking a merge is a governance action, not a comment.
 - The review body and every inline comment body open with `_Automated comment from the triage bot._`, so a maintainer can tell bot feedback from a human reviewer's without checking the author.
+- The verdict from step 4a comes straight after the disclosure line, before anything else, as one bold line using the wording from step 4a exactly, for example `**Verdict: 🟡 Amber - Recommend addressing the feedback, then approval**`. Under it, one sentence on why: for Amber, what has to be addressed; for Red, what the maintainer should look at. Inline comments do not repeat the verdict.
 - The review body's summary line names the head commit reviewed, and how many findings are inline and how many are in the body.
-- If the review found nothing, still write a review: empty `comments`, and a body saying the review at that head commit found no issues, with one line on what you checked. Posting nothing reads as a failed run.
+- If the review found nothing, still write a review: empty `comments`, a Green verdict, and a body saying the review at that head commit found no issues, with one line on what you checked. Posting nothing reads as a failed run.
 
 ## 7. Journal finding
 
@@ -143,4 +160,4 @@ If the call is denied, say so plainly in your final message and name the exact c
 
 ## 9. Report
 
-Finish with the review's URL, and the number of findings posted inline and in the body.
+Finish with the review's URL, its verdict, and the number of findings posted inline and in the body.
