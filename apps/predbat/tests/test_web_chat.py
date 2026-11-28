@@ -386,6 +386,11 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
                 return None
 
             @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
+
+            @staticmethod
             def get_meta(cid):
                 """Resolve the one known conversation."""
                 return {"id": cid, "title": "known", "model": "test-model", "usage_total": {"cost": 0}} if cid == "aaaabbbbccccdddd" else None
@@ -541,6 +546,11 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
             def get_last_error(cid, message_count=None):
                 """No failed turn recorded. The history route reports last_error beside messages."""
                 return None
+
+            @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
 
             @staticmethod
             def get_meta(cid):
@@ -2739,9 +2749,16 @@ def _run_inline_on_agent(agent):
     return agent
 
 
-def _save_providers(page, providers, active=None):
-    """POST a provider list to the save route and return (status, decoded body)."""
-    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body={"providers": providers, "active": active})))
+def _save_providers(page, providers, active=None, system_context=None):
+    """POST a provider list to the save route and return (status, decoded body).
+
+    system_context is only included when the test names one, so the existing callers keep
+    exercising the "field absent, leave the file's context alone" path.
+    """
+    body = {"providers": providers, "active": active}
+    if system_context is not None:
+        body["system_context"] = system_context
+    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body=body)))
     return response.status, json.loads(response.text)
 
 
@@ -2813,6 +2830,140 @@ def test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat):
                 failed = True
         if types["local"]["url"]:
             print("ERROR: 'local' has no sensible default URL and should offer none: {}".format(types["local"]))
+            failed = True
+    return failed
+
+
+def test_system_context_is_saved_with_the_provider_block(my_predbat):
+    """The Settings dialog's system context is written to apps.yaml, returned to the dialog, and
+    left alone by a save that does not carry the field.
+
+    The "leave it alone" case is what makes the setting safe to add to an existing route: an older
+    page, or any request posting only providers, must not erase a context the owner wrote by hand.
+    """
+    failed = False
+    print("**** Testing the system context is saved with the provider block ****")
+    path = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+    original = web_chat.APPS_YAML_PATH
+    web_chat.APPS_YAML_PATH = path
+    unset = object()
+    saved_chat = my_predbat.args.get("chat", unset)
+    try:
+        agent = _run_inline_on_agent(_make_agent(my_predbat))
+        page = _make_web(my_predbat, agent=agent).chat_page
+        providers = [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "a/model", "api_key": None, "original_name": "openrouter"}]
+        context = "Solar: 8 kWp east/west.\nBattery: 9.5 kWh.\nCar charger: Zappi."
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        body = json.loads(response.text)
+        if body.get("system_context") != "":
+            print("ERROR: a dialog with no context configured reported one: {!r}".format(body.get("system_context")))
+            failed = True
+
+        status, body = _save_providers(page, providers, active="openrouter", system_context=context)
+        if status != 200:
+            print("ERROR: saving a system context failed: {} {}".format(status, body))
+            failed = True
+        written = open(path).read()
+        if context.splitlines()[0] not in written or "system_context" not in written:
+            print("ERROR: the system context was not written to apps.yaml:\n{}".format(written))
+            failed = True
+        if agent.system_context != context:
+            print("ERROR: the live agent did not adopt the saved system context: {!r}".format(agent.system_context))
+            failed = True
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        if json.loads(response.text).get("system_context") != context:
+            print("ERROR: the saved context was not returned to the dialog")
+            failed = True
+
+        # A request without the field leaves the file's context exactly as it was.
+        status, body = _save_providers(page, providers, active="openrouter")
+        if status != 200 or context.splitlines()[0] not in open(path).read():
+            print("ERROR: a provider-only save erased the system context")
+            failed = True
+
+        # An explicitly empty string clears it.
+        status, body = _save_providers(page, providers, active="openrouter", system_context="")
+        if status != 200 or "system_context" in open(path).read():
+            print("ERROR: clearing the system context did not remove it from apps.yaml:\n{}".format(open(path).read()))
+            failed = True
+        if agent.system_context != "":
+            print("ERROR: the live agent kept a cleared system context: {!r}".format(agent.system_context))
+            failed = True
+    finally:
+        web_chat.APPS_YAML_PATH = original
+        if saved_chat is unset:
+            my_predbat.args.pop("chat", None)
+        else:
+            my_predbat.args["chat"] = saved_chat
+    return failed
+
+
+def test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat):
+    """The footer toggle flips one conversation, drops its frozen prompt, and is reported back by
+    history so a reload restores the checkbox.
+    """
+    failed = False
+    print("**** Testing the per-conversation system context route ****")
+    context = "Battery: 9.5 kWh on a GivEnergy inverter."
+    agent = _run_inline_on_agent(_make_agent(my_predbat, system_context=context))
+    page = _make_web(my_predbat, agent=agent).chat_page
+    cid = asyncio.run(agent.store.create())
+
+    asyncio.run(agent._frozen_system_prompt(cid))
+    if asyncio.run(agent.store.get_system_prompt(cid)) == (None, None):
+        print("ERROR: test setup did not freeze an initial prompt")
+        return True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": cid, "enabled": False})))
+    body = json.loads(response.text)
+    if response.status != 200 or body.get("enabled") is not False:
+        print("ERROR: opting out through the route failed: {} {}".format(response.status, body))
+        failed = True
+    if agent.store.get_use_system_context(cid) is not False:
+        print("ERROR: the conversation still includes the system context")
+        failed = True
+    if asyncio.run(agent.store.get_system_prompt(cid)) != (None, None):
+        print("ERROR: the route did not drop the conversation's frozen prompt")
+        failed = True
+
+    history = asyncio.run(page.html_chat_history(FakeRequest(query={"conversation": cid})))
+    payload = json.loads(history.text)
+    if payload.get("system_context_configured") is not True or payload.get("use_system_context") is not False:
+        print("ERROR: history does not report the conversation's context state: {}".format({key: payload.get(key) for key in ("system_context_configured", "use_system_context")}))
+        failed = True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": "0123456789abcdef", "enabled": True})))
+    if response.status != 404:
+        print("ERROR: toggling an unknown conversation returned {}, expected 404".format(response.status))
+        failed = True
+
+    return failed
+
+
+def test_system_context_ui_is_wired_to_both_routes(my_predbat):
+    """The footer toggle and the Settings textarea are present and actually wired up.
+
+    Split across two mechanisms on purpose: the textarea is part of the provider save that restarts
+    Predbat, while the footer checkbox is a per-conversation preference that takes effect without
+    a restart. A rename on either side would leave the control looking present but doing nothing.
+    """
+    failed = False
+    print("**** Testing the system context UI is wired ****")
+    body = web_chat.get_chat_body()
+    script = web_chat.get_chat_script()
+    styles = web_chat.get_chat_styles()
+    for needle in ("chat-system-context", "chat-context-toggle", "chat-context-toggle-wrap"):
+        if needle not in body:
+            print("ERROR: the Chat page is missing the {!r} control".format(needle))
+            failed = True
+    if "#chat-context-toggle-wrap.visible" not in styles:
+        print("ERROR: the footer toggle has no visible state in the stylesheet")
+        failed = True
+    for needle in ("changeSystemContext", "./chat/system-context", "updateSystemContextToggle", "system_context: settings.system_context", "payload.system_context_configured"):
+        if needle not in script:
+            print("ERROR: the Chat script is missing {!r}".format(needle))
             failed = True
     return failed
 
@@ -3530,6 +3681,11 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
                     return []
 
                 @staticmethod
+                def get_use_system_context(cid):
+                    """Report the store's default: include the installation's system context."""
+                    return True
+
+                @staticmethod
                 async def snapshot(cid):
                     """An empty transcript is enough - this test is about the model field."""
                     return []
@@ -4141,6 +4297,9 @@ def run_web_chat_tests(my_predbat):
     failed |= test_retry_countdown_interval_is_genuinely_cleared(my_predbat)
     failed |= test_retry_status_element_takes_its_colour_from_theme_variables(my_predbat)
     failed |= test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat)
+    failed |= test_system_context_is_saved_with_the_provider_block(my_predbat)
+    failed |= test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat)
+    failed |= test_system_context_ui_is_wired_to_both_routes(my_predbat)
     failed |= test_provider_save_keeps_a_key_the_dialog_never_saw(my_predbat)
     failed |= test_provider_save_invalidates_log_secret_cache(my_predbat)
     failed |= test_provider_save_does_not_rewrap_long_values(my_predbat)

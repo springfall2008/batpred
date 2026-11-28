@@ -359,16 +359,26 @@ your approval before it runs when `switch.predbat_chat_confirm_writes` is on (th
 
 Each conversation's system prompt (your Predbat snapshot plus the agent's instructions) is
 captured once, when the conversation starts, and replayed byte-for-byte on every later turn rather
-than being rebuilt from live state each time. It is also sent with an explicit prompt-caching
-breakpoint. Together this means a provider that supports prompt caching only charges full price
-for that prompt on the first turn - later turns charge a fraction of it, since the cached portion
-is billed at a steep discount rather than as fresh input. The first turn itself costs slightly
-*more* than it otherwise would, because writing the prompt into the cache is itself a billed
-operation. A provider with no prompt-caching support simply ignores the breakpoint and is
-unaffected either way. Measured against `anthropic/claude-sonnet-5` on OpenRouter, with a roughly
+than being rebuilt from live state each time. It is sent with an explicit prompt-caching
+breakpoint, and so is the newest message in the conversation, so the cached prefix grows to cover
+the history as well as the static prompt. OpenRouter requests also carry a stable session id, which
+keeps that conversation routed to the provider that warmed its cache rather than starting again
+somewhere else. Together this means a provider that supports prompt caching only charges full price
+for a prefix once - later turns charge a fraction of it, since the cached portion is billed at a
+steep discount rather than as fresh input. The first turn itself costs slightly *more* than it
+otherwise would, because writing the prompt into the cache is itself a billed operation. A
+provider with no prompt-caching support simply ignores the breakpoints and is unaffected either
+way, and a free model on a provider without caching will report no cached tokens however well the
+request is formed. Measured against `anthropic/claude-sonnet-5` on OpenRouter, with a roughly
 2,600-token system prompt: an uncached turn cost $0.005282, and a turn that hit the cache cost
 $0.000580 - about a ninth as much. Treat those figures as an illustration of the mechanism, not a
 guarantee - the actual saving depends on the model, the provider and the size of your own prompt.
+
+Caching works best with the default `max_history` of `0` (unlimited). A non-zero limit trims the
+request to a sliding window, and because that window's starting point moves as the conversation
+grows, the request no longer shares a byte-identical prefix with the previous turn and the cache
+misses. If you set a limit to bound cost, expect the cache saving on the history to largely
+disappear - the static system prompt may still be cached.
 
 #### When to enable (chat)
 
@@ -409,6 +419,7 @@ caution about exposing the web/MCP port outside your home network applies here, 
 | Setting | Type | Default | Description |
 | ------- | ---- | ------- | ----------- |
 | `providers` | Dict | - | Named endpoints, each `{url, api_key, type, model}` - see [apps.yaml](apps-yaml.md#ai-chat-agent). Configuring one is what enables chat; there is no separate `chat_enable` setting. `model` sits on the provider rather than here, since a model id only means anything to the endpoint serving it |
+| `system_context` | String | none | Free text describing the installation's hardware and wiring, included in a conversation's system prompt when that conversation's **System context** toggle is on. See [System context](apps-yaml.md#system-context) |
 | `max_tokens` | Integer | 0 | Maximum tokens per completion; `0` leaves it to the model/provider's own default |
 | `max_tool_rounds` | Integer | 32 | Maximum model round trips (completions) within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls |
 | `max_history` | Integer | 0 | Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart. Bounds cost, not how much is stored. `0` means unlimited |
