@@ -2228,6 +2228,10 @@ The first time Predbat starts with the Sigenergy Cloud integration enabled, Sige
 You must click the approval link in that email before Predbat can subscribe to live data from the MQTT broker.
 Once approved, the authorisation persists and no further action is required.
 
+Until the request is approved, `sensor.predbat_sigenergy_<slug>_onboard_status` reads `pending_approval`; it reads `active` once Predbat controls the system.
+If the system is ever offboarded, for example with the offboard switch below or by removing and re-adding the Sigenergy connection, Sigenergy removes Predbat's access.
+Predbat then requests access again on its next start, the sensor reads `pending_approval`, and the account holder must approve the new request before Predbat can read or control the system.
+
 ### Temporarily returning control to the Sigenergy app
 
 While your system is in VPP mode, the native Sigenergy app cannot send its own schedule or mode commands.

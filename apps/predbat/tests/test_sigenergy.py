@@ -12,6 +12,7 @@
 
 import asyncio
 import contextlib
+import json
 import time
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
@@ -4647,10 +4648,19 @@ def test_sigenergy_offboard_switch_survives_restart(my_predbat):
     _reject_device_list(api)
     api.fetch_system_list = AsyncMock(return_value=False)
 
+    # The restored cache records the completed offboard
+    async def _restore_offboarded():
+        api.onboard_status = {sid: "offboarded"}
+
+    api.load_cached_data = _restore_offboarded
+
     run_async(api.run(seconds=0, first=True))
     assert api._not_onboarded == {sid}, "403 marks it not onboarded, got {}".format(api._not_onboarded)
     api.fetch_system_list.assert_not_awaited()
     assert not onboarded, "A restart must not re-onboard a system whose offboard switch is on"
+    assert api.onboard_status.get(sid) == "offboarded", "restored offboarded status is kept, got {}".format(api.onboard_status)
+    sensor_key = "sensor.predbat_sigenergy_{}_onboard_status".format(slug)
+    assert api.dashboard_items[sensor_key]["state"] == "offboarded", "sensor still reads offboarded, got {}".format(api.dashboard_items[sensor_key]["state"])
 
     return failed
 
@@ -5601,6 +5611,76 @@ def test_sigenergy_onboard_403_replaces_stale_cached_status(my_predbat):
     result = run_async(api.run(seconds=0, first=True))
     assert result is False, "run fails while onboarding is refused"
     assert api.onboard_status.get("SIG001") == "not_onboarded", "stale active replaced, got {}".format(api.onboard_status)
+    return failed
+
+
+def test_sigenergy_onboard_403_corrected_when_another_system_unconfirmed(my_predbat):
+    """A 403 system's stale "active" is replaced even when another system's lookup is throttled.
+
+    run() returns early while any system is unconfirmed, before the onboarding loop, so the
+    correction must not depend on reaching that loop.
+    """
+    failed = False
+    api = _make_discovery_api()
+    api.system_id_filter = {"SIG001", "SIG002"}
+
+    async def _device_list(system_id):
+        if system_id == "SIG001":
+            api._last_http_status = 403
+        else:
+            api._last_http_status = None
+            api._last_api_code = 1201
+        return False
+
+    api.fetch_device_list = _device_list
+
+    async def _restore_stale_cache():
+        api.onboard_status = {"SIG001": "active", "SIG002": "active"}
+
+    api.load_cached_data = _restore_stale_cache
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run retries discovery"
+    api.onboard_systems.assert_not_awaited()
+    assert api.onboard_status.get("SIG001") == "not_onboarded", "403 system corrected, got {}".format(api.onboard_status)
+    assert api.onboard_status.get("SIG002") == "active", "unconfirmed system keeps its restored status, got {}".format(api.onboard_status)
+    assert api.dashboard_items["sensor.predbat_sigenergy_sig001_onboard_status"]["state"] == "not_onboarded", "sensor corrected"
+    return failed
+
+
+def test_sigenergy_onboard_pending_approval_survives_retry(my_predbat):
+    """pending_approval is persisted, so a throttled startup retry does not restore the stale "active"."""
+    failed = False
+
+    class CopyingStorage(FakeStorage):
+        """Stores a copy, as the real JSON-backed storage does, so in-memory changes are not persisted by aliasing."""
+
+        async def save(self, module, filename, data, format="yaml", expiry=None):
+            """Store a copy of data."""
+            return await super().save(module, filename, json.loads(json.dumps(data)), format=format, expiry=expiry)
+
+        async def load(self, module, filename):
+            """Return a copy of the stored data."""
+            data = await super().load(module, filename)
+            return json.loads(json.dumps(data)) if data is not None else None
+
+    storage = CopyingStorage()
+
+    # Before the restart the system was authorised and its status cached
+    api = _make_discovery_api()
+    api._mock_storage = storage
+    run_async(api._save_cache("onboard_status", {"SIG001": "active"}))
+
+    # First attempt: 403, onboard accepted, device list still refused
+    _reject_device_list(api)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False and api.onboard_status.get("SIG001") == "pending_approval", "awaits approval, got {}".format(api.onboard_status)
+
+    # Startup-backoff retry: first is still True, the cache is reloaded and the lookup is throttled
+    _device_list_error(api, 1201)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "still retrying"
+    assert api.onboard_status.get("SIG001") == "pending_approval", "persisted status survives the retry, got {}".format(api.onboard_status)
+    assert api.dashboard_items["sensor.predbat_sigenergy_sig001_onboard_status"]["state"] == "pending_approval", "sensor still pending_approval"
     return failed
 
 
@@ -7059,6 +7139,8 @@ def run_sigenergy_tests(my_predbat):
         ("discover_systems_throttled_does_not_onboard", test_sigenergy_discover_systems_throttled_does_not_onboard),
         ("discover_systems_403_onboards_directly", test_sigenergy_discover_systems_403_onboards_directly),
         ("onboard_403_replaces_stale_cached_status", test_sigenergy_onboard_403_replaces_stale_cached_status),
+        ("onboard_403_corrected_when_another_system_unconfirmed", test_sigenergy_onboard_403_corrected_when_another_system_unconfirmed),
+        ("onboard_pending_approval_survives_retry", test_sigenergy_onboard_pending_approval_survives_retry),
         ("fetch_device_list_empty_is_not_a_confirmation", test_sigenergy_fetch_device_list_empty_is_not_a_confirmation),
         ("discover_systems_empty_device_list_retries", test_sigenergy_discover_systems_empty_device_list_retries),
         ("request_403_is_not_retried", test_sigenergy_request_403_is_not_retried),
