@@ -3216,7 +3216,14 @@ class ProcessBotCleanupPrTests(unittest.TestCase):
         order.attach_mock(self.patches["remove_pr_cleanup_label"], "remove_label")
         triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
         self.assertEqual([call[0] for call in order.mock_calls], ["unfinished", "resolve", "remove_label"])
-        self.patches["resolve_addressed_threads"].assert_called_once_with(4742)
+        self.patches["resolve_addressed_threads"].assert_called_once()
+
+    def test_only_replies_from_this_run_count_towards_resolving(self):
+        """The resolver is given the run's start, taken before /pr-cleanup runs, so a reply left by
+        an earlier run cannot resolve a thread a reviewer has since reopened."""
+        with patch.object(triage_daemon.time, "time", return_value=1764340000.0):
+            triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["resolve_addressed_threads"].assert_called_once_with(4742, 1764340000.0)
 
     def test_resolves_nothing_when_the_run_did_not_finish(self):
         """Unpushed work means nothing is fixed on the PR yet, so every thread stays open - as it
@@ -3951,13 +3958,17 @@ class FlowFailedRaisedTests(DaemonPathsTestCase):
             self.assertEqual(raised.exception.returncode, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z"):
+    """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY.
 
-
-def graphql_thread(thread_id, first_comment_id, last_body, resolved=False):
-    """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY."""
-    return {"id": thread_id, "isResolved": resolved, "first": {"nodes": [{"databaseId": first_comment_id}]}, "last": {"nodes": [{"body": last_body}]}}
+    By default the thread holds a review comment plus one reply, posted after RUN_START.
+    """
+    return {
+        "id": thread_id,
+        "isResolved": resolved,
+        "first": {"nodes": [{"databaseId": first_comment_id}]},
+        "last": {"totalCount": count, "nodes": [{"body": last_body, "createdAt": created}]},
+    }
 
 
 def graphql_threads_page(nodes, end_cursor=None):
@@ -3972,6 +3983,8 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
     flow is denied the GraphQL call that resolves one."""
 
     BOT_REPLY = "_Automated reply from the triage bot._\n\nFixed in abc1234."
+    # The cleanup run started at 15:00; graphql_thread()'s replies default to 15:30.
+    RUN_START = triage_daemon.parse_github_time("2026-11-28T15:00:00Z")
 
     def setUp(self):
         """Point SCRATCH_DIR at a temporary directory and fake every gh call."""
@@ -4007,7 +4020,7 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
 
     def test_no_list_resolves_nothing_and_calls_nothing(self):
         """A run that addressed no threads writes no file, and the daemon makes no GitHub call."""
-        self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+        self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
         self.mock_run.assert_not_called()
 
     def test_a_malformed_list_resolves_nothing(self):
@@ -4015,7 +4028,7 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
         for content in ("not json", "[1, 2]", '{"comment_ids": "12"}'):
             with self.subTest(content=content):
                 self.write_list(content)
-                self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+                self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
         self.mock_run.assert_not_called()
 
     def test_only_integer_ids_are_taken(self):
@@ -4028,7 +4041,7 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
         self.write_list(json.dumps({"comment_ids": [11]}))
         self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)])]
         with patch("builtins.print"):
-            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 1)
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
         self.assertEqual(self.resolved_ids(), ["PRRT_a"])
 
     def test_leaves_unlisted_resolved_and_answered_threads_open(self):
@@ -4047,15 +4060,54 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
             )
         ]
         with patch("builtins.print"):
-            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 1)
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
         self.assertEqual(self.resolved_ids(), ["PRRT_listed"])
+
+    def test_a_reply_from_before_this_run_does_not_count(self):
+        """GitHub lets a reviewer reopen a resolved thread without commenting. If an earlier run's reply
+        were enough, the daemon would resolve that deliberately reopened thread again (PR #6419 review)."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_old", 11, self.BOT_REPLY, created="2026-11-28T14:59:59Z")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.assertEqual(self.resolved_ids(), [])
+
+    def test_a_thread_holding_only_the_bots_review_comment_is_not_a_reply(self):
+        """A bot review comment opens with a disclosure line too; with no reply under it nothing was answered."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_lone", 11, "_Automated comment from the triage bot._\n\nOff by one.", count=1)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.assertEqual(self.resolved_ids(), [])
+
+    def test_a_reply_opening_with_the_comment_marker_is_still_the_bots(self):
+        """The appended prompt has also named the comment marker for replies, so a reply that
+        follows it must not silently stop every thread resolving (PR #6419 review)."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, "_Automated comment from the triage bot._\n\nFixed in abc1234.")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a"])
+
+    def test_a_reply_with_no_readable_time_stays_open(self):
+        """Without a creation time there is no evidence the reply is from this run."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY, created=None)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+
+    def test_parses_github_timestamps(self):
+        """GitHub's Z-suffixed ISO 8601 times become epoch seconds; anything else is None."""
+        self.assertEqual(triage_daemon.parse_github_time("1970-01-01T00:01:00Z"), 60.0)
+        self.assertIsNone(triage_daemon.parse_github_time(None))
+        self.assertIsNone(triage_daemon.parse_github_time("yesterday"))
 
     def test_reads_every_page_of_threads(self):
         """A PR with more than 100 threads spans pages; the second page is asked for by cursor."""
         self.write_list(json.dumps({"comment_ids": [11, 21]}))
         self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)], end_cursor="CURSOR1"), graphql_threads_page([graphql_thread("PRRT_b", 21, self.BOT_REPLY)])]
         with patch("builtins.print"):
-            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 2)
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 2)
         self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
         second_query = self.mock_run.call_args_list[1].args[0]
         self.assertIn("cursor=CURSOR1", second_query)
@@ -4066,7 +4118,7 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
         self.write_list(json.dumps({"comment_ids": [11]}))
         self.mock_run.side_effect = subprocess.CalledProcessError(1, ["gh"])
         with patch("builtins.print"):
-            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
 
     def test_a_failed_mutation_is_not_counted_and_does_not_stop_the_rest(self):
         """One thread GitHub refuses to resolve does not stop the daemon trying the others."""
@@ -4074,7 +4126,7 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
         self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY), graphql_thread("PRRT_b", 12, self.BOT_REPLY)])]
         self.mutation_returncode = 1
         with patch("builtins.print"):
-            self.assertEqual(triage_daemon.resolve_addressed_threads(4742), 0)
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
         self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
 
 
@@ -4088,6 +4140,13 @@ class PrCleanupSkillTests(unittest.TestCase):
         text = self.SKILL.read_text()
         self.assertIn(f"<scratch>/{triage_daemon.RESOLVED_THREADS_FILENAME}", text)
         self.assertIn('{"comment_ids": [', text)
+
+    def test_the_appended_prompt_names_the_reply_marker_for_replies(self):
+        """cleanup_pr() appends GH_API_ENDPOINT_FIRST_PROMPT, so its disclosure example must not
+        steer replies away from the marker the skill prescribes (PR #6419 review)."""
+        prompt = triage_daemon.GH_API_ENDPOINT_FIRST_PROMPT
+        self.assertIn(f"'{triage_daemon.BOT_REPLY_MARKER}' for a review-thread reply", prompt)
+        self.assertIn(f"'{triage_daemon.BOT_COMMENT_MARKER}' for a comment", prompt)
 
     def test_replies_open_with_the_marker_the_daemon_checks(self):
         """resolve_addressed_threads() only resolves a thread whose newest comment opens with
@@ -4194,3 +4253,7 @@ class ForceArgumentTests(DaemonPathsTestCase):
         self.assertNotIn("force=true", mock_run.call_args[0][0][2])
         triage_daemon.cleanup_pr(4742, force=True)
         self.assertIn("force=true", mock_run.call_args[0][0][2])
+
+
+if __name__ == "__main__":
+    unittest.main()

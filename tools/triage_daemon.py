@@ -129,6 +129,7 @@ against the obvious mistakes, not a sandbox boundary.
 """
 
 import argparse
+import datetime
 import functools
 import json
 import os
@@ -579,6 +580,12 @@ JOURNAL_CAPTURE_PROMPT = (
     "normal outcome, and an empty queue is much better than one full of restatements of what the journal already says."
 )
 
+# The disclosure lines that open everything a flow posts. A review-thread reply uses the reply
+# marker: resolve_addressed_threads() only resolves a thread whose newest comment is a reply the
+# bot posted, and it recognises the bot by these lines, so the prompt below names both.
+BOT_COMMENT_MARKER = "_Automated comment from the triage bot._"
+BOT_REPLY_MARKER = "_Automated reply from the triage bot._"
+
 GH_API_ENDPOINT_FIRST_PROMPT = (
     "The `mcp__github_inline_comment__create_inline_comment` tool is never available in this session, so post every PR comment "
     "with `gh api` - that is the required path, not one option among several. Printing the findings instead of posting them is "
@@ -596,8 +603,8 @@ GH_API_ENDPOINT_FIRST_PROMPT = (
     "If a call is denied regardless, state that plainly in your final message and name the command; do not quietly fall back "
     "to printing the comments you would have posted. "
     "Every comment or reply you post in this session - an inline review comment, a review-thread reply - must open with a "
-    "short line disclosing it is automated, e.g. '_Automated comment from the triage bot._', so a maintainer can tell "
-    "bot-authored feedback apart from a human reviewer's, without needing to check the author field."
+    f"short line disclosing it is automated - '{BOT_COMMENT_MARKER}' for a comment or review, and '{BOT_REPLY_MARKER}' for a "
+    "review-thread reply - so a maintainer can tell bot-authored feedback apart from a human reviewer's, without needing to check the author field."
 )
 
 
@@ -2356,14 +2363,11 @@ def unfinished_cleanup_reason():
 # addressed in this scratch file, and the daemon resolves them itself once the push is confirmed,
 # the same hand-off as CLAIM_BLOCKED_FILENAME.
 RESOLVED_THREADS_FILENAME = "resolved-threads.json"
-# Every /pr-cleanup thread reply opens with this line. A listed thread is only resolved while the
-# bot's reply is still its newest comment: once a reviewer has answered, the conversation is live.
-BOT_REPLY_MARKER = "_Automated reply from the triage bot._"
 REVIEW_THREADS_QUERY = (
     "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $pr) {"
     " reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }"
-    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId } } last: comments(last: 1) { nodes { body } } } } } } }"
+    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId } } last: comments(last: 1) { totalCount nodes { body createdAt } } } } } } }"
 )
 RESOLVE_THREAD_MUTATION = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
 
@@ -2387,8 +2391,32 @@ def read_resolved_threads():
     return {value for value in ids if isinstance(value, int) and not isinstance(value, bool)}
 
 
+def parse_github_time(value):
+    """Return a GitHub ISO 8601 timestamp such as "2026-11-28T15:43:06Z" as epoch seconds, or None if it is missing or malformed."""
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def is_bot_reply_since(thread, since):
+    """Return True if a thread's newest comment is a reply the bot posted at or after `since` (epoch seconds).
+
+    A reply, so a thread holding only the bot's own review comment does not count. Posted during this
+    run, so a thread resolved earlier and then reopened by a reviewer without commenting is not
+    resolved again on the strength of an old reply. Either disclosure line is accepted, because the
+    appended prompt and the skill name both.
+    """
+    if thread["comment_count"] < 2 or thread["last_created"] is None or thread["last_created"] < since:
+        return False
+    return thread["last_body"].lstrip().startswith((BOT_REPLY_MARKER, BOT_COMMENT_MARKER))
+
+
 def fetch_review_threads(pr_number):
-    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "last_body"} dicts."""
+    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "comment_count", "last_body", "last_created"} dicts.
+
+    last_created is the newest comment's creation time in epoch seconds, or None if GitHub gave none.
+    """
     owner, name = REPO.split("/")
     threads, cursor = [], None
     while True:
@@ -2404,7 +2432,9 @@ def fetch_review_threads(pr_number):
                     "id": node["id"],
                     "resolved": node["isResolved"],
                     "first_comment_id": first[0]["databaseId"] if first else None,
+                    "comment_count": node["last"].get("totalCount") or 0,
                     "last_body": (last[0]["body"] or "") if last else "",
+                    "last_created": parse_github_time(last[0].get("createdAt")) if last else None,
                 }
             )
         if not connection["pageInfo"]["hasNextPage"]:
@@ -2412,13 +2442,14 @@ def fetch_review_threads(pr_number):
         cursor = connection["pageInfo"]["endCursor"]
 
 
-def resolve_addressed_threads(pr_number):
+def resolve_addressed_threads(pr_number, since):
     """Resolve the review threads /pr-cleanup reported as addressed, and return how many it resolved.
 
-    Called only after the run's push is confirmed. A listed thread stays open if it is already
-    resolved, or if its newest comment is not the bot's reply, because a reviewer who has answered
-    since may not agree the fix is done. Best effort: the fixes have landed, so a GitHub error here
-    is logged rather than marking the run failed.
+    Called only after the run's push is confirmed, with `since` the run's start in epoch seconds. A
+    listed thread stays open if it is already resolved, or if its newest comment is not a bot reply
+    from this run (is_bot_reply_since()): a reviewer who has answered since may not agree the fix is
+    done. Best effort: the fixes have landed, so a GitHub error here is logged rather than marking
+    the run failed.
     """
     wanted = read_resolved_threads()
     if not wanted:
@@ -2432,8 +2463,8 @@ def resolve_addressed_threads(pr_number):
     for thread in threads:
         if thread["resolved"] or thread["first_comment_id"] not in wanted:
             continue
-        if not thread["last_body"].lstrip().startswith(BOT_REPLY_MARKER):
-            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has a reply newer than the bot's, leaving it open", flush=True)
+        if not is_bot_reply_since(thread, since):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has no bot reply from this run as its newest comment, leaving it open", flush=True)
             continue
         result = subprocess.run(["gh", "api", "graphql", "-f", f"query={RESOLVE_THREAD_MUTATION}", "-f", f"id={thread['id']}"], capture_output=True, text=True, check=False)
         if result.returncode == 0:
@@ -2509,6 +2540,7 @@ def process_bot_cleanup_pr(pr):
     sync_repo()
     reset_scratch()
     force = has_force_label(pr.get("labels"))
+    started = time.time()
     try:
         if force:
             cleanup_pr(pr_number, force=True)
@@ -2531,7 +2563,7 @@ def process_bot_cleanup_pr(pr):
         print(f"[cleanup-pr] PR #{pr_number}: exited cleanly but did not finish - {reason}", flush=True)
         mark_pr_cleanup_failed(pr_number, reason)
         return
-    resolve_addressed_threads(pr_number)
+    resolve_addressed_threads(pr_number, started)
     remove_pr_cleanup_label(pr_number)
 
 
