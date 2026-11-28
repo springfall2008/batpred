@@ -2812,6 +2812,21 @@ class PrReviewSkillTests(unittest.TestCase):
         self.assertIn('"event": "COMMENT"', text)
         self.assertIn("_Automated comment from the triage bot._", text)
 
+    def test_opens_with_a_traffic_light_verdict(self):
+        """The review body leads with one of three verdicts, so a maintainer knows from the first
+        line whether to approve, wait for fixes, or look closer - and the verdict never turns the
+        review into an approval or a request for changes. Each verdict is spelled one way only - the
+        form the template and example use, with no trailing full stop - so every review writes it
+        identically (PR #6418 review)."""
+        text = self.SKILL.read_text()
+        for verdict in ("🟢 Green - Recommend approval", "🟡 Amber - Recommend addressing the feedback, then approval", "🔴 Red - Needs a closer look"):
+            with self.subTest(verdict=verdict):
+                self.assertIn(f"- **{verdict}**: ", text)
+                self.assertNotIn(f"{verdict}.", text)
+        self.assertIn("_Automated comment from the triage bot._\\n\\n**Verdict: <colour emoji> <colour> - <recommendation>**", text)
+        self.assertIn("`**Verdict: 🟡 Amber - Recommend addressing the feedback, then approval**`", text)
+        self.assertIn("stays `COMMENT` whatever the colour", text)
+
     def test_carries_the_maintainer_rules(self):
         """The maintainer's standing review rules: tests for every change, docs for user-facing
         changes, no unjustified getattr(), components through ComponentBase rather than self.base,
