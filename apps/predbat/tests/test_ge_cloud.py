@@ -411,6 +411,7 @@ def test_ge_cloud(my_predbat=None):
         ("pending_write_latest_wins", _test_pending_write_latest_wins, "A read answered from pending writes returns the newest write"),
         ("failed_read_marks_unconfirmed", _test_failed_read_marks_unconfirmed, "A failed register read marks the setting unconfirmed, a good read or write clears it"),
         ("rewrite_unconfirmed_settings", _test_rewrite_unconfirmed_settings, "An unconfirmed control register is rewritten once on the next cycle"),
+        ("rewrite_unconfirmed_concurrent_write", _test_rewrite_unconfirmed_concurrent_write, "A plan write that lands during the rewrite of an unconfirmed register is kept"),
         ("rewrite_unconfirmed_respects_control", _test_rewrite_unconfirmed_respects_control, "Unconfirmed registers are not rewritten read only, without inverter control or while held"),
         ("run_rewrites_unconfirmed", _test_run_rewrites_unconfirmed, "The settings cycle rewrites a control register whose read failed last cycle"),
         ("evc_direct_setting", _test_evc_direct_setting, "ge_cloud_evc_direct starts GE Cloud Direct for the EV charger alone"),
@@ -9945,6 +9946,66 @@ def _test_rewrite_unconfirmed_settings(my_predbat):
         if sent > DEVICE_TIMEOUT_ATTEMPTS:
             print("ERROR: the second call should not rewrite again, got {} calls".format(sent))
             return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_concurrent_write(my_predbat):
+    """A plan write that lands during the rewrite wins: a register it wrote first is skipped, and one it wrote mid-request keeps the newer value and is marked again"""
+
+    async def test():
+        def plan_write(ge_cloud, key, value):
+            """What a successful number_event() leaves behind: a pending write, the mark cleared and the cache updated"""
+            ge_cloud.pending_writes["inv1"].append({"setting_id": key, "value": value})
+            ge_cloud.unconfirmed_settings["inv1"].discard(key)
+            ge_cloud.settings["inv1"][key]["value"] = value
+
+        for case in ("before", "in_flight"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {24, 71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                # "before": the plan writes 71 while 24 is being rewritten, before the rewrite reaches 71.
+                # "in_flight": the plan writes 71 while the rewrite's own request for 71 is in flight.
+                if (case == "before" and setting_id == 24) or (case == "in_flight" and setting_id == 71):
+                    plan_write(ge_cloud, 71, 81)
+                return {"value": False if setting_id == 24 else 5}
+
+            async def mock_publish(device, registers, select_key=None):
+                pass
+
+            ge_cloud.async_get_inverter_data = mock_api
+            ge_cloud.publish_registers = mock_publish
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                await ge_cloud.rewrite_unconfirmed_settings("inv1")
+
+            if settings[71]["value"] != 81:
+                print("ERROR: {}: the plan's newer write should be kept in the cache, got {}".format(case, settings[71]["value"]))
+                return 1
+            if case == "before":
+                if written != [24]:
+                    print("ERROR: before: a register the plan wrote should not be rewritten, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1"):
+                    print("ERROR: before: nothing should be left unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+            else:
+                if written != [24, 71]:
+                    print("ERROR: in_flight: both registers should have been sent, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                    print("ERROR: in_flight: the register written mid-rewrite should be marked again, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+                if not any("during its rewrite" in message for message in ge_cloud.log_messages):
+                    print("ERROR: in_flight: the clash should be logged, got {}".format(ge_cloud.log_messages))
+                    return 1
         return 0
 
     return run_async(test())

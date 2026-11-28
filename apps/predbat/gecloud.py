@@ -3378,6 +3378,12 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         once: if the write fails too, the next failed read marks it again. Nothing is written while read only,
         with inverter control off or while the device is held off, and the registers stay unconfirmed until then.
         Returns True if a register was rewritten.
+
+        Plan writes (number_event/switch_event) run on the caller's thread, not this component's loop, so one can
+        land while the rewrite is under way. A plan write that succeeds clears the register's mark, so each mark
+        is checked just before its write rather than taken from a snapshot. A plan write that lands while the
+        rewrite's own request is in flight moves the cached value: the newer value is kept and the register is
+        marked again, so the next cycle writes that value back if nothing has confirmed it by then.
         """
         unconfirmed = self.unconfirmed_settings.get(device)
         if not unconfirmed:
@@ -3387,16 +3393,26 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         control_keys = self.control_register_keys(device)
         registers = self.settings.get(device, {})
         keys = sorted(key for key in unconfirmed if key in control_keys)
-        unconfirmed.clear()
+        # A register Predbat does not drive is never rewritten; the next failed read marks it again
+        unconfirmed.intersection_update(control_keys)
         changed = False
         for key in keys:
+            if key not in unconfirmed:
+                # Written by the plan since the snapshot, so the inverter holds what Predbat has for it
+                continue
+            unconfirmed.discard(key)
             setting = registers.get(key, None)
             if not setting or setting.get("value", None) is None or "writeonly" in (setting.get("validation_rules", None) or []):
                 continue
             value = setting["value"]
             self.log("GECloud: Rewriting {} ({}) to {} for {}: its last read failed, so the inverter may not hold the value Predbat has for it".format(setting.get("name", ""), key, value, device))
             result = await self.async_write_inverter_setting(device, key, value)
-            if result and ("value" in result):
+            if setting.get("value", None) != value:
+                # A plan write landed while this one was in flight: keep its newer value, and as the two requests
+                # may have reached the inverter in either order, mark the register so the next cycle checks it
+                self.log("GECloud: Warn: {} ({}) for {} was written to {} during its rewrite, keeping the newer value".format(setting.get("name", ""), key, device, setting.get("value", None)))
+                unconfirmed.add(key)
+            elif result and ("value" in result):
                 setting["value"] = result["value"]
                 changed = True
             else:
