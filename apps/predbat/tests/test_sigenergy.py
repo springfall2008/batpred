@@ -5569,6 +5569,41 @@ def test_sigenergy_discover_systems_403_onboards_directly(my_predbat):
     return failed
 
 
+def test_sigenergy_onboard_403_replaces_stale_cached_status(my_predbat):
+    """A 403 device list overrides an "active" onboard_status restored from the cache.
+
+    After an offboard (e.g. the owner pressed Disconnect and reconnected) the restored cache
+    still says "active", but the device list now refuses with 403. An accepted onboard then
+    raises a fresh approval request in the mySigen app, so the sensor must say
+    "pending_approval" - leaving "active" hides the approval prompt from the user.
+    """
+    failed = False
+    sensor_key = "sensor.predbat_sigenergy_sig001_onboard_status"
+
+    # Onboard accepted, device list still refused: the request is awaiting the owner
+    api = _make_discovery_api()
+    _reject_device_list(api)
+
+    async def _restore_stale_cache():
+        api.onboard_status = {"SIG001": "active"}
+
+    api.load_cached_data = _restore_stale_cache
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run retries discovery"
+    assert api.onboard_status.get("SIG001") == "pending_approval", "accepted onboard awaits approval, got {}".format(api.onboard_status)
+    assert api.dashboard_items[sensor_key]["state"] == "pending_approval", "sensor shows pending_approval, got {}".format(api.dashboard_items[sensor_key]["state"])
+
+    # Onboard refused with an unmapped failure: no longer authorised, so not "active"
+    api = _make_discovery_api()
+    _reject_device_list(api)
+    api.load_cached_data = _restore_stale_cache
+    api.onboard_systems = AsyncMock(return_value=False)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run fails while onboarding is refused"
+    assert api.onboard_status.get("SIG001") == "not_onboarded", "stale active replaced, got {}".format(api.onboard_status)
+    return failed
+
+
 def test_sigenergy_fetch_device_list_empty_is_not_a_confirmation(my_predbat):
     """A device list answered with no devices returns False, keeps the inventory held, and reads as 'answered'."""
     failed = False
@@ -7023,6 +7058,7 @@ def run_sigenergy_tests(my_predbat):
         ("discover_systems_from_device_list", test_sigenergy_discover_systems_from_device_list),
         ("discover_systems_throttled_does_not_onboard", test_sigenergy_discover_systems_throttled_does_not_onboard),
         ("discover_systems_403_onboards_directly", test_sigenergy_discover_systems_403_onboards_directly),
+        ("onboard_403_replaces_stale_cached_status", test_sigenergy_onboard_403_replaces_stale_cached_status),
         ("fetch_device_list_empty_is_not_a_confirmation", test_sigenergy_fetch_device_list_empty_is_not_a_confirmation),
         ("discover_systems_empty_device_list_retries", test_sigenergy_discover_systems_empty_device_list_retries),
         ("request_403_is_not_retried", test_sigenergy_request_403_is_not_retried),

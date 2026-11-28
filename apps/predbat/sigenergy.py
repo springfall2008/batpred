@@ -3898,6 +3898,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 if is_offboard_at_start:
                     self.log("SigenergyAPI: System {} offboard toggle is on — skipping onboard attempt".format(sid))
                     continue
+                # The 403 says it is no longer authorised, whatever the restored cache claims (an
+                # "active" left from before an offboard would hide the approval prompt in the UI)
+                self.onboard_status[str(sid)] = "not_onboarded"
                 self.log("SigenergyAPI: System {} not authorised — attempting onboard".format(sid))
                 result = await self.onboard_systems([sid])
                 if result is not True:
@@ -3907,6 +3910,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 # Confirm it from its device list, as discovery would; if that is not readable yet
                 # (the 403 may count against its five-minute allowance), retry discovery on the backoff
                 if not await self.fetch_device_list(sid):
+                    # An accepted onboard raises an approval request in the mySigen app, and the
+                    # device list stays refused until the owner approves it
+                    self.onboard_status[str(sid)] = "pending_approval"
                     self._publish_onboard_status()
                     self.log("SigenergyAPI: System {} onboarded, device list not readable yet — will retry discovery".format(sid))
                     return False
