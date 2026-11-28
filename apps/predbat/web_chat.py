@@ -265,7 +265,7 @@ class WebChat:
                 # Whether an installation-wide system context exists at all, and whether this
                 # conversation is currently set to use it. The Chat tab shows its per-conversation
                 # toggle only when there is something to include.
-                "system_context_configured": bool(getattr(agent, "system_context", "")),
+                "system_context_configured": bool(agent.system_context),
                 "use_system_context": agent.store.get_use_system_context(cid),
                 "usage_total": meta.get("usage_total"),
                 # The most recent completion's prompt_tokens, not the cumulative usage_total.prompt_tokens
@@ -691,7 +691,7 @@ class WebChat:
         agent = self.agent
         if agent is None:
             return web.json_response({"error": "Chat is not configured"}, status=404)
-        return web.json_response({"providers": agent.provider_summary(), "types": provider_type_choices(), "ready": agent.provider_ready(), "system_context": getattr(agent, "system_context", "")})
+        return web.json_response({"providers": agent.provider_summary(), "types": provider_type_choices(), "ready": agent.provider_ready(), "system_context": agent.system_context})
 
     async def html_chat_provider_models(self, request):
         """Probe one endpoint for its model list, so a provider can be set up before it is saved.

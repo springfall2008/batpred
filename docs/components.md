@@ -360,10 +360,11 @@ your approval before it runs when `switch.predbat_chat_confirm_writes` is on (th
 Each conversation's system prompt (your Predbat snapshot plus the agent's instructions) is
 captured once, when the conversation starts, and replayed byte-for-byte on every later turn rather
 than being rebuilt from live state each time. It is sent with an explicit prompt-caching
-breakpoint, and so is the newest message in the conversation, so the cached prefix grows to cover
-the history as well as the static prompt. OpenRouter requests also carry a stable session id, which
-keeps that conversation routed to the provider that warmed its cache rather than starting again
-somewhere else. Together this means a provider that supports prompt caching only charges full price
+breakpoint, and, on OpenRouter, so is the newest message in the conversation - so there the cached
+prefix grows to cover the history as well as the static prompt. The same requests carry a stable
+session id, which keeps that conversation routed to the provider that warmed its cache rather than
+starting again somewhere else. Together this means a provider that supports prompt caching only
+charges full price
 for a prefix once - later turns charge a fraction of it, since the cached portion is billed at a
 steep discount rather than as fresh input. The first turn itself costs slightly *more* than it
 otherwise would, because writing the prompt into the cache is itself a billed operation. A

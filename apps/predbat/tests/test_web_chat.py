@@ -133,6 +133,7 @@ def test_routes_always_registered_handlers_404_unconfigured(my_predbat):
             "/chat/providers",
             "/chat/providers/models",
             "/chat/provider",
+            "/chat/system-context",
         ]
         for expected in expected_routes:
             if expected not in paths:
@@ -371,6 +372,7 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
         """An agent stand-in with a store rich enough to exercise the history success path."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in recording which read method the handler actually calls."""
@@ -533,6 +535,7 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
         """An agent stand-in whose store reports usage_total and last_prompt_tokens distinctly."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in with a conversation carrying two different usage figures."""
@@ -2710,6 +2713,7 @@ class _ProbeAgent:
 
     def __init__(self, providers=None):
         """Present a provider list and capture probe calls."""
+        self.system_context = ""
         self.providers = providers or [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model", "settings": {"needs_key": True}, "configured": True}]
         self.calls = []
 
@@ -3656,6 +3660,7 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
 
         active = None
         active_provider = "ollama"
+        system_context = ""
 
         def __init__(self, model_provider):
             """Hold the provider the stored override should claim to belong to."""
