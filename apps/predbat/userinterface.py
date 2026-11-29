@@ -861,7 +861,13 @@ class UserInterface:
                 elif item.get("api"):
                     await self.async_api_select(item["name"], value)
                     if item["name"] == "load_forecast_delta_api":
-                        await self.run_in_executor(self.refresh_additional_load_forecast_api)
+                        # loop.run_in_executor, not hass.run_in_executor: that returns the future unread, so a failed rebuild vanished
+                        try:
+                            await asyncio.get_running_loop().run_in_executor(None, self.refresh_additional_load_forecast_api)
+                        except Exception as error:
+                            # Still flag the replan below, so the update cycle rebuilds and reports it in turn
+                            self.log("Error: Failed to rebuild load forecast deltas after {} = {}: {}".format(entity, value, error))
+                            self.record_status("Error: Failed to rebuild load forecast deltas: {}".format(error), had_errors=True)
                 else:
                     if item.get("value", None) != value:
                         await self.async_expose_config(item["name"], value, event=True)
@@ -2120,16 +2126,32 @@ class UserInterface:
             # Ignore selections which are just the current value
             return
         if config_item == "load_forecast_delta_api":
+            # Held across the whole read-modify-write of the stored commands: a rebuild on the update thread
+            # rewrites the same value (expiry metadata, removals) under this lock, and would otherwise drop this change
             with self.additional_load_lock:
                 if value == "off":
                     self.house_load_additional_forecast_overrides.clear()
                 else:
                     name = self.additional_load_command_name(value)
-                    if "[" not in value and self.has_additional_load_api_command(name):
+                    if "[" in value:
+                        # Remove by name: the stored command carries metadata (_expires_at, _requested_start) appended
+                        # since it was sent, so the exact string an automation sent back no longer matches it
+                        self.remove_additional_load_runtime_override(name)
+                        self.remove_additional_load_api_command(name)
+                        return
+                    if self.has_additional_load_api_command(name):
                         # Re-sent while active: keep only a frozen start (when start_time is omitted) in the command itself
                         value = self.preserve_additional_load_api_metadata(value)
-                    # A new, re-sent or removed command drops the cached metadata, so a moved window gets a fresh expiry
+                    # A new or re-sent command drops the cached metadata, so a moved window gets a fresh expiry
                     self.remove_additional_load_runtime_override(name)
+                self.api_select_apply(item, config_item, value)
+            return
+        self.api_select_apply(item, config_item, value)
+
+    def api_select_apply(self, item, config_item, value):
+        """
+        Add, remove or clear one selection in an API selector's stored command list.
+        """
         values = item.get("value", "")
         if not values:
             values = ""

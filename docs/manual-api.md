@@ -188,7 +188,9 @@ An omitted **start_time** means the current Predbat plan slot when the API reque
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
 These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
 
-Use `enabled=false` in `apps.yaml` to keep static load injection profiles visible but inactive until an automation sends an API forecast with the same name.
+Use `enabled: false` in `apps.yaml` to keep static load injection profiles visible but inactive. An automation turns one on by sending an API forecast with the same name that includes `enabled=true` (for example `heating?enabled=true`); a command without it keeps the profile disabled.
+
+A command removed with square brackets, for example `[heating?start_time=17:00&duration=2&energy=2]`, is matched by name, so it does not need to repeat the arguments exactly.
 
 For advanced cases, you can use **slot_energy** instead when you want to set kWh per Predbat plan slot directly. With the default 30-minute plan interval, `slot_energy: 0.5` adds 0.5kWh to each slot for two hours.
 

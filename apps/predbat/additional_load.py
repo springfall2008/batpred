@@ -488,20 +488,43 @@ class AdditionalLoad:
         Return start/end minutes for a fixed additional load.
         """
         explicit_start = "start_time" in load_item
-        start_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if explicit_start else load_item.get("_requested_start_minutes", None)
-        end_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
+        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if explicit_start else None
+        end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
         duration_minutes = self.additional_load_duration_minutes(duration)
+        anchored_start = load_item.get("_requested_start_minutes", None) if load_item.get("_source", "yaml") != "yaml" else None
+        # An API override without start_time merged into a YAML entry that has one keeps the YAML's daily start
+        use_anchor = (start_time_minutes is not None and load_item.get("_anchored_start", False)) or not explicit_start
 
+        if anchored_start is not None and use_anchor:
+            # A one-shot API load is pinned to the absolute start fixed when it was received; it never repeats,
+            # so it is not moved to another day once it ends (expiry removes it instead)
+            span_from = start_time_minutes if start_time_minutes is not None else anchored_start
+            span = self.additional_load_window_span(span_from, end_time_minutes, duration_minutes)
+            return anchored_start, anchored_start + span
+
+        start_minutes = start_time_minutes if explicit_start else load_item.get("_requested_start_minutes", None)
         if start_minutes is None:
-            return None, end_minutes
-        if end_minutes is None:
-            end_minutes = start_minutes + duration_minutes
-        elif end_minutes <= start_minutes:
-            end_minutes += 24 * 60
+            return None, end_time_minutes
+        return self.additional_load_occurrence(start_minutes, start_minutes + self.additional_load_window_span(start_minutes, end_time_minutes, duration_minutes), minutes_now_slot)
 
+    def additional_load_window_span(self, start_minutes, end_time_minutes, duration_minutes):
+        """
+        Return a window's length in minutes: from start to the next end_time, or the duration when no end_time is set.
+        """
+        if end_time_minutes is None:
+            return duration_minutes
+        span = (end_time_minutes - start_minutes) % (24 * 60)
+        return span if span > 0 else 24 * 60
+
+    def additional_load_occurrence(self, start_minutes, end_minutes, minutes_now_slot):
+        """
+        Pick the occurrence of a daily window to plan: yesterday's while it is still running, else today's, else tomorrow's.
+        """
+        if end_minutes - 24 * 60 > minutes_now_slot:
+            # Crossed midnight and still running, e.g. 23:00-01:00 seen at 00:30
+            return start_minutes - 24 * 60, end_minutes - 24 * 60
         if end_minutes <= minutes_now_slot:
-            start_minutes += 24 * 60
-            end_minutes += 24 * 60
+            return start_minutes + 24 * 60, end_minutes + 24 * 60
         return start_minutes, end_minutes
 
     def parse_additional_load_api_command(self, api_command):
@@ -525,7 +548,25 @@ class AdditionalLoad:
             override["_requested_start_minutes"] = requested_start_minutes
         if expires_minutes is not None:
             override["_expires_minutes"] = expires_minutes
-        if "start_time" not in override:
+        if "start_time" in override:
+            # A one-shot load with a start_time is fixed to the occurrence current when it is received, so after
+            # midnight it neither drops its running part nor jumps to tonight
+            override["_anchored_start"] = True
+            if requested_start_minutes is None:
+                start_time_minutes = self.get_additional_load_time_minutes(override, "start_time")
+                if start_time_minutes is not None:
+                    plan_interval = self.get_arg("plan_interval_minutes", 30)
+                    _, minutes_now = self.additional_load_time_origin()
+                    minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
+                    end_time_minutes = self.get_additional_load_time_minutes(override, "end_time") if "end_time" in override else None
+                    duration_minutes = self.additional_load_duration_minutes(self.get_additional_load_float(override, "duration", 0.0))
+                    span = self.additional_load_window_span(start_time_minutes, end_time_minutes, duration_minutes)
+                    requested_start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot)
+                    override["_requested_start_minutes"] = requested_start_minutes
+                    requested_start = self.additional_load_minutes_to_stamp(requested_start_minutes)
+                    self.house_load_additional_forecast_overrides.setdefault(str(name), {"name": str(name)})["_requested_start"] = requested_start
+                    self.update_additional_load_api_command_metadata(str(name), {"_requested_start": requested_start})
+        else:
             existing_override = self.house_load_additional_forecast_overrides.get(str(name), {})
             requested_start_minutes = override.get("_requested_start_minutes", None)
             if requested_start_minutes is None and "_requested_start" in existing_override:
@@ -583,8 +624,18 @@ class AdditionalLoad:
         Rebuild additional load forecast data after the HA select API changes.
         """
         with self.additional_load_lock:
-            self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
+            self.load_forecast_delta_api = self.read_additional_load_api_commands()
             self.rebuild_additional_load_forecasts()
+
+    def read_additional_load_api_commands(self):
+        """
+        Return the stored load_forecast_delta_api commands.
+
+        api_select_update() writes the de-duplicated value back, so it runs under the lock that select events
+        and rebuilds hold while they change the same value.
+        """
+        with self.additional_load_lock:
+            return self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
 
     def rebuild_additional_load_forecasts(self):
         """
@@ -693,6 +744,13 @@ class AdditionalLoad:
             duration = self.get_additional_load_float(load_item, "duration", 0.0)
             slot_energy = self.get_additional_load_float(load_item, "slot_energy", 0.0)
             energy_total = self.get_additional_load_float(load_item, "energy", 0.0) if "energy" in load_item else None
+            if (energy_total is not None and energy_total < 0) or (energy_total is None and slot_energy < 0):
+                # A negative energy would publish an active load that add_additional_load_to_step_data() then drops
+                warning = "Warn: Negative energy for house_load_additional_forecast {} is not supported, treating it as off".format(name)
+                self.log(warning)
+                self.record_status(warning, had_errors=True)
+                energy_total = 0.0 if energy_total is not None else None
+                slot_energy = 0.0
             weighting = self.additional_load_weighting_value(load_item.get("weighting", None))
             source = load_item.get("_source", "yaml")
             auto_expire = load_item.get("_auto_expire", False)
