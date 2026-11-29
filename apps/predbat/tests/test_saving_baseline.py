@@ -1,0 +1,310 @@
+"""
+Tests for the Octopus Saving Session baseline store and calculator (issue #2090)
+"""
+
+import json
+import os
+from datetime import date, datetime, timedelta, timezone
+
+from saving_baseline import SLOTS_PER_DAY, SavingBaseline, easter_sunday, expected_reward_pence, is_non_working_day, localize, uk_bank_holidays
+
+try:
+    import pytz
+
+    LONDON = pytz.timezone("Europe/London")
+except ImportError:  # pragma: no cover - pytz is always installed with Predbat
+    from zoneinfo import ZoneInfo
+
+    LONDON = ZoneInfo("Europe/London")
+FIXTURE = os.path.join(os.path.dirname(__file__), "saving_baseline_fixture.json")
+
+
+def _london(year, month, day, hour, minute=0):
+    """Return a Europe/London local time."""
+    return localize(LONDON, datetime(year, month, day, hour, minute))
+
+
+def _check(condition, message):
+    """Print a failure message and return True when the condition does not hold."""
+    if not condition:
+        print("ERROR: " + message)
+        return True
+    return False
+
+
+def _fixture_store():
+    """Load a SavingBaseline from the real-data fixture (one household, 16:30-19:00 half hours, 1 Sep - 25 Nov 2026)."""
+    with open(FIXTURE) as handle:
+        fixture = json.load(handle)
+    store = SavingBaseline()
+    for day, slots in fixture["net"].items():
+        values = [None] * SLOTS_PER_DAY
+        for index, value in slots.items():
+            values[int(index)] = value
+        store.net[day] = values
+    for day in fixture["session_days"]:
+        store.record_session_day(date.fromisoformat(day))
+    return store
+
+
+def _test_bank_holidays():
+    """Easter and the England and Wales bank holidays, including substitute days."""
+    failed = False
+    failed |= _check(easter_sunday(2026) == date(2026, 4, 5), "Easter 2026 should be 5 April")
+    failed |= _check(easter_sunday(2027) == date(2027, 3, 28), "Easter 2027 should be 28 March")
+    holidays_2026 = {date(2026, 1, 1), date(2026, 4, 3), date(2026, 4, 6), date(2026, 5, 4), date(2026, 5, 25), date(2026, 8, 31), date(2026, 12, 25), date(2026, 12, 28)}
+    failed |= _check(uk_bank_holidays(2026) == holidays_2026, "2026 bank holidays wrong: {}".format(sorted(uk_bank_holidays(2026))))
+    # 2027: Christmas Saturday and Boxing Day Sunday, so the holidays move to Monday 27 and Tuesday 28
+    failed |= _check({date(2027, 12, 27), date(2027, 12, 28)} <= uk_bank_holidays(2027), "2027 Christmas substitutes missing")
+    failed |= _check(is_non_working_day(date(2026, 8, 31)), "Summer bank holiday should be non-working")
+    failed |= _check(is_non_working_day(date(2026, 11, 28)), "Saturday should be non-working")
+    failed |= _check(not is_non_working_day(date(2026, 11, 27)), "Friday should be working")
+    return failed
+
+
+def _test_working_day_rule():
+    """10 most recent eligible weekdays, 5-9 accepted, fewer than 5 gives no baseline, session days skipped."""
+    failed = False
+    store = SavingBaseline()
+    # Monday 30 Nov 2026 session at 17:00; weekdays before it have net import equal to their day number
+    session = _london(2026, 11, 30, 17)
+    day = date(2026, 11, 27)
+    added = 0
+    while added < 12:
+        if day.weekday() < 5:
+            store.record_net(day, 34, float(day.day))
+            store.record_net(day, 35, float(day.day))
+            added += 1
+        day -= timedelta(days=1)
+    baseline, info = store.baseline_for(session, 2)
+    expected_days = []
+    day = date(2026, 11, 27)
+    while len(expected_days) < 10:
+        if day.weekday() < 5:
+            expected_days.append(day.day)
+        day -= timedelta(days=1)
+    expected = round(sum(expected_days) / 10, 4)
+    failed |= _check(baseline == [expected, expected], "working-day baseline {} expected {}".format(baseline, expected))
+    failed |= _check(info["days_used"] == 10 and info["day_type"] == "working", "should use 10 working days: {}".format(info))
+
+    # A session day in the window is skipped and an older day takes its place
+    store.record_session_day(date(2026, 11, 27))
+    baseline, info = store.baseline_for(session, 2)
+    failed |= _check("2026-11-27" not in info["days"] and info["days_used"] == 10, "session day should be excluded: {}".format(info))
+
+    # Only 5 eligible days: accepted; only 4: no baseline
+    small = SavingBaseline()
+    for offset in range(5):
+        small.record_net(date(2026, 11, 23) + timedelta(days=offset), 34, 1.0)
+        small.record_net(date(2026, 11, 23) + timedelta(days=offset), 35, 1.0)
+    baseline, info = small.baseline_for(session, 2)
+    failed |= _check(baseline == [1.0, 1.0] and info["days_used"] == 5, "5 days should give a baseline: {} {}".format(baseline, info))
+    small.record_session_day(date(2026, 11, 23))
+    baseline, info = small.baseline_for(session, 2)
+    failed |= _check(baseline is None and info["days_used"] == 4, "4 days should give no baseline: {} {}".format(baseline, info))
+    return failed
+
+
+def _test_non_working_day_rule():
+    """Weekend sessions use the 4 most recent non-working days and the mean of the 2 medians."""
+    failed = False
+    store = SavingBaseline()
+    # Saturday 28 Nov 2026 session at 18:00 (index 36); previous weekend days 22, 21, 15, 14 Nov
+    for day, value in ((date(2026, 11, 22), 1.0), (date(2026, 11, 21), 4.0), (date(2026, 11, 15), 2.0), (date(2026, 11, 14), 10.0), (date(2026, 11, 8), 50.0)):
+        store.record_net(day, 36, value)
+    # A weekday value must never be used for a weekend baseline
+    store.record_net(date(2026, 11, 27), 36, 99.0)
+    baseline, info = store.baseline_for(_london(2026, 11, 28, 18), 1)
+    failed |= _check(baseline == [3.0], "weekend baseline should be mean of medians 2 and 4 = 3.0, got {}".format(baseline))
+    failed |= _check(info["day_type"] == "non-working" and info["days_used"] == 4, "weekend info wrong: {}".format(info))
+    # Only 3 weekend days: no baseline
+    store.record_session_day(date(2026, 11, 22))
+    store.record_session_day(date(2026, 11, 8))
+    baseline, info = store.baseline_for(_london(2026, 11, 28, 18), 1)
+    failed |= _check(baseline is None, "3 weekend days should give no baseline, got {}".format(baseline))
+    return failed
+
+
+def _test_axle_short_notice():
+    """Axle events first seen on the day are short notice (DFS) and exclude the day; day-ahead events do not."""
+    failed = False
+    store = SavingBaseline()
+    # Seen the day before: not DFS
+    store.record_axle_events([{"start_time": "2026-11-18T17:00:00+00:00", "end_time": "2026-11-18T18:00:00+00:00"}], datetime(2026, 11, 17, 14, 0, tzinfo=timezone.utc), LONDON)
+    # Seen at 11:00 on the day: short notice
+    store.record_axle_events([{"start_time": "2026-11-19T20:00:00+00:00", "end_time": "2026-11-19T21:00:00+00:00"}], datetime(2026, 11, 19, 11, 0, tzinfo=timezone.utc), LONDON)
+    excluded = store.excluded_days()
+    failed |= _check("2026-11-19" in excluded, "short-notice Axle day should be excluded")
+    failed |= _check("2026-11-18" not in excluded, "day-ahead Axle day should not be excluded")
+    # A later sighting must not change the first-seen classification
+    changed = store.record_axle_events([{"start_time": "2026-11-18T17:00:00+00:00"}], datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc), LONDON)
+    failed |= _check(not changed and "2026-11-18" not in store.excluded_days(), "re-seen Axle event should keep its classification")
+    return failed
+
+
+def _test_record_from_cumulative():
+    """Half hours are recorded by local clock time from backwards cumulative import/export history."""
+    failed = False
+    now_utc = datetime(2026, 7, 1, 12, 10, tzinfo=timezone.utc)  # 13:10 BST
+    history_minutes = 3 * 60
+    # Import 1 kWh per minute in the 30 minutes before 12:00 UTC, else 0.01; export 0.02 throughout.
+    # Minute j of the history covers [now - j - 1, now - j], and the backwards running total at
+    # minute m (the total at now - m) sums every minute older than that.
+    rate_start = datetime(2026, 7, 1, 11, 30, tzinfo=timezone.utc)
+    rate_end = datetime(2026, 7, 1, 12, 0, tzinfo=timezone.utc)
+    import_rate = [1.0 if rate_start <= now_utc - timedelta(minutes=j + 1) < rate_end else 0.01 for j in range(history_minutes)]
+    import_cumulative = {m: 100.0 + sum(import_rate[m:]) for m in range(history_minutes + 1)}
+    export_cumulative = {m: 50.0 + 0.02 * (history_minutes - m) for m in range(history_minutes + 1)}
+    store = SavingBaseline()
+    changed = store.record_net_from_cumulative(import_cumulative, export_cumulative, now_utc, LONDON, history_minutes)
+    values = store.net.get("2026-07-01")
+    failed |= _check(changed > 0 and values is not None, "no half hours recorded")
+    if values:
+        # 11:30-12:00 UTC is 12:30-13:00 BST, local index 25
+        failed |= _check(abs(values[25] - (30 * 1.0 - 30 * 0.02)) < 0.01, "12:30 BST net should be 29.4, got {}".format(values[25]))
+        failed |= _check(abs(values[24] - (30 * 0.01 - 30 * 0.02)) < 0.01, "12:00 BST net should be -0.3, got {}".format(values[24]))
+        failed |= _check(values[26] is None, "the half hour still in progress must not be recorded")
+    # Zero padding beyond the start of the history is not recorded as zero usage
+    padded = dict(import_cumulative)
+    for minute in range(history_minutes, history_minutes + 120):
+        padded[minute] = 0.0
+    store2 = SavingBaseline()
+    store2.record_net_from_cumulative(padded, export_cumulative, now_utc, LONDON, history_minutes + 120)
+    recorded = [index for index, value in enumerate(store2.net.get("2026-07-01", [])) if value is not None]
+    failed |= _check(recorded and min(recorded) >= 19, "padding before the history start was recorded: {}".format(recorded))
+    return failed
+
+
+def _test_save_load_prune():
+    """Data survives a save/load round trip and old days are pruned."""
+    failed = False
+    store = SavingBaseline()
+    store.record_net(date(2026, 11, 20), 34, -1.5)
+    store.record_net(date(2026, 9, 1), 34, -1.0)
+    store.record_session_day(date(2026, 9, 2), joined=True)
+    loaded = SavingBaseline(json.loads(json.dumps(store.to_dict())))
+    failed |= _check(loaded.net["2026-11-20"][34] == -1.5 and loaded.session_days["2026-09-02"]["joined"], "round trip lost data")
+    failed |= _check(SavingBaseline({"version": 999, "net": {"2026-11-20": [1.0] * 48}}).net == {}, "unknown version should be discarded")
+    removed = loaded.prune(date(2026, 11, 29))
+    failed |= _check(removed and "2026-09-01" not in loaded.net and "2026-11-20" in loaded.net, "prune should drop days older than 60 days")
+    return failed
+
+
+def _test_reward():
+    """Reward is per half hour, a half hour that misses the baseline earns nothing, and Power Up is mirrored."""
+    failed = False
+    # Baseline 2 kWh net export (-2); exporting 1.5 kWh does not beat it: nothing
+    failed |= _check(expected_reward_pence([-2.0], [-1.5], 10.0) == 0, "missing the baseline should earn 0")
+    # Exporting 3 kWh beats it by 1 kWh: 10p; the other half hour misses and does not offset it
+    failed |= _check(expected_reward_pence([-2.0, -2.0], [-3.0, -1.0], 10.0) == 10, "half hours should be rewarded separately")
+    # Power Up: import 1 kWh above a 0.5 kWh baseline at 5p
+    failed |= _check(expected_reward_pence([0.5], [1.5], 5.0, turn_up=True) == 5, "Power Up should reward import above the baseline")
+    return failed
+
+
+def _test_real_data():
+    """
+    Real meter data from issue #2090 (one household, net import, all known session days excluded).
+
+    The baselines must match the Octopus integration's sensor where the integration is right
+    (19 Nov), use UK clock time across the clock change (26 Oct, where the integration compared
+    UTC slots and reported a 0.73 / 0.40 kWh export baseline), and reproduce Octopus awarding 0
+    points on 3 Nov.
+    """
+    failed = False
+    store = _fixture_store()
+    baseline, info = store.baseline_for(_london(2026, 11, 19, 17), 2)
+    failed |= _check(baseline is not None and abs(baseline[0] - (-2.9068)) < 0.02 and abs(baseline[1] - (-2.7738)) < 0.02, "19 Nov baseline {} should match integration -2.907/-2.774 ({})".format(baseline, info))
+    baseline, info = store.baseline_for(_london(2026, 10, 26, 18), 2)
+    failed |= _check(baseline is not None and baseline[0] < -2.5 and baseline[1] < -2.0, "26 Oct baseline {} should use UK clock time (about -2.97/-2.33)".format(baseline))
+    # 3 Nov 17:30-18:30: actual net export 2.96 / 2.87 kWh did not beat the baseline, Octopus awarded 0
+    baseline, info = store.baseline_for(_london(2026, 11, 3, 17, 30), 2)
+    reward = expected_reward_pence(baseline, [-2.96, -2.87], 90 / 8)
+    failed |= _check(reward == 0, "3 Nov should earn 0 (baseline {}), got {}p".format(baseline, reward))
+    return failed
+
+
+def _test_predbat_update(my_predbat):
+    """
+    update_saving_session_baseline() records history, excludes announced session days, persists the
+    record through Storage and publishes the upcoming session's baseline.
+    """
+    import tempfile
+
+    from tests.test_infra import MockStorageComponents, make_test_storage
+
+    failed = False
+    if my_predbat is None:
+        return failed
+    saved = {name: getattr(my_predbat, name, None) for name in ("components", "import_today", "export_today", "axle_sessions", "octopus_saving_joined_events", "octopus_saving_available_events", "saving_baseline", "saving_session_baselines")}
+    had_arg = "octopus_saving_session" in my_predbat.args
+    old_arg = my_predbat.args.get("octopus_saving_session")
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir))
+            my_predbat.args["octopus_saving_session"] = "event.octopus_energy_test_octoplus_saving_session_event"
+            now_local = my_predbat.now_utc.astimezone(my_predbat.local_tz)
+            # Next working day's 17:00 session, joined
+            session_day = now_local.date() + timedelta(days=1)
+            while is_non_working_day(session_day):
+                session_day += timedelta(days=1)
+            start = localize(my_predbat.local_tz, datetime.combine(session_day, datetime.min.time()).replace(hour=17))
+            joined = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "octopoints_per_kwh": 80, "event_type": "TURN_DOWN"}]
+            # An announced (not joined) session three working days ago must exclude that day
+            excluded_day = now_local.date() - timedelta(days=1)
+            for _ in range(2):
+                excluded_day -= timedelta(days=1)
+                while is_non_working_day(excluded_day):
+                    excluded_day -= timedelta(days=1)
+            available = [{"start": localize(my_predbat.local_tz, datetime.combine(excluded_day, datetime.min.time()).replace(hour=18)).isoformat(), "end": "x", "code": "E1"}]
+            my_predbat.octopus_saving_joined_events = joined
+            my_predbat.octopus_saving_available_events = available
+            my_predbat.axle_sessions = []
+            # Steady 0.1 kWh/minute import and 0.15 kWh/minute export over the history: net -1.5 kWh per half hour
+            history_minutes = my_predbat.max_days_previous * 24 * 60
+            my_predbat.import_today = {m: 1.0 + 0.1 * (history_minutes - m) for m in range(history_minutes + 1)}
+            my_predbat.export_today = {m: 0.15 * (history_minutes - m) for m in range(history_minutes + 1)}
+            my_predbat.saving_baseline = None
+            my_predbat.update_saving_session_baseline()
+
+            store = my_predbat.saving_baseline
+            failed |= _check(store is not None and store.history_days() >= my_predbat.max_days_previous - 1, "history not recorded")
+            failed |= _check(excluded_day.isoformat() in store.excluded_days(), "announced session day should be excluded")
+            failed |= _check(session_day.isoformat() in store.session_days and store.session_days[session_day.isoformat()]["joined"], "joined session day should be recorded")
+            sessions = my_predbat.saving_session_baselines
+            failed |= _check(len(sessions) == 1 and sessions[0]["joined"], "expected one upcoming session, got {}".format(sessions))
+            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+            failed |= _check(item is not None, "baseline sensor not published")
+            if sessions and sessions[0]["baseline"] is not None:
+                failed |= _check(all(abs(value + 1.5) < 0.01 for value in sessions[0]["baseline"]), "baseline should be -1.5 per half hour, got {}".format(sessions[0]["baseline"]))
+            elif store.history_days() >= 7:
+                failed |= _check(sessions and sessions[0]["days_used"] < 5, "baseline missing despite enough history: {}".format(sessions))
+
+            # Reloads from Storage after a restart
+            my_predbat.saving_baseline = None
+            my_predbat.import_today = {}
+            my_predbat.export_today = {}
+            my_predbat.update_saving_session_baseline()
+            failed |= _check(my_predbat.saving_baseline.history_days() == store.history_days(), "history not reloaded from storage")
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if had_arg:
+            my_predbat.args["octopus_saving_session"] = old_arg
+        else:
+            my_predbat.args.pop("octopus_saving_session", None)
+    return failed
+
+
+def run_saving_baseline_tests(my_predbat):
+    """Run the saving session baseline tests; returns True on failure."""
+    print("**** Running Octopus saving session baseline tests ****")
+    failed = False
+    for test in (_test_bank_holidays, _test_working_day_rule, _test_non_working_day_rule, _test_axle_short_notice, _test_record_from_cumulative, _test_save_load_prune, _test_reward, _test_real_data):
+        if test():
+            print("ERROR: {} failed".format(test.__name__))
+            failed = True
+    if _test_predbat_update(my_predbat):
+        print("ERROR: _test_predbat_update failed")
+        failed = True
+    return failed

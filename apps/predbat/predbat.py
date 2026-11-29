@@ -516,6 +516,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.octopus_free_slots = []
         self.octopus_saving_slots = []
         self.octopus_saving_joined_events = []
+        self.octopus_saving_available_events = []
+        self.saving_baseline = None
+        self.saving_session_baselines = []
         self.car_charging_slots = []
         self.car_charging_now_slots = []
         self.reserve = 0

@@ -1870,6 +1870,8 @@ class Fetch:
         self.axle_sessions = fetch_axle_sessions(self)
         # Fetch octopus saving sessions and free sessions
         self.octopus_free_slots, self.octopus_saving_slots = self.fetch_octopus_sessions(self.axle_sessions)
+        # Record the saving session baseline history and publish upcoming sessions' baselines (#2090)
+        self.update_saving_session_baseline()
 
         # Standing charge
         self.metric_standing_charge = self.get_arg("metric_standing_charge", 0.0) * 100.0

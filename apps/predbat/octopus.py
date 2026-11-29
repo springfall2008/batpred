@@ -63,6 +63,7 @@ from utils import (
 )
 from component_base import ComponentBase, new_http_session
 from billing import BillingReader, billing_slot_key, saving_session_rate
+from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline
 from mock_base import MockBase as SharedMockBase
 import aiohttp
 import hashlib
@@ -6239,6 +6240,8 @@ class Octopus:
                     self.octopus_saving_joined_events = list(joined_events or [])
                 joined_events = [] if joined_events is _ATTRIBUTE_UNSET else joined_events
                 available_events = [] if available_events is _ATTRIBUTE_UNSET else available_events
+                # Every announced session, before auto-join filtering, so the baseline excludes its day joined or not (#2090)
+                self.octopus_saving_available_events = list(available_events or [])
 
             if available_events and not self.get_arg("octopus_saving_auto_join", True):
                 self.log("Octopus: Saving session auto-join is disabled, not joining available events")
@@ -6402,6 +6405,103 @@ class Octopus:
                 if state:
                     self.log("Octopus Saving session is active!")
         return octopus_free_slots, octopus_saving_slots
+
+    def update_saving_session_baseline(self):
+        """
+        Record Predbat's own baseline history and calculate the baselines of upcoming saving sessions (#2090).
+
+        Each run records the completed half hours of net import from the import_today/export_today
+        history, the days of every announced Octopus session (joined or not) and when each Axle event
+        was first seen, saves the record if it changed, then publishes the per-half-hour baseline of
+        each upcoming session to predbat.saving_session_baseline. Only runs when saving sessions are configured.
+        """
+        if "octopus_saving_session" not in self.args:
+            return
+        components = getattr(self, "components", None)
+        storage = components.get_component("storage") if components else None
+        if self.saving_baseline is None:
+            data = None
+            if storage:
+                try:
+                    data = run_async(storage.load(SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME))
+                except Exception as e:
+                    self.log("Warn: Octopus: Failed to load saving session baseline history: {}".format(e))
+            self.saving_baseline = SavingBaseline(data)
+            self.log("Octopus: Saving session baseline history has {} days".format(self.saving_baseline.history_days()))
+
+        store = self.saving_baseline
+        changed = store.record_net_from_cumulative(self.import_today, self.export_today, self.now_utc, self.local_tz, self.max_days_previous * 24 * 60) > 0
+        changed |= store.record_session_events(self.octopus_saving_joined_events, self.local_tz, joined=True)
+        changed |= store.record_session_events(self.octopus_saving_available_events, self.local_tz)
+        changed |= store.record_axle_events(self.axle_sessions, self.now_utc, self.local_tz)
+        changed |= store.prune(self.now_utc.astimezone(self.local_tz).date())
+        if changed and storage:
+            try:
+                run_async(storage.save(SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, store.to_dict(), format="json"))
+            except Exception as e:
+                self.log("Warn: Octopus: Failed to save saving session baseline history: {}".format(e))
+
+        self.saving_session_baselines = self.calculate_saving_session_baselines()
+        self.publish_saving_session_baseline()
+
+    def calculate_saving_session_baselines(self):
+        """
+        Return the baseline of each upcoming joined or available saving session.
+
+        A list of dicts (start, end, joined, event_type, octopoints_per_kwh, baseline, days_used, day_type)
+        for sessions that have not yet ended and start within three days, earliest first. baseline is the
+        per-half-hour net import in kWh, or None when there are not enough eligible days yet.
+        """
+        sessions = []
+        seen = set()
+        for joined, events in ((True, self.octopus_saving_joined_events), (False, self.octopus_saving_available_events)):
+            for event in events or []:
+                start = event.get("start")
+                end = event.get("end")
+                if not start or not end or start in seen or event.get("event_type") == "WEEKEND_HAPPY_HOUR":
+                    continue
+                try:
+                    start_time = str2time(start)
+                    end_time = str2time(end)
+                except (ValueError, TypeError):
+                    continue
+                if end_time <= self.now_utc or (start_time - self.now_utc) > timedelta(days=3):
+                    continue
+                seen.add(start)
+                slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+                baseline, info = self.saving_baseline.baseline_for(start_time.astimezone(self.local_tz), slots)
+                sessions.append(
+                    {
+                        "start": start,
+                        "end": end,
+                        "joined": joined,
+                        "event_type": event.get("event_type"),
+                        "octopoints_per_kwh": event.get("octopoints_per_kwh"),
+                        "baseline": baseline,
+                        "days_used": info["days_used"],
+                        "day_type": info["day_type"],
+                    }
+                )
+        sessions.sort(key=lambda session: str2time(session["start"]))
+        return sessions
+
+    def publish_saving_session_baseline(self):
+        """Publish predbat.saving_session_baseline: the next session's total baseline, with every upcoming session as attributes."""
+        sessions = self.saving_session_baselines or []
+        state = None
+        if sessions and sessions[0]["baseline"] is not None:
+            state = round(sum(sessions[0]["baseline"]), 3)
+        self.dashboard_item(
+            self.prefix + ".saving_session_baseline",
+            state=state,
+            attributes={
+                "friendly_name": "Predbat Octopus saving session baseline",
+                "unit_of_measurement": "kWh",
+                "icon": "mdi:transmission-tower-export",
+                "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
+                "sessions": sessions,
+            },
+        )
 
 
 class MockBase(SharedMockBase):  # pragma: no cover

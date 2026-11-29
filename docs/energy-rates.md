@@ -251,6 +251,22 @@ If that matches your experience, you can reduce or remove the session's influenc
   effectively zero and Predbat plans the session like any other day (any **input_number.predbat_load_scaling_saving** you have set below 1.0 still applies to the session).
 - Or raise **octopus_saving_session_min_octopoints_per_kwh** so low-value sessions are not joined at all.
 
+#### Predbat's saving session baseline
+
+To work out the real reward, Predbat keeps its own record of your half-hourly net import (import minus export), worked out from your **import_today** and **export_today**
+history, for the last 60 days (about 30 KB). It works the same whether you use the Octopus Energy integration or Predbat's direct Octopus connection.
+From this it calculates each upcoming session's baseline the way Octopus does (NESO's P376 method):
+
+- **Weekday sessions:** the average of the same half hour on the 10 most recent eligible weekdays (or all of them if only 5-9 are available).
+- **Weekend and bank holiday sessions:** the 4 most recent eligible weekend or bank holiday days, averaging the middle two.
+- **Eligible days** exclude every day with an Octopus saving session, whether you joined it or not, and days with an Axle event that Predbat first saw on the day it ran
+  (Axle's short-notice events are Demand Flexibility Service events; its day-ahead events are not). Weekend Happy Hours do not count as session days.
+- Half hours are matched by UK clock time, so baselines stay correct across the clocks changing.
+
+The baseline of each upcoming session is published in **predbat.saving_session_baseline**: the state is the next session's total baseline (kWh of net import - negative means
+you normally export at that time), and the `sessions` attribute lists every upcoming joined or available session with its per-half-hour baseline. A session shows no baseline
+until there is enough history (about a week of weekdays, or four weekends); on a new install Predbat starts from whatever import/export history Home Assistant already holds.
+
 Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
 or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.
 
