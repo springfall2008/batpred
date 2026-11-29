@@ -157,6 +157,12 @@ SIGNAL_HOLD_TOP_UP_PERCENT = 3
 # runs, and trusted after a restart only if it is younger than HOLD_STATE_MAX_AGE_SECONDS.
 HOLD_STATE_REFRESH_SECONDS = 5 * 60
 HOLD_STATE_MAX_AGE_SECONDS = 30 * 60
+# Tesla's cloud refreshes live_status percentage_charged only about every 5 minutes, while battery_power changes on
+# every poll and the response timestamp is only the time of the request. During a 6 kW export that left the reading
+# about 4% behind, so a target-based stop overshot. A changed reading is taken as fresh and battery_power integrated
+# from there, downwards only (see soc_estimate); past this many seconds without a fresh reading the estimate stops projecting, so a feed that has
+# stopped updating cannot run it away.
+SOC_ESTIMATE_HORIZON_SECONDS = 10 * 60
 
 OPTIONS_TIME_FULL = ["{:02d}:{:02d}:00".format(hour, minute) for hour in range(24) for minute in range(60)]
 
@@ -230,6 +236,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.site_info_done = False
         self.last_soc = None
         self.soc_max_real = False  # True once soc_max is published from a real device value (not the estimate).
+        self.reset_soc_estimate()
         self._last_sent = {}
         self.automatic = automatic
         self.automatic_done = False
@@ -379,9 +386,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
                 response[key] = "[hidden, code={}]".format(response[key].get("code"))
         return {"response": response}
 
-    def publish_sensor(self, suffix, state, unit=None, state_class="measurement", friendly=None):
-        """Publish one virtual sensor via the dashboard."""
-        attributes = {"friendly_name": friendly or suffix.replace("_", " ").title(), "state_class": state_class}
+    def publish_sensor(self, suffix, state, unit=None, state_class="measurement", friendly=None, attributes=None):
+        """Publish one virtual sensor via the dashboard, with any extra attributes given."""
+        attributes = dict(attributes or {})
+        attributes.update({"friendly_name": friendly or suffix.replace("_", " ").title(), "state_class": state_class})
         if unit:
             attributes["unit_of_measurement"] = unit
         self.dashboard_item(self.entity(suffix), state, attributes, app="teslemetry")
@@ -401,6 +409,96 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         attributes["state_class"] = None
         self.dashboard_item(self.entity("site_info"), response.get("site_name") or "unknown", attributes, app="teslemetry")
 
+    def reset_soc_estimate(self):
+        """Forget the SoC estimate state: no raw reading, no pack size, nothing integrated."""
+        self.soc_raw = None
+        self.soc_raw_time = None
+        self.soc_poll_time = None
+        self.soc_power_w = 0.0
+        self.soc_energy_kwh = 0.0
+        self.soc_max_kwh = None
+
+    def _soc_efficiency(self, name):
+        """1 minus the configured loss name (battery_loss, battery_loss_discharge or inverter_loss), as Fetch reads it, or 1.0 when it is not a loss in [0, 1).
+
+        No default is passed, so an unset item falls back to its CONFIG_ITEMS default (a 3-4% loss), as in Fetch.
+        """
+        loss = self.get_arg(name)
+        return 1.0 - loss if isinstance(loss, (int, float)) and 0 <= loss < 1 else 1.0
+
+    def _soc_energy_kwh(self, power_w, start, end):
+        """Energy in kWh that power_w moves out of the battery from start to end (epoch seconds), up to the projection horizon.
+
+        battery_power is the power at the AC side, so a discharge takes more out of the battery than it shows and a
+        charge puts in less: Predbat's battery and inverter losses are applied in each direction.
+        """
+        end = min(end, self.soc_raw_time + SOC_ESTIMATE_HORIZON_SECONDS)
+        if end <= start:
+            return 0.0
+        inverter = self._soc_efficiency("inverter_loss")
+        if power_w > 0:
+            power_w = power_w / (self._soc_efficiency("battery_loss_discharge") * inverter)
+        else:
+            power_w = power_w * self._soc_efficiency("battery_loss") * inverter
+        return power_w * (end - start) / 3600.0 / 1000.0
+
+    def update_soc_estimate(self, raw_percent, battery_power_w, now):
+        """Take one live_status poll at epoch seconds now into the SoC estimate.
+
+        A percentage_charged that differs from the last is fresh: Tesla refreshed it some time since the previous
+        poll, so it is taken as of half way back to that poll, and this poll's power sample is integrated from there.
+        It is the newer sample on purpose: a battery that has just stopped at its reserve reads 0 W, and carrying
+        the old draw over that half poll would put the estimate below the level it is held at, so the next hold
+        reserve (the SoC rounded down) would drop and the hold would slide 1% at a time. An unchanged reading adds
+        the previous sample's energy since the last poll. The first reading has no previous poll, so it is as of now.
+        """
+        if raw_percent is None:
+            return
+        raw_percent = float(raw_percent)
+        power_w = float(battery_power_w or 0)
+        if self.soc_raw is None or raw_percent != self.soc_raw:
+            self.soc_raw = raw_percent
+            self.soc_raw_time = now if self.soc_poll_time is None else (self.soc_poll_time + now) / 2.0
+            self.soc_energy_kwh = self._soc_energy_kwh(power_w, self.soc_raw_time, now)
+        else:
+            self.soc_energy_kwh += self._soc_energy_kwh(self.soc_power_w, self.soc_poll_time, now)
+        self.soc_poll_time = now
+        self.soc_power_w = power_w
+
+    def soc_estimate(self, now):
+        """The estimated SoC percent at epoch seconds now, or None before any reading.
+
+        The last fresh reading less the net energy battery_power has taken out since (positive power is discharge),
+        projected from the last sample to now, and clamped to 0-100. It only ever moves down from the fresh reading:
+        an estimate above the real SoC would put a hold's reserve above it, which a Powerwall meets from the grid, and
+        that charge would push the estimate and the next reserve higher still (the ratchet PR #5823 fixed). Without a
+        known pack size the raw reading is returned.
+        """
+        if self.soc_raw is None:
+            return None
+        if not self.soc_max_kwh:
+            return round(self.soc_raw, 2)
+        energy = max(self.soc_energy_kwh + self._soc_energy_kwh(self.soc_power_w, self.soc_poll_time, now), 0.0)
+        return round(max(0.0, min(100.0, self.soc_raw - energy / self.soc_max_kwh * 100.0)), 2)
+
+    def refresh_soc(self):
+        """Move last_soc and the published soc sensor on to the current estimate, keeping the raw reading as attributes.
+
+        A no-op before the first live reading, so a last_soc set some other way is left alone.
+        """
+        if self.soc_raw is None:
+            return self.last_soc
+        now = self._wall_clock().timestamp()
+        self.last_soc = self.soc_estimate(now)
+        attributes = {
+            "raw_percent": round(self.soc_raw, 2),
+            "raw_age_seconds": int(round(now - self.soc_raw_time)),
+            "battery_power_w": self.soc_power_w,
+            "estimated": bool(self.soc_max_kwh),
+        }
+        self.publish_sensor("soc", self.last_soc, unit="%", friendly="Powerwall SOC", attributes=attributes)
+        return self.last_soc
+
     def publish_soc_max(self, kwh, estimate=False):
         """Publish the battery capacity (soc_max) in kWh, preferring a real device value over an estimate.
 
@@ -411,6 +509,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         """
         if estimate and self.soc_max_real:
             return
+        self.soc_max_kwh = kwh
         self.publish_sensor("soc_max", round(kwh, 2), unit="kWh", state_class=None, friendly="Powerwall Capacity")
         if not estimate:
             self.soc_max_real = True
@@ -487,9 +586,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         if not data:
             return False
         response = data.get("response") or {}
-        soc = response.get("percentage_charged", self.last_soc)
-        self.last_soc = soc
-        self.publish_sensor("soc", round(float(soc or 0), 2), unit="%", friendly="Powerwall SOC")
+        # Capacity first, so the estimate below integrates against this poll's pack size
         # Capacity (soc_max): prefer total_pack_energy (Wh); else derive from energy_left / percentage.
         # Both live in live_status per the HA integration, but some PW3 firmware omits them entirely,
         # in which case site_info's battery_count estimate (below) is the only source.
@@ -500,6 +597,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             self.publish_soc_max(total_pack_wh / 1000.0)
         elif energy_left_wh and pct:
             self.publish_soc_max((energy_left_wh / (pct / 100.0)) / 1000.0)
+        # The published SoC is estimated between Tesla's slow percentage_charged refreshes (see SOC_ESTIMATE_HORIZON_SECONDS)
+        self.update_soc_estimate(response.get("percentage_charged", self.soc_raw), response.get("battery_power", 0), self._wall_clock().timestamp())
+        self.refresh_soc()
         self.publish_sensor("battery_power", response.get("battery_power", 0), unit="W", friendly="Powerwall Battery Power")
         self.publish_sensor("grid_power", response.get("grid_power", 0), unit="W", friendly="Powerwall Grid Power")
         self.publish_sensor("load_power", response.get("load_power", 0), unit="W", friendly="Powerwall Load Power")
@@ -718,6 +818,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         if self.automatic and not self.automatic_done and self.site_info_done and self.get_state_wrapper(self.entity("soc_max")) is not None:
             await self.automatic_config()
             self.automatic_done = True
+        # The estimate moves on every cycle, not only on a live poll, so the scheduler and Predbat see it change each minute
+        self.refresh_soc()
         if self.schedule_loaded and self.last_soc is not None and not self._is_read_only():
             # Scheduler emulator: the Powerwall has no native scheduler, so translate the committed
             # windows into device commands each cycle. Failures are logged and self-retry via the
@@ -1027,6 +1129,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.schedule = copy.deepcopy(self.pending_schedule)
         await self.save_schedule()
         self.publish_schedule_entities()
+        self.refresh_soc()
         if self.last_soc is not None and not self._is_read_only():
             await self.sync_tariff()
             await self.assert_device_state(self.evaluate_schedule(self.get_minutes_now(), self.last_soc))
