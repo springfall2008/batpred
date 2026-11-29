@@ -18,9 +18,11 @@ with the rest of the queue.
 
 Each worker writes everything it prints to a log file of its own. Only the runner's own lines (each test's start,
 pass or fail) are copied to the console as they happen, tagged with the worker, so a run that stalls still shows
-which test is running. Each starts with the time so far and an estimate of the time left: the timings table's times
-for the tests still to finish, scaled by how much faster or slower than the table the finished ones ran. A worker that fails has its whole log printed at the end, with a command that runs the
+which test is running. A worker that fails has its whole log printed at the end, with a command that runs the
 same tests in the same order in one process, which is how to repeat a failure that depends on what ran before.
+
+Each console line starts with the time so far and an estimate of the time left: the timings table's times for the
+tests still to finish, scaled by how much faster or slower than the table the finished ones ran (see Progress).
 
 The workers can't share a working directory: tests write fixed names there (predbat_config.json, which later
 tests read back, plan_orig.html, ./temp_octopus and more), so workers running at once would read each other's
@@ -336,10 +338,10 @@ def run_workers(commands, names, log_dir, out=print, run_dir=None, env=None, tim
 
     Each result is (index, return code, seconds, log path, tests it was given, in order). out is called with each line
     to show, each progress line led by the time so far and an estimate of the time left (see Progress), from the run
-    times in timings; a failed worker's whole log and the command to repeat its run go to out once every worker has finished.
-    With run_dir, each worker runs in a directory of its own made by make_worker_dir() under log_dir, which is removed
-    afterwards if the worker passed and kept, with whatever its tests wrote, if it failed. env is the environment the
-    workers run in (see worker_environment()); by default this process's, with unbuffered output.
+    times in timings; a failed worker's whole log and the command to repeat its run go to out once every worker has
+    finished. With run_dir, each worker runs in a directory of its own made by make_worker_dir() under log_dir, which
+    is removed afterwards if the worker passed and kept, with whatever its tests wrote, if it failed. env is the
+    environment the workers run in (see worker_environment()); by default this process's, with unbuffered output.
     """
     os.makedirs(log_dir, exist_ok=True)
     env = env if env is not None else dict(os.environ, PYTHONUNBUFFERED="1")
