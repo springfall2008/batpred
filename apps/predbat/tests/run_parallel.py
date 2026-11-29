@@ -21,6 +21,9 @@ pass or fail) are copied to the console as they happen, tagged with the worker, 
 which test is running. A worker that fails has its whole log printed at the end, with a command that runs the
 same tests in the same order in one process, which is how to repeat a failure that depends on what ran before.
 
+Each console line starts with the time so far and an estimate of the time left: the timings table's times for the
+tests still to finish, scaled by how much faster or slower than the table the finished ones ran (see Progress).
+
 The workers can't share a working directory: tests write fixed names there (predbat_config.json, which later
 tests read back, plan_orig.html, ./temp_octopus and more), so workers running at once would read each other's
 files or delete them mid-test. Each worker runs instead in a directory of its own laid out like the repository:
@@ -55,6 +58,114 @@ PROGRESS_LINE = re.compile(r"^\*\*\*\* (Running: |Skipping: |ERROR|All tests pas
 BLAS_THREAD_VARIABLES = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 
 
+# The test a worker's "Running:" line starts, and the time its PASSED or FAILED line says it took
+RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")
+RESULT_TIME = re.compile(r"(?:PASSED|FAILED) in ([0-9.]+)s")
+
+
+def format_duration(seconds):
+    """Return seconds as minutes:seconds, such as 1:05."""
+    seconds = max(0, int(round(seconds)))
+    return "{}:{:02d}".format(seconds // 60, seconds % 60)
+
+
+class Progress:
+    """How long a --jobs run has been going, and an estimate of how long it has left.
+
+    Each test is expected to take its time in the timings table (a test the table doesn't list, the mean of those it
+    does). As tests the table lists finish, the time they reported over the time it expected gives a scale for the rest: a
+    machine running the tests at half the table's speed, or slowed by the workers competing for its cores, doubles
+    the estimate for every test still to finish. Each test also costs a little the table doesn't hold, from the
+    worker making it a fresh Predbat and asking for the next test, so the average of that is added once per test.
+    What is left is the estimate for the tests not yet started plus what remains of each one running, shared between
+    the workers still going, but never less than the running test furthest from finishing, as one test can't be split
+    between workers.
+    """
+
+    def __init__(self, names, timings=None, workers=1, clock=time.time):
+        """Expect names to run across workers, timed by clock, taking the times in timings (test name to seconds)."""
+        timings = timings or {}
+        known = [float(timings[name]) for name in names if name in timings]
+        default = sum(known) / len(known) if known else 1.0
+        self.expected = {name: float(timings.get(name, default)) for name in names}
+        # Tests the table doesn't list, whose times say nothing about how the table compares with this run
+        self.unlisted = {name for name in names if name not in timings}
+        self.clock = clock
+        self.start = clock()
+        self.workers = max(1, int(workers))
+        self.not_started = sum(self.expected.values())
+        self.not_started_count = len(self.expected)
+        self.running = {}
+        self.done_expected = 0.0
+        self.done_actual = 0.0
+        self.done_overhead = 0.0
+        self.done_count = 0
+        self.lock = threading.Lock()
+
+    def started(self, name, since=None):
+        """Record that name has started, its worker having been asked to run it at since (by default, now)."""
+        with self.lock:
+            if name in self.expected and name not in self.running:
+                self.not_started -= self.expected[name]
+                self.not_started_count -= 1
+                self.running[name] = self.clock() if since is None else since
+
+    def finished(self, name, seconds=None):
+        """Record that name has finished, reporting it took seconds (by default, all the time since it started)."""
+        with self.lock:
+            started = self.running.pop(name, None)
+            if name not in self.expected:
+                return
+            if started is None:
+                self.not_started -= self.expected[name]
+                self.not_started_count -= 1
+            wall = self.clock() - started if started is not None else None
+            if seconds is None:
+                seconds = wall if wall is not None else self.expected[name]
+            if name not in self.unlisted:
+                self.done_expected += self.expected[name]
+                self.done_actual += float(seconds)
+            self.done_overhead += max(0.0, wall - float(seconds)) if wall is not None else 0.0
+            self.done_count += 1
+
+    def worker_stopped(self):
+        """Record that a worker has stopped, leaving the rest of the tests to fewer workers."""
+        with self.lock:
+            self.workers = max(1, self.workers - 1)
+
+    def scale(self):
+        """Return how much longer than the timings table the finished tests took (1 until some have)."""
+        with self.lock:
+            return self._scale()
+
+    def overhead(self):
+        """Return the average time each finished test cost beyond the time it reported (0 until some have)."""
+        with self.lock:
+            return self._overhead()
+
+    def _scale(self):
+        """scale(), with the lock held."""
+        return self.done_actual / self.done_expected if self.done_expected > 0 and self.done_actual > 0 else 1.0
+
+    def _overhead(self):
+        """overhead(), with the lock held."""
+        return self.done_overhead / self.done_count if self.done_count else 0.0
+
+    def remaining(self):
+        """Return the estimated seconds until the last test finishes."""
+        with self.lock:
+            scale = self._scale()
+            overhead = self._overhead()
+            now = self.clock()
+            running_left = [max(0.0, self.expected[name] * scale + overhead - (now - started)) for name, started in self.running.items()]
+            work = max(0.0, self.not_started) * scale + max(0, self.not_started_count) * overhead + sum(running_left)
+            return max(max(running_left, default=0.0), work / self.workers)
+
+    def column(self):
+        """Return the time column for a progress line: time so far and estimated time left, such as " 0:45 ~1:10 left"."""
+        return "{:>5} ~{} left".format(format_duration(self.clock() - self.start), format_duration(self.remaining()))
+
+
 def is_progress_line(line):
     """Return True if line is one unit_test.py prints for each test or at the end of a run, so belongs on the console."""
     return bool(PROGRESS_LINE.match(line))
@@ -63,6 +174,11 @@ def is_progress_line(line):
 def worker_commands(script, count, log_dir, extra_args=()):
     """Return the command for each of count workers: script run with --worker, writing its run times to log_dir/timings_<i>.json."""
     return [[sys.executable, script, "--worker", "--timings-out", os.path.join(log_dir, "timings_{}.json".format(index))] + list(extra_args) for index in range(1, count + 1)]
+
+
+def worker_timings_paths(commands):
+    """Return the timings file each command from worker_commands() writes, the path after its --timings-out."""
+    return [command[command.index("--timings-out") + 1] for command in commands if "--timings-out" in command]
 
 
 def usable_cpus(quota_cpus):
@@ -160,12 +276,17 @@ class _Queue:
             return list(self.names)
 
 
-def _serve(index, count, process, queue, log_path, lock, out, ran, finished):
+def _serve(index, count, process, queue, log_path, lock, out, ran, finished, progress):
     """Hand worker index tests from queue until it fails one or the queue runs out, logging all it prints.
 
-    Its progress lines (is_progress_line()) also go to out. ran[index] records the tests it was given, in order, and
-    finished[index] the time it exited, as the workers are waited for in turn, not as they finish.
+    Its progress lines (is_progress_line()) also go to out, after the time column from progress, which is told as
+    each test starts and finishes. ran[index] records the tests it was given, in order, and finished[index] the time
+    it exited, as the workers are waited for in turn, not as they finish.
     """
+    current = [None]
+    # When the worker was asked for its next test, so the time it spends before the test's own clock starts counts
+    # as that test's overhead. Not for its first, which waits for the worker to start up
+    asked_at = [None]
 
     def hand_out():
         """Send the worker its next test, or close its stdin, which tells it to finish, when there is none."""
@@ -174,6 +295,7 @@ def _serve(index, count, process, queue, log_path, lock, out, ran, finished):
             if name is None:
                 process.stdin.close()
             else:
+                asked_at[0] = time.time() if ran[index] else None
                 ran[index].append(name)
                 process.stdin.write(name + "\n")
                 process.stdin.flush()
@@ -185,8 +307,16 @@ def _serve(index, count, process, queue, log_path, lock, out, ran, finished):
         for line in process.stdout:
             log.write(line)
             if is_progress_line(line):
+                running = RUNNING_LINE.match(line)
+                result = RESULT_TIME.search(line)
+                if running:
+                    current[0] = running.group(1)
+                    progress.started(current[0], asked_at[0])
+                elif result and current[0]:
+                    progress.finished(current[0], float(result.group(1)))
+                    current[0] = None
                 with lock:
-                    out("[{}/{}] {}".format(index, count, line.rstrip()))
+                    out("{} [{}/{}] {}".format(progress.column(), index, count, line.rstrip()))
             match = WORKER_FINISHED.match(line)
             if match:
                 if match.group(2) == "passed":
@@ -198,16 +328,20 @@ def _serve(index, count, process, queue, log_path, lock, out, ran, finished):
                         pass
     process.wait()
     finished[index] = time.time()
+    if current[0]:
+        progress.finished(current[0])  # Its test ended without a result line, as when the worker crashes
+    progress.worker_stopped()
 
 
-def run_workers(commands, names, log_dir, out=print, run_dir=None, env=None):
+def run_workers(commands, names, log_dir, out=print, run_dir=None, env=None, timings=None):
     """Run the tests names across one worker per command, and return (results, tests never handed out).
 
     Each result is (index, return code, seconds, log path, tests it was given, in order). out is called with each line
-    to show; a failed worker's whole log and the command to repeat its run go to it once every worker has finished.
-    With run_dir, each worker runs in a directory of its own made by make_worker_dir() under log_dir, which is removed
-    afterwards if the worker passed and kept, with whatever its tests wrote, if it failed. env is the environment the
-    workers run in (see worker_environment()); by default this process's, with unbuffered output.
+    to show, each progress line led by the time so far and an estimate of the time left (see Progress), from the run
+    times in timings; a failed worker's whole log and the command to repeat its run go to out once every worker has
+    finished. With run_dir, each worker runs in a directory of its own made by make_worker_dir() under log_dir, which
+    is removed afterwards if the worker passed and kept, with whatever its tests wrote, if it failed. env is the
+    environment the workers run in (see worker_environment()); by default this process's, with unbuffered output.
     """
     os.makedirs(log_dir, exist_ok=True)
     env = env if env is not None else dict(os.environ, PYTHONUNBUFFERED="1")
@@ -216,13 +350,14 @@ def run_workers(commands, names, log_dir, out=print, run_dir=None, env=None):
     lock = threading.Lock()
     ran = {index: [] for index in range(1, count + 1)}
     finished = {}
+    progress = Progress(names, timings, count)
     start = time.time()
     running = []
     for index, command in enumerate(commands, start=1):
         log_path = os.path.join(log_dir, "worker_{}.log".format(index))
         cwd = make_worker_dir(run_dir, os.path.join(log_dir, "worker_{}".format(index))) if run_dir else None
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env, cwd=cwd)
-        thread = threading.Thread(target=_serve, args=(index, count, process, queue, log_path, lock, out, ran, finished), daemon=True)
+        thread = threading.Thread(target=_serve, args=(index, count, process, queue, log_path, lock, out, ran, finished, progress), daemon=True)
         thread.start()
         running.append((index, process, thread, log_path))
 

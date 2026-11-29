@@ -489,7 +489,7 @@ from tests.test_annual_export_sweep import (
 )
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -500,7 +500,7 @@ from tests.test_debug_history_capture import test_debug_history_capture, test_de
 KEEP_SCALE = 0.5
 
 # How long each test takes, which --jobs uses to hand out the longest tests first. Refresh it with
-# ./run_all --quick --timings-out ../apps/predbat/tests/test_timings.json when the tests' run times have moved on
+# ./run_all --quick --jobs 1 --timings-out ../apps/predbat/tests/test_timings.json when the tests' run times have moved on
 TIMINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "test_timings.json")
 
 
@@ -1251,20 +1251,21 @@ def main():
             sys.exit(1)
         skipped_count = sum(1 for entry in tests_to_run if args.quick and entry[3])
         tests_to_run = [entry for entry in tests_to_run if not (args.quick and entry[3])]
+        timings = load_timings(TIMINGS_FILE)
         if args.shuffle:
             shuffle_seed = args.shuffle_seed if args.shuffle_seed is not None else random.randrange(2**32)
             random.Random(shuffle_seed).shuffle(tests_to_run)
             print(f"**** Shuffled test order with seed {shuffle_seed} ****")
         else:
-            tests_to_run = order_longest_first(tests_to_run, load_timings(TIMINGS_FILE))
+            tests_to_run = order_longest_first(tests_to_run, timings)
         log_dir = tempfile.mkdtemp(prefix="predbat_workers_")
         commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [])
         env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
         print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
         start = time.time()
-        results, never_run = run_workers(commands, [entry[0] for entry in tests_to_run], log_dir, run_dir=os.getcwd(), env=env)
+        results, never_run = run_workers(commands, [entry[0] for entry in tests_to_run], log_dir, run_dir=os.getcwd(), env=env, timings=timings)
         if args.timings_out:
-            merge_timings([command[3] for command in commands], args.timings_out)
+            merge_timings(worker_timings_paths(commands), args.timings_out)
         for index, returncode, elapsed, _, worker_ran in results:
             print("**** Worker {}/{} {} after {:.0f}s, {} test(s) ****".format(index, args.jobs, "passed" if returncode == 0 else "FAILED", elapsed, len(worker_ran)))
         if never_run:
