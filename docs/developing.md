@@ -739,9 +739,14 @@ workers all finish at about the same time.
   delete each other's files.
 - Each worker gets the machine's cores divided by N as numpy's BLAS threads, so N workers don't start N times as many
   threads as there are cores. Set `OPENBLAS_NUM_THREADS` (or `VECLIB_MAXIMUM_THREADS` on macOS) yourself to override it.
-- While it runs, only the runner's lines (each test starting, passing or failing) are shown, tagged with the worker, such as
-  `[2/4] **** car_cancel: PASSED in 6.10s ****`. The full output of each worker goes to a log file in the temporary
-  directory named at the start of the run.
+- While it runs, only the runner's lines (each test starting, passing or failing) are shown, tagged with the worker and
+  led by the time so far and an estimate of the time left, such as
+  `0:12 ~0:31 left [2/4] **** car_cancel: PASSED in 6.10s ****`. The full output of each worker goes to a log file in the
+  temporary directory named at the start of the run.
+- The estimate starts from the run times in `apps/predbat/tests/test_timings.json`, shared between the workers. As tests
+  finish it is scaled by how much faster or slower than those times they ran, so a slower machine, or one where the
+  workers compete for the cores, corrects it within the first few tests. It also adds the small cost each test has beyond
+  its own reported time (making it a fresh Predbat and fetching the next test).
 - A worker that fails a test stops there, as a serial run does, and the other workers finish the queue. At the end, the
   failed worker's whole log is printed, its directory is kept with whatever its tests wrote (`predbat.log`,
   `plan_orig.html` and so on), and the run ends with `**** ERROR: Some tests failed`.
@@ -750,7 +755,7 @@ workers all finish at about the same time.
   process: the failure output ends with the command for that, such as `./run_all --test random --test units --test car_cancel`.
 - The longest-first order comes from the run times in `apps/predbat/tests/test_timings.json`. A test not listed there
   counts as a typical test, so a new test doesn't need adding. Refresh the file now and then with
-  `./run_all --quick --timings-out ../apps/predbat/tests/test_timings.json` (a serial run, so the times aren't inflated by
+  `./run_all --quick --jobs 1 --timings-out ../apps/predbat/tests/test_timings.json` (a serial run, so the times aren't inflated by
   the workers competing for the cores).
 - `--shuffle` with `--jobs` hands the tests out in a random order instead.
 

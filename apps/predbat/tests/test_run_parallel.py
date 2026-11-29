@@ -16,13 +16,31 @@ real worker runs a single cheap test, so nothing here runs the suite again.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, is_progress_line, resolve_jobs, usable_cpus, load_timings, make_worker_dir, merge_timings, repeat_command, run_workers, tracked_entries, worker_commands, worker_environment, write_timings
+from tests.run_parallel import (
+    AUTO_JOBS,
+    BLAS_THREAD_VARIABLES,
+    Progress,
+    format_duration,
+    is_progress_line,
+    resolve_jobs,
+    usable_cpus,
+    load_timings,
+    make_worker_dir,
+    merge_timings,
+    repeat_command,
+    run_workers,
+    tracked_entries,
+    worker_commands,
+    worker_environment,
+    write_timings,
+)
 
 # Stands in for unit_test.py --worker: runs each test named on stdin, failing those named bad*, sleeping on slow*,
 # and writing output.html where it runs on any name with "write" in it
@@ -75,7 +93,8 @@ def test_run_parallel(my_predbat):
         check("run_workers runs every test once between the workers", sorted(sum((ran for _, _, _, _, ran in results), [])), sorted(names))
         check("run_workers reports each worker passing", [returncode for _, returncode, _, _, _ in results], [0, 0, 0])
         check("run_workers hands out every test", never_run, [])
-        check("a worker's progress lines reach the console, tagged with the worker", "[1/3] **** {}: PASSED in 0.01s ****".format(results[0][4][0]) in lines, True)
+        check("a worker's progress lines reach the console, tagged with the worker", any(line.endswith(" [1/3] **** {}: PASSED in 0.01s ****".format(results[0][4][0])) for line in lines), True)
+        check("each progress line starts with the time so far and the time left", all(re.match(r"^ *[0-9]+:[0-9]{2} ~[0-9]+:[0-9]{2} left \[[0-9]/3\] \*\*\*\* ", line) for line in lines), True)
         check("a worker's other output stays in its log", any("noise" in line or "heading" in line or "Worker finished" in line for line in lines), False)
         with open(results[0][3]) as log:
             check("a worker's log holds all its output", "noise from {}".format(results[0][4][0]) in log.read(), True)
@@ -158,7 +177,38 @@ def test_run_parallel(my_predbat):
         # Without the BLAS variables, as this test may itself be running in a --jobs worker that has them set
         unset = {name: value for name, value in os.environ.items() if name not in BLAS_THREAD_VARIABLES}
         run_workers([env_worker], [], os.path.join(log_dir, "env"), out=shown.append, env=worker_environment(unset, 4, 8))
-        check("run_workers runs the workers in the environment it is given", shown, ["[1/1] **** Running: 2"])
+        check("run_workers runs the workers in the environment it is given", [line.split(" left ", 1)[-1] for line in shown], ["[1/1] **** Running: 2"])
+
+        # The time left: the table's times for the tests still to finish, scaled by how the finished ones compared
+        now = [100.0]
+        progress = Progress(["b", "a", "c"], {"a": 10, "b": 20}, 2, clock=lambda: now[0])
+        check("Progress expects a test the table doesn't list to take the median time", progress.expected["c"], 20.0)
+        check("Progress starts from the table's times shared between the workers", (progress.remaining(), progress.column()), (25.0, " 0:00 ~0:25 left"))
+        progress.started("b")
+        progress.started("a")
+        now[0] = 105.0
+        check("Progress counts down the running tests", progress.remaining(), 20.0)
+        now[0] = 120.0
+        progress.finished("a", 20.0)
+        check("Progress scales by how long the finished tests took against the table", progress.scale(), 2.0)
+        check("Progress scales the running and queued tests", progress.remaining(), 30.0)
+        progress.worker_stopped()
+        check("Progress shares what is left between the workers still going", progress.remaining(), 60.0)
+        progress.started("c")
+        progress.finished("b")
+        check("Progress times a test without a reported time from when it started", progress.scale(), (20.0 + 20.0) / (10.0 + 20.0))
+        now[0] = 200.0
+        check("Progress never goes below nothing left for a test running over", progress.remaining(), 0.0)
+        progress.finished("c", 80.0)
+        check("Progress has nothing left once every test has finished", (progress.remaining(), progress.column()), (0.0, " 1:40 ~0:00 left"))
+        clock = [0.0]
+        progress = Progress(["x", "y"], {"x": 4, "y": 4}, 1, clock=lambda: clock[0])
+        progress.started("x", since=0.0)
+        clock[0] = 10.0
+        progress.finished("x", 8.0)
+        check("Progress adds the time each test cost beyond what it reported, once per test left", (progress.scale(), progress.overhead(), progress.remaining()), (2.0, 2.0, 10.0))
+        check("Progress without a timings table expects each test to take a second", Progress(["x", "y"], None, 1, clock=lambda: 0.0).remaining(), 2.0)
+        check("format_duration shows minutes and seconds", (format_duration(5), format_duration(65.4), format_duration(3725), format_duration(-3)), ("0:05", "1:05", "62:05", "0:00"))
 
         # The lines unit_test.py prints for each test and at the end of a run, against headings tests print themselves
         for line in (
