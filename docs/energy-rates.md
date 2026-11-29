@@ -36,9 +36,13 @@ If your energy provider prices on the basis of smaller (or larger) intervals the
 ## Octopus Energy direct
 
 If your electricity supplier is Octopus Energy then the simplest way to provide Predbat with your electricity pricing information is to connect Predbat directly to Octopus.
+This is the recommended method, especially on Intelligent Octopus Go.
+Predbat's own Octopus connection is maintained alongside Predbat, so fixes to how it reads Intelligent dispatches arrive with Predbat updates.
+It can also tell whether Octopus has your car or your charger enrolled, which changes what the charge target means (see [Planned car charging](car-charging.md#planned-car-charging)).
+Use the [Octopus Energy integration](#octopus-energy-home-assistant-integration) instead only if this method can't handle your setup.
 
 - This method will not work correctly if you have multiple import or export meters.
-- A single Octopus Intelligent GO car charger or car is supported and Predbat will plan your battery charging based on iGo sessions.
+- Intelligent Octopus Go cars and chargers are supported, including more than one on the same account: with **octopus_automatic** (on by default) Predbat sets up the car slots, smart charge control, ready time and charge target for you, and plans your battery charging around the Intelligent dispatches.
 - Saving sessions are also supported, including Predbat auto-enrolling you to them (note you must be joined to both the Octopus Octopoints and then the Saving Sessions schemes beforehand).
 
 You should first log into your Octopus account and go to the [Accounts](https://octopus.energy/dashboard/new/accounts/) section and copy your Octopus account number e.g. `A-1234567`.
@@ -70,8 +74,13 @@ If you enable free energy sessions in Predbat then sessions will be considered e
 
 ### Octopus Energy integration setup
 
-Instead of using Octopus Energy Direct method, Predbat can also work with the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/),
-this brings greater configurability than the direct method.
+Instead of the Octopus Energy direct method, Predbat can also work with the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/).
+[Octopus Energy direct](#octopus-energy-direct) is recommended unless it can't handle your setup, for example multiple import or export meters.
+
+You can keep the Octopus Energy integration installed for your own dashboards and automations while Predbat uses its direct connection.
+With **octopus_automatic** on (the default), Predbat points its rate and Intelligent settings (`metric_octopus_import`, `octopus_intelligent_slot`, `octopus_ready_time`, `octopus_charge_limit` and so on)
+at its own entities for the tariffs and Intelligent devices it finds on your account, replacing any lines in `apps.yaml` that point them at the integration's entities
+(the ready time and charge limit are left alone if the Ohme integration has taken the car slots). You can remove those lines so `apps.yaml` shows what is really used.
 
 The Octopus Energy integration connects to your Octopus Energy account and retrieves the tariffs you are on, and the current tariff rates.
 If you change tariff within Octopus the integration will automatically retrieve the updated tariff information, and as tariff prices change, again they are automatically retrieved.
