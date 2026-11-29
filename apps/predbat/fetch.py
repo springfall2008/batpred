@@ -4182,11 +4182,12 @@ class Fetch:
             self.car_charging_now[car_n] = bool(self.car_charging_now_state[car_n])
 
             # Other car related configuration
-            self.car_charging_plan_smart[car_n] = self.get_arg("car_charging_plan_smart", True)
-            self.car_charging_plan_max_price[car_n] = self.get_arg("car_charging_plan_max_price", 0.0)
-            self.car_charging_plan_time[car_n] = self.get_arg("car_charging_plan_time", "07:00:00")
-            self.car_charging_battery_size[car_n] = dp2(float(self.get_arg("car_charging_battery_size", 100.0, index=car_n)))
+            # Per-car config item families: car 0 uses the base name, further cars the _1, _2... siblings
             car_postfix = "" if car_n == 0 else "_" + str(car_n)
+            self.car_charging_plan_smart[car_n] = self.get_arg("car_charging_plan_smart", True)
+            self.car_charging_plan_max_price[car_n] = self.get_arg("car_charging_plan_max_price" + car_postfix, 0.0)
+            self.car_charging_plan_time[car_n] = self.get_arg("car_charging_plan_time" + car_postfix, "07:00:00")
+            self.car_charging_battery_size[car_n] = dp2(float(self.get_arg("car_charging_battery_size", 100.0, index=car_n)))
             self.car_charging_rate[car_n] = float(self.get_arg("car_charging_rate" + car_postfix))
             self.car_charging_max_rate[car_n] = self.car_max_rate_cap(car_n)
             self.car_max_rate_log_change(car_n, self.car_charging_max_rate[car_n])

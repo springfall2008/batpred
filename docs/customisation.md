@@ -359,9 +359,11 @@ These are described in detail in [Car Charging](car-charging.md) and are listed 
 - **switch.predbat_octopus_intelligent_dynamic** (_expert mode_) - On by default: cancels Octopus Intelligent slots, and their cheap rate, while the car is in a dispatch but not charging (from **car_charging_now**, or the house load when the car is inside the CT clamp), see [Checking Intelligent dispatches against the car](car-charging.md#checking-intelligent-dispatches-against-the-car)
 - **switch.predbat_octopus_intelligent_trust_slots** (_expert mode_) - when Off, Octopus Intelligent slots are assumed not to happen until the car is seen charging in one, see [Car charging](car-charging.md)
 - **binary_sensor.predbat_car_charging_slot** - set to On by Predbat when the car should be charged (Predbat-led charging)
-- **select.predbat_car_charging_plan_time** - the time you want the car to be charged by
+- **select.predbat_car_charging_plan_time** - the time you want the car to be charged by (car 0)
+- **select.predbat_car_charging_plan_time_1/2/3...** - the time you want cars 1/2/3... to be charged by
 - **switch.predbat_car_charging_plan_smart** - allows Predbat to allocate car charging slots to the cheapest times rather than all low-rate slots in time order (default On)
-- **input_number.predbat_car_charging_plan_max_price** - maximum price per kWh to pay when charging your car
+- **input_number.predbat_car_charging_plan_max_price** - maximum price per kWh to pay when charging your car (car 0)
+- **input_number.predbat_car_charging_plan_max_price_1/2/3...** - maximum price per kWh to pay when charging cars 1/2/3...
 - **switch.predbat_car_charging_from_battery** - when On, allows the car to drain the home battery when charging; when Off (the default), Predbat holds the battery while the car charges
 - **switch.predbat_car_charging_cancel_for_export** - when On, lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back (default Off), see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export)
 - **switch.predbat_car_charging_manual_soc** - ignore the **car_charging_soc** car SoC sensor set in `apps.yaml` and use the manual SoC instead (car 0)
