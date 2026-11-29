@@ -2728,6 +2728,8 @@ You can optionally set **end_time** instead of **duration**:
       energy: 1.2
 ```
 
+If both are set, **end_time** sets the window and **duration** is ignored. A `load_forecast_delta_api` command that sends only one of them replaces the other one from `apps.yaml`.
+
 You can optionally set **weighting** to change the load profile across the duration. A `*` means normal weight `1.0`; if fewer weights are supplied than slots, the final weight is repeated. With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy.
 
 ```yaml

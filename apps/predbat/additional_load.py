@@ -79,10 +79,41 @@ class AdditionalLoad:
         try:
             stamp = time_string_to_stamp(value)
         except (ValueError, TypeError):
+            stamp = None
+        if stamp is None:
+            # time_string_to_stamp() returns None rather than raising for an unparseable time ("8pm", or a sensor
+            # reading "unknown"); passing that on to minutes_to_time() raised and aborted every update cycle
             self.log("Warn: Bad {} {} provided in house_load_additional_forecast".format(key, value))
             self.record_status("Warn: Bad {} {} provided in house_load_additional_forecast".format(key, value), had_errors=True)
             return None
         return minutes_to_time(stamp, time_string_to_stamp("00:00:00"))
+
+    def additional_load_time_origin(self):
+        """
+        Return (midnight, minutes_now) for additional load forecasts, derived from now_utc.
+
+        Select and button events rebuild forecasts on an event thread, while calculate_yesterday()
+        temporarily rewrites self.midnight_utc / self.minutes_now on the shared instance (#4900).
+        """
+        if getattr(self, "now_utc", None) is None:
+            return self.midnight_utc, self.minutes_now
+        return self.manual_time_origin()
+
+    def additional_load_weighting_value(self, weighting):
+        """
+        Return a weighting as given when it is a literal list of numbers, otherwise resolve it as an entity.
+        """
+        if isinstance(weighting, str):
+            tokens = [token.strip() for token in weighting.replace("|", ",").split(",")]
+            try:
+                for token in tokens:
+                    if token != "*":
+                        float(token)
+                # A literal such as "1.5|1|0.5" contains a "." and would otherwise be looked up as an entity id
+                return weighting
+            except ValueError:
+                pass
+        return self.resolve_arg("weighting", weighting, None)
 
     def get_additional_load_float(self, load_item, key, default=0.0):
         """
@@ -108,6 +139,9 @@ class AdditionalLoad:
         """
         value = load_item.get(key, default)
         value = self.resolve_arg(key, value, default)
+        if isinstance(value, str) and value.strip() in ("1", "0"):
+            # API query strings send enabled=1 / enabled=0; kept out of the shared get_arg_bool() so other boolean args are unchanged
+            return value.strip() == "1"
         return self.get_arg_bool(value)
 
     def additional_load_duration_minutes(self, duration):
@@ -208,15 +242,17 @@ class AdditionalLoad:
         """
         Convert forecast minutes from midnight into a durable timestamp string.
         """
-        return str(int((self.midnight_utc + timedelta(minutes=int(minutes))).timestamp()))
+        midnight_utc, _ = self.additional_load_time_origin()
+        return str(int((midnight_utc + timedelta(minutes=int(minutes))).timestamp()))
 
     def additional_load_stamp_to_minutes(self, stamp):
         """
         Convert a durable timestamp string into forecast minutes from the current midnight.
         """
+        midnight_utc, _ = self.additional_load_time_origin()
         if str(stamp).isdigit():
             try:
-                stamp_datetime = datetime.fromtimestamp(int(stamp), tz=self.midnight_utc.tzinfo)
+                stamp_datetime = datetime.fromtimestamp(int(stamp), tz=midnight_utc.tzinfo)
             except (ValueError, TypeError, OverflowError):
                 return None
         else:
@@ -224,7 +260,7 @@ class AdditionalLoad:
         if stamp_datetime is None:
             return None
         try:
-            return int((stamp_datetime - self.midnight_utc).total_seconds() / 60)
+            return int((stamp_datetime - midnight_utc).total_seconds() / 60)
         except TypeError:
             return None
 
@@ -232,7 +268,8 @@ class AdditionalLoad:
         """
         Convert forecast minutes from midnight into an ISO timestamp.
         """
-        return (self.midnight_utc + timedelta(minutes=minutes)).isoformat() if minutes is not None else None
+        midnight_utc, _ = self.additional_load_time_origin()
+        return (midnight_utc + timedelta(minutes=minutes)).isoformat() if minutes is not None else None
 
     def additional_load_forecast_record(
         self,
@@ -310,10 +347,11 @@ class AdditionalLoad:
         """
         name, args = self.additional_load_command_args(value)
         metadata = self.additional_load_api_metadata(name)
-        if not metadata:
+        # Only the frozen start of a load sent without start_time is carried across. _expires_at is derived from
+        # the window, which the new command may move or lengthen, so it is recomputed rather than kept.
+        if "start_time" in args or "_requested_start" not in metadata:
             return value
-        for key, metadata_value in metadata.items():
-            args.setdefault(key, metadata_value)
+        args.setdefault("_requested_start", metadata["_requested_start"])
         return self.additional_load_build_api_command(name, args)
 
     def remove_additional_load_runtime_override(self, name):
@@ -376,15 +414,16 @@ class AdditionalLoad:
         """
         Delete a named one-shot additional load forecast.
         """
-        name = self.resolve_additional_load_name(name)
-        if not self.has_additional_load_api_command(name) and name not in self.house_load_additional_forecast_overrides:
-            self.log("Warn: Ignoring delete for inactive additional load forecast {}".format(name))
-            self.unpublish_additional_load_name(name)
-            return False
-        self.remove_additional_load_runtime_override(name)
-        self.remove_additional_load_api_command(name)
-        self.refresh_additional_load_forecast_api()
-        return True
+        with self.additional_load_lock:
+            name = self.resolve_additional_load_name(name)
+            if not self.has_additional_load_api_command(name) and name not in self.house_load_additional_forecast_overrides:
+                self.log("Warn: Ignoring delete for inactive additional load forecast {}".format(name))
+                self.unpublish_additional_load_name(name)
+                return False
+            self.remove_additional_load_runtime_override(name)
+            self.remove_additional_load_api_command(name)
+            self.refresh_additional_load_forecast_api()
+            return True
 
     def unpublish_additional_load_name(self, name):
         """
@@ -488,13 +527,18 @@ class AdditionalLoad:
             override["_expires_minutes"] = expires_minutes
         if "start_time" not in override:
             existing_override = self.house_load_additional_forecast_overrides.get(str(name), {})
-            requested_start_minutes = override.get("_requested_start_minutes", existing_override.get("_requested_start_minutes", None))
+            requested_start_minutes = override.get("_requested_start_minutes", None)
+            if requested_start_minutes is None and "_requested_start" in existing_override:
+                requested_start_minutes = self.additional_load_stamp_to_minutes(existing_override["_requested_start"])
             if requested_start_minutes is None:
                 plan_interval = self.get_arg("plan_interval_minutes", 30)
-                requested_start_minutes = int(self.minutes_now / plan_interval) * plan_interval
+                _, minutes_now = self.additional_load_time_origin()
+                requested_start_minutes = int(minutes_now / plan_interval) * plan_interval
             override["_requested_start_minutes"] = requested_start_minutes
-            self.house_load_additional_forecast_overrides.setdefault(str(name), {"name": str(name)})["_requested_start_minutes"] = requested_start_minutes
-            self.update_additional_load_api_command_metadata(str(name), {"_requested_start": self.additional_load_minutes_to_stamp(requested_start_minutes)})
+            requested_start = self.additional_load_minutes_to_stamp(requested_start_minutes)
+            # The runtime cache holds absolute timestamps: minute offsets would be relative to a midnight that rolls over
+            self.house_load_additional_forecast_overrides.setdefault(str(name), {"name": str(name)})["_requested_start"] = requested_start
+            self.update_additional_load_api_command_metadata(str(name), {"_requested_start": requested_start})
         return override
 
     def expire_additional_load_api_commands(self):
@@ -502,7 +546,9 @@ class AdditionalLoad:
         Remove expired one-shot additional load forecast API commands.
         """
         expired_names = []
-        minutes_now_slot = int(self.minutes_now / self.get_arg("plan_interval_minutes", 30)) * self.get_arg("plan_interval_minutes", 30)
+        plan_interval = self.get_arg("plan_interval_minutes", 30)
+        _, minutes_now = self.additional_load_time_origin()
+        minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
         item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
         values = (item.get("value", "") or "").replace("+", "") if item else ""
         for value in values.split(",") if values else []:
@@ -511,7 +557,7 @@ class AdditionalLoad:
             if expires_minutes is not None and expires_minutes <= minutes_now_slot:
                 expired_names.append(name)
         for name, override in list(self.house_load_additional_forecast_overrides.items()):
-            expires_minutes = override.get("_expires_minutes", None)
+            expires_minutes = self.additional_load_stamp_to_minutes(override["_expires_at"]) if "_expires_at" in override else None
             if expires_minutes is not None and expires_minutes <= minutes_now_slot:
                 expired_names.append(name)
         for name in set(expired_names):
@@ -536,9 +582,20 @@ class AdditionalLoad:
         """
         Rebuild additional load forecast data after the HA select API changes.
         """
-        self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
-        self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
-        self.publish_additional_load_forecasts()
+        with self.additional_load_lock:
+            self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
+            self.rebuild_additional_load_forecasts()
+
+    def rebuild_additional_load_forecasts(self):
+        """
+        Rebuild and publish the named additional load forecasts.
+
+        Called from the update cycle and from select/button events on another thread; the lock keeps one
+        rebuild, and the runtime override cache it reads and writes, from interleaving with another.
+        """
+        with self.additional_load_lock:
+            self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
+            self.publish_additional_load_forecasts()
 
     def get_additional_load_forecast_config(self):
         """
@@ -574,8 +631,18 @@ class AdditionalLoad:
 
         self.expire_additional_load_api_commands()
         runtime_overrides = self.get_additional_load_api_overrides()
-        for name, override in self.house_load_additional_forecast_overrides.items():
-            runtime_overrides.setdefault(name, {}).update(override)
+        cache_stamp_keys = {"_requested_start": "_requested_start_minutes", "_expires_at": "_expires_minutes"}
+        for name, cached in list(self.house_load_additional_forecast_overrides.items()):
+            override = runtime_overrides.setdefault(name, {})
+            # Values decoded from the stored command win; the cache only fills gaps, converted against today's midnight
+            for stamp_key, minutes_key in cache_stamp_keys.items():
+                if stamp_key in cached and minutes_key not in override:
+                    minutes = self.additional_load_stamp_to_minutes(cached[stamp_key])
+                    if minutes is not None:
+                        override[minutes_key] = minutes
+            for key, value in cached.items():
+                if key not in cache_stamp_keys:
+                    override.setdefault(key, value)
         for name, override in runtime_overrides.items():
             safe_name = self.additional_load_safe_name(name)
             if safe_name in safe_names and str(safe_names[safe_name]) != str(name):
@@ -586,6 +653,12 @@ class AdditionalLoad:
             found = False
             for index, load_item in enumerate(forecast_items):
                 if str(load_item.get("name", "")) == name:
+                    # An override that sets only one of duration / end_time replaces the YAML's other one,
+                    # rather than leaving both set with the window and the slot count disagreeing
+                    if "duration" in override and "end_time" not in override:
+                        forecast_items[index].pop("end_time", None)
+                    if "end_time" in override and "duration" not in override:
+                        forecast_items[index].pop("duration", None)
                     forecast_items[index].update(override)
                     found = True
                     break
@@ -601,7 +674,8 @@ class AdditionalLoad:
         load_adjust = {}
         forecasts = {}
         plan_interval = self.get_arg("plan_interval_minutes", 30)
-        minutes_now_slot = int(self.minutes_now / plan_interval) * plan_interval
+        _, minutes_now = self.additional_load_time_origin()
+        minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
 
         for load_item in self.get_additional_load_forecast_config():
             name = load_item.get("name")
@@ -619,7 +693,7 @@ class AdditionalLoad:
             duration = self.get_additional_load_float(load_item, "duration", 0.0)
             slot_energy = self.get_additional_load_float(load_item, "slot_energy", 0.0)
             energy_total = self.get_additional_load_float(load_item, "energy", 0.0) if "energy" in load_item else None
-            weighting = self.resolve_arg("weighting", load_item.get("weighting", None), None)
+            weighting = self.additional_load_weighting_value(load_item.get("weighting", None))
             source = load_item.get("_source", "yaml")
             auto_expire = load_item.get("_auto_expire", False)
             expires_minutes = load_item.get("_expires_minutes", None)
@@ -629,7 +703,8 @@ class AdditionalLoad:
             start_minutes, end_minutes = self.get_additional_load_window(load_item, duration, minutes_now_slot)
             requested_start_minutes = load_item.get("_requested_start_minutes", start_minutes) if "start_time" not in load_item else start_minutes
             requested_end_minutes = end_minutes
-            if duration <= 0 and not duration_configured and start_minutes is not None and end_minutes is not None:
+            if start_minutes is not None and end_minutes is not None and ("end_time" in load_item or (duration <= 0 and not duration_configured)):
+                # end_time sets the window, so the slot count follows it even when a duration is also given
                 duration = (end_minutes - start_minutes) / 60.0
             duration_minutes = self.additional_load_duration_minutes(duration)
             periods = (duration_minutes + plan_interval - 1) // plan_interval if duration_minutes > 0 else 0
@@ -639,8 +714,9 @@ class AdditionalLoad:
             if auto_expire and expires_minutes is None and end_minutes is not None:
                 expires_minutes = end_minutes
             if auto_expire and source != "yaml" and expires_minutes is not None:
-                self.house_load_additional_forecast_overrides.setdefault(name, {"name": name})["_expires_minutes"] = expires_minutes
-                self.update_additional_load_api_command_metadata(name, {"_expires_at": self.additional_load_minutes_to_stamp(expires_minutes)})
+                expires_at = self.additional_load_minutes_to_stamp(expires_minutes)
+                self.house_load_additional_forecast_overrides.setdefault(name, {"name": name})["_expires_at"] = expires_at
+                self.update_additional_load_api_command_metadata(name, {"_expires_at": expires_at})
 
             if source == "yaml" and energy_total is None and slot_energy == 0 and duration == 0 and not duration_configured:
                 continue
@@ -673,6 +749,8 @@ class AdditionalLoad:
                 slot_start = start_minutes + period * plan_interval
                 slot_end = min(slot_start + plan_interval, end_minutes)
                 slot_minutes = slot_end - slot_start
+                if slot_minutes <= 0:
+                    continue
                 energy, adjustment_energy = self.additional_load_slot_energies(energy_total, slot_energy, weights, weight_total, period, slot_minutes, plan_interval)
                 if slot_end <= minutes_now_slot:
                     continue

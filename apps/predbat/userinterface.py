@@ -685,7 +685,7 @@ class UserInterface:
     def get_arg_bool(value):
         """Convert supported string forms and other values to boolean."""
         if isinstance(value, str):
-            return value.lower() in ["on", "true", "yes", "enabled", "enable", "connected", "1"]
+            return value.lower() in ["on", "true", "yes", "enabled", "enable", "connected"]
         return bool(value)
 
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
@@ -2120,15 +2120,15 @@ class UserInterface:
             # Ignore selections which are just the current value
             return
         if config_item == "load_forecast_delta_api":
-            if value == "off":
-                self.house_load_additional_forecast_overrides.clear()
-            else:
-                name = self.additional_load_command_name(value)
-                if "[" in value:
-                    self.remove_additional_load_runtime_override(name)
-                elif self.has_additional_load_api_command(name):
-                    value = self.preserve_additional_load_api_metadata(value)
+            with self.additional_load_lock:
+                if value == "off":
+                    self.house_load_additional_forecast_overrides.clear()
                 else:
+                    name = self.additional_load_command_name(value)
+                    if "[" not in value and self.has_additional_load_api_command(name):
+                        # Re-sent while active: keep only a frozen start (when start_time is omitted) in the command itself
+                        value = self.preserve_additional_load_api_metadata(value)
+                    # A new, re-sent or removed command drops the cached metadata, so a moved window gets a fresh expiry
                     self.remove_additional_load_runtime_override(name)
         values = item.get("value", "")
         if not values:

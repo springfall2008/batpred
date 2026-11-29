@@ -1656,8 +1656,7 @@ class Fetch:
         self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
 
         # Fetch named additional load forecast deltas
-        self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
-        self.publish_additional_load_forecasts()
+        self.rebuild_additional_load_forecasts()
 
         # Load previous load data
         if self.get_arg("ge_cloud_data", False):
