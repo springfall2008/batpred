@@ -829,6 +829,8 @@ With the Octopus component, Predbat also reads what Octopus says the device is d
 
 - **Smart charge in progress**: if the car is charging (from **car_charging_now**) in a half hour Octopus has no dispatch listed for, that half hour is kept at the dispatch rate as well.
   Octopus starts charging as soon as the car is plugged in, but only lists that first half hour once it has completed, an hour or so later.
+  It can also carry on charging past the end of the dispatches it listed and list that time later too.
+  A car with no **car_charging_now** sensor (one only Octopus controls) is judged on the house load instead, when it is inside the CT clamp: the half hour is kept cheap once the load over the last 5 minutes, and the live load from **load_power** if you have set it, both reach 85% of **input_number.predbat_car_charging_threshold**.
   Octopus also answers with no planned dispatches for a few minutes while it re-plans a charge in progress, so Predbat keeps the last plan it had for up to 10 minutes.
 - **Unplugged, or smart control off**: Octopus is not dispatching anything, so Predbat ignores any planned dispatches Octopus still lists.
 - **Boosting**: a boost is billed at the full rate and Octopus lists it as a boost, so it is never treated as cheap.
