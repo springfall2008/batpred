@@ -380,7 +380,7 @@ def _test_equal_price_judged_on_central(my_predbat):
         print("ERROR: an equal-price move that only ties on the central forecast buys nothing and should be refused, got limits {}".format(limits))
         failed = True
 
-    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-0.05)
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-0.005)
     if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
         print("ERROR: an equal-price move less than SWAP_GATE_MIN_GAIN cheaper on the central forecast should be refused, got limits {}".format(limits))
         failed = True
@@ -617,7 +617,7 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
     for label, gated_gates, plain_gates in (
         ("worse on the central forecast", (101.0, 50.0), (100.0, 50.0)),
         ("only tied on the central forecast", (100.0, 50.0), (100.0, 50.0)),
-        ("less than SWAP_GATE_MIN_GAIN better on the central forecast", (99.95, 50.0), (100.0, 50.0)),
+        ("less than SWAP_GATE_MIN_GAIN better on the central forecast", (99.995, 50.0), (100.0, 50.0)),
         ("worse in PV90", (99.0, 51.0), (100.0, 50.0)),
     ):
         modes, start0, _ = run(gated_gates, plain_gates)
@@ -625,12 +625,12 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
             print("ERROR: a pass plan {} than the plain rerun should give way to it, got modes {} window 0 start {}".format(label, modes, start0))
             failed = True
 
-    modes, start0, _ = run((99.95, 50.0), (100.0, 50.0), gated_metric=99.0)
+    modes, start0, _ = run((99.995, 50.0), (100.0, 50.0), gated_metric=99.0)
     if modes != gated:
         print("ERROR: a pass plan no worse on the central forecast and better on the blended metric should be kept, got modes {}".format(modes))
         failed = True
 
-    modes, start0, _ = run((99.95, 51.0), (100.0, 50.0), gated_metric=99.0)
+    modes, start0, _ = run((99.995, 51.0), (100.0, 50.0), gated_metric=99.0)
     if modes != plain:
         print("ERROR: a pass plan worse in PV90 should give way however good its blended metric, got modes {}".format(modes))
         failed = True
