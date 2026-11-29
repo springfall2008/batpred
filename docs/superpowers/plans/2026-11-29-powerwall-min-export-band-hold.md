@@ -151,9 +151,15 @@
 - Modify: `apps/predbat/tests/test_band_hold_penalty.py`
 - Modify: `docs/inverter-setup.md` or the Tesla page under `docs/` (one paragraph each for the 10-minute export floor and the band-hold penalty; find the Powerwall section with `grep -rn "Powerwall" docs/*.md`)
 
-- [ ] **Step 1: Write the failing-on-main test** `test_marginal_band_hold_rejected`: a full `create_predbat()` plan run (follow an existing whole-plan test that sets rates and a charge window, e.g. in `tests/test_optimise_levels.py`) with a day-rate import of 30.8p, an evening export of 34p, `soc_kw` at 93% and a candidate hold window through the day. With the flag on, the chosen charge limit over the day window is not in 81-96; with the flag off (GE), the 93% hold is still chosen. If no rate setup makes the flag-off case choose the hold, assert instead that the flag-on plan's `metric` for the forced 93% hold exceeds the flag-off one by the expected penalty.
+- [ ] **Step 1: Write the marginal-hold optimiser test** `test_marginal_band_hold_planned_only_when_flag_off`, the acceptance test for #6423. One scenario, planned twice through the real optimiser (`create_predbat()`, then the same calculate-plan entry point an existing whole-plan test uses, e.g. in `tests/test_optimise_levels.py`), differing **only** in `inverter_reserve_full_only_above_80`:
+  - Scenario: `soc_max = 10`, `soc_kw = 9.3` (93%), `set_reserve_enable = True`, constant house load 0.5 kW, PV 0; import 30.8p from now until a 16:00-18:00 window, export 34p in that window and 0p elsewhere; one charge window spanning now to 16:00 (the hold candidate) and the 16:00-18:00 export window; `metric_battery_cycle = 0`, `metric_min_improvement = 0`, `metric_min_improvement_export = 0`, PV10/PV90 weights 0, `best_soc_keep = 0`, losses `battery_loss = battery_loss_discharge = 0.97`, `inverter_loss = 0.97`.
+  - Why it is marginal: holding saves roughly `34 x 0.97 - 30.8 ~ 2.2p` per kWh moved to the evening, while the band-hold penalty is roughly `30.8 x (1/0.97^4 - 1) ~ 4.0p` per kWh of house load held. The hold wins with the flag off and loses with it on.
+  - Flag **off**: assert the chosen plan holds - the day charge window is kept with a limit in 81-96% (`calc_percent_limit(charge_limit_best[0], soc_max)`), i.e. a `HoldChrg` through the day.
+  - Flag **on**: assert the day window is not held in the band - it is removed, or its limit is <= 80 or >= 97.
+  - Both runs: assert the scenario's rates and load are identical (build the scenario in one helper called twice), so the flag is the only difference.
+  - If the flag-off run does not choose the hold, adjust the export rate within the margin (keep `export x 0.97 - 30.8` positive and below the penalty) until it does; do not weaken either assertion.
 
-- [ ] **Step 2: Run it** - `./run_all --test band_hold_penalty > $SCRATCH/band.txt 2>&1; grep ...` - expected PASS with Tasks 2-3 in place.
+- [ ] **Step 2: Run it**: `./run_all --test band_hold_penalty > $SCRATCH/band.txt 2>&1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/band.txt`. Expected: PASS with Tasks 2-3 in place. Red check: with the penalty line in `prediction.py` (and the kernel) temporarily disabled, the flag-on assertion must FAIL. Do this by copying the file aside, not with `git stash`.
 
 - [ ] **Step 3: Docs** paragraph(s) as above, British spelling.
 
