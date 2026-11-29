@@ -295,6 +295,40 @@ def test_additional_load_delete_buttons(my_predbat):
     return failed
 
 
+def test_additional_load_restart_cleanup(my_predbat):
+    """Test the first publish after a restart deletes entities left by a load removed while Predbat was down."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    # A fresh process has no tracking set yet
+    del my_predbat.house_load_additional_forecast_entities
+    stale_sensor = "binary_sensor.predbat_load_forecast_delta_old_heater"
+    stale_button = "button.predbat_load_forecast_delta_old_heater_delete"
+    kept_sensor = "binary_sensor.predbat_load_forecast_delta_dishwasher"
+    other_prefix = "binary_sensor.other_load_forecast_delta_old_heater"
+    unrelated_button = "button.predbat_load_forecast_delta_old_heater"
+    # Earlier tests share this store; start from only the entities this test plants
+    for entity_id in [entity_id for entity_id in my_predbat.ha_interface.dummy_items if "_load_forecast_delta_" in entity_id]:
+        my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+    for entity_id in [stale_sensor, stale_button, kept_sensor, other_prefix, unrelated_button]:
+        my_predbat.ha_interface.dummy_items[entity_id] = "on"
+    my_predbat.ha_interface.delete_state_calls = []
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 1, "energy": 0.4}]
+    my_predbat.refresh_additional_load_forecast_api()
+    deleted = set(my_predbat.ha_interface.delete_state_calls)
+    if deleted != {stale_sensor, stale_button}:
+        print("ERROR: Restart cleanup should delete only this prefix's stale entities, got {}".format(sorted(deleted)))
+        failed = 1
+    if kept_sensor not in my_predbat.ha_interface.dummy_items or kept_sensor not in my_predbat.house_load_additional_forecast_entities:
+        print("ERROR: A load still configured after restart should stay published and tracked")
+        failed = 1
+    if other_prefix not in my_predbat.ha_interface.dummy_items or unrelated_button not in my_predbat.ha_interface.dummy_items:
+        print("ERROR: Restart cleanup should leave other prefixes and non-delete buttons alone")
+        failed = 1
+    for entity_id in [other_prefix, unrelated_button]:
+        my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+    return failed
+
+
 def test_additional_load_rejects_duplicate_safe_names(my_predbat):
     """Test YAML and API names cannot collide after Home Assistant sanitising."""
     failed = 0
@@ -423,6 +457,7 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_multiple_and_api_override,
         test_additional_load_select_api_and_events,
         test_additional_load_delete_buttons,
+        test_additional_load_restart_cleanup,
         test_additional_load_rejects_duplicate_safe_names,
         test_additional_load_publishing_and_expiry,
         test_additional_load_fixed_metadata,

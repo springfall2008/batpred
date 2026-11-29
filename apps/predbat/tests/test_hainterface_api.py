@@ -123,6 +123,18 @@ def test_hainterface_delete_state_api(my_predbat=None):
         if ha_interface.delete_state("sensor.battery") is not False:
             print("ERROR: Non-2xx HTTP state deletion should return False")
             failed += 1
+
+        # HA answers 404 for a state it does not hold: already absent, so the delete succeeded
+        missing_response = create_mock_requests_response(404, {"message": "Entity not found."})
+        missing_response.text = '{"message": "Entity not found."}'
+        mock_delete.return_value = missing_response
+        mock_base.log_messages = []
+        if ha_interface.delete_state("sensor.never_published") is not True:
+            print("ERROR: HTTP 404 state deletion should be treated as already deleted")
+            failed += 1
+        if any("deleting state" in str(message) for message in mock_base.log_messages):
+            print("ERROR: HTTP 404 state deletion should not log a warning")
+            failed += 1
     return failed
 
 

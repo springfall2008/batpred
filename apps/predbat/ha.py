@@ -1506,6 +1506,12 @@ class HAInterface(ComponentBase):
                 if track:
                     self.ha_unavailable("HTTP {} from {}".format(response.status_code, endpoint))
                 return None
+            if delete and response.status_code == 404:
+                # Home Assistant answers 404 for a state it does not hold (never published, or gone with an HA restart).
+                # The state is absent either way, so the delete has done its job - the same as a missing DB row.
+                if track:
+                    self.ha_available()
+                return {}
             if delete and not 200 <= response.status_code < 300:
                 if track:
                     self.ha_available()

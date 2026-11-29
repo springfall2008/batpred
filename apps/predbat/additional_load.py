@@ -702,7 +702,9 @@ class AdditionalLoad:
         Publish named additional load forecast binary sensors for visibility and automation targeting.
         """
         if not hasattr(self, "house_load_additional_forecast_entities"):
-            self.house_load_additional_forecast_entities = set()
+            # First publish since Predbat started: adopt what an earlier run left behind, so a load removed
+            # across a restart is unpublished below instead of lingering (in HA, or forever in a DB-primary store)
+            self.house_load_additional_forecast_entities = self.find_existing_additional_load_entities()
         published_entities = set()
         for name, forecast in self.house_load_additional_forecasts.items():
             attributes = {
@@ -745,6 +747,22 @@ class AdditionalLoad:
             self.unpublish_additional_load_entity(entity_id)
         self.house_load_additional_forecast_entities = published_entities
 
+    def find_existing_additional_load_entities(self):
+        """
+        Return the additional load forecast entities, for this prefix, already present in the state store.
+        """
+        states = self.get_state_wrapper() if hasattr(self, "get_state_wrapper") else None
+        if not isinstance(states, dict):
+            return set()
+        sensor_prefix = "binary_sensor.{}_load_forecast_delta_".format(self.prefix)
+        button_prefix = "button.{}_load_forecast_delta_".format(self.prefix)
+        existing = set()
+        for entity_id in states:
+            entity_id = str(entity_id).lower()
+            if entity_id.startswith(sensor_prefix) or (entity_id.startswith(button_prefix) and entity_id.endswith("_delete")):
+                existing.add(entity_id)
+        return existing
+
     def unpublish_additional_load_entity(self, entity_id):
         """
         Remove a stale additional load forecast entity from HA and the local dashboard cache.
@@ -752,6 +770,7 @@ class AdditionalLoad:
         if hasattr(self, "delete_state_wrapper"):
             self.delete_state_wrapper(entity_id)
         self.dashboard_values.pop(entity_id, None)
+        self.dashboard_index_app.pop(entity_id, None)
         if entity_id in self.dashboard_index:
             self.dashboard_index.remove(entity_id)
 
