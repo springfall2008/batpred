@@ -1068,6 +1068,14 @@ class GatewayMQTT(ComponentBase):
 
         while not self.api_stop:
             try:
+                if self._mqtt_token_is_expired():
+                    self.log("Info: GatewayMQTT: Refreshing expired MQTT token before connecting")
+                    await self._do_token_refresh()
+                    if self._mqtt_token_is_expired():
+                        raise RuntimeError("Expired MQTT token could not be refreshed before connecting")
+                    if self.api_stop:
+                        break
+
                 tls_context = ssl.create_default_context()
 
                 client_id = f"predbat-{self.gateway_device_id}-{uuid.uuid4().hex[:8]}"
@@ -4205,6 +4213,11 @@ class GatewayMQTT(ComponentBase):
             self._staged = {}
         self._commit_inflight = set()
         self.log("Info: GatewayMQTT: Finalized")
+
+    def _mqtt_token_is_expired(self):
+        """Check the JWT expiry, leaving tokens of unknown lifetime to the broker."""
+        expiry = self.extract_jwt_expiry(self.mqtt_token) or self.mqtt_token_expires_at
+        return isinstance(expiry, (int, float)) and 0 < expiry <= self.wall_time()
 
     async def _check_token_refresh(self):
         """Proactively refresh the MQTT JWT when it nears expiry (housekeeping path).

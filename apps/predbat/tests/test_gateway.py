@@ -9292,6 +9292,34 @@ class TestGatewayClockSeams:
             assert record["subscribed"] and all(device_id in topic for topic in record["subscribed"]), "{}: subscribed only to its own topics, got {}".format(label, record["subscribed"])
         assert gw_a.api_stop and gw_b.api_stop, "both loops ran and ended"
 
+    def test_expired_token_is_refreshed_before_first_connection(self):
+        """A failed refresh delays CONNECT and the next attempt uses the replacement token."""
+        from unittest.mock import AsyncMock
+
+        expired_token = "header.eyJleHAiOjF9.signature"  # JWT payload has exp=1
+        gw = self._make_gateway(token=expired_token)
+        attempts = []
+
+        async def refresh():
+            """Fail once, then replace the token as the real refresh would."""
+            attempts.append(gw.mqtt_token)
+            if len(attempts) == 2:
+                gw.mqtt_token = "replacement-token"
+                gw.mqtt_token_expires_at = gw.wall_time() + 3600
+                return True
+            return False
+
+        gw._do_token_refresh = AsyncMock(side_effect=refresh)
+        record = _new_record()
+        clock = InstantClock()
+        with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw)):
+            with _gw_clock(gw, clock):
+                _guarded_run(gw._mqtt_loop())
+
+        assert attempts == [expired_token, expired_token]
+        assert [client["password"] for client in record["clients"]] == ["replacement-token"]
+        assert clock.sleeps == [5]
+
     def test_reconnect_backoff_uses_own_factory_and_clock(self):
         """After a broker error the loop waits on its own clock and reconnects through the same factory."""
         gw = self._make_gateway("pbgw_0123456789ab", "broker-r.example", "tokR")
