@@ -75,6 +75,10 @@ from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask
 # picks up value further out at a proportional cost in planning time.
 PLAN_PASS_WINDOW_BUDGET = 8
 
+# The central-forecast gain a same-price later export move must make to be kept against a worse blended
+# metric (#4292). An exact tie buys nothing and still costs the PV10 scenario, so it is not enough.
+SWAP_GATE_MIN_GAIN = 0.01
+
 
 def available_cpu_count():
     """Return how many CPUs this process may actually use.
@@ -2163,6 +2167,15 @@ class Plan:
             cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, metric_keep, final_iboost, final_carbon_g = handle.get()
             gates.append(dp4(self.export_gate_metric(self.end_record, cost, soc, final_iboost, battery_cycle, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh) + metric_keep))
         return gates[0], gates[1]
+
+    def run_prediction_gates(self, export_window, export_limits):
+        """
+        Return the central-forecast and PV90 gate metrics of a plan with the current charge windows, as
+        get_run_prediction_gates does for a trial; gate90 is None when PV90 is not simulated. PV10 is not run.
+        """
+        handle = self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, export_window, export_limits, PV_SCENARIO_NOMINAL, end_record=self.end_record)
+        handle90 = self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, export_window, export_limits, PV_SCENARIO_PV90, end_record=self.end_record) if self.pv_metric90_weight > 0 else None
+        return self.get_run_prediction_gates((handle, None, handle90))
 
     def in_charge_window(self, charge_window, minute_abs):
         """
@@ -4793,10 +4806,48 @@ class Plan:
     def optimise_swap_export(self, record_charge_windows, record_export_windows, drop=False, debug_mode=False):
         """
         Swap optimisation tries to move export windows later
+
+        A same-price later move can be kept on the central forecast and PV90 against a worse blended metric (#4292).
+        Each such move gains on the central forecast, but it lowers the blended metric the rest of the pass compares
+        against, and a later blended move can then spend central and PV90 to win back what PV10 lost. So when the pass
+        kept any such move, it is run again without them, and its own plan is kept only if it beats that plan on the
+        central forecast and is no worse in PV90.
+        """
+        start_starts = [window["start"] for window in self.export_window_best]
+        start_limits = list(self.export_limits_best)
+        if not self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=True):
+            return
+
+        gated_starts = [window["start"] for window in self.export_window_best]
+        gated_limits = list(self.export_limits_best)
+        gated_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
+
+        self.set_export_plan(start_starts, start_limits)
+        self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=False)
+        plain_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
+
+        keep_gated = gated_gates[0] < plain_gates[0] - SWAP_GATE_MIN_GAIN and (gated_gates[1] is None or gated_gates[1] <= plain_gates[1])
+        self.log("Swap export same-price moves {}: central {} against {} without them, PV90 {} against {} (#4292)".format("kept" if keep_gated else "dropped", gated_gates[0], plain_gates[0], gated_gates[1], plain_gates[1]))
+        if keep_gated:
+            self.set_export_plan(gated_starts, gated_limits)
+
+    def set_export_plan(self, starts, limits):
+        """
+        Put the export windows back to the given starts and limits, saved from export_window_best and export_limits_best
+        """
+        for window_n, start in enumerate(starts):
+            set_window_start(self.export_window_best[window_n], start)
+            self.export_limits_best[window_n] = limits[window_n]
+
+    def optimise_swap_export_pass(self, record_charge_windows, record_export_windows, drop=False, allow_gate=True):
+        """
+        One run of the export swap optimisation, returning how many same-price later moves it kept on the central
+        forecast and PV90 rather than the blended metric. allow_gate=False leaves those moves out
         """
         swapped_target = {}
         curr = self.currency_symbols[1]
         first = True
+        gate_accepts = 0
 
         if self.calculate_best_export and record_export_windows >= 2:
             swapped = True
@@ -4961,7 +5012,9 @@ class Plan:
                             handles = self.launch_run_prediction_metric(self.charge_limit_best, self.charge_window_best, try_export_window, try_export_limits, self.end_record)
                             trials.append((window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles))
 
-                    for gate_pass, (window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles) in [(False, trial) for trial in trials] + [(True, trial) for trial in trials]:
+                    for gate_pass, (window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles) in [(False, trial) for trial in trials] + (
+                        [(True, trial) for trial in trials] if allow_gate else []
+                    ):
                         best_metric, best_battery_value, best_cost, best_keep, best_cycle, best_carbon, best_import, best_export = self.get_run_prediction_metric(handles)
 
                         if self.debug_enable and not gate_pass:
@@ -5003,17 +5056,14 @@ class Plan:
                         trial_gates = None
                         if gate_pass and moves_later and self.export_window_best[window_n]["average"] == self.export_window_best[window_n_target]["average"]:
                             if selected_gates is None:
-                                selected_gates = self.get_run_prediction_gates(
-                                    (
-                                        self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_NOMINAL, end_record=self.end_record),
-                                        None,
-                                        self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, PV_SCENARIO_PV90, end_record=self.end_record) if handles[2] is not None else None,
-                                    )
-                                )
+                                selected_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
                             trial_gates = self.get_run_prediction_gates(handles)
-                            accept = trial_gates[0] <= selected_gates[0] and (trial_gates[1] is None or trial_gates[1] <= selected_gates[1])
+                            # A strict gain on the central forecast: a tie buys nothing and still costs PV10
+                            accept = trial_gates[0] < selected_gates[0] - SWAP_GATE_MIN_GAIN and (trial_gates[1] is None or trial_gates[1] <= selected_gates[1])
 
                         if accept:
+                            if trial_gates is not None:
+                                gate_accepts += 1
                             if self.debug_enable and trial_gates is not None:
                                 self.log(
                                     "Swap export window {} to {} at the same price judged on the central forecast {} (was {}) and PV90 {} (was {}), not the blended metric (#4292)".format(
@@ -5068,6 +5118,7 @@ class Plan:
                     dp2(selected_metric), curr, dp2(selected_cost), curr, dp2(selected_keep), dp2(selected_cycle), dp0(selected_carbon), dp2(selected_import)
                 )
             )
+        return gate_accepts
 
     def optimise_swap_charge(self, record_charge_windows, debug_mode=False):
         """
