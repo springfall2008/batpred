@@ -1602,6 +1602,7 @@ class Fetch:
         self.io_adjusted = {}
         self.low_rates = []
         self.low_rates_tariff = []
+        self.low_rates_tariff_car = []
         self.high_export_rates = []
         self.octopus_slots = [[] for _ in range(self.num_cars)]
         self.cost_today_sofar = 0
@@ -2102,12 +2103,13 @@ class Fetch:
                         self.car_charging_soc[car_n],
                         limit_percent,
                         self.car_charging_limit[car_n],
-                        self.low_rates_tariff,
+                        self.car_low_rate_windows(car_n),
                         self.car_charging_plan_time[car_n],
                     )
                 )
-                # The tariff's own windows: a car cannot export, so the plan's pre-event windows are no use to it
-                self.car_charging_slots[car_n] = self.plan_car_charging(car_n, self.low_rates_tariff)
+                # The tariff's own windows: a car cannot export, so the plan's pre-event windows are no use to it.
+                # Each car's windows are scanned at its own max price, not the highest of all the cars (GH#6428)
+                self.car_charging_slots[car_n] = self.plan_car_charging(car_n, self.car_low_rate_windows(car_n))
                 self.car_planned_by_predbat.add(car_n)
             else:
                 self.log("Car {} charging is not planned as it is not plugged in".format(car_n))
@@ -3905,6 +3907,7 @@ class Fetch:
         self.low_rates_tariff, lowest, highest = self.rate_scan_window(self.rate_import, 5, self.rate_import_cost_threshold, False, alt_rates=alt_rates, pv_light_dark=pv_light_dark)
         self.low_rates = self.low_rates_tariff
         self.log("Low Import rate found rates in range {}{} to {}{}".format(lowest, curr, highest, curr))
+        self.find_car_low_rate_windows(alt_rates=alt_rates, pv_light_dark=pv_light_dark)
 
         event_start = self.rate_import_pre_event_end
         if event_start is not None and self.rate_import_pre_event_threshold > self.rate_import_cost_threshold:
@@ -3923,6 +3926,44 @@ class Fetch:
         # take in the pre-event day rate (GH#5050)
         if self.rate_low_threshold == 0 and highest >= self.rate_min:
             self.rate_import_cost_threshold = highest
+
+    def car_rate_import_threshold(self, car_n):
+        """
+        Return the import threshold car_n's low rate windows are scanned at: the tariff's own threshold, widened to the car's own max price when it has one
+        """
+        tariff_threshold = getattr(self, "rate_import_cost_threshold_tariff", self.rate_import_cost_threshold)
+        max_price = self.car_charging_plan_max_price[car_n] if car_n < len(self.car_charging_plan_max_price) else 0
+        if getattr(self, "car_planning_on_rates", False) and max_price:
+            return max(tariff_threshold, max_price + 0.1)
+        return tariff_threshold
+
+    def find_car_low_rate_windows(self, alt_rates=None, pv_light_dark=None):
+        """
+        Build each car's own low rate windows (low_rates_tariff_car) from its own max price
+
+        set_rate_thresholds() widens the one shared threshold to the highest max price of all the cars, so on a
+        tariff with more than two import rates a car with no max price (0) would otherwise be planned into a band
+        only another car's max price allowed (GH#6428). Each car gets the windows it would have had on its own;
+        a car whose threshold matches the shared one reuses low_rates_tariff.
+        """
+        scans = {self.rate_import_cost_threshold: self.low_rates_tariff}
+        # Remember which shared scan these were built with, so a later low_rates_tariff replacement is not paired with stale per-car windows
+        self.low_rates_tariff_car_base = self.low_rates_tariff
+        self.low_rates_tariff_car = []
+        for car_n in range(self.num_cars):
+            car_threshold = self.car_rate_import_threshold(car_n)
+            if car_threshold not in scans:
+                scans[car_threshold], _, _ = self.rate_scan_window(self.rate_import, 5, car_threshold, False, alt_rates=alt_rates, pv_light_dark=pv_light_dark)
+            self.low_rates_tariff_car.append(scans[car_threshold])
+
+    def car_low_rate_windows(self, car_n):
+        """
+        Return the low rate windows car_n is planned from, falling back to the shared low_rates_tariff
+        """
+        low_rates_tariff_car = getattr(self, "low_rates_tariff_car", [])
+        if car_n < len(low_rates_tariff_car) and getattr(self, "low_rates_tariff_car_base", None) is self.low_rates_tariff:
+            return low_rates_tariff_car[car_n]
+        return self.low_rates_tariff
 
     def find_event_pre_charge(self, tariff_import_max):
         """
@@ -3999,6 +4040,10 @@ class Fetch:
                 self.rate_import_cost_threshold = rate_max + 0.1
             else:
                 self.rate_import_cost_threshold = rate_max - 0.5
+
+        # The tariff's own threshold before any car widens it, so find_low_rate_windows() can give each car only the windows its own max price allows (GH#6428)
+        self.car_planning_on_rates = car_planning_on_rates
+        self.rate_import_cost_threshold_tariff = self.rate_import_cost_threshold
 
         # When we plan car on the rates we need to include all the rates up to the max car price
         if car_planning_on_rates:

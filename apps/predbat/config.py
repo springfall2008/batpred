@@ -977,6 +977,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 1",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_2",
@@ -990,6 +991,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 2",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_3",
@@ -1003,6 +1005,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 3",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_4",
@@ -1016,6 +1019,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 4",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_5",
@@ -1029,6 +1033,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 5",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_6",
@@ -1042,6 +1047,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 6",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_plan_max_price_7",
@@ -1055,6 +1061,7 @@ CONFIG_ITEMS = [
         "default": 0,
         "enable": "num_cars",
         "enable_condition": "num_cars > 7",
+        "default_from": "car_charging_plan_max_price",
     },
     {
         "name": "car_charging_from_battery",
@@ -1436,6 +1443,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 1",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_2",
@@ -1446,6 +1454,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 2",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_3",
@@ -1456,6 +1465,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 3",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_4",
@@ -1466,6 +1476,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 4",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_5",
@@ -1476,6 +1487,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 5",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_6",
@@ -1486,6 +1498,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 6",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "car_charging_plan_time_7",
@@ -1496,6 +1509,7 @@ CONFIG_ITEMS = [
         "default": "07:00:00",
         "enable": "num_cars",
         "enable_condition": "num_cars > 7",
+        "default_from": "car_charging_plan_time",
     },
     {
         "name": "mode",

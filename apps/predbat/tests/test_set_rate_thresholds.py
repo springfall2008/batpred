@@ -1001,6 +1001,98 @@ def test_car_plan_uses_tariff_windows(my_predbat):
     return failed
 
 
+def test_car_windows_follow_each_cars_own_max_price(my_predbat):
+    """Each car is planned from the windows its own max price allows, not the highest of all the cars (GH#6428).
+
+    A three-band tariff (7p 00:00-05:00, 20p 05:00-16:00 and 19:00-24:00, 35p 16:00-19:00) averages 19.17p, so a
+    0.6 low rate threshold puts the tariff's own threshold at 11.5p, and car 1's 25p cap widens the shared one to
+    25.1p. Car 0 at 0 (no cap) must get the tariff's own 7p windows, as if car 1 had no cap, and car 1 the 20p band
+    its cap allows. A car whose threshold matches the shared one reuses low_rates_tariff.
+    """
+    print("**** test_car_windows_follow_each_cars_own_max_price ****")
+    failed = False
+
+    my_predbat.minutes_now = 0
+    my_predbat.forecast_minutes = 24 * 60
+
+    def band(minute):
+        """Return the three-band tariff rate for a minute."""
+        hour = (minute // 60) % 24
+        if hour < 5:
+            return 7.0
+        if 16 <= hour < 19:
+            return 35.0
+        return 20.0
+
+    rate_import = {minute: band(minute) for minute in range(0, 48 * 60)}
+    my_predbat.rate_import = rate_import
+    my_predbat.rate_import_base = rate_import.copy()
+    my_predbat.rate_import_pre_saving = rate_import.copy()
+    my_predbat.rate_import_replicated = {}
+    my_predbat.rate_import_saving_minutes = set()
+    my_predbat.rate_export = {minute: 5.0 for minute in range(0, 48 * 60)}
+    my_predbat.rate_export_base = my_predbat.rate_export.copy()
+    my_predbat.rate_export_pre_saving = my_predbat.rate_export.copy()
+    my_predbat.rate_export_replicated = {}
+    my_predbat.rate_export_saving_minutes = set()
+    my_predbat.rate_min, my_predbat.rate_max, my_predbat.rate_average, _, _ = my_predbat.rate_minmax(rate_import)
+    my_predbat.rate_export_min, my_predbat.rate_export_max, my_predbat.rate_export_average, _, _ = my_predbat.rate_minmax(my_predbat.rate_export)
+    # A manual threshold, so the scan does not tighten it afterwards: 0.6 x 19.17p = 11.5p
+    my_predbat.rate_low_threshold = 0.6
+    my_predbat.rate_high_threshold = 0
+    my_predbat.alert_active_keep = {}
+    my_predbat.manual_soc_keep = {}
+    my_predbat.octopus_intelligent_charging = False
+    my_predbat.num_cars = 2
+
+    def averages(windows):
+        """Return the set of window prices."""
+        return sorted(set(window["average"] for window in windows))
+
+    # Car 0 uncapped, car 1 capped at 25p
+    my_predbat.car_charging_plan_max_price = [0, 25]
+    my_predbat.set_rate_thresholds()
+    tariff_threshold = my_predbat.rate_import_cost_threshold_tariff
+    if tariff_threshold >= 20.0:
+        print("ERROR: test setup: the tariff's own threshold should be below the 20p band, got {}".format(tariff_threshold))
+        failed = True
+    if my_predbat.rate_import_cost_threshold != 25.1:
+        print("ERROR: car 1's 25p cap should still widen the shared threshold to 25.1p, got {}".format(my_predbat.rate_import_cost_threshold))
+        failed = True
+    my_predbat.find_low_rate_windows()
+
+    car0 = my_predbat.car_low_rate_windows(0)
+    car1 = my_predbat.car_low_rate_windows(1)
+    if averages(car0) != [7.0]:
+        print("ERROR: car 0 has no max price, so should only get the tariff's own 7p windows, not the band car 1's cap allows, got {}".format(averages(car0)))
+        failed = True
+    if averages(car1) != [7.0, 20.0]:
+        print("ERROR: car 1's 25p cap should allow the 7p and 20p bands, got {}".format(averages(car1)))
+        failed = True
+    if car1 is not my_predbat.low_rates_tariff:
+        print("ERROR: car 1's threshold matches the shared one, so it should reuse low_rates_tariff rather than scan again")
+        failed = True
+
+    # Two cars sharing one cap behave as before: both get the shared windows
+    my_predbat.car_charging_plan_max_price = [25, 25]
+    my_predbat.set_rate_thresholds()
+    my_predbat.find_low_rate_windows()
+    if my_predbat.car_low_rate_windows(0) is not my_predbat.low_rates_tariff or my_predbat.car_low_rate_windows(1) is not my_predbat.low_rates_tariff:
+        print("ERROR: two cars with the same cap should both be planned from low_rates_tariff")
+        failed = True
+
+    # Replacing low_rates_tariff afterwards falls back to it rather than pairing it with stale per-car windows
+    replaced = [{"start": 0, "end": 60, "average": 1.0}]
+    my_predbat.low_rates_tariff = replaced
+    if my_predbat.car_low_rate_windows(0) is not replaced:
+        print("ERROR: a replaced low_rates_tariff should be used rather than stale per-car windows")
+        failed = True
+
+    if not failed:
+        print("PASS")
+    return failed
+
+
 def test_no_pre_charge_for_an_event_below_the_import_price(my_predbat):
     """An export event that does not beat the tariff's highest import price must not widen the plan's windows.
 
@@ -1619,6 +1711,10 @@ _SNAPSHOT_FIELDS = (
     "car_charging_planned",
     "car_charging_now",
     "car_charging_slots",
+    "car_charging_plan_max_price",
+    "car_planning_on_rates",
+    "rate_import_cost_threshold_tariff",
+    "low_rates_tariff_car",
     # compare.fetch_rates() resets io_adjusted when a tariff replaces the import rates
     "io_adjusted",
 )
@@ -1711,6 +1807,7 @@ def run_set_rate_thresholds_tests(my_predbat):
         failed |= test_pre_event_window_running_into_the_event_is_cut(my_predbat)
         failed |= test_manual_threshold_gets_no_pre_event_windows(my_predbat)
         failed |= test_car_plan_uses_tariff_windows(my_predbat)
+        failed |= test_car_windows_follow_each_cars_own_max_price(my_predbat)
         failed |= test_no_pre_charge_for_an_event_below_the_import_price(my_predbat)
         failed |= test_low_rate_sensors_publish_tariff_windows(my_predbat)
         failed |= test_dispatch_gone_priced_at_tariff_max(my_predbat)
