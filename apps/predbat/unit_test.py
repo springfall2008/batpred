@@ -1213,6 +1213,9 @@ def main():
         sys.exit(0)
 
     if args.jobs > 1:
+        # Each line out as it is printed: the workers' progress is the only sign a long run is alive, and stdout is a
+        # pipe on CI (and a file when redirected), which Python would otherwise buffer until the run ends
+        sys.stdout.reconfigure(line_buffering=True)
         if args.worker or args.debug_file or args.random_run or args.random_profile or args.random_compare:
             print("ERROR: --jobs runs the test registry; it can't be combined with --debug_file or the --random options")
             sys.exit(1)

@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from tests.run_parallel import BLAS_THREAD_VARIABLES, is_progress_line, usable_cpus, load_timings, make_worker_dir, merge_timings, repeat_command, run_workers, tracked_entries, worker_commands, worker_environment, write_timings
 
@@ -172,6 +173,16 @@ def test_run_parallel(my_predbat):
         check("unit_test.py --worker runs the test it is sent and exits cleanly", real.returncode, 0)
         check("unit_test.py --worker reports the test finished", "**** Worker finished: select_tests passed ****" in real.stdout.splitlines(), True)
         check("unit_test.py --worker writes the test's run time", list(load_timings(timings_path)), ["select_tests"])
+
+        # --jobs prints each line as it goes, even into a pipe as on CI. Buffered, nothing would show until the run
+        # ended, so its first line would arrive together with its last rather than while its workers start and run
+        with subprocess.Popen([sys.executable, script, "--jobs", "2", "--test", "select_tests"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as live:
+            arrivals = [(time.time(), line) for line in live.stdout]
+            returncode = live.wait()
+        first_at = next((at for at, line in arrivals if "Running 1 test(s) in 2 workers" in line), None)
+        last_at = arrivals[-1][0] if arrivals else None
+        check("--jobs ends with all tests passed", (returncode, bool(arrivals) and "**** All tests passed in 2 workers" in arrivals[-1][1]), (0, True))
+        check("--jobs prints its progress while it runs, not all at the end", first_at is not None and last_at - first_at > 0.3, True)
 
         # --timings-out: each worker writes its own file and --jobs merges them
         first, second, merged = (os.path.join(log_dir, name) for name in ("first.json", "second.json", "merged.json"))
