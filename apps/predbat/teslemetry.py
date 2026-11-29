@@ -418,11 +418,25 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.soc_energy_kwh = 0.0
         self.soc_max_kwh = None
 
+    def _soc_efficiency(self, name):
+        """One of Predbat's efficiencies (battery_loss, battery_loss_discharge, inverter_loss: 1 minus the loss), or 1.0 when unset or out of range."""
+        value = getattr(getattr(self, "base", None), name, None)
+        return value if isinstance(value, (int, float)) and 0 < value <= 1 else 1.0
+
     def _soc_energy_kwh(self, power_w, start, end):
-        """Energy in kWh that power_w moves out of the battery from start to end (epoch seconds), up to the projection horizon."""
+        """Energy in kWh that power_w moves out of the battery from start to end (epoch seconds), up to the projection horizon.
+
+        battery_power is the power at the AC side, so a discharge takes more out of the battery than it shows and a
+        charge puts in less: Predbat's battery and inverter losses are applied in each direction.
+        """
         end = min(end, self.soc_raw_time + SOC_ESTIMATE_HORIZON_SECONDS)
         if end <= start:
             return 0.0
+        inverter = self._soc_efficiency("inverter_loss")
+        if power_w > 0:
+            power_w = power_w / (self._soc_efficiency("battery_loss_discharge") * inverter)
+        else:
+            power_w = power_w * self._soc_efficiency("battery_loss") * inverter
         return power_w * (end - start) / 3600.0 / 1000.0
 
     def update_soc_estimate(self, raw_percent, battery_power_w, now):

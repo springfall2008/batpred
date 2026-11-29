@@ -116,6 +116,22 @@ def test_new_reading_is_timed_at_poll_midpoint():
     return failed
 
 
+def test_discharge_counts_battery_and_inverter_losses():
+    """Discharge takes more out of the battery than battery_power shows, by Predbat's battery discharge and inverter losses."""
+    print("**** test_discharge_counts_battery_and_inverter_losses ****")
+    failed = False
+    api = make_api()
+    api.base.battery_loss_discharge = 0.97
+    api.base.inverter_loss = 0.96
+    poll(api, 0, 50.0, 6000)
+    poll(api, 2, 50.0, 6000)
+    # 0.2 kWh at the AC side is 0.2 / (0.97 x 0.96) = 0.2148 kWh from the battery, 1.59% of 13.5 kWh
+    if abs(api.dashboard_items[SOC_ENTITY]["state"] - 48.41) > 0.01:
+        print("ERROR: 2 minutes at 6 kW with 3% battery and 4% inverter loss should estimate 48.41%, got {}".format(api.dashboard_items[SOC_ENTITY]["state"]))
+        failed = True
+    return failed
+
+
 def test_battery_stopped_at_reserve_keeps_reading():
     """A battery that has stopped at its reserve reads 0 W, so its new reading is the estimate - not one minute of the old draw below it.
 
@@ -261,6 +277,7 @@ def run_teslemetry_soc_estimate_tests(my_predbat=None):
     failed |= test_new_reading_is_timed_at_poll_midpoint()
     failed |= test_charging_never_raises_estimate()
     failed |= test_battery_stopped_at_reserve_keeps_reading()
+    failed |= test_discharge_counts_battery_and_inverter_losses()
     failed |= test_estimate_clamped_and_bounded()
     failed |= test_no_capacity_publishes_raw()
     failed |= test_run_cycle_refreshes_estimate_between_polls()
