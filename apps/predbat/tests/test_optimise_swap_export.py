@@ -289,8 +289,8 @@ def _run_swap_with_penalties(my_predbat, later_price, blended_penalty, central_p
 
     The penalties stand in for a scenario mix where the move is worse under the PV10 forecast than
     under the central one (#4292), without having to build a load profile that produces it. They are
-    keyed on the plan rather than on how it was queued, so a trial and the pass's final check of the
-    same plan see the same numbers. PV90 is simulated (pv_metric90_weight > 0) so that its gate is
+    keyed on the plan rather than on how it was queued, so a trial, the pass's own baseline and its
+    final check of the same plan all see the same numbers. PV90 is simulated (pv_metric90_weight > 0) so that its gate is
     read, unless pv90_weight is 0."""
     now = my_predbat.minutes_now
     export_window_best = [
@@ -303,8 +303,16 @@ def _run_swap_with_penalties(my_predbat, later_price, blended_penalty, central_p
     real_launch = my_predbat.launch_run_prediction_single
     real_get = my_predbat.get_run_prediction_metric
     real_gates = my_predbat.get_run_prediction_gates
+    real_metric = my_predbat.run_prediction_metric
     # Handles of simulations of a plan with window 0 off, kept alive so that an id is never reused
     moved = {}
+
+    def metric(charge_limit, charge_window, export_window, export_limits, *args, **kwargs):
+        """The pass's own baseline metric, made worse by blended_penalty when the plan has made the move"""
+        result = list(real_metric(charge_limit, charge_window, export_window, export_limits, *args, **kwargs))
+        if export_mode_of(export_limits[0]) == EXPORT_MODE_IDLE:
+            result[0] += blended_penalty
+        return tuple(result)
 
     def launch(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, *args, **kwargs):
         """Queue a scenario, noting it when the plan has moved the export out of window 0"""
@@ -332,6 +340,7 @@ def _run_swap_with_penalties(my_predbat, later_price, blended_penalty, central_p
     my_predbat.launch_run_prediction_single = launch
     my_predbat.get_run_prediction_metric = get
     my_predbat.get_run_prediction_gates = gates
+    my_predbat.run_prediction_metric = metric
     try:
         if whole:
             my_predbat.optimise_swap_export(0, len(export_window_best))
@@ -341,6 +350,7 @@ def _run_swap_with_penalties(my_predbat, later_price, blended_penalty, central_p
         del my_predbat.launch_run_prediction_single
         del my_predbat.get_run_prediction_metric
         del my_predbat.get_run_prediction_gates
+        del my_predbat.run_prediction_metric
         my_predbat.pv_metric90_weight = saved_pv90_weight
     return my_predbat.export_limits_best
 
@@ -368,6 +378,11 @@ def _test_equal_price_judged_on_central(my_predbat):
     limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=0.0)
     if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
         print("ERROR: an equal-price move that only ties on the central forecast buys nothing and should be refused, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-0.05)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: an equal-price move less than SWAP_GATE_MIN_GAIN cheaper on the central forecast should be refused, got limits {}".format(limits))
         failed = True
 
     limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=1.0)
@@ -558,8 +573,9 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
     now = my_predbat.minutes_now
     start_windows = [{"start": now, "end": now + 30, "average": 15.0}, {"start": now + 30, "end": now + 60, "average": 15.0}, {"start": now + 60, "end": now + 90, "average": 15.0}]
 
-    def run(gated_gates, plain_gates, gate_accepts=1):
-        """Run optimise_swap_export with stubbed passes and gates; return (final limits, final window 0 start, calls)"""
+    def run(gated_gates, plain_gates, gate_accepts=1, gated_metric=101.0, plain_metric=100.0):
+        """Run optimise_swap_export with stubbed passes and gates; return (final limits, final window 0 start, calls).
+        By default the gated plan is worse on the blended metric, as a same-price move judged without PV10 usually is"""
         my_predbat.export_window_best = [dict(window) for window in start_windows]
         my_predbat.export_limits_best = [EXPORT_FULL, EXPORT_OFF, EXPORT_OFF]
         calls = []
@@ -570,9 +586,9 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
             if allow_gate:
                 my_predbat.export_window_best[0]["start"] = now + 10
                 my_predbat.export_limits_best[:] = [EXPORT_OFF, EXPORT_FULL, EXPORT_OFF]
-                return gate_accepts
+                return gate_accepts, gated_metric
             my_predbat.export_limits_best[:] = [EXPORT_OFF, EXPORT_OFF, EXPORT_FULL]
-            return 0
+            return 0, plain_metric
 
         def stub_gates(export_window, export_limits):
             """Gates of the gated or the plain plan"""
@@ -601,12 +617,23 @@ def _test_pass_result_checked_against_a_plain_pass(my_predbat):
     for label, gated_gates, plain_gates in (
         ("worse on the central forecast", (101.0, 50.0), (100.0, 50.0)),
         ("only tied on the central forecast", (100.0, 50.0), (100.0, 50.0)),
+        ("less than SWAP_GATE_MIN_GAIN better on the central forecast", (99.95, 50.0), (100.0, 50.0)),
         ("worse in PV90", (99.0, 51.0), (100.0, 50.0)),
     ):
         modes, start0, _ = run(gated_gates, plain_gates)
         if modes != plain or start0 != now:
             print("ERROR: a pass plan {} than the plain rerun should give way to it, got modes {} window 0 start {}".format(label, modes, start0))
             failed = True
+
+    modes, start0, _ = run((99.95, 50.0), (100.0, 50.0), gated_metric=99.0)
+    if modes != gated:
+        print("ERROR: a pass plan no worse on the central forecast and better on the blended metric should be kept, got modes {}".format(modes))
+        failed = True
+
+    modes, start0, _ = run((99.95, 51.0), (100.0, 50.0), gated_metric=99.0)
+    if modes != plain:
+        print("ERROR: a pass plan worse in PV90 should give way however good its blended metric, got modes {}".format(modes))
+        failed = True
 
     modes, start0, _ = run((99.0, None), (100.0, None))
     if modes != gated:

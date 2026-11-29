@@ -4811,12 +4811,14 @@ class Plan:
         A same-price later move can be kept on the central forecast and PV90 against a worse blended metric (#4292).
         Each such move gains on the central forecast, but it lowers the blended metric the rest of the pass compares
         against, and a later blended move can then spend central and PV90 to win back what PV10 lost. So when the pass
-        kept any such move, it is run again without them, and its own plan is kept only if it beats that plan on the
-        central forecast and is no worse in PV90.
+        kept any such move, it is run again without them. Its own plan is kept only if it is no worse in PV90 than that
+        plan, and either beats it by more than SWAP_GATE_MIN_GAIN on the central forecast or is no worse on the central
+        forecast and the blended metric.
         """
         start_starts = [window["start"] for window in self.export_window_best]
         start_limits = list(self.export_limits_best)
-        if not self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=True):
+        gate_accepts, gated_metric = self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=True)
+        if not gate_accepts:
             return
 
         gated_starts = [window["start"] for window in self.export_window_best]
@@ -4824,11 +4826,24 @@ class Plan:
         gated_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
 
         self.set_export_plan(start_starts, start_limits)
-        self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=False)
+        _, plain_metric = self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=False)
         plain_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
 
-        keep_gated = gated_gates[0] < plain_gates[0] - SWAP_GATE_MIN_GAIN and (gated_gates[1] is None or gated_gates[1] <= plain_gates[1])
-        self.log("Swap export same-price moves {}: central {} against {} without them, PV90 {} against {} (#4292)".format("kept" if keep_gated else "dropped", gated_gates[0], plain_gates[0], gated_gates[1], plain_gates[1]))
+        central_gain = gated_gates[0] < plain_gates[0] - SWAP_GATE_MIN_GAIN
+        no_worse = gated_gates[0] <= plain_gates[0] and gated_metric <= plain_metric
+        keep_gated = (central_gain or no_worse) and (gated_gates[1] is None or gated_gates[1] <= plain_gates[1])
+        self.log(
+            "Swap export same-price moves {}, final metric {}: central {} against {} without them, PV90 {} against {}, metric {} against {} (#4292)".format(
+                "kept" if keep_gated else "dropped",
+                gated_metric if keep_gated else plain_metric,
+                gated_gates[0],
+                plain_gates[0],
+                gated_gates[1],
+                plain_gates[1],
+                gated_metric,
+                plain_metric,
+            )
+        )
         if keep_gated:
             self.set_export_plan(gated_starts, gated_limits)
 
@@ -4843,12 +4858,14 @@ class Plan:
     def optimise_swap_export_pass(self, record_charge_windows, record_export_windows, drop=False, allow_gate=True):
         """
         One run of the export swap optimisation, returning how many same-price later moves it kept on the central
-        forecast and PV90 rather than the blended metric. allow_gate=False leaves those moves out
+        forecast and PV90 rather than the blended metric, and the blended metric of the plan it ends with.
+        allow_gate=False leaves those moves out
         """
         swapped_target = {}
         curr = self.currency_symbols[1]
         first = True
         gate_accepts = 0
+        selected_metric = None
 
         if self.calculate_best_export and record_export_windows >= 2:
             swapped = True
@@ -5059,7 +5076,7 @@ class Plan:
                             if selected_gates is None:
                                 selected_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
                             trial_gates = self.get_run_prediction_gates(handles)
-                            # A strict gain on the central forecast: a tie buys nothing and still costs PV10
+                            # A central gain above SWAP_GATE_MIN_GAIN: a tie or a tiny gain buys nothing and still costs PV10
                             accept = trial_gates[0] < selected_gates[0] - SWAP_GATE_MIN_GAIN and (trial_gates[1] is None or trial_gates[1] <= selected_gates[1])
 
                         if accept:
@@ -5119,7 +5136,7 @@ class Plan:
                     dp2(selected_metric), curr, dp2(selected_cost), curr, dp2(selected_keep), dp2(selected_cycle), dp0(selected_carbon), dp2(selected_import)
                 )
             )
-        return gate_accepts
+        return gate_accepts, selected_metric
 
     def optimise_swap_charge(self, record_charge_windows, debug_mode=False):
         """
