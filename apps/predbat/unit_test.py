@@ -14,6 +14,7 @@ import sys
 import glob
 import argparse
 import random
+import tempfile
 from datetime import timedelta
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -484,13 +485,20 @@ from tests.test_annual_export_sweep import (
     test_annual_export_sweep_tariff_threading,
 )
 from tests.test_debug_history import test_debug_history
-from tests.select_tests import choose_tests
+from tests.select_tests import choose_tests, order_longest_first
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, write_timings
+from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
+from tests.test_run_parallel import test_run_parallel
 from tests.test_debug_history_capture import test_debug_history_capture, test_debug_history_capture_slot_alignment, test_debug_history_count_range
 
 # Mock the components and plugin system
 
 KEEP_SCALE = 0.5
+
+# How long each test takes, which --jobs uses to hand out the longest tests first. Refresh it with
+# ./run_all --quick --timings-out ../apps/predbat/tests/test_timings.json when the tests' run times have moved on
+TIMINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests", "test_timings.json")
 
 
 def run_debug_cases(my_predbat):
@@ -624,6 +632,7 @@ def main():
     TEST_REGISTRY = [
         ("secrets", run_secrets_tests, "Secrets loading tests", False),
         ("select_tests", test_select_tests, "--test and -k test selection accepts function names and a test_ prefix", False),
+        ("run_parallel", test_run_parallel, "--jobs shares the tests between workers in their own directories and prints a failed worker's log", False),
         ("env_config", run_env_config_tests, "Per-instance PREDBAT_APPS_FILE / PREDBAT_SECRETS_FILE config tests", False),
         ("export_encoding", run_export_encoding_tests, "Packed export limit encoding accessor tests", False),
         ("export_more_solar_warning", run_export_more_solar_warning_tests, "export_more_solar / set_export_freeze dependency warning tests", False),
@@ -1154,6 +1163,15 @@ def main():
     # name three tests that are not marked slow at all, while the four that are went unmentioned.
     slow_test_names = ", ".join(name for name, _func, _desc, slow in TEST_REGISTRY if slow) or "none currently marked slow"
     parser.add_argument("--quick", "-q", action="store_true", help=f"Skip slow tests ({slow_test_names})")
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        default="1",
+        metavar="N",
+        help=f"Run the selected tests in N worker processes at once, each taking the next test as it finishes one; a failed worker's log is printed at the end. 'auto' (what ./run_all passes) runs up to {AUTO_JOBS} for the whole suite, and one when tests are picked with --test or -k, or with --shuffle",
+    )
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)  # One of --jobs's workers: runs the tests named on stdin
+    parser.add_argument("--timings-out", action="store", metavar="PATH", help="Write each test's run time to PATH as JSON, as tests/test_timings.json holds for --jobs to hand out the longest first")
     parser.add_argument("--shuffle", action="store_true", help="Run the selected tests in a random order, to look for shared-fixture state leaks between tests (see #5079)")
     parser.add_argument("--shuffle-seed", type=int, default=None, metavar="N", help="Seed for --shuffle (default: a random seed, printed at the start of the run)")
     parser.add_argument("--plot", action="store_true", help="Display failure plots on screen (blocks until closed); the PNG is written either way")
@@ -1198,6 +1216,58 @@ def main():
         print("**** Generating {} random scenario(s) starting from seed {} ****".format(args.random_count, args.random_seed))
         scenarios = generate_scenarios(args.random_count, args.random_seed)
         save_scenarios(scenarios, args.random_output)
+        sys.exit(0)
+
+    serial_reason = next(
+        (
+            reason
+            for reason, applies in (("--test", args.test), ("-k", args.keyword), ("--shuffle", args.shuffle), ("--worker", args.worker), ("--debug_file", args.debug_file), ("--random", args.random_run or args.random_profile or args.random_compare))
+            if applies
+        ),
+        None,
+    )
+    jobs = resolve_jobs(args.jobs, usable_cpus(available_cpu_count()), serial_reason)
+    if jobs is None:
+        print("ERROR: --jobs takes a number of workers or 'auto', not '{}'".format(args.jobs))
+        sys.exit(1)
+    args.jobs = jobs
+
+    if args.jobs > 1:
+        # Each line out as it is printed: the workers' progress is the only sign a long run is alive, and stdout is a
+        # pipe on CI (and a file when redirected), which Python would otherwise buffer until the run ends
+        sys.stdout.reconfigure(line_buffering=True)
+        if args.worker or args.debug_file or args.random_run or args.random_profile or args.random_compare:
+            print("ERROR: --jobs runs the test registry; it can't be combined with --debug_file or the --random options")
+            sys.exit(1)
+        tests_to_run, error = choose_tests(TEST_REGISTRY, keyword=args.keyword, test_names=args.test)
+        if error:
+            print(error)
+            sys.exit(1)
+        skipped_count = sum(1 for entry in tests_to_run if args.quick and entry[3])
+        tests_to_run = [entry for entry in tests_to_run if not (args.quick and entry[3])]
+        if args.shuffle:
+            shuffle_seed = args.shuffle_seed if args.shuffle_seed is not None else random.randrange(2**32)
+            random.Random(shuffle_seed).shuffle(tests_to_run)
+            print(f"**** Shuffled test order with seed {shuffle_seed} ****")
+        else:
+            tests_to_run = order_longest_first(tests_to_run, load_timings(TIMINGS_FILE))
+        log_dir = tempfile.mkdtemp(prefix="predbat_workers_")
+        commands = worker_commands(os.path.abspath(__file__), args.jobs, log_dir, ["--plot"] if args.plot else [])
+        env = worker_environment(os.environ, args.jobs, usable_cpus(available_cpu_count()))
+        print("**** Running {} test(s) in {} workers with {} BLAS thread(s) each, logs in {} ****".format(len(tests_to_run), args.jobs, env[BLAS_THREAD_VARIABLES[0]], log_dir))
+        start = time.time()
+        results, never_run = run_workers(commands, [entry[0] for entry in tests_to_run], log_dir, run_dir=os.getcwd(), env=env)
+        if args.timings_out:
+            merge_timings([command[3] for command in commands], args.timings_out)
+        for index, returncode, elapsed, _, worker_ran in results:
+            print("**** Worker {}/{} {} after {:.0f}s, {} test(s) ****".format(index, args.jobs, "passed" if returncode == 0 else "FAILED", elapsed, len(worker_ran)))
+        if never_run:
+            print("**** ERROR: {} test(s) never ran, as every worker had stopped: {} ****".format(len(never_run), " ".join(never_run)))
+        if never_run or any(returncode != 0 for _, returncode, _, _, _ in results):
+            print("**** ERROR: Some tests failed ({:.0f}s) ****".format(time.time() - start))
+            sys.exit(1)
+        skipped = "{} slow tests skipped, ".format(skipped_count) if skipped_count else ""
+        print("**** All tests passed in {} workers ({}{:.0f}s) ****".format(args.jobs, skipped, time.time() - start))
         sys.exit(0)
 
     print("**** Starting Predbat tests ****")
@@ -1274,17 +1344,24 @@ def main():
         print(error)
         sys.exit(1)
 
-    if args.shuffle:
+    if args.worker:
+        # One of --jobs's workers: the tests come one at a time on stdin, each sent once the last has finished
+        registry_by_name = {entry[0]: entry for entry in TEST_REGISTRY}
+        tests_to_run = (registry_by_name[line.strip()] for line in sys.stdin if line.strip())
+
+    if args.shuffle and not args.worker:
         shuffle_seed = args.shuffle_seed if args.shuffle_seed is not None else random.randrange(2**32)
         random.Random(shuffle_seed).shuffle(tests_to_run)
         print(f"**** Shuffled test order with seed {shuffle_seed} ****")
 
-    print(f"**** Running {len(tests_to_run)} test(s) ****")
+    if not args.worker:
+        print(f"**** Running {len(tests_to_run)} test(s) ****")
     # Any test that reaches past the loopback interface fails, naming the host - see tests/network_guard.py
     network_guard.install()
     # Single loop to run all collected tests
     total_time = 0
     skipped_count = 0
+    timings = {}
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
@@ -1311,6 +1388,7 @@ def main():
             print(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
             test_failed = True
         total_time += elapsed
+        timings[name] = elapsed
         end_stamp = time.strftime("%H:%M:%S")
 
         if test_failed:
@@ -1319,12 +1397,19 @@ def main():
             else:
                 print(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             failed = True
-            break
         else:
             if args.keyword or args.test:
                 print(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
                 print(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+        if args.worker:
+            # Asks --jobs for the next test. A failure also ends the loop below, as it ends a serial run
+            print(f"**** Worker finished: {name} {'failed' if test_failed else 'passed'} ****", flush=True)
+        if failed:
+            break
+
+    if args.timings_out:
+        write_timings(timings, args.timings_out)
 
     # Report results
     if failed:

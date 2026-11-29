@@ -9,10 +9,10 @@
 
 """
 Tests for how unit_test.py picks tests from --test and -k: the registry name, the function name and a
-registry name typed with "test_" in front all work.
+registry name typed with "test_" in front all work. Also the order --jobs hands them out in.
 """
 
-from tests.select_tests import choose_tests, keyword_matches, name_matches, select_by_keyword, select_by_name
+from tests.select_tests import choose_tests, keyword_matches, name_matches, order_longest_first, select_by_keyword, select_by_name
 
 
 class _StandIn:
@@ -82,6 +82,13 @@ def test_select_tests(my_predbat):
     check("choose_tests -k test_ is an error, not the whole suite", (entries, error), ([], "ERROR: No tests found matching keyword 'test_'"))
     entries, error = choose_tests(REGISTRY, test_names=["currency_icon_e2e", "no_such_test"])
     check("choose_tests --test with an unknown name is an error", (entries, error), ([], "ERROR: Test 'no_such_test' not found. Use --list to see available tests."))
+
+    # order_longest_first: the order --jobs hands the tests out in
+    order_registry = [(name, _StandIn("test_" + name), name, False) for name in ("a", "b", "c", "d", "e", "f")]
+    order_timings = {"a": 1.0, "b": 10.0, "c": 6.0, "d": 6.0, "e": 0.5}
+    check("order_longest_first puts the longest first, ties in their original order", _names(order_longest_first(order_registry, order_timings)), ["b", "c", "d", "f", "a", "e"])
+    check("order_longest_first with no run times keeps the original order", _names(order_longest_first(order_registry)), _names(order_registry))
+    check("order_longest_first returns a new list, leaving its input alone", order_longest_first(order_registry, order_timings) is order_registry, False)
 
     if failed:
         print("ERROR: test_select_tests FAILED")
