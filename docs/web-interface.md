@@ -245,7 +245,17 @@ leaving the key box empty when you edit one keeps the key already in the file, s
 cannot wipe your credentials. See [AI Chat Agent](apps-yaml.md#ai-chat-agent) for the file format
 if you would rather edit it by hand.
 
-Below the providers are the agent's three permission toggles - **Confirm writes**, **Web search**
+Below the providers is a **System context** box. Describe your installation there - the solar
+array, battery, inverter, car charger and any sensor names worth knowing - and the model can use
+that description to interpret your setup instead of guessing from entity names alone. It is sent
+to the provider on every turn of a conversation that has it switched on, so do not put API keys or
+passwords in it. **Save to apps.yaml** writes it alongside the providers and restarts Predbat as
+usual. The **System context** checkbox in the footer decides whether the conversation you are
+reading includes it: new chats default to on, the choice is remembered per conversation, and
+changing it takes effect from your next message rather than restarting anything. See
+[System context](apps-yaml.md#system-context) for an example and what works well in the text.
+
+Below that are the agent's three permission toggles - **Confirm writes**, **Web search**
 and **HA state access**. They are the same switches as `switch.predbat_chat_confirm_writes`,
 `switch.predbat_chat_web_search` and `switch.predbat_ai_ha_state_enable` under
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
