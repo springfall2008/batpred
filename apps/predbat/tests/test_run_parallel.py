@@ -39,6 +39,7 @@ from tests.run_parallel import (
     tracked_entries,
     worker_commands,
     worker_environment,
+    worker_timings_paths,
     write_timings,
 )
 
@@ -84,6 +85,11 @@ def test_run_parallel(my_predbat):
             "worker_commands starts each worker with --worker and its own timings file",
             worker_commands("unit_test.py", 2, log_dir, ["--plot"])[1],
             [sys.executable, "unit_test.py", "--worker", "--timings-out", os.path.join(log_dir, "timings_2.json"), "--plot"],
+        )
+        check(
+            "worker_timings_paths finds each worker's timings file",
+            worker_timings_paths(worker_commands("unit_test.py", 2, log_dir, ["--plot"])),
+            [os.path.join(log_dir, "timings_1.json"), os.path.join(log_dir, "timings_2.json")],
         )
 
         # Every test runs once, between the workers, and only the runner's own lines reach the console
@@ -181,25 +187,26 @@ def test_run_parallel(my_predbat):
 
         # The time left: the table's times for the tests still to finish, scaled by how the finished ones compared
         now = [100.0]
-        progress = Progress(["b", "a", "c"], {"a": 10, "b": 20}, 2, clock=lambda: now[0])
-        check("Progress expects a test the table doesn't list to take the median time", progress.expected["c"], 20.0)
-        check("Progress starts from the table's times shared between the workers", (progress.remaining(), progress.column()), (25.0, " 0:00 ~0:25 left"))
+        progress = Progress(["b", "a", "c"], {"a": 10, "b": 30}, 2, clock=lambda: now[0])
+        check("Progress expects a test the table doesn't list to take the mean time", progress.expected["c"], 20.0)
+        check("Progress starts from the table's times shared between the workers", (progress.remaining(), progress.column()), (30.0, " 0:00 ~0:30 left"))
         progress.started("b")
         progress.started("a")
         now[0] = 105.0
-        check("Progress counts down the running tests", progress.remaining(), 20.0)
+        check("Progress counts down the running tests", progress.remaining(), 25.0)
         now[0] = 120.0
         progress.finished("a", 20.0)
         check("Progress scales by how long the finished tests took against the table", progress.scale(), 2.0)
-        check("Progress scales the running and queued tests", progress.remaining(), 30.0)
+        check("Progress scales the running and queued tests", progress.remaining(), 40.0)
         progress.worker_stopped()
-        check("Progress shares what is left between the workers still going", progress.remaining(), 60.0)
+        check("Progress shares what is left between the workers still going", progress.remaining(), 80.0)
         progress.started("c")
         progress.finished("b")
-        check("Progress times a test without a reported time from when it started", progress.scale(), (20.0 + 20.0) / (10.0 + 20.0))
+        check("Progress times a test without a reported time from when it started", progress.scale(), (20.0 + 20.0) / (10.0 + 30.0))
         now[0] = 200.0
         check("Progress never goes below nothing left for a test running over", progress.remaining(), 0.0)
         progress.finished("c", 80.0)
+        check("Progress leaves a test the table doesn't list out of the scale", progress.scale(), 1.0)
         check("Progress has nothing left once every test has finished", (progress.remaining(), progress.column()), (0.0, " 1:40 ~0:00 left"))
         clock = [0.0]
         progress = Progress(["x", "y"], {"x": 4, "y": 4}, 1, clock=lambda: clock[0])
@@ -235,13 +242,16 @@ def test_run_parallel(my_predbat):
 
         # --jobs prints each line as it goes, even into a pipe as on CI. Buffered, nothing would show until the run
         # ended, so its first line would arrive together with its last rather than while its workers start and run
-        with subprocess.Popen([sys.executable, script, "--jobs", "2", "--test", "select_tests"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as live:
+        # It also merges the workers' run times into --timings-out, as refreshing test_timings.json does
+        jobs_timings = os.path.join(log_dir, "jobs_timings.json")
+        with subprocess.Popen([sys.executable, script, "--jobs", "2", "--test", "select_tests", "--timings-out", jobs_timings], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as live:
             arrivals = [(time.time(), line) for line in live.stdout]
             returncode = live.wait()
         first_at = next((at for at, line in arrivals if "Running 1 test(s) in 2 workers" in line), None)
         last_at = arrivals[-1][0] if arrivals else None
         check("--jobs ends with all tests passed", (returncode, bool(arrivals) and "**** All tests passed in 2 workers" in arrivals[-1][1]), (0, True))
         check("--jobs prints its progress while it runs, not all at the end", first_at is not None and last_at - first_at > 0.3, True)
+        check("--jobs --timings-out merges the run times the workers wrote", list(load_timings(jobs_timings)), ["select_tests"])
 
         # --timings-out: each worker writes its own file and --jobs merges them
         first, second, merged = (os.path.join(log_dir, name) for name in ("first.json", "second.json", "merged.json"))

@@ -70,8 +70,8 @@ def format_duration(seconds):
 class Progress:
     """How long a --jobs run has been going, and an estimate of how long it has left.
 
-    Each test is expected to take its time in the timings table (a test the table doesn't list, the median of those
-    it does). As tests finish, the time they reported over the time the table expected gives a scale for the rest: a
+    Each test is expected to take its time in the timings table (a test the table doesn't list, the mean of those it
+    does). As tests the table lists finish, the time they reported over the time it expected gives a scale for the rest: a
     machine running the tests at half the table's speed, or slowed by the workers competing for its cores, doubles
     the estimate for every test still to finish. Each test also costs a little the table doesn't hold, from the
     worker making it a fresh Predbat and asking for the next test, so the average of that is added once per test.
@@ -83,9 +83,11 @@ class Progress:
     def __init__(self, names, timings=None, workers=1, clock=time.time):
         """Expect names to run across workers, timed by clock, taking the times in timings (test name to seconds)."""
         timings = timings or {}
-        known = sorted(float(timings[name]) for name in names if name in timings)
-        default = known[len(known) // 2] if known else 1.0
+        known = [float(timings[name]) for name in names if name in timings]
+        default = sum(known) / len(known) if known else 1.0
         self.expected = {name: float(timings.get(name, default)) for name in names}
+        # Tests the table doesn't list, whose times say nothing about how the table compares with this run
+        self.unlisted = {name for name in names if name not in timings}
         self.clock = clock
         self.start = clock()
         self.workers = max(1, int(workers))
@@ -118,8 +120,9 @@ class Progress:
             wall = self.clock() - started if started is not None else None
             if seconds is None:
                 seconds = wall if wall is not None else self.expected[name]
-            self.done_expected += self.expected[name]
-            self.done_actual += float(seconds)
+            if name not in self.unlisted:
+                self.done_expected += self.expected[name]
+                self.done_actual += float(seconds)
             self.done_overhead += max(0.0, wall - float(seconds)) if wall is not None else 0.0
             self.done_count += 1
 
@@ -169,6 +172,11 @@ def is_progress_line(line):
 def worker_commands(script, count, log_dir, extra_args=()):
     """Return the command for each of count workers: script run with --worker, writing its run times to log_dir/timings_<i>.json."""
     return [[sys.executable, script, "--worker", "--timings-out", os.path.join(log_dir, "timings_{}.json".format(index))] + list(extra_args) for index in range(1, count + 1)]
+
+
+def worker_timings_paths(commands):
+    """Return the timings file each command from worker_commands() writes, the path after its --timings-out."""
+    return [command[command.index("--timings-out") + 1] for command in commands if "--timings-out" in command]
 
 
 def usable_cpus(quota_cpus):

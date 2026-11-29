@@ -86,7 +86,8 @@ def test_select_tests(my_predbat):
     # order_longest_first: the order --jobs hands the tests out in
     order_registry = [(name, _StandIn("test_" + name), name, False) for name in ("a", "b", "c", "d", "e", "f")]
     order_timings = {"a": 1.0, "b": 10.0, "c": 6.0, "d": 6.0, "e": 0.5}
-    check("order_longest_first puts the longest first, ties in their original order", _names(order_longest_first(order_registry, order_timings)), ["b", "c", "d", "f", "a", "e"])
+    check("order_longest_first puts a test without a run time first, then the longest, ties in their original order", _names(order_longest_first(order_registry, order_timings)), ["f", "b", "c", "d", "a", "e"])
+    check("order_longest_first keeps tests without run times in their original order", _names(order_longest_first(order_registry, {"b": 1.0, "c": 2.0})), ["a", "d", "e", "f", "c", "b"])
     check("order_longest_first with no run times keeps the original order", _names(order_longest_first(order_registry)), _names(order_registry))
     check("order_longest_first returns a new list, leaving its input alone", order_longest_first(order_registry, order_timings) is order_registry, False)
 

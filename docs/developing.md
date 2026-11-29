@@ -743,7 +743,8 @@ workers all finish at about the same time.
   led by the time so far and an estimate of the time left, such as
   `0:12 ~0:31 left [2/4] **** car_cancel: PASSED in 6.10s ****`. The full output of each worker goes to a log file in the
   temporary directory named at the start of the run.
-- The estimate starts from the run times in `apps/predbat/tests/test_timings.json`, shared between the workers. As tests
+- The estimate starts from the run times in `apps/predbat/tests/test_timings.json` (a test not listed there counts as
+  the average), shared between the workers. As tests
   finish it is scaled by how much faster or slower than those times they ran, so a slower machine, or one where the
   workers compete for the cores, corrects it within the first few tests. It also adds the small cost each test has beyond
   its own reported time (making it a fresh Predbat and fetching the next test).
@@ -754,10 +755,12 @@ workers all finish at about the same time.
   failure that only happens after certain other tests is repeated by running the same tests in the same order in one
   process: the failure output ends with the command for that, such as `./run_all --test random --test units --test car_cancel`.
 - The longest-first order comes from the run times in `apps/predbat/tests/test_timings.json`. A test not listed there
-  counts as a typical test, so a new test doesn't need adding. Refresh the file now and then with
+  is handed out first, as it may be long and a long test started last would hold up the end of the run, so a new test
+  doesn't need adding. Refresh the file now and then with
   `./run_all --quick --jobs 1 --timings-out ../apps/predbat/tests/test_timings.json` (a serial run, so the times aren't inflated by
   the workers competing for the cores).
-- `--shuffle` with `--jobs` hands the tests out in a random order instead.
+- `--shuffle` with an explicit `--jobs N` hands the tests out in a random order instead. Which worker runs which test
+  still depends on timing, so such a run doesn't repeat exactly; hunt order dependencies with a serial `--shuffle` run.
 
 ### Reading the results
 
