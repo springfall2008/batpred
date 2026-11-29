@@ -416,6 +416,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.plan_last_updated_minutes = 0
         self.plan_version = 0
         self.plan_version_content = None
+        self.plan_save_pending = False
         self.plugin_system = None
         self.calculate_plan_every = 5
         self.prediction_started = False
@@ -1025,11 +1026,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.log("Control failures: {} slot(s) in the last 24h {}".format(len(recent), by_mode))
 
     def save_plan(self):
-        """Save the current best plan via the storage component so it can be restored on next startup."""
+        """Save the current best plan for startup recovery and return whether the write succeeded."""
         storage = self.components.get_component("storage") if self.components else None
         if not storage:
             self.log("Warning: Storage component unavailable, cannot save plan")
-            return
+            return False
         plan_data = {
             "charge_window_best": self.charge_window_best,
             "charge_limit_best": self.charge_limit_best,
@@ -1042,12 +1043,16 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             "predbat_version": self.plan_made_by_version,
         }
         try:
-            # No expiry: the plan is only re-saved when it changes, so an unchanged plan can be any age, and
+            # No expiry: once saved, an unchanged plan can be any age, and
             # load_plan() restores it however old it is and decides itself whether it can be executed
-            run_async(storage.save("predbat", "plan", plan_data, format="json"))
+            if not run_async(storage.save("predbat", "plan", plan_data, format="json")):
+                self.log("Warning: Failed to save plan: storage rejected the write")
+                return False
             self.log("Saved plan to storage")
+            return True
         except Exception as e:
             self.log("Warning: Failed to save plan: {}".format(e))
+            return False
 
     def plan_content(self):
         """The current plan as a comparable string, without its timestamps - what one plan_version stands for."""
@@ -1057,19 +1062,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         return json.dumps([self.charge_window_best, self.charge_limit_best, self.export_window_best, export_limits_to_stored(self.export_limits_best), preclip], sort_keys=True, default=str)
 
     def save_plan_if_changed(self):
-        """
-        Advance plan_version and save the plan, only if it differs from the plan the current version was given to.
-
-        A recompute that lands on the same plan, or a run that reuses it, changes nothing; a head window dropped
-        as time moved on, or a new plan, does. Returns True when the plan was saved.
-        """
+        """Version changed plan content and retry pending writes without bumping the version."""
         content = self.plan_content()
-        if content == self.plan_version_content:
+        if content != self.plan_version_content:
+            self.plan_version += 1
+            self.plan_version_content = content
+            self.plan_save_pending = True
+        if not self.plan_save_pending:
             return False
-        self.plan_version += 1
-        self.plan_version_content = content
-        self.save_plan()
-        return True
+        saved = self.save_plan()
+        self.plan_save_pending = not saved
+        return saved
 
     def execution_state_values(self):
         """The four execution flags as a comparable tuple."""
@@ -1215,6 +1218,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.plan_made_by_version = plan_data.get("predbat_version")
         # The restored plan is the one its version stands for, so a recompute that remakes it is not a change
         self.plan_version_content = self.plan_content()
+        self.plan_save_pending = False
         # Window minutes count from the midnight of the day the plan was made. One made on an earlier day is
         # kept, but invalid, so the first run recomputes it before anything executes it
         midnight = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1556,7 +1560,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Calculate the new plan (or re-use existing)
         recompute = self.calculate_plan(recompute=recompute)
 
-        # Persist the plan so it can be restored immediately on next startup, if a recompute or an expired head window changed it
+        # Persist new or previously unsaved plans so the next startup can restore them.
         if self.plan_valid:
             self.save_plan_if_changed()
 
