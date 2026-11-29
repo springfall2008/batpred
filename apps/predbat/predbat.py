@@ -32,11 +32,23 @@ import threading
 
 IS_COMPILED = getattr(sys, "frozen", False)
 
+# OpenBLAS (NumPy's BLAS on Linux) keeps its worker threads busy-waiting after every matrix product. In a LoadML training
+# that spin was 43% of all CPU used (1173 s of CPU against 674 s with this, for the same 299 s of training), taken from
+# whatever else shares the machine, and it held the cores the optimiser step's own threads wanted. Measured between
+# matrix products, every value from 1 to 10 left the same CPU in use (only the products' own), so 4 is at the floor;
+# 0 is not lower, it spins as long as leaving it unset. It is read once when OpenBLAS loads, so it must be set before
+# anything imports NumPy (only components that need it do, lazily); a value already in the environment is kept
+_OPENBLAS_TIMEOUT_PRESET = "OPENBLAS_THREAD_TIMEOUT" in os.environ
+os.environ.setdefault("OPENBLAS_THREAD_TIMEOUT", "4")
+if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
+    # Something imported NumPy first (a new import above "import predbat" in an entry point, say), so this cannot apply
+    print("Warn: NumPy was loaded before predbat.py set OPENBLAS_THREAD_TIMEOUT, so OpenBLAS's idle threads will keep spinning")
+
 import hass as hass
 import pytz
 import asyncio
 
-THIS_VERSION = "v9.10.2"
+THIS_VERSION = "v9.10.3"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 from download import predbat_update_move, predbat_update_download, check_install, read_deploy_git_version, is_valid_predbat_branch, parse_predbat_branch_option, DEFAULT_PREDBAT_REPOSITORY
@@ -565,6 +577,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.io_confirmed_active = False
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
+        # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)
+        self.plan_replace_forced = False
         # Target % of the charge running when the planner started, kept by optimise_charge_limit (calculate_plan)
         self.charge_keep_target = None
         # Repeated Intelligent slot lists are logged briefly between full logs (rate_add_io_slots)
@@ -670,6 +684,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.dynamic_load_car_warned_iog_off = False
         self.dynamic_load_car_warned_dynamic_off = False
         self.dynamic_load_car_run = {}
+        self.dynamic_load_car_charge_from = {}
         self.dynamic_load_car_confirmed = {}
         self.dynamic_load_car_confirmed_periods = {}
         self.dynamic_load_car_saved = {}
@@ -856,6 +871,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.inverter_clock_skew_discharge_end = 0
         self.octopus_url_cache_loaded = False
         self.github_url_cache_loaded = False
+        self.predbat_skipped_version = None
+        self.predbat_skipped_version_loaded = False
         self.load_forecast_history = False
         self.prediction_kernel_enable = False
 
