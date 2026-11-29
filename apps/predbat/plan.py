@@ -76,8 +76,9 @@ from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask
 PLAN_PASS_WINDOW_BUDGET = 8
 
 # The central-forecast gain a same-price later export move must make to be kept against a worse blended
-# metric (#4292). An exact tie buys nothing and still costs the PV10 scenario, so it is not enough.
-SWAP_GATE_MIN_GAIN = 0.01
+# metric (#4292). An exact tie buys nothing and still costs the PV10 scenario, so it is not enough, and
+# a gain of a few hundredths of a penny can vanish once the plan's slots are clipped after optimisation.
+SWAP_GATE_MIN_GAIN = 0.1
 
 
 def available_cpu_count():
