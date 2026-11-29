@@ -636,7 +636,7 @@ def run_log_replay(my_predbat, args, overrides, pv_outcome=None, suffix=None):
     if args.replay_json:
         capture_log(my_predbat, replay_lines)
     rows = replay_forward(my_predbat, args.debug_file, args.replay_log, until=args.replay_until, simulate=simulate, overrides=overrides, pv_outcome=pv_outcome)
-    summary = outcome_summary(my_predbat, rows) if simulate else None
+    summary = outcome_summary(my_predbat, rows) if pv_outcome else None
     label = " ({} PV)".format(pv_outcome) if pv_outcome else ""
     if args.replay_json:
         with open(args.replay_log, errors="replace") as handle:
@@ -661,7 +661,10 @@ def run_log_replay(my_predbat, args, overrides, pv_outcome=None, suffix=None):
         replanned, identical, same_start = summarise(rows, logged="logged_candidate", replayed="replayed_candidate", after_version_change=after)
         print("Replay{}: candidate plans{} - of {} re-plans, {} identical to the log and {} with the same first export window start".format(label, after_label, replanned, identical, same_start))
     rms = soc_rms_error(rows)
-    if rms is not None:
+    if pv_outcome not in (None, "actual"):
+        # The battery was fed different PV on purpose, so drifting from the logged SoC and plans is the point, not a fault
+        print("Replay{}: SoC and plans are expected to differ from the log, as the battery was fed different PV".format(label))
+    elif rms is not None:
         print("Replay{}: simulated SoC differs from the logged SoC by {:.2f}% RMS over {} runs".format(label, rms, len(rows)))
     return summary
 
@@ -1362,6 +1365,9 @@ def main():
         sys.exit(0)
 
     overrides = dict(parse_override(text) for text in (args.override or []))
+    if args.replay_pv_outcome and not (args.debug_file and args.replay_log):
+        print("ERROR: --replay_pv_outcome replays a log, so it needs both --debug_file and --replay_log")
+        sys.exit(2)
     if args.debug_file and args.replay_log:
         outcomes = list(PV_OUTCOMES) if args.replay_pv_outcome == "all" else [args.replay_pv_outcome]
         results = []

@@ -26,7 +26,7 @@ import pytz
 
 from dummy_inverter import DummyInverter
 from predbat import PredBat
-from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats, outcome_summary, PV_OUTCOMES
+from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats, outcome_summary
 from tests.test_single_debug import rescan_rate_windows, rebuild_load_pv_models
 from tests.test_infra import FIXTURE_MINUTES_NOW, TestHAInterface
 
@@ -282,31 +282,40 @@ def run_replay_roundtrip_day_tests(my_predbat):
 
 
 def run_replay_pv_outcome_tests(my_predbat):
-    """A closed-loop replay of an hour of midday PV, once per PV outcome: the PV fed in follows the yaml's forecast case.
+    """A closed-loop replay of an hour of midday PV, once per forecast case: the PV fed in follows the yaml's forecast.
 
-    The harness forecast's p50 is exactly what the dummy generated, with p10 at 0.6 and p90 at 1.2 times it, so the PV
-    totals must come out in those ratios, and more PV must leave more in the battery for no more cost.
+    The harness forecast's p50 is exactly what the dummy generated, with p10 at 0.6 and p90 at 1.2 times it. PV steps
+    from 2 kW to 4 kW half way through the hour, so each run's PV so far pins the gaps to the right minutes. More PV
+    must leave more in the battery for no more cost. Each case replays on a fresh instance, as --replay_pv_outcome all
+    does.
     """
-    # 3 kW from 08:00 to 16:00 against a flat 0.5 kW load, so the 10 kWh battery charges but does not fill in the hour
-    pv_profile = [0.0] * 8 + [3.0] * 8 + [0.0] * 8
+    # Half-hourly kW: 2 kW from 11:00, 4 kW from 11:30 to 16:00, against a flat 0.5 kW load, so the 10 kWh battery
+    # charges but does not fill in the hour
+    pv_profile = [0.0] * 22 + [2.0] + [4.0] * 9 + [0.0] * 16
     failed = 0
     with tempfile.TemporaryDirectory() as folder:
-        replayer, yaml_path, log_path, _ = record_live(datetime(2026, 6, 21, 11, 0), 13, [0.5], pv_profile, {"battery_size": 10}, folder)
+        _, yaml_path, log_path, _ = record_live(datetime(2026, 6, 21, 11, 0), 13, [0.5], pv_profile, {"battery_size": 10}, folder)
         try:
-            replay_forward(replayer, yaml_path, log_path, quiet=True, pv_outcome="pv10")
+            replay_forward(new_predbat(folder), yaml_path, log_path, quiet=True, pv_outcome="pv10")
             print("ERROR: a PV outcome without simulate should be refused")
             failed += 1
         except ValueError:
             pass
-        results = {}
-        for outcome in PV_OUTCOMES:
+        results, pv_at = {}, {}
+        for outcome in ("pv10", "pv50", "pv90"):
+            replayer = new_predbat(folder)
             rows = replay_forward(replayer, yaml_path, log_path, quiet=True, simulate=True, pv_outcome=outcome)
             results[outcome] = outcome_summary(replayer, rows)
-    actual, pv10, pv50, pv90 = (results[outcome] for outcome in PV_OUTCOMES)
-    print("PV outcome replay: " + ", ".join("{} PV {} kWh end SoC {} kWh cost after end value {}p".format(name, summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_less_end_value_p"]) for name, summary in results.items()))
-    if pv50["pv_kwh"] <= 1.0 or abs(pv50["pv_kwh"] - actual["pv_kwh"]) > 0.05:
-        print("ERROR: the PV50 outcome fed {} kWh, expected the {} kWh the dummy generated".format(pv50["pv_kwh"], actual["pv_kwh"]))
-        failed += 1
+            pv_at[outcome] = [row["pv_kwh"] for row in rows]
+    pv10, pv50, pv90 = results["pv10"], results["pv50"], results["pv90"]
+    print("PV outcome replay: " + ", ".join("{} PV {} kWh end SoC {} kWh cost {}p after end value {}p".format(name, summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_p"], summary["cost_less_end_value_p"]) for name, summary in results.items()))
+    # The yaml is taken at 11:00 and the runs follow every 5 minutes, so by the 6th run (11:30) PV50 has fed half an
+    # hour at 2 kW, and by the 12th (12:00) another half hour at 4 kW. A gap read a step early or late misses by 0.17 kWh
+    for run, when, expected in ((6, "11:30", 1.0), (12, "12:00", 3.0)):
+        got = pv_at["pv50"][run - 1] if len(pv_at["pv50"]) >= run else None
+        if got is None or abs(got - expected) > 0.02:
+            print("ERROR: by {} the PV50 outcome had fed {} kWh, expected {} kWh".format(when, got, expected))
+            failed += 1
     for name, summary, ratio in (("PV10", pv10, 0.6), ("PV90", pv90, 1.2)):
         if not math.isclose(summary["pv_kwh"], pv50["pv_kwh"] * ratio, rel_tol=0.01):
             print("ERROR: the {} outcome fed {} kWh, expected {} times PV50's {} kWh".format(name, summary["pv_kwh"], ratio, pv50["pv_kwh"]))

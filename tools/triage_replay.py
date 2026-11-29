@@ -44,6 +44,10 @@ YAML_MINUTES_RE = re.compile(r"^minutes_now: (?:&\S+ )?(\d+)")
 REPLAY_INPUT_MARK = "Replay input:"
 VERSION_RE = re.compile(r"version (v[\d.]+) currently running")
 
+# The --replay_pv_outcome cases a single replay can take, as PV_OUTCOMES in apps/predbat/tests/replay_forward.py
+# (test_triage_replay checks the two match); "all" is left out, as the digest reads one replay's JSON
+PV_OUTCOMES = ("actual", "pv10", "pv50", "pv90")
+
 DIGEST_RUN_LIMIT = 8
 # The plans a differing run record can carry, live against replay: export windows adopted, export windows the
 # re-plan proposed before the adopt decision, and charge windows
@@ -207,7 +211,9 @@ def digest(data, limit=DIGEST_RUN_LIMIT):
                 meta.get("pv_outcome"), outcome.get("until"), outcome.get("cost_p"), outcome.get("import_kwh"), outcome.get("export_kwh"), outcome.get("pv_kwh"), outcome.get("end_soc_kwh"), outcome.get("cost_less_end_value_p")
             )
         )
-    if summary.get("soc_rms_percent") is not None:
+    if meta.get("pv_outcome") not in (None, "actual"):
+        lines.append("note: the battery was fed {} PV instead of the logged PV, so differences from the live log are expected, not a sign the replay's inputs went wrong".format(meta["pv_outcome"]))
+    elif summary.get("soc_rms_percent") is not None:
         lines.append("simulated SoC vs logged SoC: {}% RMS".format(summary["soc_rms_percent"]))
     for cluster in summary.get("clusters") or []:
         lines.append("cluster {} .. {} ({} runs)".format(cluster.get("start"), cluster.get("end"), cluster.get("runs")))
@@ -243,7 +249,7 @@ def parse_args(argv):
     parser.add_argument("--out", required=True, help="directory for the output, JSON, chart and the replay's own predbat.log")
     parser.add_argument("--until", help="stop at the first HH:MM after the yaml")
     parser.add_argument("--simulate", action="store_true", help="step the battery under the replayed plan instead of taking SoC from the log")
-    parser.add_argument("--pv-outcome", choices=["actual", "pv10", "pv50", "pv90"], help="simulate the battery (implies --simulate) fed the yaml's PV10/PV50/PV90 forecast instead of the logged PV")
+    parser.add_argument("--pv-outcome", choices=PV_OUTCOMES, help="simulate the battery (implies --simulate) fed the yaml's PV10/PV50/PV90 forecast instead of the logged PV")
     parser.add_argument("--override", action="append", help="name=value setting change after the yaml is restored (repeatable)")
     return parser.parse_args(argv)
 
