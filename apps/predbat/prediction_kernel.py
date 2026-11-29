@@ -35,10 +35,12 @@ from utils import in_car_slot, in_iboost_slot
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
 # PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
-KERNEL_ABI_VERSION = 14
+# ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
+KERNEL_ABI_VERSION = 15
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
-KERNEL_PARITY_REVISION = 24
+# Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
+KERNEL_PARITY_REVISION = 25
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -140,6 +142,7 @@ class PkContext(ctypes.Structure):
         ("calculate_export_on_pv", ctypes.c_int32),
         ("inverter_can_charge_during_export", ctypes.c_int32),
         ("inverter_support_feedin_first", ctypes.c_int32),
+        ("inverter_reserve_full_only_above_80", ctypes.c_int32),
         ("num_cars", ctypes.c_int32),
         ("car_energy_reported_load", ctypes.c_int32),
         ("car_charging_from_battery", ctypes.c_int32),
@@ -516,6 +519,15 @@ _BATCH_JOB_STRUCT_USABLE = (
 # without limit - the working set of distinct plans in one fan-out is tens, not thousands.
 _EXPORT_LIMIT_BUFFER_CACHE = {}
 _EXPORT_LIMIT_BUFFER_CACHE_MAX = 512
+
+
+def release_export_limit_buffers():
+    """Drop the contents-keyed export-limit buffers once the plan search that filled them is over.
+
+    The buffers only save re-marshalling the same few plans during a search; the next search simply builds
+    them again, so holding them between cycles costs memory for no gain.
+    """
+    _EXPORT_LIMIT_BUFFER_CACHE.clear()
 
 
 def _build_export_limit_array(export_limits):
@@ -902,6 +914,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.calculate_export_on_pv = 1 if pred.calculate_export_on_pv else 0
         ctx.inverter_can_charge_during_export = 1 if pred.inverter_can_charge_during_export else 0
         ctx.inverter_support_feedin_first = 1 if pred.inverter_support_feedin_first else 0
+        ctx.inverter_reserve_full_only_above_80 = 1 if pred.inverter_reserve_full_only_above_80 else 0
         ctx.num_cars = num_cars
         ctx.car_energy_reported_load = 1 if pred.car_energy_reported_load else 0
         ctx.car_charging_from_battery = 1 if pred.car_charging_from_battery else 0

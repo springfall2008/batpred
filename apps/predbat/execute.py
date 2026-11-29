@@ -905,6 +905,15 @@ class Execute:
                     minutes_start = int(self.minutes_now / self.plan_interval_minutes) * self.plan_interval_minutes
                     self.log("Move on charge window start time to avoid wrap - new start {}".format(self.time_abs_str(minutes_start)))
 
+                # Moving the start on does not shorten a window that runs a day or more past it (merged charge and freeze
+                # slots reaching this time tomorrow). Written as clock times, its start and end would then be equal, which
+                # an inverter reads as no window at all, so end it a minute short of a day; the plan rewrites it every cycle.
+                # The clock skew is added to the written times later, so an end skew past the start skew shortens it further
+                charge_window_max = 24 * 60 - 1 - max(0, self.inverter_clock_skew_end - self.inverter_clock_skew_start)
+                if (minutes_end - minutes_start) > charge_window_max:
+                    minutes_end = minutes_start + charge_window_max
+                    self.log("Charge window still a day or longer, end moved to {}".format(self.time_abs_str(minutes_end)))
+
                 # Span midnight allowed?
                 if not inverter.inv_can_span_midnight:
                     # A running overnight window can retain yesterday's start. Start
@@ -1203,6 +1212,13 @@ class Execute:
                 if (minutes_start < self.minutes_now) and ((minutes_end - minutes_start) >= 24 * 60):
                     minutes_start = int(self.minutes_now / self.plan_interval_minutes) * self.plan_interval_minutes
                     self.log("Move on export window start time to avoid wrap - new start {}".format(self.time_abs_str(minutes_start)))
+
+                # As for the charge window: a window still a day or longer would be written with equal start and end clock
+                # times, so end it short of a day, leaving room for the 1 minute export_adjust adds below and for the clock skew
+                export_window_max = 24 * 60 - 2 - max(0, self.inverter_clock_skew_discharge_end - self.inverter_clock_skew_discharge_start)
+                if (minutes_end - minutes_start) > export_window_max:
+                    minutes_end = minutes_start + export_window_max
+                    self.log("Export window still a day or longer, end moved to {}".format(self.time_abs_str(minutes_end)))
 
                 export_adjust = 1
                 # Span midnight allowed?
@@ -1807,6 +1823,8 @@ class Execute:
         export_limit = 0.0
         inverter_support_feedin_first = True
         battery_export_permitted = True
+        min_export_minutes = 5
+        inverter_reserve_full_only_above_80 = False
 
         # Create the inverters only when we don't already have the right number of them. The objects
         # persist across cycles: rebuilding them every cycle wiped any state they accumulated, which
@@ -1878,6 +1896,12 @@ class Execute:
             # charging during Freeze Export means the fleet as a whole cannot recapture PV.
             if not inverter.inv_support_feedin_first:
                 inverter_support_feedin_first = False
+            # Fleet-wide too: one combined export window drives every inverter, so the slowest sets the minimum (GH#6434)
+            min_export_minutes = max(min_export_minutes, inverter.inv_min_export_minutes)
+            # One combined battery is modelled, so a single Powerwall that runs 81-96% holds as a sawtooth makes the
+            # prediction cost the top-ups for the fleet (#6423) - the penalty only discourages such holds
+            if inverter.inv_reserve_full_only_above_80:
+                inverter_reserve_full_only_above_80 = True
             # Fleet-wide for the same reason, applied after the loop
             if not inverter.inv_battery_export_permitted:
                 self.log("Note: Inverter {} is not permitted to export battery energy - export windows disabled".format(inverter.id))
@@ -1924,6 +1948,9 @@ class Execute:
         self.battery_temperature = int(dp0(battery_temperature / self.num_inverters))
         self.current_charge_limit = calc_percent_limit(self.current_charge_limit_kwh, self.soc_max)
         self.inverter_support_feedin_first = inverter_support_feedin_first
+        # Rounded up to the 5 minute step the export search moves in
+        self.min_export_minutes = int((min_export_minutes + 4) // 5 * 5)
+        self.inverter_reserve_full_only_above_80 = inverter_reserve_full_only_above_80
         # A site barred from exporting battery energy gets no export windows. Only those are skipped, not the
         # battery: it still covers the house load and spare solar is still exported, so the rest of the model
         # stays true (GH#5710). set_export_window stays on so a window already on the inverter is switched off.

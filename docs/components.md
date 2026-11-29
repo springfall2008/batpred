@@ -359,16 +359,27 @@ your approval before it runs when `switch.predbat_chat_confirm_writes` is on (th
 
 Each conversation's system prompt (your Predbat snapshot plus the agent's instructions) is
 captured once, when the conversation starts, and replayed byte-for-byte on every later turn rather
-than being rebuilt from live state each time. It is also sent with an explicit prompt-caching
-breakpoint. Together this means a provider that supports prompt caching only charges full price
-for that prompt on the first turn - later turns charge a fraction of it, since the cached portion
-is billed at a steep discount rather than as fresh input. The first turn itself costs slightly
-*more* than it otherwise would, because writing the prompt into the cache is itself a billed
-operation. A provider with no prompt-caching support simply ignores the breakpoint and is
-unaffected either way. Measured against `anthropic/claude-sonnet-5` on OpenRouter, with a roughly
+than being rebuilt from live state each time. It is sent with an explicit prompt-caching
+breakpoint, and, on OpenRouter, so is the newest message in the conversation - so there the cached
+prefix grows to cover the history as well as the static prompt. The same requests carry a stable
+session id, which keeps that conversation routed to the provider that warmed its cache rather than
+starting again somewhere else. Together this means a provider that supports prompt caching only
+charges full price
+for a prefix once - later turns charge a fraction of it, since the cached portion is billed at a
+steep discount rather than as fresh input. The first turn itself costs slightly *more* than it
+otherwise would, because writing the prompt into the cache is itself a billed operation. A
+provider with no prompt-caching support simply ignores the breakpoints and is unaffected either
+way, and a free model on a provider without caching will report no cached tokens however well the
+request is formed. Measured against `anthropic/claude-sonnet-5` on OpenRouter, with a roughly
 2,600-token system prompt: an uncached turn cost $0.005282, and a turn that hit the cache cost
 $0.000580 - about a ninth as much. Treat those figures as an illustration of the mechanism, not a
 guarantee - the actual saving depends on the model, the provider and the size of your own prompt.
+
+Caching works best with the default `max_history` of `0` (unlimited). A non-zero limit trims the
+request to a sliding window, and because that window's starting point moves as the conversation
+grows, the request no longer shares a byte-identical prefix with the previous turn and the cache
+misses. If you set a limit to bound cost, expect the cache saving on the history to largely
+disappear - the static system prompt may still be cached.
 
 #### When to enable (chat)
 
@@ -409,6 +420,7 @@ caution about exposing the web/MCP port outside your home network applies here, 
 | Setting | Type | Default | Description |
 | ------- | ---- | ------- | ----------- |
 | `providers` | Dict | - | Named endpoints, each `{url, api_key, type, model}` - see [apps.yaml](apps-yaml.md#ai-chat-agent). Configuring one is what enables chat; there is no separate `chat_enable` setting. `model` sits on the provider rather than here, since a model id only means anything to the endpoint serving it |
+| `system_context` | String | none | Free text describing the installation's hardware and wiring, included in a conversation's system prompt when that conversation's **System context** toggle is on. See [System context](apps-yaml.md#system-context) |
 | `max_tokens` | Integer | 0 | Maximum tokens per completion; `0` leaves it to the model/provider's own default |
 | `max_tool_rounds` | Integer | 32 | Maximum model round trips (completions) within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls |
 | `max_history` | Integer | 0 | Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart. Bounds cost, not how much is stored. `0` means unlimited |
@@ -540,7 +552,7 @@ Connects directly to the GivEnergy Cloud to control your GivEnergy inverter and 
 | `automatic_evc` | Boolean | No | false | `ge_cloud_automatic_evc` | Set to `true` to wire your GivEnergy EV chargers into `car_charging_energy`, `car_charging_planned`, `car_charging_plugged` and `num_cars` — see [EV chargers](#ev-chargers-gecloud). Separate from `ge_cloud_automatic` because it registers a car |
 | `evc_control` | Boolean | No | false | `ge_cloud_evc_control` | Set to `true` to let Predbat start and stop your EV charger from its car charging plan — see [Charger control](#charger-control-gecloud). Needs `ge_cloud_automatic_evc` |
 | `inverter_control` | Boolean | No | true | `ge_cloud_inverter_control` | Set to `false` to monitor the inverter without Predbat controlling it — see [Monitoring and control](#monitoring-and-control-gecloud). Predbat writes no default settings and `ge_cloud_automatic` is ignored; changes you make to the `_gecloud_` entities are still sent |
-| `poll_settings` | Boolean | No | false | `ge_cloud_poll_settings` | Set to `true` to read every inverter register every 10 minutes. Off, the registers Predbat controls are read at startup and every 12 hours (and again on leaving read only mode, or after a control failure at most every 4 hours), and the rest only when there is no stored copy from the last 7 days — see [Register reads](#register-reads-gecloud) |
+| `poll_settings` | Boolean | No | false | `ge_cloud_poll_settings` | Set to `true` to read every inverter register every 10 minutes. Off, the registers Predbat controls are read at startup and every 12 hours (and again on leaving read only mode, or after a control failure at most every 4 hours and once more 30 minutes later if a slot is still failing), and the rest only when there is no stored copy from the last 7 days — see [Register reads](#register-reads-gecloud) |
 | `load_today_ignore` | Boolean | No | false | `ge_cloud_load_today_ignore` | Set to `true` to ignore GE Cloud load_today data and use the `load_today` sensor from `apps.yaml` instead |
 | `automatic_shared_ct` | Boolean | No | false | `ge_cloud_automatic_shared_ct` | Set to `true` to force shared CT clamp mode — only the first inverter's grid and load readings are used, preventing double-counting on multi-inverter systems with a single shared CT |
 | `automatic_split_ct` | Boolean | No | false | `ge_cloud_automatic_split_ct` | Set to `true` to force split CT clamp mode — each inverter's readings are summed independently. Takes priority over `ge_cloud_automatic_shared_ct` if both are set |
@@ -581,8 +593,14 @@ they are for, for every device including an EMS or Gateway:
   a device the hourly device check has just found.
 - **Straight away** — the control registers are read again when Predbat leaves read only mode, and when a
   [control failure](output-data.md#control-failure-data) shows the inverter is not doing what Predbat asked (at most once every 4 hours).
+  30 minutes after a control failure they are read once more if a slot is still failing, whatever the 4 hours, as a
+  setting can revert after the first read; failures in between share that read. Predbat then rewrites anything that no
+  longer matches its plan.
 
-Predbat keeps its copy of each register up to date when it writes one, so its own changes need no re-read. A change made
+Predbat keeps its copy of each register up to date when it writes one, so its own changes need no re-read. If a read of a
+register fails, Predbat keeps the value it last had but treats it as unconfirmed, and on its next cycle writes that value
+back to the inverter once, so the two agree again. Only registers Predbat controls are written back, and nothing is written
+while Predbat is in read only mode, with `ge_cloud_inverter_control` off, or while the inverter is held off after an error. A change made
 elsewhere, such as in the GivEnergy app, can take up to 12 hours to be seen (7 days for a register Predbat does not control).
 Set `ge_cloud_poll_settings: true` to go back to reading every register every 10 minutes.
 
@@ -1641,13 +1659,15 @@ Supports real-time monitoring (SOC, power flows, operational mode) and full char
 - `number.predbat_sigenergy_<system>_reserve` shows the plant's discharge cut-off SoC, the floor for discharging to the grid. It is read-only: Predbat does not write the reserve on Sigenergy, and the value comes from the plant. Forced exports stop at the higher of Predbat's export target, the discharge cut-off and the backup cut-off
 - With `automatic: true` Predbat turns `switch.predbat_inverter_hybrid` off when every system is AC-coupled: its lifetime totals show PV from a third-party inverter (for example a SolarEdge array beside the battery) and no PV on the Sigenergy inverter's own strings. A system with any native PV keeps the default (on), even if a third-party inverter is fitted as well, and a system with no PV history yet is left alone. The check runs at startup; if you turn the switch back on by hand it is turned off again on the next restart
 - The Sigenergy REST energy-flow reading leaves out third-party PV, although its grid and load figures include it. On a system with a third-party inverter, Predbat works the PV power out from the balance of load, EV charger, battery and grid instead, so `sensor.predbat_sigenergy_<system>_pv_power` no longer drops to 0 between MQTT updates
+- A Sigen EV AC charger's lifetime energy is published as `sensor.predbat_sigenergy_<system>_ac_ev_charge_lifetime`. Sigenergy counts it apart from the house load, although your grid import and the live load power include it, so `sensor.predbat_sigenergy_<system>_load_lifetime` (`load_today`) is the house load plus the charger, which keeps the load history in step with them. With `automatic: true`, once a system's AC charger has recorded energy in its lifetime totals, Predbat sets `car_charging_energy` to the charger's lifetime energy, so with `car_charging_hold` on the car's charging is taken out of the load history exactly rather than estimated from `car_charging_threshold`. This is checked at startup and again each time the lifetime totals are refreshed, so a new charger is picked up after its first charge without a restart. Leave `switch.predbat_car_energy_reported_load` on for a Sigen AC charger. A `car_charging_energy` you set yourself in `apps.yaml` is kept rather than replaced, but the Sigen AC charger is still counted in `load_today`, so add `sensor.predbat_sigenergy_<system>_ac_ev_charge_lifetime` to your `car_charging_energy` list next to your own entries, or that charger's energy stays in the load history (Predbat logs a reminder when it finds the charger). A Sigen DC charger is not covered yet
 
 #### Configuration Options (sigenergy)
 
 | Option | Type | Required | Default | Config Key | Description |
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
 | `app_key` | String | Yes | - | `sigenergy_app_key` | Your Sigenergy Application Key from the Developer Portal |
-| `app_secret` | String | Yes | - | `sigenergy_app_secret` | Your Sigenergy Application Secret |
+| `app_secret` | String | Yes, with `api_key` | - | `sigenergy_app_secret` | Your Sigenergy Application Secret. Self-hosted users always need it, as `oauth` is only available via predbat.com |
+| `auth_method` | String | No | api_key | `sigenergy_auth_method` | `api_key` logs in with the app key and secret. `oauth` never logs in: predbat.com supplies and refreshes the access token, sharing one token between many installations of the same app key. `oauth` requires connecting via predbat.com; self-hosted users use `api_key` |
 | `ca_cert` | String | No | System CAs | `sigenergy_ca_pem` | PEM text of the CA certificate for TLS verification |
 | `client_cert` | String | No | - | `sigenergy_client_pem` | PEM text of the client certificate for mutual TLS |
 | `client_key` | String | No | - | `sigenergy_client_key` | PEM text of the client private key for mutual TLS |
