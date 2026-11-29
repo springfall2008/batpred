@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 
-from tests.run_parallel import BLAS_THREAD_VARIABLES, is_progress_line, usable_cpus, load_timings, make_worker_dir, merge_timings, repeat_command, run_workers, tracked_entries, worker_commands, worker_environment, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, is_progress_line, resolve_jobs, usable_cpus, load_timings, make_worker_dir, merge_timings, repeat_command, run_workers, tracked_entries, worker_commands, worker_environment, write_timings
 
 # Stands in for unit_test.py --worker: runs each test named on stdin, failing those named bad*, sleeping on slow*,
 # and writing output.html where it runs on any name with "write" in it
@@ -132,6 +132,15 @@ def test_run_parallel(my_predbat):
             check("a worker's writes leave the real run directory alone", handle.read(), "coverage/output.html")
         check("a passing worker's directory is removed", [os.path.exists(os.path.join(run_root, "worker_{}".format(index))) for index in passed_index], [False])
         check("a failed worker's directory is kept with what it wrote", [os.path.exists(os.path.join(run_root, "worker_{}".format(index), "coverage", "output.html")) for index in failed_index], [True])
+
+        # --jobs auto (./run_all's default): parallel for the whole suite, one process when it must stay serial
+        check("--jobs auto runs AUTO_JOBS workers on a big machine", resolve_jobs("auto", 16), AUTO_JOBS)
+        check("--jobs auto runs no more workers than cores", resolve_jobs("auto", 2), 2)
+        check("--jobs auto on one core runs serially", resolve_jobs("auto", 1), 1)
+        check("--jobs auto runs serially when the run has to stay in one process", resolve_jobs("auto", 16, "--test"), 1)
+        check("--jobs N is taken as given, whatever the machine or the run", (resolve_jobs("3", 16, "--test"), resolve_jobs(8, 2)), (3, 8))
+        check("--jobs 0 runs serially", resolve_jobs("0", 16), 1)
+        check("--jobs that is neither a number nor auto is refused", resolve_jobs("lots", 16), None)
 
         # Each worker gets its share of the cores for BLAS threads, unless the caller already chose a number
         env = worker_environment({"PATH": "/bin"}, 4, 16)

@@ -486,7 +486,7 @@ from tests.test_annual_export_sweep import (
 )
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import BLAS_THREAD_VARIABLES, load_timings, merge_timings, run_workers, usable_cpus, worker_commands, worker_environment, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -1163,7 +1163,13 @@ def main():
     # name three tests that are not marked slow at all, while the four that are went unmentioned.
     slow_test_names = ", ".join(name for name, _func, _desc, slow in TEST_REGISTRY if slow) or "none currently marked slow"
     parser.add_argument("--quick", "-q", action="store_true", help=f"Skip slow tests ({slow_test_names})")
-    parser.add_argument("--jobs", "-j", type=int, default=1, metavar="N", help="Run the selected tests in N worker processes at once, each taking the next test as it finishes one; a failed worker's log is printed at the end")
+    parser.add_argument(
+        "--jobs",
+        "-j",
+        default="1",
+        metavar="N",
+        help=f"Run the selected tests in N worker processes at once, each taking the next test as it finishes one; a failed worker's log is printed at the end. 'auto' (what ./run_all passes) runs up to {AUTO_JOBS} for the whole suite, and one when tests are picked with --test or -k, or with --shuffle",
+    )
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)  # One of --jobs's workers: runs the tests named on stdin
     parser.add_argument("--timings-out", action="store", metavar="PATH", help="Write each test's run time to PATH as JSON, as tests/test_timings.json holds for --jobs to hand out the longest first")
     parser.add_argument("--shuffle", action="store_true", help="Run the selected tests in a random order, to look for shared-fixture state leaks between tests (see #5079)")
@@ -1211,6 +1217,20 @@ def main():
         scenarios = generate_scenarios(args.random_count, args.random_seed)
         save_scenarios(scenarios, args.random_output)
         sys.exit(0)
+
+    serial_reason = next(
+        (
+            reason
+            for reason, applies in (("--test", args.test), ("-k", args.keyword), ("--shuffle", args.shuffle), ("--worker", args.worker), ("--debug_file", args.debug_file), ("--random", args.random_run or args.random_profile or args.random_compare))
+            if applies
+        ),
+        None,
+    )
+    jobs = resolve_jobs(args.jobs, usable_cpus(available_cpu_count()), serial_reason)
+    if jobs is None:
+        print("ERROR: --jobs takes a number of workers or 'auto', not '{}'".format(args.jobs))
+        sys.exit(1)
+    args.jobs = jobs
 
     if args.jobs > 1:
         # Each line out as it is printed: the workers' progress is the only sign a long run is alive, and stdout is a

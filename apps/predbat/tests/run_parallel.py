@@ -74,6 +74,26 @@ def usable_cpus(quota_cpus):
         return max(1, int(quota_cpus))  # No affinity mask to read (macOS, Windows)
 
 
+# How many workers --jobs auto runs at most. 4 is what CI runs and what the timings were measured with; more
+# workers each hold their own Predbat and numpy, for a smaller saving once the longest tests set the run time
+AUTO_JOBS = 4
+
+
+def resolve_jobs(jobs, cpus, serial_reason=None):
+    """Return how many workers to run for --jobs jobs, an integer or "auto", on cpus usable cores.
+
+    "auto" (which ./run_all passes) runs min(AUTO_JOBS, cpus) workers, unless serial_reason says the run must stay in
+    one process: tests picked by name or keyword, whose whole output the developer wants to see, a --shuffle order
+    that must repeat exactly, or the modes that don't run the test registry. Returns None for a value that is neither.
+    """
+    if str(jobs).strip().lower() == "auto":
+        return 1 if serial_reason else max(1, min(AUTO_JOBS, int(cpus)))
+    try:
+        return max(1, int(jobs))
+    except (TypeError, ValueError):
+        return None
+
+
 def worker_environment(environ, jobs, cpus):
     """Return the environment to run each of jobs workers in, on a machine with cpus usable cores.
 

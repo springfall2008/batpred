@@ -704,14 +704,14 @@ source venv/bin/activate
 
 | Command | What it does |
 | --- | --- |
-| `./run_all` | Runs all the tests |
+| `./run_all` | Runs all the tests, in up to 4 worker processes at once (see [running the tests in parallel](#running-the-tests-in-parallel)) |
 | `./run_all --quick` | Skips the slow tests. This is what the GitHub checks run, so it's the one to use before a PR |
+| `./run_all --quick --jobs 1` | The same, in one process, with every test's full output on screen |
 | `./run_all --list` | Lists all the test names, and which are marked slow |
 | `./run_all --test basic_rates` | Runs one test, by its name in `--list`. Its Python function name (e.g. `test_basic_rates`) also works, as does the name with `test_` in front |
 | `./run_all --test basic_rates --test units` | Runs several named tests |
 | `./run_all -k octopus_` | Runs every test whose name, or Python function name, contains the keyword. A leading `test_` on the keyword is ignored, so `-k test_octopus_` finds the same tests |
 | `./run_all --shuffle` | Runs the tests in a random order (see [finding test order dependencies](#finding-test-order-dependencies)) |
-| `./run_all --quick --jobs 4` | Runs the tests in 4 worker processes at once. This is how the GitHub checks run them. See [running the tests in parallel](#running-the-tests-in-parallel) |
 
 The tests take a while to run, so **always send the output to a file, then search the file afterwards**.
 If you pipe the output straight into `grep` and search for the wrong thing, you have to run everything again!
@@ -726,8 +726,13 @@ grep -n "FAILED\|Traceback\|AssertionError" /tmp/all_tests.txt
 
 ### Running the tests in parallel
 
-`--jobs N` runs the tests you selected in N worker processes at once. The tests wait in one queue, longest first, and each
-worker takes the next one as soon as it finishes the last, so the workers all finish at about the same time.
+`./run_all` runs the whole suite (or `--quick`) in worker processes: as many as the machine has cores, up to 4, which
+is also what the GitHub checks run. When you pick tests with `--test` or `-k`, or run with `--shuffle`, it stays in one
+process, so you see each test's full output and a shuffled order repeats exactly. `--jobs N` sets the number of workers
+yourself (`--jobs 1` runs in one process); running `unit_test.py` directly runs in one process unless you pass `--jobs`.
+
+The tests wait in one queue, longest first, and each worker takes the next one as soon as it finishes the last, so the
+workers all finish at about the same time.
 
 - Each worker runs in a temporary directory of its own laid out like the repository. Tests write files with fixed names
   into `coverage/` (such as `predbat_config.json`, which later tests read back), and workers sharing it would read or
@@ -762,7 +767,8 @@ worker takes the next one as soon as it finishes the last, so the workers all fi
   Search for `Traceback` and `AssertionError`, and check the last line instead.
 - To see which test a log line belongs to, look back for the nearest preceding line starting with `**** Running:`.
 - Predbat's own log for the run is written to `predbat.log` in the `coverage/` directory, and `./run_all` deletes the previous one first.
-  When a test fails, this file shows what Predbat was doing, in the same format as its normal log.
+  When a test fails, this file shows what Predbat was doing, in the same format as its normal log. With parallel workers,
+  each worker writes its own in its own directory, and a failed worker's is kept: its path is in the failure output.
 
 ### Adding a unit test
 
