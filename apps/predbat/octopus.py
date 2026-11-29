@@ -6488,7 +6488,8 @@ class Octopus:
     def publish_saving_session_baseline(self):
         """Publish predbat.saving_session_baseline: the next session's total baseline, with every upcoming session as attributes."""
         sessions = self.saving_session_baselines or []
-        state = None
+        # Home Assistant rejects a null state (the entity is never created), so publish "unknown" until there is a baseline
+        state = "unknown"
         if sessions and sessions[0]["baseline"] is not None:
             state = round(sum(sessions[0]["baseline"]), 3)
         self.dashboard_item(

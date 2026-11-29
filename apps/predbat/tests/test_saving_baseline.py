@@ -274,11 +274,18 @@ def _test_predbat_update(my_predbat):
             sessions = my_predbat.saving_session_baselines
             failed |= _check(len(sessions) == 1 and sessions[0]["joined"], "expected one upcoming session, got {}".format(sessions))
             item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
-            failed |= _check(item is not None, "baseline sensor not published")
+            failed |= _check(item is not None and item.get("state") is not None, "baseline sensor not published with a state: {}".format(item))
             if sessions and sessions[0]["baseline"] is not None:
                 failed |= _check(all(abs(value + 1.5) < 0.01 for value in sessions[0]["baseline"]), "baseline should be -1.5 per half hour, got {}".format(sessions[0]["baseline"]))
             elif store.history_days() >= 7:
                 failed |= _check(sessions and sessions[0]["days_used"] < 5, "baseline missing despite enough history: {}".format(sessions))
+
+            # With no upcoming session the state must still not be null, or Home Assistant rejects the entity
+            my_predbat.octopus_saving_joined_events = []
+            my_predbat.octopus_saving_available_events = []
+            my_predbat.update_saving_session_baseline()
+            item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+            failed |= _check(item is not None and item.get("state") == "unknown", "no-session state should be unknown, got {}".format(item))
 
             # Reloads from Storage after a restart
             my_predbat.saving_baseline = None
