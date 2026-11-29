@@ -3575,7 +3575,10 @@ class Plan:
         try_options = []
         for loop_mode, loop_power in loop_options:
             # Loop on window size
-            loop_start = window["end"] - 5  # Minimum export window size 5 minutes
+            # Minimum export window size: 5 minutes, or longer when the fleet cannot act on one that short (a Powerwall
+            # needs 10, GH#6434). Idle and freeze keep 5 so a window under the minimum is still tried off.
+            min_export_length = self.min_export_minutes if loop_mode == EXPORT_MODE_TARGET else 5
+            loop_start = window["end"] - min_export_length
             while loop_start >= window["start"]:
                 start = loop_start
 

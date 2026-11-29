@@ -95,6 +95,8 @@ TESLA_CAPABILITIES = {
     "target_soc_used_for_discharge": True,
     "reserve_above_soc_charges_from_grid": True,
     "reserve_full_only_above_80": True,
+    # No export window shorter than this, as the device takes a couple of minutes to act on one (GH#6434)
+    "min_export_minutes": 10,
 }
 # max/min_site_meter_power_ac report "no limit" as +/-1e9
 SITE_METER_UNLIMITED = 1_000_000

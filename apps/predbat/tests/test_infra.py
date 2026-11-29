@@ -422,6 +422,7 @@ class TestInverter:
     def __init__(self):
         self.id = 0
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
 
     def refresh_config(self, quiet=False):
         """
