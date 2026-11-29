@@ -9298,25 +9298,22 @@ class TestGatewayClockSeams:
 
         expired_token = "header.eyJleHAiOjF9.signature"  # JWT payload has exp=1
         gw = self._make_gateway(token=expired_token)
-        attempts = []
-
-        async def refresh():
-            """Fail once, then replace the token as the real refresh would."""
-            attempts.append(gw.mqtt_token)
-            if len(attempts) == 2:
-                gw.mqtt_token = "replacement-token"
-                gw.mqtt_token_expires_at = gw.wall_time() + 3600
-                return True
-            return False
-
-        gw._do_token_refresh = AsyncMock(side_effect=refresh)
+        gw.mqtt_token_expires_at = 4_102_444_800  # Metadata disagrees with the JWT.
+        gw.base.oauth_refresh_provider = AsyncMock(
+            side_effect=[
+                {"success": True, "access_token": expired_token},
+                {"success": True, "access_token": "replacement-token"},
+            ]
+        )
         record = _new_record()
         clock = InstantClock()
         with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw)):
             with _gw_clock(gw, clock):
                 _guarded_run(gw._mqtt_loop())
 
-        assert attempts == [expired_token, expired_token]
+        calls = gw.base.oauth_refresh_provider.await_args_list
+        assert [call.kwargs for call in calls] == [{"force": True, "reason": "mqtt_token_expired"}] * 2
+        assert gw.mqtt_token_expires_at == 0
         assert [client["password"] for client in record["clients"]] == ["replacement-token"]
         assert clock.sleeps == [5]
 
