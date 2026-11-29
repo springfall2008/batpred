@@ -41,21 +41,36 @@ def _all_same(first, second):
     return len(first) == len(second) and all(_same_bytes(a, b) for a, b in zip(first, second))
 
 
-def _trained(now_utc, logs=None):
-    """A predictor briefly trained from scratch on synthetic data, and that data."""
-    np.random.seed(42)
-    load_data = _create_synthetic_load_data(n_days=5, now_utc=now_utc)
-    predictor = LoadPredictor(log_func=(logs.append if logs is not None else lambda message: None), learning_rate=0.005)
-    predictor.train(load_data, now_utc, is_initial=True, epochs=3, time_decay_days=7)
-    return predictor, load_data
+# The one training every test starts from: (predictor, load data, now_utc, numpy random state after training)
+_TRAINED = []
+
+
+def _trained(logs=None):
+    """A predictor briefly trained from scratch on synthetic data, that data and the now_utc it was trained at.
+
+    The training runs once and each call gets a deep copy of it, which is exactly what training again would give: the
+    same seed, data and settings, with numpy's global random state put back to where that training left it. Training
+    ten times over was nearly all of this suite's run time. logs, if given, collects what the copy logs from here on.
+    """
+    if not _TRAINED:
+        now_utc = datetime.now(timezone.utc)
+        np.random.seed(42)
+        load_data = _create_synthetic_load_data(n_days=5, now_utc=now_utc)
+        predictor = LoadPredictor(log_func=lambda message: None, learning_rate=0.005)
+        predictor.train(load_data, now_utc, is_initial=True, epochs=3, time_decay_days=7)
+        _TRAINED.append((predictor, load_data, now_utc, np.random.get_state()))
+    predictor, load_data, now_utc, random_state = _TRAINED[0]
+    np.random.set_state(random_state)
+    copied = copy.deepcopy(predictor)
+    copied.log = logs.append if logs is not None else (lambda message: None)
+    return copied, copy.deepcopy(load_data), now_utc
 
 
 def test_release_keeps_inference_weights_and_frees_training_state(my_predbat=None):
     """After a save, release keeps float16 weights and biases, drops the moments, and predicts within float16 rounding"""
     print("\n=== Testing release_training_state() after a save ===")
     failed = 0
-    now_utc = datetime.now(timezone.utc)
-    predictor, _ = _trained(now_utc)
+    predictor, _, _ = _trained()
     probe = np.random.default_rng(1).standard_normal((32, TOTAL_FEATURES)).astype(np.float32)
     before, _, _, _ = predictor._forward(probe)
     with tempfile.TemporaryDirectory() as folder:
@@ -87,7 +102,7 @@ def test_release_needs_a_model_file(my_predbat=None):
     """Without a successful save or load there is no file to restore from, so release keeps everything"""
     print("\n=== Testing release_training_state() refuses without a model file ===")
     failed = 0
-    predictor, _ = _trained(datetime.now(timezone.utc))
+    predictor, _, _ = _trained()
     state = copy.deepcopy(_training_state(predictor))
     if predictor.release_training_state():
         print("ERROR: release_training_state() released state that was never saved")
@@ -104,7 +119,7 @@ def test_restore_is_bit_identical(my_predbat=None):
     """Restoring after a release brings back the saved weights, biases, moments and step count exactly"""
     print("\n=== Testing the training state restores bit for bit ===")
     failed = 0
-    predictor, _ = _trained(datetime.now(timezone.utc))
+    predictor, _, _ = _trained()
     with tempfile.TemporaryDirectory() as folder:
         predictor.save(os.path.join(folder, "model.npz"))
         state, adam_t = copy.deepcopy(_training_state(predictor)), predictor.adam_t
@@ -125,8 +140,7 @@ def test_fine_tune_after_release_matches_bitwise(my_predbat=None):
     """A fine-tune that starts from released state gives exactly the model a never-released one gives"""
     print("\n=== Testing a fine-tune after release is bit-identical ===")
     failed = 0
-    now_utc = datetime.now(timezone.utc)
-    released, load_data = _trained(now_utc)
+    released, load_data, now_utc = _trained()
     with tempfile.TemporaryDirectory() as folder:
         released.save(os.path.join(folder, "model.npz"))
         kept = copy.deepcopy(released)
@@ -150,7 +164,7 @@ def test_save_after_release_writes_full_precision(my_predbat=None):
     """Saving released state writes the full float64 state, not the float16 copies"""
     print("\n=== Testing save() after release writes full precision ===")
     failed = 0
-    predictor, _ = _trained(datetime.now(timezone.utc))
+    predictor, _, _ = _trained()
     with tempfile.TemporaryDirectory() as folder:
         predictor.save(os.path.join(folder, "model.npz"))
         state = copy.deepcopy(_training_state(predictor))
@@ -175,9 +189,8 @@ def test_restore_falls_back_when_the_file_changed(my_predbat=None):
     """If the model file has gone, training still runs from the float16 weights upcast, with fresh moments and a warning"""
     print("\n=== Testing restore falls back when the model file is gone ===")
     failed = 0
-    now_utc = datetime.now(timezone.utc)
     logs = []
-    predictor, load_data = _trained(now_utc, logs)
+    predictor, load_data, now_utc = _trained(logs)
     dtypes = [array.dtype for array in predictor.weights + predictor.biases]
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "model.npz")
@@ -207,9 +220,8 @@ def test_release_refuses_once_the_state_moves_on_from_the_file(my_predbat=None):
     """After training or re-initialising without a save, the file no longer holds the state, so release refuses rather than roll it back"""
     print("\n=== Testing release refuses once the state differs from the model file ===")
     failed = 0
-    now_utc = datetime.now(timezone.utc)
     for change in ("fine-tune", "re-initialise"):
-        predictor, load_data = _trained(now_utc)
+        predictor, load_data, now_utc = _trained()
         with tempfile.TemporaryDirectory() as folder:
             predictor.save(os.path.join(folder, "model.npz"))
             if change == "fine-tune":
@@ -258,7 +270,7 @@ def test_component_releases_after_loading_a_model(my_predbat=None):
     from load_ml_component import LoadMLComponent
 
     failed = 0
-    predictor, _ = _trained(datetime.now(timezone.utc))
+    predictor, _, _ = _trained()
     predictor.validation_mae = 0.1
     with tempfile.TemporaryDirectory() as folder:
         predictor.save(os.path.join(folder, "predbat_ml_model.npz"))
@@ -282,9 +294,8 @@ def test_component_releases_after_saving_a_training(my_predbat=None):
     from load_ml_component import LoadMLComponent
 
     failed = 0
-    now_utc = datetime.now(timezone.utc)
     for with_file in (True, False):
-        predictor, load_data = _trained(now_utc)
+        predictor, load_data, _ = _trained()
         predictor.train_curriculum = lambda *args, **kwargs: 0.05  # the training itself is covered elsewhere
         with tempfile.TemporaryDirectory() as folder:
             component = LoadMLComponent.__new__(LoadMLComponent)

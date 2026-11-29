@@ -779,6 +779,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/chat/rename", self.chat_page.html_chat_rename)
         app.router.add_post("/chat/delete", self.chat_page.html_chat_delete)
         app.router.add_get("/chat/history", self.chat_page.html_chat_history)
+        app.router.add_post("/chat/system-context", self.chat_page.html_chat_system_context)
         app.router.add_post("/chat/send", self.chat_page.html_chat_send)
         app.router.add_get("/chat/stream", self.chat_page.html_chat_stream)
         app.router.add_post("/chat/confirm", self.chat_page.html_chat_confirm)
