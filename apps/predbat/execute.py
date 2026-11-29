@@ -1291,6 +1291,11 @@ class Execute:
                         # car SoC, which a sensor reporting the car charging outranks.
                         self.log("Car charging from battery is off, car {} is charging now".format(car_n))
                         car_hold = True
+                    elif self.octopus_unlisted_load_holding(car_n):
+                        # No sensor, but the house load shows the car charging in a smart charge Octopus has not
+                        # listed: no slot either, as the half hour is not priced cheap on that evidence alone
+                        self.log("Car charging from battery is off, car {} is charging in an unlisted smart charge, seen on the house load".format(car_n))
+                        car_hold = True
                     elif self.car_charging_slots[car_n]:
                         window = self.car_charging_slots[car_n][0]
                         if self.car_charging_soc[car_n] >= self.car_charging_limit[car_n]:

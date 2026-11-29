@@ -36,6 +36,7 @@ from const import (
     OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES,
     PREDICT_STEP,
     DYNAMIC_LOAD_CAR_START_MINUTES,
+    DYNAMIC_LOAD_CAR_LOAD_MINUTES,
     OCTOPUS_API_URL,
     OCTOPUS_BACKEND_API_URL,
 )
@@ -5372,11 +5373,14 @@ class Octopus:
                 held_charged.discard(period_start)
                 released = True
                 continue
-            if source is None and not self.octopus_dispatch_tail(held, period_minute, minute_exact) and self.octopus_charging_unlisted(car_n, period_minute, load=now is None):
+            if source is None and not self.octopus_dispatch_tail(held, period_minute, minute_exact) and self.octopus_charging_unlisted(car_n):
                 source = DISPATCH_SOURCE_CHARGING_UNLISTED
             if source is not None:
                 held[period_start] = source
         self.octopus_held_save()
+        if now is None:
+            # The load window is the last cycle's, so only the cycle judges it
+            self.octopus_unlisted_load_update()
         return released
 
     def octopus_held_withdrawn(self, car_n, period_start, planned, minute_exact=None):
@@ -5472,10 +5476,9 @@ class Octopus:
             minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
         return minute_exact - period_minute < OCTOPUS_DISPATCH_TAIL_MINUTES
 
-    def octopus_charging_unlisted(self, car_n, period_minute=None, load=True):
+    def octopus_charging_unlisted(self, car_n):
         """
-        Whether car_n is charging in a smart charge Octopus has not listed a planned dispatch for, in the half
-        hour from period_minute.
+        Whether car_n is charging in a smart charge Octopus has not listed a planned dispatch for.
 
         Octopus starts charging as soon as the car is plugged in, but never lists that first half hour
         as a planned dispatch - only as a completed one, an hour or so later, billed off-peak. Seen on
@@ -5501,36 +5504,55 @@ class Octopus:
         a half hour held from it is not let go. The snapshot decides only when the sensor gives no
         evidence (see car_charging_now_reading()).
 
-        A car with no car_charging_now sensor at all is judged on the house load instead, when it is inside the
-        CT clamp (see octopus_unlisted_load_charging()). Only at the cycle (load True): the 15 second poll passes
-        False, as the load window is the last cycle's. Without this an Octopus-only car - a charger Octopus drives
-        with no integration of its own, or one whose integration was removed - could never be seen charging past
-        the end of its listed dispatches, and the battery covered the car while Octopus carried on charging it.
+        A car with no car_charging_now sensor to read is never held here: the house load is not evidence enough to
+        price a half hour cheap (see octopus_unlisted_load_update()).
         """
         if car_n not in self.octopus_slots_planned:
             return False
         charging = self.car_charging_now_reading(car_n)
         if charging is None:
             charging = car_n < len(self.car_charging_now) and self.car_charging_now[car_n]
-        from_load = not charging and load and period_minute is not None and car_n not in self.dynamic_load_car_sensors
-        if not charging and not from_load:
+        if not charging:
             return False
+        return self.octopus_smart_control_in_progress(car_n)
+
+    def octopus_smart_control_in_progress(self, car_n):
+        """
+        Whether Octopus reports car_n's device as SMART_CONTROL_IN_PROGRESS, from the current_state of the Octopus
+        component's dispatch sensor for the car (see octopus_charging_unlisted()).
+        """
         entity_id = self.get_arg("octopus_intelligent_slot", None, index=car_n, indirect=False)
         if not entity_id or not isinstance(entity_id, str) or entity_id.startswith("re:"):
             return False
-        if self.get_state_wrapper(entity_id=entity_id, attribute="current_state") != OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS:
+        return self.get_state_wrapper(entity_id=entity_id, attribute="current_state") == OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS
+
+    def car_charging_now_missing(self, car_n):
+        """
+        Whether car_n's car_charging_now names an entity Home Assistant no longer has at all - its integration removed,
+        or the entity renamed. One reading unknown or unavailable is still there, only without a reading for now.
+        """
+        entity_id = self.dynamic_load_car_sensors.get(car_n)
+        if not entity_id:
             return False
-        return bool(charging) or self.octopus_unlisted_load_charging(car_n, period_minute)
+        return self.get_state_wrapper(entity_id=entity_id.split("$")[0], raw=True) is None
+
+    def octopus_unlisted_load_car(self, car_n):
+        """
+        Whether car_n is judged on the house load for an unlisted smart charge (see octopus_unlisted_load_update()): an
+        Octopus Intelligent car with a dispatch sensor of its own, inside the CT clamp (car_energy_reported_load), with
+        no car_charging_now sensor to read - none set, or one Home Assistant no longer has (car_charging_now_missing()).
+        """
+        if not self.car_energy_reported_load or car_n not in self.octopus_slots_planned:
+            return False
+        return car_n not in self.dynamic_load_car_sensors or self.car_charging_now_missing(car_n)
 
     def octopus_unlisted_load_charging(self, car_n, period_minute):
         """
-        Whether the house load shows car_n, which has no car_charging_now sensor, charging in the half hour from
-        period_minute during a smart charge Octopus has not listed (see octopus_charging_unlisted()).
+        Whether the house load shows car_n charging in the half hour from period_minute (see octopus_unlisted_load_update()).
 
-        Only for a car inside the CT clamp (car_energy_reported_load), whose charging is part of the house load, and
-        only once the PREDICT_STEP minutes load_last_period averages lie inside the half hour: at the boundary they are
-        the previous half hour's. Skipped just after midnight, when the load_today sensor resets, and without load
-        history, as the dispatch check skips them (see dynamic_load_car_evidence()).
+        Only once the PREDICT_STEP minutes load_last_period averages lie inside the half hour: at the boundary they are the
+        previous half hour's. Skipped just after midnight, when the load_today sensor resets, and without load history, as
+        the dispatch check skips them (see dynamic_load_car_evidence()).
 
         This is positive evidence, so it asks more than the dispatch check's "not low": load_last_period must reach the
         car's low-load cut-off (dynamic_load_car_low_kw()), and so must the live load where load_power is set. A cloud
@@ -5538,7 +5560,7 @@ class Octopus:
         windows, so a high window alone could be one step; the live load confirms it. A live load with no reading is no
         evidence. Without load_power the window decides alone, as it does for the dispatch check.
         """
-        if not self.car_energy_reported_load or not self.load_minutes or self.minutes_now <= 5:
+        if not self.load_minutes or self.minutes_now <= 5:
             return False
         if self.minutes_now - PREDICT_STEP < period_minute:
             return False
@@ -5549,11 +5571,68 @@ class Octopus:
         if live_configured and (live_load is None or live_load < low_kw):
             return False
         self.log(
-            "Octopus Intelligent: car {} has no car_charging_now sensor, load last period {:.2f}kW and live load {} are over {:.2f}kW during a smart charge with no planned dispatch - holding the half hour from {} as an unlisted smart charge".format(
-                car_n, self.load_last_period, "{:.2f}kW".format(live_load) if live_load is not None else "not configured", low_kw, self.time_abs_str(period_minute)
+            "Octopus Intelligent: car {} has no car_charging_now sensor, load last period {:.2f}kW and live load {} are over {:.2f}kW during a smart charge with no planned dispatch - holding the battery for the car, at the day rate until Octopus lists the dispatch".format(
+                car_n, self.load_last_period, "{:.2f}kW".format(live_load) if live_load is not None else "not configured", low_kw
             )
         )
         return True
+
+    def octopus_unlisted_load_update(self):
+        """
+        At the 5 minute cycle, start or stop holding the battery for a car with no car_charging_now sensor that the house
+        load shows charging in a smart charge Octopus has not listed a planned dispatch for (octopus_unlisted_load_car()).
+
+        Octopus can carry on charging past the end of the dispatches it listed, and list that time only later, as completed
+        dispatches billed off-peak. Seen with an Octopus-only car - a charger Octopus drives with no integration of its own,
+        or one whose integration was removed - which could never be seen charging there, so the battery covered the car.
+
+        The house load cannot tell the car from a shower or an oven while the car sits plugged in, so the half hour is not
+        held at the dispatch rate as octopus_charging_unlisted() holds it: a high load that was not the car would price it
+        cheap, and use the daily cap, for a half hour Octopus bills at the day rate. The battery is held instead (see
+        execute_plan()'s "Hold for car"), which a wrong guess costs little, and the cheap rate comes when Octopus lists the
+        completed dispatch.
+
+        The hold starts while Octopus reports SMART_CONTROL_IN_PROGRESS, no planned dispatch is running and it is past the
+        dispatch tail (octopus_dispatch_tail()), once the load shows the car charging (octopus_unlisted_load_charging()).
+        It runs across half hour boundaries, and stops by the dispatch check's own cancel rule: the load low, and the live
+        load too where load_power is set (dynamic_load_car_load_low()), for DYNAMIC_LOAD_CAR_LOAD_MINUTES - so one low step
+        of a cloud load counter does not stop it. A reading that is not low, or no evidence, restarts that grace. It also
+        stops as soon as Octopus reports any other state, or the car gets a car_charging_now sensor to read.
+
+        Not kept across a restart: the next cycle with the load high starts it again.
+        """
+        period_minute = (self.minutes_now // 30) * 30
+        grid_now = self.midnight_utc + timedelta(minutes=self.minutes_now)
+        for car_n in range(self.num_cars):
+            state = self.octopus_unlisted_load.get(car_n)
+            if not self.octopus_unlisted_load_car(car_n) or not self.octopus_smart_control_in_progress(car_n):
+                if state is not None:
+                    self.log("Octopus Intelligent: car {} is no longer in an unlisted smart charge, no longer holding the battery for it".format(car_n))
+                    del self.octopus_unlisted_load[car_n]
+                continue
+            if state is None:
+                planned = self.octopus_slots_planned.get(car_n, [])
+                if self.octopus_planned_running(car_n, planned) is not None or self.octopus_dispatch_tail(self.octopus_slots_held.get(car_n, {}), period_minute):
+                    continue
+                if self.octopus_unlisted_load_charging(car_n, period_minute):
+                    self.octopus_unlisted_load[car_n] = {"since": grid_now, "low_since": None}
+                continue
+            low = self.dynamic_load_car_load_low(car_n) if self.load_minutes and self.minutes_now > 5 else None
+            if low is not True:
+                state["low_since"] = None
+                continue
+            if state["low_since"] is None:
+                state["low_since"] = grid_now
+            if (grid_now - state["low_since"]).total_seconds() >= DYNAMIC_LOAD_CAR_LOAD_MINUTES * 60:
+                self.log("Octopus Intelligent: car {} load has been low for {} minutes, no longer holding the battery for an unlisted smart charge".format(car_n, DYNAMIC_LOAD_CAR_LOAD_MINUTES))
+                del self.octopus_unlisted_load[car_n]
+
+    def octopus_unlisted_load_holding(self, car_n):
+        """
+        Whether the battery is held for car_n, seen on the house load charging in an unlisted smart charge (see
+        octopus_unlisted_load_update()).
+        """
+        return car_n in self.octopus_unlisted_load
 
     def octopus_held_state(self):
         """

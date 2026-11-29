@@ -112,6 +112,7 @@ def _reset(my_predbat):
     my_predbat.octopus_slots_held = {}
     my_predbat.octopus_slots_held_until = {}
     my_predbat.octopus_slots_held_charged = {}
+    my_predbat.octopus_unlisted_load = {}
     my_predbat.octopus_surplus = set()
     my_predbat.octopus_intelligent_dynamic = True
     my_predbat.octopus_intelligent_trust_slots = True
@@ -724,74 +725,151 @@ def _unlisted_load_setup(my_predbat, live_w="8000"):
     return my_predbat.midnight_utc + timedelta(minutes=480)
 
 
+def _load_holding(my_predbat):
+    """
+    Whether the battery is held for car 0 on the house load (octopus_unlisted_load_holding()).
+    """
+    return my_predbat.octopus_unlisted_load_holding(0)
+
+
 def _run_unlisted_load(my_predbat):
     """
     An Octopus-only car (no car_charging_now sensor) still charging past its listed dispatches is seen on the house
-    load, returning True when any check failed.
+    load, and the battery is held for it without pricing the half hour cheap, returning True when any check failed.
     """
     failed = False
 
-    print("Test 35: a car with no charging sensor, charging past its listed dispatch, is held from the house load")
+    print("Test 35: a car with no charging sensor, charging past its listed dispatch, holds the battery from the house load")
     # As reported: Octopus listed only 07:30-08:00, charged on to 09:00 and listed that hour later, and the
     # battery covered the car from 08:00. The cloud inverter's load counter read a steady 8kW as 0.9kW and 14.5kW in
     # alternate 5 minute windows
     half_hour = _unlisted_load_setup(my_predbat)
     _cycle(my_predbat, 480, seconds=1)
-    failed |= _check("t35 not held in the tail", half_hour not in my_predbat.octopus_slots_held.get(0, {}), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t35 not held in the tail", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     my_predbat.load_last_period = 0.9
     _cycle(my_predbat, 485)
-    failed |= _check("t35 not held from a low window", half_hour not in my_predbat.octopus_slots_held.get(0, {}), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t35 not held from a low window", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     my_predbat.load_last_period = 14.5
-    _cycle(my_predbat, 490)
-    failed |= _check("t35 held from a high window the live load confirms", my_predbat.octopus_slots_held.get(0, {}).get(half_hour) == "charging-unlisted", "held {}".format(my_predbat.octopus_slots_held))
+    rates = _cycle(my_predbat, 490)
+    failed |= _check("t35 held from a high window the live load confirms", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    failed |= _check("t35 the half hour is not held at the dispatch rate", half_hour not in my_predbat.octopus_slots_held.get(0, {}), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t35 the half hour stays at the day rate", _day(rates, 490, 510), "rate {}".format(rates[495]))
+    # A low step of the counter with the live load still high is no evidence: the hold carries on
     my_predbat.load_last_period = 0.9
-    rates = _cycle(my_predbat, 495)
-    failed |= _check("t35 half hour stays cheap", _low(rates, 480, 510), "rate {}".format(rates[495]))
+    _cycle(my_predbat, 495)
+    failed |= _check("t35 held through a low step of the counter", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # Across the boundary, where the window is the last half hour's
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 510)
+    failed |= _check("t35 held across the half hour boundary", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # Octopus lists the hour as completed: the cheap rate comes from it, as for any completed dispatch
+    completed = _dispatch(my_predbat, 480, 540, kwh=7.0, source="SMART", location=None)
+    rates = _cycle(my_predbat, 545, completed=[completed])
+    failed |= _check("t35 cheap once Octopus lists the completed dispatch", _low(rates, 480, 540), "rate {}".format(rates[495]))
 
-    print("Test 36: the house load alone does not hold a half hour it does not show the car charging in")
+    print("Test 36: the house load alone does not hold the battery when it does not show the car charging")
     # The live load does not confirm a high window: one step of the counter, or the oven
     _unlisted_load_setup(my_predbat, live_w="2000")
     my_predbat.load_last_period = 14.5
     _cycle(my_predbat, 490)
-    failed |= _check("t36 not held when the live load is low", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 not held when the live load is low", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     # A live load with no reading is no evidence
     _unlisted_load_setup(my_predbat, live_w="unavailable")
     my_predbat.load_last_period = 14.5
     _cycle(my_predbat, 490)
-    failed |= _check("t36 not held when the live load has no reading", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 not held when the live load has no reading", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     # Octopus not driving the charge: a heavy house load is not the car's dispatch
     _unlisted_load_setup(my_predbat)
     _device_state(my_predbat, "SMART_CONTROL_CAPABLE")
     my_predbat.load_last_period = 14.5
     _cycle(my_predbat, 490)
-    failed |= _check("t36 not held without a smart charge in progress", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 not held without a smart charge in progress", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     # A car with its own sensor reading not charging is believed over the load
     _unlisted_load_setup(my_predbat)
     my_predbat.dynamic_load_car_sensors = {0: CAR_SENSOR}
     my_predbat.set_state_wrapper(CAR_SENSOR, "off")
     my_predbat.load_last_period = 14.5
     _cycle(my_predbat, 490)
-    failed |= _check("t36 not held when the car's own sensor reads not charging", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 not held when the car's own sensor reads not charging", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # ...and so is one that is still there but has no reading for now
+    my_predbat.set_state_wrapper(CAR_SENSOR, "unavailable")
+    _cycle(my_predbat, 495)
+    failed |= _check("t36 not held when the car's own sensor is unavailable", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     # The 15 second poll does not judge the load: the window is the last cycle's
     _unlisted_load_setup(my_predbat)
     my_predbat.load_last_period = 14.5
     my_predbat.minutes_now = 490
     my_predbat.octopus_slots_planned = {0: []}
     my_predbat.octopus_held_update(half_hour + timedelta(minutes=10, seconds=15))
-    failed |= _check("t36 the poll leaves the load to the cycle", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 the poll leaves the load to the cycle", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     # A car outside the CT clamp never shows in the house load
     _unlisted_load_setup(my_predbat)
     my_predbat.car_energy_reported_load = False
     my_predbat.load_last_period = 14.5
     _cycle(my_predbat, 490)
-    failed |= _check("t36 not held for a car outside the CT clamp", not my_predbat.octopus_slots_held.get(0, {}).get(half_hour), "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t36 not held for a car outside the CT clamp", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # A planned dispatch running gives the car a slot of its own, which holds the battery already
+    _unlisted_load_setup(my_predbat)
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 490, planned=[_dispatch(my_predbat, 480, 540, kwh=7.0, source="SMART", location=None)])
+    failed |= _check("t36 not held while a planned dispatch is running", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
     my_predbat.args.pop("load_power", None)
 
     print("Test 37: without a load_power sensor the load window decides alone")
-    half_hour = _unlisted_load_setup(my_predbat, live_w=None)
+    _unlisted_load_setup(my_predbat, live_w=None)
     my_predbat.load_last_period = 7.5
     _cycle(my_predbat, 490)
-    failed |= _check("t37 held from the window", my_predbat.octopus_slots_held.get(0, {}).get(half_hour) == "charging-unlisted", "held {}".format(my_predbat.octopus_slots_held))
+    failed |= _check("t37 held from the window", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+
+    print("Test 38: the hold stops by the dispatch check's cancel rule, the load low for the grace period")
+    _unlisted_load_setup(my_predbat)
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 490)
+    # The car has stopped: the window and the live load are both low
+    my_predbat.load_last_period = 0.5
+    my_predbat.set_state_wrapper(LOAD_SENSOR, "500")
+    _cycle(my_predbat, 495)
+    failed |= _check("t38 still held at the first low reading", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    _cycle(my_predbat, 500)
+    failed |= _check("t38 let go once low for the grace period", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # A reading that is not low restarts the grace
+    _unlisted_load_setup(my_predbat)
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 490)
+    my_predbat.load_last_period = 0.5
+    my_predbat.set_state_wrapper(LOAD_SENSOR, "500")
+    _cycle(my_predbat, 495)
+    my_predbat.load_last_period = 14.5
+    my_predbat.set_state_wrapper(LOAD_SENSOR, "8000")
+    _cycle(my_predbat, 500)
+    my_predbat.load_last_period = 0.5
+    my_predbat.set_state_wrapper(LOAD_SENSOR, "500")
+    _cycle(my_predbat, 505)
+    failed |= _check("t38 a high reading restarts the grace", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    my_predbat.args.pop("load_power", None)
+
+    print("Test 39: the hold stops as soon as Octopus is no longer driving a smart charge")
+    _unlisted_load_setup(my_predbat)
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 490)
+    _device_state(my_predbat, "SMART_CONTROL_CAPABLE")
+    _cycle(my_predbat, 495)
+    failed |= _check("t39 let go when the smart charge ends", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    my_predbat.args.pop("load_power", None)
+
+    print("Test 40: a car_charging_now entity Home Assistant no longer has counts as no sensor")
+    # Its integration removed, with the setting left in apps.yaml
+    _unlisted_load_setup(my_predbat)
+    my_predbat.dynamic_load_car_sensors = {0: "binary_sensor.predbat_test_hold_removed_charger"}
+    my_predbat.load_last_period = 14.5
+    _cycle(my_predbat, 490)
+    failed |= _check("t40 held for a car whose sensor is gone", _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    # The sensor comes back: it is read again, and the load no longer decides
+    my_predbat.set_state_wrapper("binary_sensor.predbat_test_hold_removed_charger", "off")
+    _cycle(my_predbat, 495)
+    failed |= _check("t40 let go once the sensor is back", not _load_holding(my_predbat), "load {}".format(my_predbat.octopus_unlisted_load))
+    my_predbat.args.pop("load_power", None)
+    my_predbat.octopus_unlisted_load = {}
     return failed
 
 
