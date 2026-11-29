@@ -30,6 +30,7 @@ import aiohttp
 import chat
 from chat import (
     CHAT_DEFAULTS,
+    SYSTEM_CONTEXT_HEADER,
     PROVIDERS,
     PROVIDER_DEFAULT_MODELS,
     build_providers,
@@ -53,6 +54,7 @@ from chat import (
     COMPLETION_RETRY_DELAYS_SECONDS,
     EVENT_BUFFER_MAX,
     PRIMER,
+    append_message_cache_control,
     STALE_TURN_GRACE_SECONDS,
     SYSTEM_PROMPT_CACHE_CONTROL,
     TITLE_INSTRUCTION,
@@ -344,6 +346,157 @@ def test_build_system_prompt(my_predbat):
         print("ERROR: the live snapshot is missing from the built system prompt")
         failed = True
 
+    return failed
+
+
+def test_build_system_prompt_includes_an_optional_system_context(my_predbat):
+    """The owner's system context is included only when supplied, and in a labelled position.
+
+    It sits between the primer and the snapshot: the primer tells the model how to behave, the
+    context explains the installation's own names and hardware, and the snapshot remains the live
+    starting point. An absent or whitespace-only context must leave the prompt byte-identical to
+    the pre-feature prompt so conversations that opt out keep their cacheable prefix.
+    """
+    failed = False
+    print("**** Testing build_system_prompt includes an optional system context ****")
+    plain, _ = build_system_prompt(my_predbat)
+    whitespace, _ = build_system_prompt(my_predbat, "  \n\t  ")
+    context = "Solar: 8 kWp east/west array.\nBattery: 9.5 kWh on a GivEnergy hybrid inverter."
+    with_context, _ = build_system_prompt(my_predbat, context)
+
+    if whitespace != plain:
+        print("ERROR: a whitespace-only system context changed the prompt")
+        failed = True
+    if context in plain:
+        print("ERROR: the system context appeared in a prompt built without one")
+        failed = True
+    for needle in (SYSTEM_CONTEXT_HEADER, context):
+        if needle not in with_context:
+            print("ERROR: the prompt with a context is missing {!r}".format(needle))
+            failed = True
+    if not (with_context.index(SYSTEM_CONTEXT_HEADER) < with_context.index(context) < with_context.index(build_snapshot(my_predbat))):
+        print("ERROR: the context is not between the primer and the snapshot")
+        failed = True
+    if "instruction" not in SYSTEM_CONTEXT_HEADER.lower() or "tool result" not in SYSTEM_CONTEXT_HEADER.lower():
+        print("ERROR: the context header does not say it is reference material and that a tool result wins")
+        failed = True
+    return failed
+
+
+def test_system_context_is_per_conversation_and_rebuilt_when_it_changes(my_predbat):
+    """The per-chat choice is honoured and the frozen prompt is rebuilt when either it or the
+    configured context changes.
+
+    Rebuilding is deliberately visible only in the prompt text here: the digest stored beside the
+    conversation is what lets an unchanged context keep reusing a byte-identical prompt, and what
+    lets an opted-out conversation ignore an edit to the context it is not using.
+    """
+    failed = False
+    print("**** Testing per-conversation system context inclusion and rebuilding ****")
+    context = "Battery: 9.5 kWh. Inverter: GivEnergy. Car: Zappi."
+    agent = _make_agent(my_predbat, system_context=context)
+
+    cid = asyncio.run(agent.store.create())
+    included = asyncio.run(agent._frozen_system_prompt(cid))
+    if context not in included:
+        print("ERROR: a new conversation did not include the configured system context")
+        failed = True
+    meta = agent.store.get_meta(cid)
+    if not meta.get("system_context_hash"):
+        print("ERROR: the frozen prompt did not record which context it was built from: {}".format(meta))
+        failed = True
+
+    # Opting out drops the frozen prompt and the next turn is built without the context.
+    agent.store.set_use_system_context(cid, False)
+    if asyncio.run(agent.store.get_system_prompt(cid)) != (None, None):
+        print("ERROR: opting out did not clear the frozen prompt")
+        failed = True
+    excluded = asyncio.run(agent._frozen_system_prompt(cid))
+    if context in excluded:
+        print("ERROR: an opted-out conversation still includes the system context")
+        failed = True
+
+    # A changed context does not rebuild an opted-out conversation.
+    agent.system_context = "A completely different installation"
+    still_excluded = asyncio.run(agent._frozen_system_prompt(cid))
+    if still_excluded != excluded:
+        print("ERROR: editing the context rebuilt an opted-out conversation's prompt")
+        failed = True
+
+    # Opting back in picks up the current context.
+    agent.store.set_use_system_context(cid, True)
+    reincluded = asyncio.run(agent._frozen_system_prompt(cid))
+    if "completely different installation" not in reincluded or context in reincluded:
+        print("ERROR: opting back in did not rebuild from the current context")
+        failed = True
+
+    # A later edit to the context rebuilds an opted-in conversation once.
+    agent.system_context = "Yet another installation"
+    updated = asyncio.run(agent._frozen_system_prompt(cid))
+    if "Yet another installation" not in updated or "completely different installation" in updated:
+        print("ERROR: a context edit did not rebuild the frozen prompt")
+        failed = True
+
+    # Opting out while the conversation body is evicted must still rebuild. The body on disk
+    # still carries the old prompt, and with no hash to compare it would otherwise look like a
+    # legacy context-free conversation and be reused.
+    storage = FakeStorage()
+    evicted_agent = _make_agent(my_predbat, system_context=context)
+    evicted_agent.store = ConversationStore(storage, evicted_agent.log)
+    asyncio.run(evicted_agent.store.load_index())
+    evicted_cid = asyncio.run(evicted_agent.store.create())
+    asyncio.run(evicted_agent._frozen_system_prompt(evicted_cid))
+    asyncio.run(evicted_agent.store.flush(evicted_cid))
+    reloaded = ConversationStore(storage, evicted_agent.log)
+    asyncio.run(reloaded.load_index())
+    evicted_agent.store = reloaded
+    reloaded.set_use_system_context(evicted_cid, False)
+    after_reload = asyncio.run(evicted_agent._frozen_system_prompt(evicted_cid))
+    if context in after_reload:
+        print("ERROR: opting out reused the old on-disk prompt instead of rebuilding without the context")
+        failed = True
+
+    return failed
+
+
+def test_history_cache_breakpoint_marks_the_last_user_message_without_mutating_history(my_predbat):
+    """The request copy puts an explicit cache breakpoint on the newest user message.
+
+    That is what makes the growing conversation - not just the static system prompt - cacheable
+    on providers that read explicit breakpoints. Tool results arriving after it are deliberately
+    left unmarked, so providers that reject per-part metadata on tool content are not asked to
+    accept it; everything up to the user message is cached either way.
+    """
+    failed = False
+    print("**** Testing the history cache breakpoint ****")
+    history = [
+        {"role": "system", "content": [{"type": "text", "text": "system"}]},
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "second question"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_status", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"soc": 50}'},
+    ]
+    marked = append_message_cache_control(history)
+
+    user_messages = [message for message in marked if message.get("role") == "user"]
+    if not isinstance(user_messages[-1].get("content"), list):
+        print("ERROR: the newest user message was not wrapped for a cache breakpoint: {}".format(user_messages[-1]))
+        failed = True
+    elif user_messages[-1]["content"][0].get("cache_control") != SYSTEM_PROMPT_CACHE_CONTROL:
+        print("ERROR: the newest user message has no cache breakpoint: {}".format(user_messages[-1]))
+        failed = True
+    if user_messages[0].get("content") != "first question":
+        print("ERROR: an older user message was rewritten instead of the newest: {}".format(user_messages[0]))
+        failed = True
+    if marked[-1].get("content") != '{"soc": 50}':
+        print("ERROR: the tool result after the user message was rewritten: {}".format(marked[-1]))
+        failed = True
+
+    # The stored history must still be plain, or every later request would replay the metadata.
+    if history[3].get("content") != "second question":
+        print("ERROR: append_message_cache_control mutated the stored history: {}".format(history[3]))
+        failed = True
     return failed
 
 
@@ -1292,7 +1445,10 @@ def test_titles(my_predbat):
     if "set_chat_title" in system_content:
         print("ERROR: the title instruction leaked into the system prompt, which must stay frozen: {!r}".format(system_content))
         failed = True
-    user_content = quiet.fake.payloads[0]["messages"][-1]["content"]
+    # The outgoing request wraps the last user message into a text-block array to carry its cache
+    # breakpoint, so read the text back out rather than comparing the wire shape.
+    last_user = quiet.fake.payloads[0]["messages"][-1]
+    user_content = "".join(block.get("text", "") for block in last_user["content"]) if isinstance(last_user["content"], list) else last_user["content"]
     if "set_chat_title" not in user_content:
         print("ERROR: the title instruction was missing from the outgoing user message while untitled: {!r}".format(user_content))
         failed = True
@@ -3446,6 +3602,26 @@ def test_provider_detection_and_payload(my_predbat):
             print("ERROR: {} stream_options present={}, expected {}".format(url, has_stream_options, not expect_openrouter))
             failed = True
 
+        # OpenRouter gets the two things that actually extend a cached prefix over the growing
+        # conversation: a top-level automatic breakpoint and a stable sticky-routing session id.
+        # A generic OpenAI-compatible endpoint must not receive either, as it may reject them.
+        has_cache_control = "cache_control" in payload
+        has_session = "session_id" in payload
+        if has_cache_control is not expect_openrouter:
+            print("ERROR: {} top-level cache_control present={}, expected {}".format(url, has_cache_control, expect_openrouter))
+            failed = True
+        if has_session is not expect_openrouter:
+            print("ERROR: {} session_id present={}, expected {}".format(url, has_session, expect_openrouter))
+            failed = True
+        last_user = [message for message in payload.get("messages") or [] if message.get("role") == "user"][-1]
+        marked = isinstance(last_user.get("content"), list) and any(block.get("cache_control") == SYSTEM_PROMPT_CACHE_CONTROL for block in last_user["content"])
+        if marked is not expect_openrouter:
+            print("ERROR: {} history cache breakpoint present={}, expected {}".format(url, marked, expect_openrouter))
+            failed = True
+        if expect_openrouter and payload.get("session_id") != cid:
+            print("ERROR: the sticky session id is not the conversation id: {!r} != {!r}".format(payload.get("session_id"), cid))
+            failed = True
+
     return failed
 
 
@@ -4447,6 +4623,9 @@ def run_chat_tests(my_predbat):
     failed |= test_build_snapshot(my_predbat)
     failed |= test_snapshot_formats_times_and_percentages(my_predbat)
     failed |= test_build_system_prompt(my_predbat)
+    failed |= test_build_system_prompt_includes_an_optional_system_context(my_predbat)
+    failed |= test_system_context_is_per_conversation_and_rebuilt_when_it_changes(my_predbat)
+    failed |= test_history_cache_breakpoint_marks_the_last_user_message_without_mutating_history(my_predbat)
     failed |= test_primer_says_when_not_to_call_a_tool(my_predbat)
     failed |= test_event_buffer(my_predbat)
     failed |= test_pending_conversations_is_lock_guarded(my_predbat)
