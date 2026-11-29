@@ -3931,9 +3931,9 @@ class Fetch:
         """
         Return the import threshold car_n's low rate windows are scanned at: the tariff's own threshold, widened to the car's own max price when it has one
         """
-        tariff_threshold = getattr(self, "rate_import_cost_threshold_tariff", self.rate_import_cost_threshold)
+        tariff_threshold = self.rate_import_cost_threshold_tariff
         max_price = self.car_charging_plan_max_price[car_n] if car_n < len(self.car_charging_plan_max_price) else 0
-        if getattr(self, "car_planning_on_rates", False) and max_price:
+        if self.car_planning_on_rates and max_price:
             return max(tariff_threshold, max_price + 0.1)
         return tariff_threshold
 
@@ -3947,8 +3947,6 @@ class Fetch:
         a car whose threshold matches the shared one reuses low_rates_tariff.
         """
         scans = {self.rate_import_cost_threshold: self.low_rates_tariff}
-        # Remember which shared scan these were built with, so a later low_rates_tariff replacement is not paired with stale per-car windows
-        self.low_rates_tariff_car_base = self.low_rates_tariff
         self.low_rates_tariff_car = []
         for car_n in range(self.num_cars):
             car_threshold = self.car_rate_import_threshold(car_n)
@@ -3959,10 +3957,12 @@ class Fetch:
     def car_low_rate_windows(self, car_n):
         """
         Return the low rate windows car_n is planned from, falling back to the shared low_rates_tariff
+
+        find_low_rate_windows() rebuilds low_rates_tariff_car with low_rates_tariff, and every reset clears both,
+        so the fallback only covers a car the per-car lists were not built for (num_cars raised since the last scan).
         """
-        low_rates_tariff_car = getattr(self, "low_rates_tariff_car", [])
-        if car_n < len(low_rates_tariff_car) and getattr(self, "low_rates_tariff_car_base", None) is self.low_rates_tariff:
-            return low_rates_tariff_car[car_n]
+        if car_n < len(self.low_rates_tariff_car):
+            return self.low_rates_tariff_car[car_n]
         return self.low_rates_tariff
 
     def find_event_pre_charge(self, tariff_import_max):

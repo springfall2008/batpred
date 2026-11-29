@@ -33,8 +33,10 @@ also gives the plan the import windows before the event, so it can still charge 
 (#249). The low rate sensors keep the tariff's own cheap windows (low_rates_tariff).
 """
 
+import copy
 from datetime import timedelta
 from axle import load_axle_slot
+from compare import Compare
 
 
 def _setup_two_rate_tariff(my_predbat, event_start, event_end, event_boost=100.0):
@@ -972,6 +974,8 @@ def test_car_plan_uses_tariff_windows(my_predbat):
     tariff_windows = [{"start": 22 * 60, "end": 30 * 60, "average": 20.0}]
     my_predbat.low_rates = plan_windows
     my_predbat.low_rates_tariff = tariff_windows
+    # No per-car scan has run for these hand-made windows, so the car is planned from the shared low_rates_tariff
+    my_predbat.low_rates_tariff_car = []
     my_predbat.num_cars = 1
     my_predbat.octopus_intelligent_charging = False
     my_predbat.car_charging_planned = [True] + my_predbat.car_charging_planned[1:]
@@ -1073,6 +1077,9 @@ def test_car_windows_follow_each_cars_own_max_price(my_predbat):
         print("ERROR: car 1's threshold matches the shared one, so it should reuse low_rates_tariff rather than scan again")
         failed = True
 
+    # Both call sites, the live plan and the tariff comparison, must hand each car its own list
+    failed |= _check_car_plan_call_sites(my_predbat, averages)
+
     # Two cars sharing one cap behave as before: both get the shared windows
     my_predbat.car_charging_plan_max_price = [25, 25]
     my_predbat.set_rate_thresholds()
@@ -1081,15 +1088,60 @@ def test_car_windows_follow_each_cars_own_max_price(my_predbat):
         print("ERROR: two cars with the same cap should both be planned from low_rates_tariff")
         failed = True
 
-    # Replacing low_rates_tariff afterwards falls back to it rather than pairing it with stale per-car windows
-    replaced = [{"start": 0, "end": 60, "average": 1.0}]
-    my_predbat.low_rates_tariff = replaced
-    if my_predbat.car_low_rate_windows(0) is not replaced:
-        print("ERROR: a replaced low_rates_tariff should be used rather than stale per-car windows")
+    # A car the per-car lists were not built for (num_cars raised since the last scan) falls back to the shared windows
+    if my_predbat.car_low_rate_windows(2) is not my_predbat.low_rates_tariff:
+        print("ERROR: a car with no per-car windows should be planned from low_rates_tariff")
         failed = True
 
     if not failed:
         print("PASS")
+    return failed
+
+
+def _check_car_plan_call_sites(my_predbat, averages):
+    """Check fetch_sensor_data_car_planning() and Compare.recompute_car_charging() plan each car from its own windows.
+
+    Expects find_low_rate_windows() to have just run with car 0 uncapped and car 1 capped at 25p on the three-band
+    tariff, so car 0 must be handed the 7p windows only and car 1 the 7p and 20p bands (GH#6428).
+    """
+    failed = False
+    car_fields = ("car_charging_planned", "car_charging_now", "car_charging_slots", "car_charging_now_slots", "car_charging_soc", "car_charging_limit", "car_charging_battery_size", "car_charging_plan_smart", "car_charging_exclusive", "car_charging_limit_model", "car_charging_plan_time")
+    saved = {field: copy.copy(getattr(my_predbat, field)) for field in car_fields}
+    seen = {}
+
+    def record(car_n, low_rates):
+        """Record the windows each car is planned on."""
+        seen[car_n] = averages(low_rates)
+        return []
+
+    my_predbat.plan_car_charging = record
+    try:
+        for site in ("fetch_sensor_data_car_planning", "recompute_car_charging"):
+            seen.clear()
+            my_predbat.car_charging_planned = [True, True]
+            my_predbat.car_charging_now = [False, False]
+            my_predbat.car_charging_exclusive = [False, False]
+            my_predbat.car_charging_slots = [[], []]
+            my_predbat.car_charging_now_slots = [[], []]
+            my_predbat.car_charging_soc = [0.0, 0.0]
+            my_predbat.car_charging_limit = [50.0, 50.0]
+            my_predbat.car_charging_battery_size = [100.0, 100.0]
+            my_predbat.car_charging_plan_smart = [True, True]
+            my_predbat.car_charging_plan_time = ["07:00:00", "07:00:00"]
+            if site == "fetch_sensor_data_car_planning":
+                my_predbat.fetch_sensor_data_car_planning()
+            else:
+                cmp = Compare.__new__(Compare)
+                cmp.pb = my_predbat
+                cmp.log = my_predbat.log
+                cmp.recompute_car_charging([[], []])
+            if seen != {0: [7.0], 1: [7.0, 20.0]}:
+                print("ERROR: {} should plan car 0 on the 7p windows only and car 1 on the 7p and 20p bands, got {}".format(site, seen))
+                failed = True
+    finally:
+        del my_predbat.plan_car_charging
+        for field, value in saved.items():
+            setattr(my_predbat, field, value)
     return failed
 
 
