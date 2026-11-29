@@ -782,7 +782,7 @@ class Prediction(PredictionBatch):
         set_reserve_enable = self.set_reserve_enable
         # A Powerwall runs a hold in the 81-96% band as a sawtooth: the battery covers the house, then the grid tops it
         # back up (#6423). The model keeps the hold flat with the house on the grid, so the round-trip loss of serving
-        # the house from the battery and re-importing it is unmodelled: per kWh the hold keeps off the battery, the
+        # the house from the battery and re-importing it is missed: per kWh the hold keeps off the battery, the
         # device imports 1 / round trip, against the 1 kWh modelled. That extra is charged to metric_keep only.
         band_hold_enable = self.inverter_reserve_full_only_above_80
         band_hold_round_trip = inverter_loss * inverter_loss * battery_loss * battery_loss_discharge
