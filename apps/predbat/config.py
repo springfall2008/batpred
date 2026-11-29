@@ -2321,6 +2321,9 @@ INVERTER_DEF = {
         # ...and since firmware 25.18.4 honours no backup reserve between 80 and 100, so above 80% a hold that must
         # not discharge at all (a car hold) can only ask for 100 (GH#6046)
         "reserve_full_only_above_80": True,
+        # The export band reaches the device only once a window starts and it takes a couple of minutes to act, so
+        # a 5 minute export is mostly lost - the optimiser never plans one shorter than this (GH#6434)
+        "min_export_minutes": 10,
     },
     "EnphaseCloud": {
         "name": "EnphaseCloud",
