@@ -78,6 +78,8 @@ class ActiveTestInverter:
         self.inv_support_charge_freeze = True
         self.inv_support_feedin_first = False
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
         self.inv_has_reserve_soc = True
         self.current_charge_limit = 0
         self.charge_rate_now = 1000

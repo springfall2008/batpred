@@ -619,6 +619,9 @@ class Inverter(BatteryCurve):
         # True when no reserve between 80 and 100 is honoured (a Powerwall, GH#6046), so above 80% a hold that must not
         # discharge at all can only ask for 100. Defaults False so an inverter type has to opt in.
         self.inv_reserve_full_only_above_80 = INVERTER_DEF[self.inverter_type].get("reserve_full_only_above_80", False)
+        # Shortest export window the device can act on (a Powerwall needs 10 minutes, GH#6434). Defaults to the
+        # optimiser's own 5 minute step so an inverter type has to opt in.
+        self.inv_min_export_minutes = int(INVERTER_DEF[self.inverter_type].get("min_export_minutes", 5))
         # True when an inverter with no reserve register can hold the reserve with a zero discharge rate, which
         # stops discharge but still lets PV charge the battery (Sigenergy, #5358). Defaults False so an inverter
         # type has to opt in.

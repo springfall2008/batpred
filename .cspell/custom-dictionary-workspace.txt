@@ -130,6 +130,7 @@ coro
 corruptleg
 corruptplans
 cprofile
+cpuset
 CREAT
 creds
 crosscharge
@@ -590,6 +591,7 @@ pload
 plugncharge
 pmeter
 poinv
+popleft
 popv
 postdata
 powercontrolmode
@@ -636,6 +638,7 @@ pyproject
 pytest
 pythonhashseed
 PYTHONPATH
+PYTHONUNBUFFERED
 pytz
 Quattro
 Qwen
@@ -857,6 +860,7 @@ userinterface
 utcoffset
 Vallery
 varh
+VECLIB
 venv
 Victron
 Viridis

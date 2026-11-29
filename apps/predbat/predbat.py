@@ -28,6 +28,10 @@ import random
 import time
 import threading
 
+# Master version, must be updated for a release
+THIS_VERSION = "v9.10.5"
+THIS_VERSION_DISPLAY = THIS_VERSION
+
 # from memory_profiler import profile
 
 IS_COMPILED = getattr(sys, "frozen", False)
@@ -47,10 +51,6 @@ if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
 import hass as hass
 import pytz
 import asyncio
-
-THIS_VERSION = "v9.10.3"
-THIS_VERSION_DISPLAY = THIS_VERSION
-
 from download import predbat_update_move, predbat_update_download, check_install, read_deploy_git_version, is_valid_predbat_branch, parse_predbat_branch_option, DEFAULT_PREDBAT_REPOSITORY
 from const import MINUTE_WATT
 
@@ -842,6 +842,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.config_root = "./"
         self.inverter_can_charge_during_export = True
         self.inverter_support_feedin_first = False
+        self.min_export_minutes = 5
+        self.inverter_reserve_full_only_above_80 = False
         self.octopus_last_joined_try = None
         # None = not yet confirmed, True = the current Power Down join service is confirmed registered.
         # Deliberately never set to False - a failed probe still re-tries every join rather than being
