@@ -3513,6 +3513,31 @@ class Plan:
         minutes = max(end - max(start, self.minutes_now), 0)
         return self.metric_min_improvement_export * minutes * export_power_of(export_limit) / float(self.plan_interval_minutes)
 
+    def export_running_in(self, window):
+        """Whether the inverter is exporting now inside this window - an export in progress, which a minimum length never cuts."""
+        return bool(self.isExporting) and window["start"] <= self.minutes_now < window["end"]
+
+    def drop_short_exports(self):
+        """Turn off any target export with less than min_export_minutes ahead of it, except one already running (GH#6434).
+
+        optimise_export never tries one, but the levels pass enables whole windows and the swap pass moves and
+        shortens exports after it, so the final plan is checked once here. Only acts on a fleet whose minimum is
+        above the 5 minute step, so every other inverter's plan is unchanged. Returns how many windows were turned off.
+        """
+        if self.min_export_minutes <= 5:
+            return 0
+        dropped = 0
+        for window_n, window in enumerate(self.export_window_best):
+            limit = self.export_limits_best[window_n]
+            if export_mode_of(limit) != EXPORT_MODE_TARGET:
+                continue
+            remaining = window["end"] - max(window["start"], self.minutes_now)
+            if 0 < remaining < self.min_export_minutes and not self.export_running_in(window):
+                self.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_IDLE)
+                dropped += 1
+                self.log("Info: Export window {} - {} has {} minutes left, under the {} minute minimum - turned off".format(self.time_abs_str(window["start"]), self.time_abs_str(window["end"]), remaining, self.min_export_minutes))
+        return dropped
+
     def optimise_export(self, window_n, record_charge_windows, try_charge_limit, charge_window, export_window, export_limit, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """
         Optimise a single export window for best export %
@@ -3592,6 +3617,11 @@ class Plan:
 
                 # Can't optimise all window start slot
                 if all_n and (start != window["start"]):
+                    continue
+
+                # A new export also needs the minimum still ahead of it: one decided in a window's last minutes
+                # would run for only what is left. An export already running keeps its window (GH#6434).
+                if loop_mode == EXPORT_MODE_TARGET and min_export_length > 5 and (window["end"] - max(start, self.minutes_now)) < min_export_length and not self.export_running_in(window):
                     continue
 
                 # Don't allow slow export for small windows
@@ -5800,6 +5830,10 @@ class Plan:
         self.optimise_swap_export(record_charge_windows, record_export_windows, debug_mode=debug_mode)
         self.plan_write_debug(debug_mode, "plan_swap_final.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         self.optimise_swap_charge(record_charge_windows, debug_mode=debug_mode)
+
+        # The last word on export length: the levels and swap passes can leave an export under the minimum (GH#6434)
+        if self.drop_short_exports():
+            best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
 
         self.plan_write_debug(debug_mode, "plan_raw.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
 

@@ -19,6 +19,9 @@ tried, so a window shorter than the minimum simply comes out idle.
 from tests.test_export_gate_nominal import _Sim, setup_stubbed_window, GATE_ATTRS
 from tests.test_export_threshold_per_step import _save, _restore
 from tests.test_execute import ActiveTestInverter
+from tests.test_infra import reset_inverter, reset_rates, update_rates_export
+from tests.test_kernel_parity import snapshot_scenario_state, restore_scenario_state, make_step_data
+from prediction import Prediction
 from const import EXPORT_MODE_TARGET, EXPORT_MODE_IDLE
 from utils import pack_export_limit, export_mode_of
 from config import INVERTER_DEF
@@ -138,6 +141,146 @@ def test_running_export_not_cut(my_predbat):
     return failed
 
 
+def test_new_export_in_last_minutes_not_tried(my_predbat):
+    """A window with 5 minutes left that is not already exporting cannot start a new export under a 10 minute minimum."""
+    print("**** test_new_export_in_last_minutes_not_tried ****")
+    failed = False
+    saved = _save(my_predbat, MIN_ATTRS)
+    try:
+        start = my_predbat.minutes_now - 25
+        trials, mode, _ = run_window(my_predbat, start, my_predbat.minutes_now + 5, 10, exporting=False)
+        if any(trial_mode == EXPORT_MODE_TARGET for trial_mode, _ in trials):
+            print("ERROR: a new export with 5 minutes left was tried under a 10 minute minimum: {}".format(trials))
+            failed = True
+        if mode != EXPORT_MODE_IDLE:
+            print("ERROR: a window with 5 minutes left and no export running should come out idle, got mode {}".format(mode))
+            failed = True
+    finally:
+        _restore(my_predbat, saved)
+    return failed
+
+
+def test_short_exports_dropped_after_search(my_predbat):
+    """After the search, any target export with less than the minimum left is turned off, except one already running."""
+    print("**** test_short_exports_dropped_after_search ****")
+    failed = False
+    saved = _save(my_predbat, MIN_ATTRS + ("isExporting",))
+    try:
+        now = my_predbat.minutes_now
+        target = pack_export_limit(EXPORT_MODE_TARGET, 4)
+        cases = [
+            # (fleet minimum, exporting now, windows, limits in, limits expected out)
+            (10, False, [{"start": now + 60, "end": now + 65}, {"start": now + 90, "end": now + 120}], [target, target], [pack_export_limit(EXPORT_MODE_IDLE), target]),
+            (10, True, [{"start": now - 25, "end": now + 5}, {"start": now + 60, "end": now + 65}], [target, target], [target, pack_export_limit(EXPORT_MODE_IDLE)]),
+            (10, False, [{"start": now - 25, "end": now + 5}], [target], [pack_export_limit(EXPORT_MODE_IDLE)]),
+            (10, False, [{"start": now + 60, "end": now + 70}], [target], [target]),
+            (5, False, [{"start": now + 60, "end": now + 65}], [target], [target]),
+        ]
+        for minimum, exporting, windows, limits, expected in cases:
+            my_predbat.min_export_minutes = minimum
+            my_predbat.isExporting = exporting
+            my_predbat.export_window_best = [dict(window, average=30.0) for window in windows]
+            my_predbat.export_limits_best = list(limits)
+            my_predbat.drop_short_exports()
+            if my_predbat.export_limits_best != expected:
+                print("ERROR: minimum {} exporting {} windows {} should leave limits {}, got {}".format(minimum, exporting, windows, expected, my_predbat.export_limits_best))
+                failed = True
+    finally:
+        _restore(my_predbat, saved)
+    return failed
+
+
+def plan_short_window(my_predbat, minimum, late_pass_exports=False):
+    """Plan a single 5 minute 60p export window through optimise_all_windows; returns the window's export mode, or None if dropped.
+
+    With late_pass_exports the last pass (the charge swap) is made to leave that window exporting, as the levels and
+    swap passes can, so the result shows whether optimise_all_windows still enforces the minimum after every pass.
+    """
+    reset_inverter(my_predbat)
+    my_predbat.rate_min_forward = {}
+    my_predbat.prediction_kernel_enable = False
+    my_predbat.debug_enable = False
+    my_predbat.calculate_best_charge = True
+    my_predbat.calculate_best_export = True
+    my_predbat.calculate_second_pass = False
+    my_predbat.isExporting = False
+    my_predbat.soc_max = 10.0
+    my_predbat.soc_kw = 9.0
+    my_predbat.reserve = 0.5
+    for name in ("inverter_limit", "export_limit", "battery_rate_max_charge", "battery_rate_max_charge_dc", "battery_rate_max_discharge", "battery_rate_max_export"):
+        setattr(my_predbat, name, 5 / 60.0)
+    my_predbat.metric_min_improvement_export = 0.0
+    my_predbat.pv_metric10_weight = 0.0
+    my_predbat.pv_metric90_weight = 0.0
+    my_predbat.min_export_minutes = minimum
+    start = my_predbat.minutes_now + 60
+    export_window_best = [{"start": start, "end": start + 5, "average": 60.0}]
+    reset_rates(my_predbat, 30.8, 0.0)
+    update_rates_export(my_predbat, export_window_best)
+    pv_step, _, load_step, _ = make_step_data(my_predbat, pv_kw=0.0, load_kw=0.5)
+    my_predbat.load_minutes_step = load_step
+    my_predbat.load_minutes_step10 = load_step
+    my_predbat.pv_forecast_minute_step = pv_step
+    my_predbat.pv_forecast_minute10_step = pv_step
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+    export_limits_best = [pack_export_limit(EXPORT_MODE_IDLE)]
+    result = my_predbat.run_prediction([], [], export_window_best, export_limits_best, False, end_record=my_predbat.forecast_minutes)
+    my_predbat.charge_limit_best = []
+    my_predbat.charge_window_best = []
+    my_predbat.export_window_best = export_window_best
+    my_predbat.export_limits_best = export_limits_best
+    if late_pass_exports:
+        real_swap_charge = my_predbat.optimise_swap_charge
+
+        def swap_charge_leaving_short_export(*args, **kwargs):
+            """Run the real charge swap, then leave the short window exporting as a late pass could."""
+            real_swap_charge(*args, **kwargs)
+            for window_n, window in enumerate(my_predbat.export_window_best):
+                if window["end"] == start + 5:
+                    my_predbat.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_TARGET, 5)
+
+        my_predbat.optimise_swap_charge = swap_charge_leaving_short_export
+    try:
+        my_predbat.optimise_all_windows(result[0], result[8])
+    finally:
+        if late_pass_exports:
+            del my_predbat.optimise_swap_charge
+    for window, limit in zip(my_predbat.export_window_best, my_predbat.export_limits_best):
+        if window["end"] == start + 5:
+            return export_mode_of(limit)
+    return None
+
+
+def test_short_window_not_planned_end_to_end(my_predbat):
+    """Through the whole optimiser a 5 minute high-rate window is exported with the default minimum and left off under 10."""
+    print("**** test_short_window_not_planned_end_to_end ****")
+    failed = False
+    state = snapshot_scenario_state(my_predbat)
+    saved = _save(my_predbat, MIN_ATTRS + ("isExporting", "charge_window_best", "charge_limit_best", "prediction"))
+    try:
+        default_mode = plan_short_window(my_predbat, 5)
+        tesla_mode = plan_short_window(my_predbat, 10)
+        late_default_mode = plan_short_window(my_predbat, 5, late_pass_exports=True)
+        late_tesla_mode = plan_short_window(my_predbat, 10, late_pass_exports=True)
+        print("Short window: export mode {} with a 5 minute minimum, {} with 10; after a late pass {} and {}".format(default_mode, tesla_mode, late_default_mode, late_tesla_mode))
+        if late_default_mode != EXPORT_MODE_TARGET:
+            print("ERROR: with the default minimum a late pass's 5 minute export should stand, got mode {}".format(late_default_mode))
+            failed = True
+        if late_tesla_mode == EXPORT_MODE_TARGET:
+            print("ERROR: with a 10 minute minimum a late pass's 5 minute export must be turned off")
+            failed = True
+        if default_mode != EXPORT_MODE_TARGET:
+            print("ERROR: with the default minimum the 5 minute 60p window should be exported, got mode {}".format(default_mode))
+            failed = True
+        if tesla_mode == EXPORT_MODE_TARGET:
+            print("ERROR: with a 10 minute minimum the 5 minute window must not be exported")
+            failed = True
+    finally:
+        _restore(my_predbat, saved)
+        restore_scenario_state(my_predbat, state)
+    return failed
+
+
 def test_fleet_min_export_is_max(my_predbat):
     """The fleet minimum is the largest inverter minimum, rounded up to a 5 minute step."""
     print("**** test_fleet_min_export_is_max ****")
@@ -207,5 +350,8 @@ def run_min_export_length_tests(my_predbat):
     failed |= test_default_still_tries_five_minutes(my_predbat)
     failed |= test_short_window_stays_idle(my_predbat)
     failed |= test_running_export_not_cut(my_predbat)
+    failed |= test_new_export_in_last_minutes_not_tried(my_predbat)
+    failed |= test_short_exports_dropped_after_search(my_predbat)
+    failed |= test_short_window_not_planned_end_to_end(my_predbat)
     failed |= test_fleet_min_export_is_max(my_predbat)
     return failed
