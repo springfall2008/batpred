@@ -720,6 +720,7 @@ def reset_inverter(my_predbat):
     my_predbat.inverter_hybrid = False
     my_predbat.inverter_support_feedin_first = False
     my_predbat.inverter_reserve_full_only_above_80 = False
+    my_predbat.min_export_minutes = 5
     my_predbat.battery_charge_power_curve = {}
     my_predbat.battery_discharge_power_curve = {}
     my_predbat.battery_rate_max_scaling = 1.0

@@ -341,11 +341,29 @@ def test_record_minutes_capability():
     return failed
 
 
+def test_reset_inverter_restores_minimum(my_predbat):
+    """reset_inverter() puts both new fleet scalars back, so a test that raises the export minimum cannot leak it into later ones."""
+    print("**** test_reset_inverter_restores_minimum ****")
+    failed = False
+    saved = (my_predbat.min_export_minutes, my_predbat.inverter_reserve_full_only_above_80)
+    try:
+        my_predbat.min_export_minutes = 10
+        my_predbat.inverter_reserve_full_only_above_80 = True
+        reset_inverter(my_predbat)
+        if my_predbat.min_export_minutes != 5 or my_predbat.inverter_reserve_full_only_above_80:
+            print("ERROR: reset_inverter should restore min_export_minutes 5 and the band flag off, got {} and {}".format(my_predbat.min_export_minutes, my_predbat.inverter_reserve_full_only_above_80))
+            failed = True
+    finally:
+        my_predbat.min_export_minutes, my_predbat.inverter_reserve_full_only_above_80 = saved
+    return failed
+
+
 def run_min_export_length_tests(my_predbat):
     """Run the minimum export window length tests."""
     failed = False
     failed |= test_tesla_definition()
     failed |= test_record_minutes_capability()
+    failed |= test_reset_inverter_restores_minimum(my_predbat)
     failed |= test_tesla_tries_no_export_under_minimum(my_predbat)
     failed |= test_default_still_tries_five_minutes(my_predbat)
     failed |= test_short_window_stays_idle(my_predbat)
