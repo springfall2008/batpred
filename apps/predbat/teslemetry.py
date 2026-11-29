@@ -419,9 +419,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.soc_max_kwh = None
 
     def _soc_efficiency(self, name):
-        """One of Predbat's efficiencies (battery_loss, battery_loss_discharge, inverter_loss: 1 minus the loss), or 1.0 when unset or out of range."""
-        value = getattr(getattr(self, "base", None), name, None)
-        return value if isinstance(value, (int, float)) and 0 < value <= 1 else 1.0
+        """1 minus the configured loss name (battery_loss, battery_loss_discharge or inverter_loss), as Fetch reads it, or 1.0 when it is not a loss in [0, 1).
+
+        No default is passed, so an unset item falls back to its CONFIG_ITEMS default (a 3-4% loss), as in Fetch.
+        """
+        loss = self.get_arg(name)
+        return 1.0 - loss if isinstance(loss, (int, float)) and 0 <= loss < 1 else 1.0
 
     def _soc_energy_kwh(self, power_w, start, end):
         """Energy in kWh that power_w moves out of the battery from start to end (epoch seconds), up to the projection horizon.

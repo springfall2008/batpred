@@ -121,8 +121,9 @@ def test_discharge_counts_battery_and_inverter_losses():
     print("**** test_discharge_counts_battery_and_inverter_losses ****")
     failed = False
     api = make_api()
-    api.base.battery_loss_discharge = 0.97
-    api.base.inverter_loss = 0.96
+    # The losses come from get_arg (the configured loss fractions), not the efficiencies Fetch keeps on base
+    losses = {"battery_loss": 0.03, "battery_loss_discharge": 0.03, "inverter_loss": 0.04}
+    api.base.get_arg = lambda arg, default=None, **kwargs: losses.get(arg, default)
     poll(api, 0, 50.0, 6000)
     poll(api, 2, 50.0, 6000)
     # 0.2 kWh at the AC side is 0.2 / (0.97 x 0.96) = 0.2148 kWh from the battery, 1.59% of 13.5 kWh
