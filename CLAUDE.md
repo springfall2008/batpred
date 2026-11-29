@@ -23,8 +23,11 @@ source setup.csh
 # Run all tests:
 ./run_all
 
-# Skip slow tests (used by CI):
+# Skip slow tests:
 ./run_all --quick
+
+# The same, in 4 worker processes at once (how CI runs them):
+./run_all --quick --jobs 4
 
 # Run a specific test by name (its --list name or its function name):
 ./run_all --test basic_rates
