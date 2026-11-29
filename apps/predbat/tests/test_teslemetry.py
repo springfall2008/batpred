@@ -52,6 +52,7 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.site_info_done = False
         self.last_soc = None
         self.soc_max_real = False
+        self.reset_soc_estimate()
         self.dashboard_items = {}
         self.log_messages = []
         self.entity_states = {}

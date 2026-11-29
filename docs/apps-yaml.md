@@ -784,7 +784,7 @@ The EV charger settings above are not affected.
 reading the inverter's settings is done one register at a time, so Predbat reads them sparingly: the registers it controls at
 startup and every 12 hours, and all the others only when it has no stored copy from the last 7 days. They are also re-read
 straight away when Predbat leaves read only mode, and when a control failure shows the inverter is not doing what Predbat asked
-(at most once every 4 hours). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
+(at most once every 4 hours, plus once more 30 minutes later if a slot is still failing). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
 to `true` to read every register every 10 minutes instead, as older versions did, at the cost of many more API calls.
 
 - **ge_cloud_evc_direct** - Optional, defaults to false. Set it to `true`, in place of **ge_cloud_direct**, when your inverter is
@@ -2576,6 +2576,29 @@ A hosted endpoint needs an **api_key**; a local one needs only a **url** and no 
     turn_timeout: 1800
 ```
 
+### System context
+
+The model answers more usefully when it knows what your installation actually is - which inverter, how big the battery is, what the solar array faces, whether a car charger is involved - because it can then make sense of the sensor and entity names in your configuration instead of guessing from their labels alone.
+
+Describe that once in **system_context**, either by hand or in the Chat tab's **Settings** dialog:
+
+```yaml
+  chat:
+    providers:
+      openrouter:
+        type: openrouter
+        api_key: !secret openrouter_api_key
+    system_context: |
+      Solar: 8 kWp array, 4 kWp east and 4 kWp west, on a GivEnergy hybrid inverter.
+      Battery: 9.5 kWh, reserve normally 1.5 kWh.
+      Car: Zappi charger on the drive, 7 kW, controlled by Octopus Intelligent Go.
+      Tariff: Octopus Flux; import sensor is sensor.octopus_flux_import_rate.
+```
+
+Keep it to a few lines of plain text. Naming the hardware and the sensors or integrations that matter is usually enough; it is reference information for the model, not a place for instructions or long configuration dumps. **Do not put API keys, passwords or other secrets here** - unlike a provider's `api_key`, this text is sent to the model provider on every turn that includes it.
+
+The context is optional per conversation. A **System context** checkbox in the Chat tab footer includes it in the chat you are reading and leaves it out of the others, and new chats default to including it. Changing the checkbox takes effect from your next message and rebuilds that conversation's cached prompt once, which is why it is worth setting before a long conversation rather than after. Editing the text itself takes effect from the first message after Predbat restarts to pick up the saved `apps.yaml`, and a conversation that has the context switched off ignores the edit.
+
 Everything else the agent takes sits alongside **providers** in the same block, without the `chat_` prefix those settings used to carry.
 
 **type** is only needed when the name does not already say which kind of endpoint it is. Left out, Predbat uses the entry's name if that is a provider it knows (`openrouter`, `ollama`, `openai`), and otherwise works it out from the URL - a `localhost` or private-network address needs no key, anything else does. Set it explicitly if the guess is wrong for your setup; `local` is the generic keyless option for an OpenAI-compatible server that is not Ollama.
@@ -2593,9 +2616,10 @@ Before enabling this, read the [chat component's security note](components.md#se
 All of these live inside the **chat** block:
 
 - **providers** - The named endpoints described above. Each takes **url**, **api_key**, **type** and **model**, all optional individually but needing enough between them to reach something
+- **system_context** - Free text describing your installation, sent as part of the prompt in conversations where the Chat tab's **System context** toggle is on. Leave it out or empty to turn the feature off (default: none)
 - **max_tokens** - Maximum tokens per completion; `0` leaves it to the model/provider's own default (default: `0`)
 - **max_tool_rounds** - Maximum model round trips (completions) allowed within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls (default: `32`)
-- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn (default: `0`)
+- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn. A non-zero limit makes the request's starting point move as the conversation grows, which defeats prompt caching for the history, so leave it at `0` unless you specifically need to cap the request size (default: `0`)
 - **max_conversations** - Maximum conversations kept; the least recently updated are pruned once you go over this (default: `20`)
 - **expiry_days** - Days of inactivity before a conversation's stored copy expires (default: `30`)
 - **turn_timeout** - Seconds a whole turn is allowed to run, across every round trip, before Predbat stops it (default: `1800`)
@@ -2799,6 +2823,12 @@ On subsequent Predbat cycles in the same day the stored sensor state is used ins
 If the day's calculation finds no usable charge (it runs just after midnight UTC, before an overnight charge), it is retried hourly
 until it does, so that night's charge is used the same morning. The time of the last attempt is kept on the sensor as `last_attempt`.
 
+Charge periods are found from the sign of `battery_power` (negative while charging). If that sensor reads the other way round,
+discharges are mistaken for charges and every one is rejected because the SoC fell (`soc_change_too_small`); when the
+SoC fell by 3% or more in most of the rejected periods (a point or two is treated as sensor jitter), the
+`Unable to find any suitable charge periods` warning then says the sensor probably has the wrong sign and which
+`battery_power_invert` value to try.
+
 The resulting `battery_scaling` is clamped to the range [0.8, 1.0] if `soc_max` is configured.
 If `soc_max` is not set the estimate is used directly and stays an estimate: it is never written back as `soc_max`,
 so later days are measured afresh rather than held near the first figure.
@@ -2926,6 +2956,7 @@ How the grids are learned:
   The first and last 5 minutes of each run are dropped (ramping up and down) and the rest is cut into 5-minute segments, each giving one point: SoC, battery temperature and the rate the battery reached.
 - A minute where the battery did not actually charge (or discharge), or a forced export that did not reach the grid (from **grid_power**, when it has history), breaks the run: that is a control failure or the house using the power, not a battery limit.
   An export held back by **export_limit** (the grid export reached it) is still evidence: it shows the battery was not limited by its SoC or temperature, so it records no battery limit. The same goes for a forced export where the battery reached **inverter_limit_export**, which Predbat writes as its discharge rate. Discharge evidence needs **grid_power** history to tell these apart, so without it none is gathered.
+  Whether the battery charged or discharged is read from the sign of **battery_power** (negative while charging). If a scan finds no segments, but in 15 or more full-rate minutes, more than it saw going the right way, **battery_power** showed the battery going the other way (discharging during a full-rate charge that drew from the grid, or charging during a forced export that reached it), the log warns that **battery_power** probably has the wrong sign: check **battery_power_invert**.
 - A battery temperature reading of exactly 0 is treated as missing (several integrations report a missing reading as 0) and also breaks the run. If your temperature sensor only ever reads 0, or **battery_temperature_history** is not set, the grid has no temperature and is learned as a single SoC curve.
 - The points are kept in Predbat's cache for a year, so last winter's cold-weather evidence is still there when the next cold spell arrives. Recent evidence counts for more: a point's weight halves every 90 days.
 - The grid is fitted so the rate never rises as SoC rises (charge) or as SoC falls (discharge), and never rises as the temperature falls. A one-off reading that breaks that rule is averaged against its neighbours rather than followed.
