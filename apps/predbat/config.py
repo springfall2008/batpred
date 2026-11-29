@@ -25,6 +25,9 @@ from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARG
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
 PREDBAT_SAVE_RESTORE = ["save current", "restore default"]
 
+# Release notes page for a Predbat release tag
+PREDBAT_RELEASE_URL = "https://github.com/springfall2008/batpred/releases/tag/{}"
+
 # Configuration options inside HA
 CONFIG_ITEMS = [
     {
@@ -33,7 +36,7 @@ CONFIG_ITEMS = [
         "type": "update",
         "title": "Predbat",
         "installed_version": THIS_VERSION,
-        "release_url": f"https://github.com/springfall2008/batpred/releases/tag/{THIS_VERSION}",
+        "release_url": PREDBAT_RELEASE_URL.format(THIS_VERSION),
         "entity_picture": "https://user-images.githubusercontent.com/48591903/249456079-e98a0720-d2cf-4b71-94ab-97fe09b3cee1.png",
         "restore": False,
         "default": False,

@@ -39,7 +39,7 @@ from const import (
     MANUAL_TIME_MAX_MINUTES,
     REPEAT_FULL_LOG_SECONDS,
 )
-from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS
+from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
 from control_ledger import ControlLedger
 from control_monitor import ControlMonitor
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
@@ -1047,6 +1047,17 @@ class UserInterface:
     async def async_expose_config(self, name, value, quiet=True, event=False, force=False, in_progress=False):
         return await self.run_in_executor(self.expose_config, name, value, quiet, event, force, in_progress)
 
+    def predbat_release_url(self, item):
+        """
+        Return the release notes link for the update entity's latest_version, which is what HA's 'Read release announcement' opens (GH#6450).
+
+        Falls back to the installed version's notes from the config item until the release check has found a latest release.
+        """
+        latest = self.releases.get("latest")
+        if latest and latest != "Unknown":
+            return PREDBAT_RELEASE_URL.format(latest)
+        return item["release_url"]
+
     def expose_config(self, name, value, quiet=True, event=False, force=False, in_progress=False, force_ha=False):
         """
         Share the config with HA
@@ -1124,7 +1135,7 @@ class UserInterface:
                                 "installed_version": item["installed_version"],
                                 "latest_version": latest,
                                 "entity_picture": item["entity_picture"],
-                                "release_url": item["release_url"],
+                                "release_url": self.predbat_release_url(item),
                                 "release_summary": summary,
                                 "skipped_version": skipped_version,
                                 "supported_features": 1,
