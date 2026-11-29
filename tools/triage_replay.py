@@ -2,7 +2,8 @@
 """Replay a reporter's predbat.log forwards from their predbat_debug.yaml, for the triage bot.
 
 usage: python3 tools/triage_replay.py --yaml <predbat_debug.yaml> --log <predbat.log> [--log <older.log> ...]
-                                      --out <dir> [--until HH:MM] [--simulate] [--override name=value ...]
+                                      --out <dir> [--until HH:MM] [--simulate] [--pv-outcome pv10|pv50|pv90]
+                                      [--override name=value ...]
 
 A wrapper round `coverage/run_all --debug_file ... --replay_log ...` (the forward replay, see "Replaying a log
 forwards" in docs/developing.md). It exists for the same reason as tools/triage_test.sh: run_all has to run with
@@ -145,13 +146,15 @@ def replay_python():
     return str(venv_python) if venv_python.exists() else sys.executable
 
 
-def build_command(yaml_path, log_path, out_dir, until=None, simulate=False, overrides=None):
+def build_command(yaml_path, log_path, out_dir, until=None, simulate=False, overrides=None, pv_outcome=None):
     """The command line for the replay, run from coverage/, with every path absolute."""
     cmd = [replay_python(), "../apps/predbat/unit_test.py", "--debug_file", str(yaml_path), "--replay_log", str(log_path), "--replay_json", str(out_dir / "replay.json"), "--replay_chart", str(out_dir / "replay.png")]
     if until:
         cmd += ["--replay_until", until]
     if simulate:
         cmd.append("--replay_simulate")
+    if pv_outcome:
+        cmd += ["--replay_pv_outcome", pv_outcome]
     for override in overrides or []:
         cmd += ["--override", override]
     return cmd
@@ -197,6 +200,13 @@ def digest(data, limit=DIGEST_RUN_LIMIT):
         lines.append("{} export windows identical: {} of {} re-plans (export windows only - says nothing if no exports were planned)".format(name, counts.get("identical", 0), counts.get("compared", 0)))
     lines.append("runs whose charge plan differs: {}".format(sum(1 for run in differing if "charge" in run)))
     lines.append("runs whose predicted cost/SoC differs: {}".format(summary.get("metrics_differ", 0)))
+    outcome = meta.get("outcome")
+    if outcome:
+        lines.append(
+            "closed loop with {} PV until {}: cost {}p, import {} kWh, export {} kWh, PV {} kWh, end SoC {} kWh, cost after end battery value {}p".format(
+                meta.get("pv_outcome"), outcome.get("until"), outcome.get("cost_p"), outcome.get("import_kwh"), outcome.get("export_kwh"), outcome.get("pv_kwh"), outcome.get("end_soc_kwh"), outcome.get("cost_less_end_value_p")
+            )
+        )
     if summary.get("soc_rms_percent") is not None:
         lines.append("simulated SoC vs logged SoC: {}% RMS".format(summary["soc_rms_percent"]))
     for cluster in summary.get("clusters") or []:
@@ -233,6 +243,7 @@ def parse_args(argv):
     parser.add_argument("--out", required=True, help="directory for the output, JSON, chart and the replay's own predbat.log")
     parser.add_argument("--until", help="stop at the first HH:MM after the yaml")
     parser.add_argument("--simulate", action="store_true", help="step the battery under the replayed plan instead of taking SoC from the log")
+    parser.add_argument("--pv-outcome", choices=["actual", "pv10", "pv50", "pv90"], help="simulate the battery (implies --simulate) fed the yaml's PV10/PV50/PV90 forecast instead of the logged PV")
     parser.add_argument("--override", action="append", help="name=value setting change after the yaml is restored (repeatable)")
     return parser.parse_args(argv)
 
@@ -275,7 +286,7 @@ def main(argv=None):
     if version_changes(facts):
         print("Note: the version changes within the log; plans after the change are counted separately.")
 
-    cmd = build_command(yaml_path, log_path, out_dir, until=args.until, simulate=args.simulate, overrides=args.override)
+    cmd = build_command(yaml_path, log_path, out_dir, until=args.until, simulate=args.simulate, overrides=args.override, pv_outcome=args.pv_outcome)
     output = out_dir / "replay_out.log"
     replay_log = COVERAGE_DIR / "predbat.log"
     # The replay writes its own plan trace here and its JSON into --out; clear the last run's copies of both, so a

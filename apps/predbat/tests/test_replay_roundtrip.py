@@ -26,7 +26,7 @@ import pytz
 
 from dummy_inverter import DummyInverter
 from predbat import PredBat
-from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats
+from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats, outcome_summary, PV_OUTCOMES
 from tests.test_single_debug import rescan_rate_windows, rebuild_load_pv_models
 from tests.test_infra import FIXTURE_MINUTES_NOW, TestHAInterface
 
@@ -152,6 +152,29 @@ def roundtrip(start, cycles, load_profile, pv_profile, battery, folder):
     load_profile and pv_profile are kW spread evenly across the day; with no pv_profile there is no PV forecast and the
     dummy generates no PV. battery is the dummy inverter's settings over a 50% starting SoC.
     """
+    my_predbat, yaml_path, log_path, live_lines = record_live(start, cycles, load_profile, pv_profile, battery, folder)
+    dump_at = os.environ.get("REPLAY_ROUNDTRIP_DUMP_AT")
+    replay_lines = []
+    capture_log(my_predbat, replay_lines)
+    if dump_at:
+        replay_forward(my_predbat, yaml_path, log_path, until=dump_at, quiet=True)
+        # The replay's derived state is rebuilt as a live run's is before its yaml is written
+        rescan_rate_stats(my_predbat)
+        rescan_rate_windows(my_predbat)
+        rebuild_load_pv_models(my_predbat)
+        dump_yaml(my_predbat, folder, "dump_replay")
+        replay_lines.clear()
+    replay_forward(my_predbat, yaml_path, log_path, quiet=True)
+    with open(os.path.join(folder, "replay.log"), "w") as handle:
+        handle.write("\n".join(replay_lines) + "\n")
+    return plan_trace(live_lines), plan_trace(replay_lines, replay=True)
+
+
+def record_live(start, cycles, load_profile, pv_profile, battery, folder):
+    """Run cycles of update_pred() from start against the dummy inverter, writing a debug yaml and the log into folder.
+
+    Returns (the instance, the yaml's path, the log's path, the log's lines). The arguments are roundtrip()'s.
+    """
     my_predbat = new_predbat(folder)
     config = {"soc_initial": 50, "load": load_profile, "pv_peak": 0.0}
     config.update(battery)
@@ -191,21 +214,7 @@ def roundtrip(start, cycles, load_profile, pv_profile, battery, folder):
     log_path = os.path.join(folder, "predbat.log")
     with open(log_path, "w") as handle:
         handle.write("\n".join(live_lines) + "\n")
-
-    replay_lines = []
-    capture_log(my_predbat, replay_lines)
-    if dump_at:
-        replay_forward(my_predbat, yaml_path, log_path, until=dump_at, quiet=True)
-        # The replay's derived state is rebuilt as a live run's is before its yaml is written
-        rescan_rate_stats(my_predbat)
-        rescan_rate_windows(my_predbat)
-        rebuild_load_pv_models(my_predbat)
-        dump_yaml(my_predbat, folder, "dump_replay")
-        replay_lines.clear()
-    replay_forward(my_predbat, yaml_path, log_path, quiet=True)
-    with open(os.path.join(folder, "replay.log"), "w") as handle:
-        handle.write("\n".join(replay_lines) + "\n")
-    return plan_trace(live_lines), plan_trace(replay_lines, replay=True)
+    return my_predbat, yaml_path, log_path, live_lines
 
 
 def dump_yaml(my_predbat, folder, prefix):
@@ -270,3 +279,42 @@ def run_replay_roundtrip_day_tests(my_predbat):
     start = datetime(2026, 10, 4) + timedelta(minutes=start_minute)
     cycles = int(os.environ.get("REPLAY_ROUNDTRIP_CYCLES", 24 * 12 + 1))
     return check_roundtrip("Round trip, 24 hours", start, cycles, load_profile, pv_profile, {"battery_size": 18.08, "battery_rate_max": 5500, "inverter_limit": 6000, "export_limit": 6000})
+
+
+def run_replay_pv_outcome_tests(my_predbat):
+    """A closed-loop replay of an hour of midday PV, once per PV outcome: the PV fed in follows the yaml's forecast case.
+
+    The harness forecast's p50 is exactly what the dummy generated, with p10 at 0.6 and p90 at 1.2 times it, so the PV
+    totals must come out in those ratios, and more PV must leave more in the battery for no more cost.
+    """
+    # 3 kW from 08:00 to 16:00 against a flat 0.5 kW load, so the 10 kWh battery charges but does not fill in the hour
+    pv_profile = [0.0] * 8 + [3.0] * 8 + [0.0] * 8
+    failed = 0
+    with tempfile.TemporaryDirectory() as folder:
+        replayer, yaml_path, log_path, _ = record_live(datetime(2026, 6, 21, 11, 0), 13, [0.5], pv_profile, {"battery_size": 10}, folder)
+        try:
+            replay_forward(replayer, yaml_path, log_path, quiet=True, pv_outcome="pv10")
+            print("ERROR: a PV outcome without simulate should be refused")
+            failed += 1
+        except ValueError:
+            pass
+        results = {}
+        for outcome in PV_OUTCOMES:
+            rows = replay_forward(replayer, yaml_path, log_path, quiet=True, simulate=True, pv_outcome=outcome)
+            results[outcome] = outcome_summary(replayer, rows)
+    actual, pv10, pv50, pv90 = (results[outcome] for outcome in PV_OUTCOMES)
+    print("PV outcome replay: " + ", ".join("{} PV {} kWh end SoC {} kWh cost after end value {}p".format(name, summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_less_end_value_p"]) for name, summary in results.items()))
+    if pv50["pv_kwh"] <= 1.0 or abs(pv50["pv_kwh"] - actual["pv_kwh"]) > 0.05:
+        print("ERROR: the PV50 outcome fed {} kWh, expected the {} kWh the dummy generated".format(pv50["pv_kwh"], actual["pv_kwh"]))
+        failed += 1
+    for name, summary, ratio in (("PV10", pv10, 0.6), ("PV90", pv90, 1.2)):
+        if not math.isclose(summary["pv_kwh"], pv50["pv_kwh"] * ratio, rel_tol=0.01):
+            print("ERROR: the {} outcome fed {} kWh, expected {} times PV50's {} kWh".format(name, summary["pv_kwh"], ratio, pv50["pv_kwh"]))
+            failed += 1
+    if not pv10["end_soc_kwh"] < pv50["end_soc_kwh"] < pv90["end_soc_kwh"]:
+        print("ERROR: more PV should leave more in the battery, got end SoC {} / {} / {} kWh for PV10 / PV50 / PV90".format(pv10["end_soc_kwh"], pv50["end_soc_kwh"], pv90["end_soc_kwh"]))
+        failed += 1
+    if not pv10["cost_less_end_value_p"] >= pv50["cost_less_end_value_p"] >= pv90["cost_less_end_value_p"]:
+        print("ERROR: more PV should not cost more, got {} / {} / {}p for PV10 / PV50 / PV90".format(pv10["cost_less_end_value_p"], pv50["cost_less_end_value_p"], pv90["cost_less_end_value_p"]))
+        failed += 1
+    return failed

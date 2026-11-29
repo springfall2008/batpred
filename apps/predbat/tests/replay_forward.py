@@ -34,6 +34,7 @@ import array
 import ast
 import json
 import math
+import os
 import re
 from datetime import date, datetime, timedelta
 
@@ -41,6 +42,9 @@ from const import PREDICT_STEP, EXPORT_MODE_TARGET
 from utils import MinuteArray, pack_export_limit, calc_percent_limit
 from prediction import Prediction
 from tests.test_single_debug import load_debug_dump, rebuild_load_pv_models, rescan_rate_windows, apply_overrides, rebuild_battery_value_rates
+
+# The PV a closed-loop replay can feed the battery: what the log recorded, or the yaml's own forecast for one case
+PV_OUTCOMES = ("actual", "pv10", "pv50", "pv90")
 
 RUN_RE = re.compile(r"PredBat - update at (\S+ \S+) with clock skew .*minutes now (\d+)")
 # Inverter 0's SoC, power and percentage. Older versions wrote "SOC: 1.9kW 20% ... Current power -1134.0W"
@@ -466,7 +470,7 @@ def set_export_window(my_predbat, force, now_minutes, limit=None):
         my_predbat.isExporting = False
 
 
-def simulate_soc(my_predbat, soc_kw, minutes, pv_kwh, load_kwh):
+def simulate_soc(my_predbat, soc_kw, minutes, pv_kwh, load_kwh, totals=None):
     """Advance the battery by minutes from soc_kw under the plan in force, with the PV and load that actually happened.
 
     The battery and inverter are modelled by Predbat's own prediction engine, so charge/discharge rate curves,
@@ -474,6 +478,9 @@ def simulate_soc(my_predbat, soc_kw, minutes, pv_kwh, load_kwh):
     exactly as the planner sees them. The plan's forecast for the gap is replaced by the actual PV and load,
     spread evenly over it. Must be called with the instance's clock still at the start of the gap and its
     stepped PV and load models built for that moment (rebuild_load_pv_models), which supply the rest of the horizon.
+
+    With a totals dict, the gap's grid cost (pence), import and export (kWh) are added to its "cost", "import" and
+    "export" entries (see add_gap_totals).
     """
     if minutes <= 0:
         return soc_kw
@@ -490,7 +497,85 @@ def simulate_soc(my_predbat, soc_kw, minutes, pv_kwh, load_kwh):
     # Only the gap is needed, so stop the simulation just after it rather than running the whole horizon
     prediction.forecast_minutes = (steps + 1) * PREDICT_STEP
     prediction.run_prediction(my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best, False, end_record=prediction.forecast_minutes, save="replay")
+    if totals is not None:
+        add_gap_totals(totals, prediction, steps)
     return prediction.predict_soc.get(steps * PREDICT_STEP, soc_kw)
+
+
+def add_gap_totals(totals, prediction, steps):
+    """Add the first steps of a saved prediction's grid cost, import and export to totals.
+
+    The engine's running totals start from the day counters it was given (cost_today_sofar, import_today_now,
+    export_today_now), not from zero, so the gap is the series value at its end less the value at its start. Each
+    series is recorded once per step, before the step is simulated, so entry steps is the state at the gap's end.
+    """
+    for key, series in (("cost", prediction.metric_time), ("import", prediction.import_kwh_time), ("export", prediction.export_kwh_time)):
+        values = list(series.values())
+        if len(values) > steps:
+            totals[key] = totals.get(key, 0.0) + values[steps] - values[0]
+
+
+def pv_outcome_series(my_predbat, outcome):
+    """The PV that a closed-loop replay feeds the battery for outcome, as kWh per minute from the yaml day's midnight.
+
+    "actual" (or None) returns None: the replay keeps the PV the log recorded. "pv10", "pv50" and "pv90" return a copy
+    of the restored yaml's own forecast for that case, taken before the log's forecasts replace it.
+    """
+    if outcome in (None, "actual"):
+        return None
+    if outcome not in PV_OUTCOMES:
+        raise ValueError("Unknown PV outcome {}, expected one of {}".format(outcome, ", ".join(PV_OUTCOMES)))
+    source = {"pv10": my_predbat.pv_forecast_minute10, "pv50": my_predbat.pv_forecast_minute, "pv90": my_predbat.pv_forecast_minute90}[outcome]
+    return dict(source or {})
+
+
+def outcome_pv_kwh(series, start, minutes):
+    """Total the per-minute PV series over [start, start + minutes), minutes from the yaml day's midnight."""
+    return sum(series.get(minute, 0.0) for minute in range(start, start + minutes))
+
+
+def outcome_filename(filename, suffix):
+    """filename with _suffix before its extension ("replay.json", "pv10" -> "replay_pv10.json"), or unchanged with no suffix."""
+    if not suffix:
+        return filename
+    base, extension = os.path.splitext(filename)
+    return "{}_{}{}".format(base, suffix, extension)
+
+
+def format_outcome_table(results):
+    """Lines of text comparing closed-loop outcomes, from (outcome, outcome_summary) pairs; lower cost is better."""
+    lines = ["Replay outcomes (closed loop; costs in pence, lower is better; 'after end value' credits the battery left at the end as the planner would):"]
+    lines.append("{:<8} {:>9} {:>10} {:>10} {:>8} {:>9} {:>17}".format("PV", "cost", "import", "export", "PV kWh", "end SoC", "after end value"))
+    for outcome, summary in results:
+        lines.append("{:<8} {:>9.1f} {:>10.2f} {:>10.2f} {:>8.2f} {:>9.2f} {:>17.1f}".format(outcome, summary["cost_p"], summary["import_kwh"], summary["export_kwh"], summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_less_end_value_p"]))
+    if results:
+        lines.append("until {}".format(results[0][1]["until"]))
+    return lines
+
+
+def outcome_summary(my_predbat, rows):
+    """The closed-loop result of a simulated replay: totals from its last row and the battery left at the end.
+
+    end_value_p is what the planner's own metric would credit for that battery (compute_metric: SoC times
+    metric_battery_value_scaling times battery_value_rate at the end of its horizon), and cost_less_end_value_p the
+    grid cost less it, so outcomes that end with different SoCs can be compared. Returns None if the replay was not
+    simulated.
+    """
+    last = next((row for row in reversed(rows) if row.get("soc_sim_kwh") is not None), None)
+    if last is None:
+        return None
+    value_rate = my_predbat.battery_value_rate(my_predbat.minutes_now + my_predbat.end_record)
+    end_value = last["soc_sim_kwh"] * my_predbat.metric_battery_value_scaling * value_rate
+    return {
+        "until": last["time"],
+        "cost_p": round(last["cost_p"], 2),
+        "import_kwh": round(last["import_kwh"], 3),
+        "export_kwh": round(last["export_kwh"], 3),
+        "pv_kwh": round(last["pv_kwh"], 3),
+        "end_soc_kwh": round(last["soc_sim_kwh"], 3),
+        "end_value_p": round(end_value, 2),
+        "cost_less_end_value_p": round(last["cost_p"] - end_value, 2),
+    }
 
 
 def counter_gain(now_value, prev_value, new_day=False):
@@ -685,7 +770,7 @@ def model_car_charging_now(my_predbat):
     my_predbat.dynamic_load_car_charging_now(minutes_end_slot)
 
 
-def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, simulate=False, overrides=None):
+def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, simulate=False, overrides=None, pv_outcome=None):
     """Restore debug_file, then step through log_file re-planning where the log did; return the comparison rows.
 
     Each row is a dict with the run's time, whether it re-planned, the logged and replayed export windows, the
@@ -698,8 +783,16 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
 
     overrides maps instance attribute names to values set after the yaml is restored, for what-if replays such as
     a different pv_metric90_weight (--override).
+
+    pv_outcome ("pv10", "pv50" or "pv90", needs simulate) feeds the simulated battery the yaml's forecast for that
+    case instead of the PV the log recorded, while every re-plan still uses the forecasts the live system had: what
+    the day would have cost had the solar come in that way. "actual" or None keeps the logged PV. When simulating,
+    each row also carries the running grid cost, import, export and PV fed in since the yaml (see outcome_summary).
     """
+    if pv_outcome not in (None, "actual") and not simulate:
+        raise ValueError("pv_outcome {} needs simulate, since only a simulated battery can receive a different PV".format(pv_outcome))
     load_debug_dump(my_predbat, debug_file)
+    pv_series = pv_outcome_series(my_predbat, pv_outcome)
     apply_overrides(my_predbat, overrides)
     my_predbat.plan_valid = True
     rebuild_load_pv_models(my_predbat)
@@ -731,7 +824,7 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
     if not quiet and not any(run.get(store) for run in runs for store in REPLAY_INPUT_STORES):
         print("Replay note: this log has no 'Replay input:' lines (Predbat before they were added), so the forecasts come from the yaml and the car, dispatches and other state from the human-readable lines. Expect approximate plans, not a match.")
     try:
-        rows = replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate, quiet)
+        rows = replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate, quiet, pv_series=pv_series)
     finally:
         remove_logged_load_divergence(my_predbat)
         my_predbat.__dict__.pop("replay_inverter_logged", None)
@@ -802,9 +895,13 @@ def yaml_stand_in(now_utc, yaml_today):
     return {"today": today, "force": None, "time": now_utc.isoformat(sep=" ")}
 
 
-def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate, quiet):
-    """Step through the runs, re-planning where the log did, and return the comparison rows."""
+def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate, quiet, pv_series=None):
+    """Step through the runs, re-planning where the log did, and return the comparison rows.
+
+    With pv_series (simulate only), each gap's PV is taken from it instead of the log's PV counter.
+    """
     sim_soc = my_predbat.soc_kw
+    totals = {"cost": 0.0, "import": 0.0, "export": 0.0, "pv": 0.0}
     prev = yaml_stand_in(my_predbat.now_utc, yaml_today)
     rows = []
     # A faithful replay needs the code that wrote the log, so past a version change it can only be expected to
@@ -832,8 +929,12 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
             new_day = crosses_midnight(prev, run)
             load_kwh = counter_gain(now_today[0], before[0], new_day)
             pv_kwh = counter_gain(now_today[3], before[3], new_day)
+            gap = run_gap(prev, run)
+            if pv_series is not None:
+                pv_kwh = outcome_pv_kwh(pv_series, run["minute"] - gap, gap)
+            totals["pv"] += pv_kwh
             rebuild_load_pv_models(my_predbat)
-            sim_soc = simulate_soc(my_predbat, sim_soc, run_gap(prev, run), pv_kwh, load_kwh)
+            sim_soc = simulate_soc(my_predbat, sim_soc, gap, pv_kwh, load_kwh, totals=totals)
         apply_run(my_predbat, prev, run)
         if run.get("octopus_slots") is not None and not my_predbat.replay_rates_logged:
             my_predbat.octopus_slots = run["octopus_slots"]
@@ -854,6 +955,12 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
             "minutes_now": run["minute"],
             "soc_percent": run_soc(run, my_predbat.soc_max)[1],
             "soc_sim_percent": my_predbat.soc_percent if simulate else None,
+            "soc_sim_kwh": sim_soc if simulate else None,
+            # Running totals since the yaml, from the simulated battery (None when the SoC comes from the log)
+            "cost_p": totals["cost"] if simulate else None,
+            "import_kwh": totals["import"] if simulate else None,
+            "export_kwh": totals["export"] if simulate else None,
+            "pv_kwh": totals["pv"] if simulate else None,
             "replanned": run["filtered"] is not None or bool(run.get("replan")),
             "logged": None,
             "replayed": None,
