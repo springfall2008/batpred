@@ -704,6 +704,7 @@ class Inverter(BatteryCurve):
         self.nominal_capacity = self.base.get_arg("soc_max", default=0.0, index=self.id)
         self.soc_max = self.nominal_capacity * self.battery_scaling
 
+        previous_rate_max_raw = self.battery_rate_max_raw
         if self.inverter_type in ["GE", "GEC", "GEE"]:
             # Not every GivEnergy model has an absolute charge power register to read the maximum
             # from - the 3-phase units rate the battery as a percentage instead. GECloud leaves
@@ -719,6 +720,13 @@ class Inverter(BatteryCurve):
             self.battery_rate_max_raw = self.base.get_arg("battery_rate_max", index=self.id, default=2600.0, required_unit="W")
         else:
             self.battery_rate_max_raw = 2600.0
+        # The maximum the limits below fall back to and the rate restored after a hold, so it must not be 0 either: a
+        # battery_rate_max (or GivEnergy charge_rate max) sensor that reads 0W keeps the last good maximum, or the default
+        # before there is one, rather than latching the rates at 0 as a 0W limit did (GH#5219)
+        if self.battery_rate_max_raw <= 0:
+            fallback = previous_rate_max_raw if previous_rate_max_raw and previous_rate_max_raw > 0 else 2600.0
+            self.log("Warn: Inverter {} battery_rate_max reads {}W, ignoring it and using {}W".format(self.id, self.battery_rate_max_raw, fallback))
+            self.battery_rate_max_raw = fallback
 
         ivtime = self.base.get_arg("inverter_time", index=self.id, default=None)
 
@@ -755,8 +763,8 @@ class Inverter(BatteryCurve):
             inverter_limit_charge = min(inverter_limit_override, inverter_limit_charge)
             inverter_limit_discharge = min(inverter_limit_override, inverter_limit_discharge)
         inverter_limit_charge_dc = self.base.get_arg("inverter_limit_charge_dc", inverter_limit_charge, index=self.id, required_unit="W")
-        # The same mirror loop applies to the DC and export limits when they are bound to a sensor -
-        # fall back to the value they would take if unbound
+        # The same mirror loop applies to the DC limit when it is bound to a sensor - fall back to the value it would take if
+        # unbound. Not the export limit: inverter_limit_export 0 is documented as "no forced exports" (#6247)
         if inverter_limit_charge_dc <= 0:
             self.log("Warn: Inverter {} inverter_limit_charge_dc reads {}W, ignoring it and using charge limit {}W".format(self.id, inverter_limit_charge_dc, inverter_limit_charge))
             inverter_limit_charge_dc = inverter_limit_charge
@@ -764,9 +772,6 @@ class Inverter(BatteryCurve):
         self.battery_rate_max_charge_dc = inverter_limit_charge_dc / MINUTE_WATT
         self.battery_rate_max_discharge = min(inverter_limit_discharge, self.battery_rate_max_raw) / MINUTE_WATT
         inverter_limit_export = self.base.get_arg("inverter_limit_export", inverter_limit_discharge, index=self.id, required_unit="W")
-        if inverter_limit_export <= 0:
-            self.log("Warn: Inverter {} inverter_limit_export reads {}W, ignoring it and using discharge limit {}W".format(self.id, inverter_limit_export, inverter_limit_discharge))
-            inverter_limit_export = inverter_limit_discharge
         self.battery_rate_max_export = min(inverter_limit_export, self.battery_rate_max_raw) / MINUTE_WATT
         # One value for every inverter (as documented) or a per-inverter list (#5369, single_value_ok)
         self.battery_rate_min = min(self.base.get_arg("inverter_battery_rate_min", 0, index=self.id, required_unit="W"), self.battery_rate_max_raw) / MINUTE_WATT

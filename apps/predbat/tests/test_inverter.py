@@ -961,7 +961,9 @@ def test_solis_cloud_rate_limits(test_name, my_predbat, ha, user_limits, expect_
 def test_zero_limit_sensor_falls_back(test_name, my_predbat, ha):
     """
     Test
-       Inverter.__init__ ignores a 0W inverter_limit_charge/_discharge/_charge_dc/_export reading and plans at battery_rate_max.
+       Inverter.__init__ ignores a 0W inverter_limit_charge/_discharge/_charge_dc reading and plans at battery_rate_max (a 0W
+       inverter_limit_export is kept, as documented: no forced exports),
+       and a 0W battery_rate_max reading keeps the last good maximum (or the default before there is one).
 
     GH#5219: the Sunsynk template's limit sensors mirror the charge/discharge current Predbat writes,
     so its own 0W freeze-export write came back as a 0W limit and every curve search divided by zero.
@@ -987,10 +989,26 @@ def test_zero_limit_sensor_falls_back(test_name, my_predbat, ha):
         ha.dummy_items.update(entities)
 
         inv = Inverter(my_predbat, 0)
-        for label, value in (("charge", inv.battery_rate_max_charge), ("charge_dc", inv.battery_rate_max_charge_dc), ("discharge", inv.battery_rate_max_discharge), ("export", inv.battery_rate_max_export)):
+        for label, value in (("charge", inv.battery_rate_max_charge), ("charge_dc", inv.battery_rate_max_charge_dc), ("discharge", inv.battery_rate_max_discharge)):
             if round(value * MINUTE_WATT) != 5000:
                 print("ERROR: battery_rate_max_{} should fall back to 5000W from a 0W limit, got {}W".format(label, round(value * MINUTE_WATT)))
                 failed = True
+        # inverter_limit_export 0 is kept: it is documented as "no forced exports" (#6247)
+        if inv.battery_rate_max_export != 0:
+            print("ERROR: a 0W inverter_limit_export should be kept as no forced exports, got {}W".format(round(inv.battery_rate_max_export * MINUTE_WATT)))
+            failed = True
+
+        # battery_rate_max itself reading 0W keeps the last good maximum, so the rates restored after a hold are not 0
+        ha.dummy_items["sensor.zero_battery_rate_max"] = 0
+        inv.refresh_config(quiet=True)
+        if round(inv.battery_rate_max_raw) != 5000 or round(inv.battery_rate_max_charge * MINUTE_WATT) != 5000:
+            print("ERROR: a 0W battery_rate_max should keep the last good 5000W, got {}W raw, {}W charge".format(inv.battery_rate_max_raw, round(inv.battery_rate_max_charge * MINUTE_WATT)))
+            failed = True
+        # With no good reading yet it falls back to the default rather than 0
+        inv_new = Inverter(my_predbat, 0)
+        if round(inv_new.battery_rate_max_raw) != 2600 or round(inv_new.battery_rate_max_discharge * MINUTE_WATT) != 2600:
+            print("ERROR: a 0W battery_rate_max with no earlier reading should use the 2600W default, got {}W raw, {}W discharge".format(inv_new.battery_rate_max_raw, round(inv_new.battery_rate_max_discharge * MINUTE_WATT)))
+            failed = True
     finally:
         for arg, value in saved.items():
             if value is None:
