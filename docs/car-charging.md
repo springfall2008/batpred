@@ -32,6 +32,25 @@ If you set this to `false` for each car then it is assumed that the cars can cha
     - true
 ```
 
+### Turning off Predbat's car planning
+
+- **car_charging_plan_enable** defaults to `true`. Set it to `false` when nothing will start your charger from Predbat's plan:
+for example your charger integration is connected for monitoring only, with its control switched off, and the car charges on the charger's own schedule.
+
+A charger integration tells Predbat when the car is plugged in, and Predbat then plans car charging slots.
+With **switch.predbat_car_charging_from_battery** off, Predbat holds the battery during a planned slot so the car is not charged from it.
+If nothing actually starts the charger in that slot, the battery is held for a charge that never comes and the house imports from the grid instead.
+
+With **car_charging_plan_enable** set to `false` Predbat plans no car charging slots, so there is no hold for a planned slot.
+Predbat still holds the battery while the car is seen to be charging (from **car_charging_now**), so the battery is not discharged into the car.
+Octopus Intelligent Go cars are planned by Octopus, not Predbat, and are not affected.
+
+One value applies to every car, or give one entry per car:
+
+```yaml
+  car_charging_plan_enable: false
+```
+
 ### Filtering Car Charging Energy from house load
 
 Depending upon how the CT clamps and your inverter and electric car charger have been wired, your inverter may 'see' your EV charging as being part of the house load.  This means your house load is artificially raised whenever you charge your car.

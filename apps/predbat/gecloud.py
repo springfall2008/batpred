@@ -2637,6 +2637,10 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.set_arg_auto("car_charging_plugged", plugged_entities)
         self.log("GECloud: Setting car_charging_power to {}".format(power_entities))
         self.set_arg_auto("car_charging_power", power_entities)
+        # The same import power is the evidence the car is charging, as for Ohme, Zappi, Wallbox and Hypervolt: it holds the
+        # battery for a car seen charging even when Predbat does not plan or start the charger. A user's own sensor wins.
+        self.log("GECloud: Setting car_charging_now to {}".format(power_entities))
+        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
 
     def select_poll_devices(self, devices):
         """

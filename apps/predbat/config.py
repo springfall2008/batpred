@@ -2919,6 +2919,11 @@ APPS_SCHEMA = {
     "car_charging_soc": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_limit": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_exclusive": {"type": "boolean_list", "entries": "num_cars"},
+    # Predbat's own car planning, per car or one value for all, default on. Off plans no car slots for that car,
+    # so nothing holds the battery for a charge that is only planned - for a charger that nothing will start from
+    # Predbat's plan. A car seen charging (car_charging_now) is still held for. Octopus Intelligent cars are planned
+    # by Octopus and are not affected.
+    "car_charging_plan_enable": {"type": "boolean|boolean_list", "entries": "num_cars", "single_value_ok": True},
     # The car's own maximum charge rate in kW, per car: Fetch caps car_charging_rate at it for every
     # charger integration (car_max_rate_cap()). A list with a number or an entity pointer per car;
     # a blank entry, 0, or a shorter list means no cap for that car. unknown/unavailable is normal
