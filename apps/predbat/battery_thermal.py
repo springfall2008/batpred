@@ -528,6 +528,11 @@ class BatteryThermal:
         As for the rate grids, an empty store and a failed read both come back as None, so a store that never reads back
         is only treated as empty (and saved over) after BATTERY_THERMAL_LOAD_ATTEMPTS cycles over BATTERY_THERMAL_LOAD_WAIT_MINUTES.
 
+        The sums are saved every BATTERY_THERMAL_SAVE_MINUTES, and a restart skips everything since the last save, not only
+        the time Predbat was down, so up to that much good evidence is dropped per restart. Saving every cycle would avoid
+        that, but the storage write is not atomic, so it would risk the whole store far more often to save a sliver of
+        evidence that halves every BATTERY_THERMAL_HALF_LIFE_DAYS.
+
         Args:
             soc_fresh: True when the battery level history was read this cycle (otherwise its minutes are a cycle out)
         """
