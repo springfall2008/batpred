@@ -6337,6 +6337,10 @@ class Plan:
             import_kwh_h0 = pred.import_kwh_h0
             predict_export = pred.predict_export
 
+            if save == "best":
+                # The chosen plan's import/export running totals, to value saving sessions against their baseline (#2090)
+                self.import_kwh_time_best = import_kwh_time
+                self.export_kwh_time_best = export_kwh_time
             if save == "best" or save == "compare" or save == "yesterday":
                 self.predict_soc_best = pred.predict_soc_best
                 self.predict_iboost_best = pred.predict_iboost_best

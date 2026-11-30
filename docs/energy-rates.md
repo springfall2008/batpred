@@ -267,6 +267,14 @@ The baseline of each upcoming session is published in **predbat.saving_session_b
 you normally export at that time), and the `sessions` attribute lists every upcoming joined or available session with its per-half-hour baseline. A session shows no baseline
 until there is enough history (about a week of weekdays, or four weekends); on a new install Predbat starts from whatever import/export history Home Assistant already holds.
 
+The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
+
+**predbat.saving_session_reward** values each upcoming session against its baseline using the current plan. Its state is the reward Octopus would pay for the next joined
+session (in pence), and the `sessions` attribute shows, for each session, the plan's net import per half hour (`predicted_net`), whether each half hour beats the
+baseline (`beats_baseline`), the `expected_reward_pence` and `expected_octopoints`, what Predbat's plan currently credits the session with (`plan_assumed_pence`: the
+session rate on every kWh exported, with no baseline) and the difference (`correction_pence`). Octopus only pays for the energy beyond the baseline in each half hour,
+so the expected reward is usually well below what the plan assumes. This sensor does not change the plan.
+
 Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
 or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.
 

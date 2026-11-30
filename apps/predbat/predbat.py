@@ -519,6 +519,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.octopus_saving_available_events = []
         self.saving_baseline = None
         self.saving_session_baselines = []
+        self.saving_session_rewards = []
+        self.import_kwh_time_best = {}
+        self.export_kwh_time_best = {}
         self.car_charging_slots = []
         self.car_charging_now_slots = []
         self.reserve = 0
@@ -1594,7 +1597,10 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Calculate the new plan (or re-use existing)
         recompute = self.calculate_plan(recompute=recompute)
 
-        # Persist new or previously unsaved plans so the next startup can restore them.
+        # Value upcoming saving sessions against their baseline using the plan just made (#2090)
+        self.update_saving_session_reward()
+
+        # Persist the plan so it can be restored immediately on next startup, if a recompute or an expired head window changed it
         if self.plan_valid:
             self.save_plan_if_changed()
 

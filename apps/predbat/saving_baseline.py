@@ -30,8 +30,9 @@ import history (60 days, about 30 KB) from the import_today/export_today history
 Validated against two households' meter data and awarded Octopoints on issue #2090.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
+from const import TIME_FORMAT
 from utils import str2time
 
 SAVING_BASELINE_MODULE = "octopus"
@@ -126,6 +127,66 @@ def localize(local_tz, naive):
 def slot_index(local_time):
     """Half-hour index (0-47) of a local clock time."""
     return local_time.hour * 2 + local_time.minute // 30
+
+
+def running_total_at(series, when):
+    """
+    Return a running total at a time from a plan series ({TIME_FORMAT stamp: running total}).
+
+    The plan records its import and export as running totals from the start of the plan every few
+    minutes; the value at a time is the one at the latest stamp at or before it (0 before the first).
+    """
+    total = 0.0
+    best = None
+    for stamp, value in (series or {}).items():
+        try:
+            at = datetime.strptime(stamp, TIME_FORMAT)
+        except (ValueError, TypeError):
+            continue
+        if at <= when and (best is None or at > best):
+            best = at
+            total = value
+    return total
+
+
+def predicted_session_net(import_series, export_series, start_utc, slots, now_utc, import_cumulative=None, export_cumulative=None):
+    """
+    Return the plan's net import (import minus export, kWh) for each half hour of a session, or None for half hours already over.
+
+    import_series/export_series are the plan's running totals. A half hour in progress adds what has
+    already been imported and exported since it started, from the backwards cumulative history
+    (import_cumulative/export_cumulative, as for SavingBaseline.record_net_from_cumulative).
+    """
+    result = []
+    for slot in range(slots):
+        slot_start = start_utc + timedelta(minutes=30 * slot)
+        slot_end = slot_start + timedelta(minutes=30)
+        if slot_end <= now_utc:
+            result.append(None)
+            continue
+        from_time = max(slot_start, now_utc)
+        imported = running_total_at(import_series, slot_end) - running_total_at(import_series, from_time)
+        exported = running_total_at(export_series, slot_end) - running_total_at(export_series, from_time)
+        if slot_start < now_utc:
+            minutes_in = int((now_utc - slot_start).total_seconds() // 60)
+            if import_cumulative:
+                imported += max(0.0, import_cumulative.get(0, 0.0) - import_cumulative.get(minutes_in, 0.0))
+            if export_cumulative:
+                exported += max(0.0, export_cumulative.get(0, 0.0) - export_cumulative.get(minutes_in, 0.0))
+        result.append(round(imported - exported, 4))
+    return result
+
+
+def assumed_session_value_pence(actual, rate_pence):
+    """
+    The value Predbat's plan gives a session today: the session rate added to every import and export minute.
+
+    That credits rate_pence per kWh of net export (export minus import) with no baseline, which is what
+    the true reward from expected_reward_pence() corrects.
+    """
+    if not actual or rate_pence is None:
+        return 0
+    return int(round(sum(-value for value in actual if value is not None) * rate_pence))
 
 
 def expected_reward_pence(baseline, actual, rate_pence, turn_up=False):

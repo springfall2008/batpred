@@ -6,7 +6,8 @@ import json
 import os
 from datetime import date, datetime, timedelta, timezone
 
-from saving_baseline import SLOTS_PER_DAY, SavingBaseline, easter_sunday, expected_reward_pence, is_non_working_day, localize, uk_bank_holidays
+from const import TIME_FORMAT
+from saving_baseline import SLOTS_PER_DAY, SavingBaseline, assumed_session_value_pence, easter_sunday, expected_reward_pence, is_non_working_day, localize, predicted_session_net, running_total_at, uk_bank_holidays
 
 try:
     import pytz
@@ -208,6 +209,43 @@ def _test_reward():
     return failed
 
 
+def _plan_series(now_utc, rates_per_5min, minutes):
+    """Build plan-style running totals ({TIME_FORMAT stamp: total}) from a function giving kWh per 5-minute step."""
+    series = {}
+    total = 0.0
+    for minute in range(0, minutes + 5, 5):
+        at = now_utc + timedelta(minutes=minute)
+        series[at.strftime(TIME_FORMAT)] = round(total, 4)
+        total += rates_per_5min(at)
+    return series
+
+
+def _test_plan_series():
+    """Session net import from the plan's running totals, including a half hour already in progress."""
+    failed = False
+    now_utc = datetime(2026, 11, 30, 17, 10, tzinfo=timezone.utc)
+    # Plan: no import, 0.6 kWh export per 5 minutes until 18:00 (3.6 kWh per half hour), nothing after
+    export_series = _plan_series(now_utc, lambda at: 0.6 if at < datetime(2026, 11, 30, 18, 0, tzinfo=timezone.utc) else 0.0, 120)
+    import_series = _plan_series(now_utc, lambda at: 0.0, 120)
+    failed |= _check(abs(running_total_at(export_series, now_utc + timedelta(minutes=20)) - 2.4) < 1e-6, "running total at +20 minutes should be 2.4")
+    failed |= _check(running_total_at(export_series, now_utc - timedelta(minutes=5)) == 0.0, "running total before the plan should be 0")
+    # 17:00-17:30 is in progress: 10 minutes already exported 1.0 kWh (backwards cumulative: total at now - m)
+    export_cumulative = {m: 50.0 - 0.1 * min(m, 10) for m in range(0, 61)}
+    import_cumulative = {m: 20.0 for m in range(0, 61)}
+    start = datetime(2026, 11, 30, 17, 0, tzinfo=timezone.utc)
+    net = predicted_session_net(import_series, export_series, start, 2, now_utc, import_cumulative, export_cumulative)
+    failed |= _check(abs(net[0] - (-(1.0 + 2.4))) < 1e-6, "in-progress half hour should be -3.4 (1.0 actual + 2.4 planned), got {}".format(net))
+    failed |= _check(abs(net[1] - (-3.6)) < 1e-6, "future half hour should be -3.6, got {}".format(net))
+    # A half hour already over is None (the caller uses the recorded value)
+    net = predicted_session_net(import_series, export_series, start - timedelta(hours=1), 2, now_utc)
+    failed |= _check(net == [None, None], "half hours already over should be None, got {}".format(net))
+    # 30 Nov 2026 real session: recorded -3.3/-3.6 against the 10-day baseline -2.3436/-2.2378 at 72 points/kWh (9p)
+    reward = expected_reward_pence([-2.3436, -2.2378], [-3.3, -3.6], 9.0)
+    failed |= _check(reward == 21, "30 Nov expected reward should be 21p (168 points), got {}".format(reward))
+    failed |= _check(assumed_session_value_pence([-3.3, -3.6], 9.0) == 62, "plan currently credits 6.9 kWh x 9p = 62p")
+    return failed
+
+
 def _test_real_data():
     """
     Real meter data from issue #2090 (one household, net import, all known session days excluded).
@@ -242,7 +280,22 @@ def _test_predbat_update(my_predbat):
     failed = False
     if my_predbat is None:
         return failed
-    saved = {name: getattr(my_predbat, name, None) for name in ("components", "import_today", "export_today", "axle_sessions", "octopus_saving_joined_events", "octopus_saving_available_events", "saving_baseline", "saving_session_baselines")}
+    saved = {
+        name: getattr(my_predbat, name, None)
+        for name in (
+            "components",
+            "import_today",
+            "export_today",
+            "axle_sessions",
+            "octopus_saving_joined_events",
+            "octopus_saving_available_events",
+            "saving_baseline",
+            "saving_session_baselines",
+            "saving_session_rewards",
+            "import_kwh_time_best",
+            "export_kwh_time_best",
+        )
+    }
     had_arg = "octopus_saving_session" in my_predbat.args
     old_arg = my_predbat.args.get("octopus_saving_session")
     try:
@@ -287,6 +340,20 @@ def _test_predbat_update(my_predbat):
             elif store.history_days() >= 7:
                 failed |= _check(sessions and sessions[0]["days_used"] < 5, "baseline missing despite enough history: {}".format(sessions))
 
+            # The plan exports 4 kWh in each half hour of the session; with the -1.5 baseline that beats it by 2.5 kWh each
+            if sessions and sessions[0]["baseline"] is not None:
+                start_utc = start.astimezone(timezone.utc)
+                minutes_to_end = int((start_utc + timedelta(hours=1) - my_predbat.now_utc).total_seconds() // 60) + 10
+                my_predbat.import_kwh_time_best = _plan_series(my_predbat.now_utc, lambda at: 0.0, minutes_to_end)
+                my_predbat.export_kwh_time_best = _plan_series(my_predbat.now_utc, lambda at: (4.0 / 6) if start_utc <= at < start_utc + timedelta(hours=1) else 0.0, minutes_to_end)
+                my_predbat.update_saving_session_reward()
+                rewards = my_predbat.saving_session_rewards
+                expected = int(round(5.0 * 80 / 8))
+                failed |= _check(rewards and rewards[0]["expected_reward_pence"] == expected, "expected reward {}p, got {}".format(expected, rewards))
+                failed |= _check(rewards and rewards[0]["plan_assumed_pence"] == int(round(8.0 * 10)), "plan assumed value should be 80p, got {}".format(rewards))
+                item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_reward")
+                failed |= _check(item is not None and item.get("state") == expected, "reward sensor state should be {}, got {}".format(expected, item))
+
             # With no upcoming session the state must still not be null, or Home Assistant rejects the entity
             my_predbat.octopus_saving_joined_events = []
             my_predbat.octopus_saving_available_events = []
@@ -314,7 +381,7 @@ def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
     failed = False
-    for test in (_test_bank_holidays, _test_working_day_rule, _test_non_working_day_rule, _test_axle_short_notice, _test_record_from_cumulative, _test_save_load_prune, _test_reward, _test_real_data):
+    for test in (_test_bank_holidays, _test_working_day_rule, _test_non_working_day_rule, _test_axle_short_notice, _test_record_from_cumulative, _test_save_load_prune, _test_reward, _test_plan_series, _test_real_data):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True

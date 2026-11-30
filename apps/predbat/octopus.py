@@ -63,7 +63,7 @@ from utils import (
 )
 from component_base import ComponentBase, new_http_session
 from billing import BillingReader, billing_slot_key, saving_session_rate
-from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline
+from saving_baseline import SAVING_BASELINE_MODULE, SAVING_BASELINE_NAME, SavingBaseline, assumed_session_value_pence, expected_reward_pence, predicted_session_net
 from mock_base import MockBase as SharedMockBase
 import aiohttp
 import hashlib
@@ -6492,6 +6492,76 @@ class Octopus:
                 )
         sessions.sort(key=lambda session: str2time(session["start"]))
         return sessions
+
+    def update_saving_session_reward(self):
+        """
+        Value each upcoming saving session from the plan just made, against its baseline (#2090).
+
+        For every session in saving_session_baselines, works out the plan's net import for each half hour,
+        the reward Octopus would pay (only the kWh beyond the baseline, per half hour, rounded to whole
+        pence) and what Predbat's plan currently credits it with (the session rate on every kWh of net
+        export, with no baseline). Publishes predbat.saving_session_reward; the difference is the
+        correction to the plan's cost. Informational only: it does not change the plan.
+        """
+        if "octopus_saving_session" not in self.args or self.saving_baseline is None:
+            return
+        octopoints_per_penny = self.get_arg("octopus_saving_session_octopoints_per_penny", 8) or 8
+        default_rate_pence = self.get_arg("octopus_saving_session_rate", 100.0)
+        rewards = []
+        for session in self.saving_session_baselines or []:
+            try:
+                start_time = str2time(session["start"])
+                end_time = str2time(session["end"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+            rate_pence = saving_session_rate(session.get("octopoints_per_kwh"), octopoints_per_penny, default_rate_pence)
+            predicted = predicted_session_net(self.import_kwh_time_best, self.export_kwh_time_best, start_time, slots, self.now_utc, self.import_today, self.export_today)
+            # Half hours already over use the net import Predbat recorded for them
+            for slot, value in enumerate(predicted):
+                if value is None:
+                    slot_local = (start_time + timedelta(minutes=30 * slot)).astimezone(self.local_tz)
+                    recorded = self.saving_baseline.net.get(slot_local.date().isoformat())
+                    index = slot_local.hour * 2 + slot_local.minute // 30
+                    if recorded and recorded[index] is not None:
+                        predicted[slot] = recorded[index]
+            baseline = session.get("baseline")
+            turn_up = session.get("event_type") == "TURN_UP"
+            reward = expected_reward_pence(baseline, predicted, rate_pence, turn_up=turn_up) if baseline else None
+            assumed = assumed_session_value_pence(predicted, rate_pence)
+            beats = None
+            if baseline:
+                beats = [None if base is None or actual is None else ((actual > base) if turn_up else (actual < base)) for base, actual in zip(baseline, predicted)]
+            rewards.append(
+                {
+                    "start": session["start"],
+                    "end": session["end"],
+                    "joined": session.get("joined", False),
+                    "rate_pence": rate_pence,
+                    "baseline": baseline,
+                    "predicted_net": predicted,
+                    "beats_baseline": beats,
+                    "expected_reward_pence": reward,
+                    "expected_octopoints": None if reward is None else int(reward * octopoints_per_penny),
+                    "plan_assumed_pence": assumed,
+                    "correction_pence": None if reward is None else reward - assumed,
+                }
+            )
+        self.saving_session_rewards = rewards
+        joined = [reward for reward in rewards if reward["joined"]]
+        state = "unknown"
+        if joined and joined[0]["expected_reward_pence"] is not None:
+            state = joined[0]["expected_reward_pence"]
+        self.dashboard_item(
+            self.prefix + ".saving_session_reward",
+            state=state,
+            attributes={
+                "friendly_name": "Predbat Octopus saving session expected reward",
+                "unit_of_measurement": "p",
+                "icon": "mdi:star-four-points-circle",
+                "sessions": rewards,
+            },
+        )
 
     def publish_saving_session_baseline(self):
         """Publish predbat.saving_session_baseline: the next session's total baseline, with every upcoming session as attributes."""
