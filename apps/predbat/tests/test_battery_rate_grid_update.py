@@ -1037,7 +1037,7 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
     other[0] = key[0] * 1.5  # a rated rate well outside the tolerance
     gate = my_predbat.rate_grid_scan_gate
     start = my_predbat.now_utc
-    settle = BATTERY_RATE_GRID_KEY_SETTLE_MINUTES
+    settle = SETTLE_GAP  # the stamps are rounded down to PREDICT_STEP, so a key settles one step after the settle time
 
     def reset(measured):
         """Clear the gate's state, with `measured` the key the stored samples were measured under."""
@@ -1064,11 +1064,12 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
     failed |= _check("g1 not due", at(1, key, False) == (False, False, False))
     failed |= _check("g1 settles", at(settle + 1, key, False) == (False, False, True))
 
-    print("Test 2: a changed key holds a due scan until plan-cycle reads 5 minutes apart agree on it")
+    print("Test 2: a changed key holds a due scan until plan-cycle reads more than the settle time apart agree on it")
     reset(key)
     failed |= _check("g2 first read waits", at(0, other, True) == (False, True, False))
     failed |= _check("g2 wait started", my_predbat.battery_rate_grid_basis_wait_since.get("charge") == start)
     failed |= _check("g2 second fetch of the cycle waits", at(1, other, True) == (False, True, False))
+    failed |= _check("g2 the next plan cycle waits", at(PREDICT_STEP, other, True) == (False, True, False))
     failed |= _check("g2 settled", at(settle, other, True) == (True, True, True))
 
     print("Test 3: no key known counts as a change")
@@ -1094,7 +1095,7 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
 
     print("Test 6: a key that never settles is scanned once the wait reaches an hour")
     reset(key)
-    # Two keys, neither the stored one, read in turn, so neither holds for 5 minutes
+    # Two keys, neither the stored one, read in turn, so neither holds for the settle time
     flipping = [other, [key[0] * 0.5] + key[1:]]
     step = settle - 1
     reads = list(range(0, BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES, step))
@@ -1126,6 +1127,11 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
     at(1, key, True)
     failed |= _check("g9 wait ended", "charge" not in my_predbat.battery_rate_grid_basis_wait_since)
     failed |= _check("g9 a later change waits afresh", at(BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES + 5, other, True) == (False, True, False))
+    # As does a changed key that settles, even when no scan is due by then
+    reset(key)
+    at(0, other, True)
+    at(settle, other, False, last_scan=start)
+    failed |= _check("g9 a settled key ends the wait", "charge" not in my_predbat.battery_rate_grid_basis_wait_since)
 
     print("Test 10: only plan cycles start the wait")
     reset(key)
