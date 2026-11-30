@@ -978,7 +978,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         values = {key: entry.get("value") for key, entry in self.device_values[deviceSN].items()}
         soc, inputs = _combined_soc(self.device_values[deviceSN])
         if inputs:
-            # Match publish_data's aggregate, but never renew an input held from a previous response.
+            # Aggregate SoC like publish_data, but the helper ignores non-finite and boolean inputs, so the observed
+            # value can differ from the published one for such values. Never renew an input held from a previous response.
             updated = {key for key in updated if key.lower() != "soc"}
             values = {key: value for key, value in values.items() if key.lower() != "soc"}
             values["SoC"] = soc

@@ -124,8 +124,8 @@ def telemetry_time(value, unit="seconds"):
 def observe_telemetry(component, build):
     """Run build() to report telemetry, only when the component has an observer, and never let it raise.
 
-    build holds code that exists only to describe a response to the observer. A component without
-    the attribute (a stand-in used by a test) counts as having no observer. A failure is logged once
+    build holds code that exists only to describe a response to the observer. The observer is read with
+    getattr, so a plain stand-in without the attribute is skipped. A failure is logged per failure
     by type, as the vendor data or the observer may put secrets in the text, and the poll carries on.
     """
     if getattr(component, "telemetry_observer", None) is None:

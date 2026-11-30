@@ -1936,10 +1936,14 @@ def test_component_base_telemetry_observer(my_predbat):
     assert event["values"]["soc"]["value"] == 50
     event["values"]["soc"]["value"] = 10
     assert values["soc"]["value"] == 75
+    api.base.had_errors = False
+    api.log.reset_mock()
     api.base.component_telemetry_observer = MagicMock(side_effect=RuntimeError("secret-token"))
     api.report_telemetry("serial", values, source="test")
-    assert "secret-token" not in str(api.log.call_args)
-    assert not hasattr(api.base, "had_errors")
+    assert api.base.had_errors is False
+    assert api.log.call_count == 1
+    message = api.log.call_args[0][0]
+    assert "RuntimeError" in message and "secret-token" not in message
     api.base = MagicMock()
     api.report_telemetry("serial", values, source="test")
     assert not api.base.mock_calls
