@@ -102,6 +102,7 @@ SCENARIO_STATE_ATTRS = [
     "pv_ac_limit",
     "inverter_can_charge_during_export",
     "inverter_support_feedin_first",
+    "inverter_reserve_full_only_above_80",
     "set_charge_freeze",
     "set_reserve_enable",
     "set_export_freeze",
@@ -258,6 +259,8 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     # hybrid, inverter_can_charge_during_export, export_limit and set_export_freeze - so both
     # sides of the gate get exercised against every combination of those.
     my_predbat.inverter_support_feedin_first = (round(my_predbat.battery_loss * 1000) % 2) == 0
+    # The Powerwall band-hold penalty (#6423), derived the same way so the seeded scenario stream is unchanged
+    my_predbat.inverter_reserve_full_only_above_80 = (round(my_predbat.battery_loss_discharge * 1000) % 2) == 0
 
     my_predbat.set_charge_freeze = rng.choice([True, False])
     my_predbat.set_reserve_enable = rng.choice([True, False])
@@ -916,6 +919,16 @@ def run_edge_case_tests(my_predbat):
             0.5,
             forecast_minutes,
         ),
+    ]
+
+    # A Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423): a charge hold, a
+    # freeze charge, and the same hold with the flag off, which must add nothing
+    band_hold = {"soc_kw": 93.0, "set_reserve_enable": True, "inverter_reserve_full_only_above_80": True, "inverter_loss": 0.96, "battery_loss": 0.95, "battery_loss_discharge": 0.95}
+    cases += [
+        ("band_hold_93", band_hold, [93.0], full_window, [], [], 0, 0.5, forecast_minutes),
+        ("band_hold_93_pv", band_hold, [93.0], full_window, [], [], 1.0, 0.5, forecast_minutes),
+        ("band_hold_freeze", dict(band_hold, soc_kw=90.0, set_charge_freeze=True, reserve=90.0, reserve_percent=90), [90.0], half_window, [], [], 0, 0.5, forecast_minutes),
+        ("band_hold_flag_off", dict(band_hold, inverter_reserve_full_only_above_80=False), [93.0], full_window, [], [], 0, 0.5, forecast_minutes),
     ]
 
     for name, overrides, charge_limit, charge_window, export_window, export_limits, pv_kw, load_kw, end_record in cases:
