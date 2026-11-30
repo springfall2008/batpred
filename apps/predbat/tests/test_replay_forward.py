@@ -8,6 +8,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytz
+
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
 from tests.replay_forward import parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
@@ -340,8 +342,10 @@ def test_pv_outcome_helpers(my_predbat):
             print("ERROR: a dump with no PV90 should fall back to PV50 with a note, got {} and {}".format(series, notes))
             failed += 1
         my_predbat.pv_forecast_minute10 = {}
-        if not any("no pv10 PV forecast" in note for note in pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 0, 1)):
-            print("ERROR: an outcome with no forecast should say it feeds no PV")
+        # Past the replay's end too, so only the no-forecast note should appear, not a misleading "ends at" one
+        notes = pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 0, 600)
+        if len(notes) != 1 or "no pv10 PV forecast" not in notes[0]:
+            print("ERROR: an outcome with no forecast should give just the note that it feeds no PV, got {}".format(notes))
             failed += 1
     finally:
         my_predbat.pv_forecast_minute, my_predbat.pv_forecast_minute10, my_predbat.pv_forecast_minute90 = saved
@@ -736,7 +740,30 @@ def test_clocks_go_back():
     return failed
 
 
-STATE_RATES_LOG = """2026-10-04 11:50:00.000000: --------------- PredBat - update at 2026-10-04 11:50:00+01:00 with clock skew 0 minutes, minutes now 710
+def test_outcome_minutes_across_clock_change():
+    """The outcome series is read by real time elapsed since the yaml, which a clock change does not shift.
+
+    The series is a copy of the yaml's forecast, so its keys are the forecast source's: real minutes from the yaml's
+    midnight_utc (solcast.py subtracts it from each period's UTC start). The replay reads gap PV at minutes_now at the
+    yaml plus the run_gap()s since, so on the day the clocks go back noon GMT must land on the key solcast gave it,
+    an hour past the run's own wall-clock minute.
+    """
+    zone = pytz.timezone("Europe/London")
+    # update_time(): midnight is the yaml moment with the time zeroed, keeping its tzinfo
+    yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
+    midnight = yaml_now.replace(hour=0, minute=0)
+    minutes_now = int((yaml_now - midnight).total_seconds() / 60)
+    noon_key = int((datetime(2026, 10, 25, 12, 0, tzinfo=timezone.utc) - midnight).total_seconds() / 60)
+    prev = {"time": yaml_now.isoformat(sep=" ")}
+    run = {"time": "2026-10-25 12:00:00+00:00"}
+    elapsed = minutes_now + run_gap(prev, run)
+    if elapsed != noon_key or noon_key != 13 * 60:
+        print("ERROR: after the clocks go back the outcome should be read at {} (noon GMT, 13 real hours from midnight BST), got {}".format(noon_key, elapsed))
+        return 1
+    return 0
+
+
+STATE_RATES_LOG ="""2026-10-04 11:50:00.000000: --------------- PredBat - update at 2026-10-04 11:50:00+01:00 with clock skew 0 minutes, minutes now 710
 2026-10-04 11:50:01.000000: Replay input: rates changed, from 11:50 import [[0, 7.5], [10, 31.16]] 30 export [[0, 15.0]] 20 import_base [] 0 export_base [[0, 15.0]] 20
 2026-10-04 11:55:00.000000: --------------- PredBat - update at 2026-10-04 11:55:00+01:00 with clock skew 0 minutes, minutes now 715
 2026-10-04 11:55:01.000000: Current data so far today: load 3.96kWh, import 21.27kWh, export 8.57kWh, PV 3.46kWh
@@ -1273,6 +1300,7 @@ def run_replay_forward_tests(my_predbat):
     failed += test_parse_log_invalid_plan()
     failed += test_apply_run_clears_p90_signatures()
     failed += test_clocks_go_back()
+    failed += test_outcome_minutes_across_clock_change()
     failed += test_replay_state_and_rates()
     failed += test_apply_logged_rates_from_before_midnight()
     failed += test_load_exact()

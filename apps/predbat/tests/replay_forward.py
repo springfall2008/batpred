@@ -551,9 +551,11 @@ def pv_outcome_notes(my_predbat, outcome, series, start, until_minutes):
         return notes
     if not any(series.values()):
         notes.append("Replay note: the yaml has no {} PV forecast, so this outcome feeds the battery no PV at all".format(outcome))
-    elif outcome == "pv90" and series == dict(my_predbat.pv_forecast_minute or {}):
+        # Where the forecast ends means nothing when there is none
+        return notes
+    if outcome == "pv90" and series == dict(my_predbat.pv_forecast_minute or {}):
         notes.append("Replay note: the yaml has no separate PV90 forecast (the forecast source has no p90, or the dump predates it), so the pv90 outcome is the pv50 one")
-    last = max(series) if series else start
+    last = max(series)
     if until_minutes is not None and until_minutes > last:
         notes.append("Replay note: the {} forecast ends at {}, so the replay feeds no PV after that".format(outcome, minute_label(last)))
     return notes
@@ -937,7 +939,9 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
     sim_soc = my_predbat.soc_kw
     totals = {"cost": 0.0, "import": 0.0, "export": 0.0, "pv": 0.0}
     # The outcome series counts real minutes from the yaml day's midnight, so it is read by real time elapsed since
-    # the yaml rather than by each run's wall-clock minute, which repeats or skips an hour when the clocks change
+    # the yaml rather than by each run's wall-clock minute, which repeats or skips an hour when the clocks change.
+    # The series is frozen at the yaml, so its keys stay on the yaml's midnight however the clock moves after
+    # (test_outcome_minutes_across_clock_change)
     elapsed = my_predbat.minutes_now
     prev = yaml_stand_in(my_predbat.now_utc, yaml_today)
     rows = []
