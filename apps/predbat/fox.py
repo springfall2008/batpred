@@ -27,7 +27,7 @@ import json
 import argparse
 import random
 import re
-from component_base import ComponentBase, writes
+from component_base import ComponentBase, writes, observe_telemetry
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -969,18 +969,22 @@ class FoxAPI(ComponentBase, OAuthMixin):
                                 self.device_values[deviceSN] = {}
                             self.device_values[deviceSN][variable] = {"timestamp": timestamp, "value": value, "unit": unit, "name": name}
                             updated.add(variable)
-                    if updated and len(result) == 1 and item.get("deviceSN", deviceSN) == deviceSN and self.telemetry_observer is not None:
-                        values = {key: entry.get("value") for key, entry in self.device_values[deviceSN].items()}
-                        soc, inputs = _combined_soc(self.device_values[deviceSN])
-                        if inputs:
-                            # Match publish_data's aggregate, but never renew an input held from a previous response.
-                            updated = {key for key in updated if key.lower() != "soc"}
-                            values = {key: value for key, value in values.items() if key.lower() != "soc"}
-                            values["SoC"] = soc
-                            if inputs <= updated:
-                                updated.add("SoC")
-                        self.report_telemetry(deviceSN, values, source="real_time", sample_time=_sample_time(timestamp), updated_fields=updated)
+                    if updated and len(result) == 1 and item.get("deviceSN", deviceSN) == deviceSN:
+                        observe_telemetry(self, lambda: self._observe_real_time(deviceSN, timestamp, updated))
         return result
+
+    def _observe_real_time(self, deviceSN, timestamp, updated):
+        """Report the device values accepted from one real-time response."""
+        values = {key: entry.get("value") for key, entry in self.device_values[deviceSN].items()}
+        soc, inputs = _combined_soc(self.device_values[deviceSN])
+        if inputs:
+            # Match publish_data's aggregate, but never renew an input held from a previous response.
+            updated = {key for key in updated if key.lower() != "soc"}
+            values = {key: value for key, value in values.items() if key.lower() != "soc"}
+            values["SoC"] = soc
+            if inputs <= updated:
+                updated.add("SoC")
+        self.report_telemetry(deviceSN, values, source="real_time", sample_time=_sample_time(timestamp), updated_fields=updated)
 
     async def get_device_history(self, deviceSN):
         """
@@ -2027,14 +2031,26 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
         # If we have soc_x sensors then sum them for total soc and store as _soc so that Predbat gets a single SOC value
         for sn in self.device_values:
-            soc, inputs = _combined_soc(self.device_values[sn])
-            if inputs:
+            soc_total = 0
+            soc_total_count = 0
+            for item_name in self.device_values[sn]:
+                if item_name.lower().startswith("soc_"):
+                    item = self.device_values[sn][item_name]
+                    soc = item.get("value", None)
+                    try:
+                        soc = float(soc)
+                    except ValueError:
+                        soc = None
+                    if soc is not None and soc > 0:
+                        soc_total += soc
+                        soc_total_count += 1
+            if soc_total_count > 0:
                 # Remove the SOC dictionary key (any case) otherwise we might create a duplicate (different case)
                 for key in list(self.device_values[sn].keys()):
                     if key.lower() == "soc":
                         del self.device_values[sn][key]
                 # Add total SOC
-                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": soc}
+                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": round(soc_total / soc_total_count, 0)}
 
         # Publish device values
         for sn in self.device_values:

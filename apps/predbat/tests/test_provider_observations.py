@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from component_base import telemetry_number, telemetry_time
+from component_base import observe_telemetry, telemetry_number, telemetry_time
 from deye import DeyeAPI
 from enphase import EnphaseAPI
 from solax import SolaxAPI
@@ -107,7 +107,59 @@ async def _provider_checks():
     assert len(events) == 2 and "INV_battery" in solax.realtime_device_failed
 
 
+async def _mechanism_checks():
+    """observe_telemetry: a stand-in without the attribute is skipped, a raising builder never reaches the poll."""
+    stand_in = SimpleNamespace()
+    observe_telemetry(stand_in, lambda: 1 / 0)  # No observer attribute, no log: must not even call the builder.
+    messages = []
+    quiet = SimpleNamespace(telemetry_observer=None, log=messages.append)
+    observe_telemetry(quiet, lambda: 1 / 0)
+    assert not messages
+    loud = SimpleNamespace(telemetry_observer=lambda event: None, log=messages.append)
+    observe_telemetry(loud, lambda: {}["secret-token"])
+    assert len(messages) == 1 and "(KeyError)" in messages[0] and "secret-token" not in messages[0]
+
+    # Through a real provider: the poll's result is the same with a builder that raises.
+    at = int(datetime(2026, 11, 4, tzinfo=timezone.utc).timestamp() * 1000)
+    detail = {"sn": "A", "batteryCapacitySoc": 40, "batteryVoltage": 50, "dataTimestamp": at}
+
+    async def make(observed):
+        solis = SolisAPI.__new__(SolisAPI)
+        solis.base = SimpleNamespace(component_telemetry_observer=lambda event: None) if observed else SimpleNamespace()
+        solis.log = messages.append
+        solis._with_retry = _call
+        solis._execute_request = AsyncMock(return_value=dict(detail))
+        return solis
+
+    expected = await (await make(False)).get_inverter_detail("A")
+    solis = await make(True)
+
+    def explode(*args):
+        raise RuntimeError("boom")
+
+    solis._observe_inverter_detail = explode
+    assert await solis.get_inverter_detail("A") == expected
+    assert "(RuntimeError)" in messages[-1]
+
+
+async def _solax_two_plant_checks():
+    """With two plants each plant is reported once per cycle, and the requests made are unchanged."""
+    at = datetime(2026, 11, 4, tzinfo=timezone.utc)
+    solax = SolaxAPI.__new__(SolaxAPI)
+    events = _observe(solax)
+    solax.device_info = {key: {"deviceType": 2} for key in ("A", "B", "C", "D")}
+    solax.plant_batteries = {"P1": ["A", "B"], "P2": ["C", "D"]}
+    solax.realtime_device_data = {key: {"deviceSn": key, "batterySOC": 50, "batteryRemainings": 5, "batteryVoltage": 400, "dataTime": at.isoformat()} for key in ("A", "B", "C", "D")}
+    solax.query_device_realtime_data = AsyncMock(return_value=[{}])
+    for plant in ("P1", "P2"):
+        await solax.query_device_realtime_data_all(plant)
+    assert solax.query_device_realtime_data.await_count == 8  # Every call still queries every device.
+    assert [event["device_id"] for event in events] == ["P1", "P2"]
+
+
 def run_provider_observation_tests(my_predbat):
     """Run the timestamp and applied-sample regression checks through the standard harness."""
     asyncio.run(_provider_checks())
+    asyncio.run(_mechanism_checks())
+    asyncio.run(_solax_two_plant_checks())
     return False

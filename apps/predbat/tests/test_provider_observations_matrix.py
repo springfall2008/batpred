@@ -25,6 +25,7 @@ from tests.test_ge_cloud import MockGECloudDirect
 from tests.test_teslemetry import MockTeslemetryAPI, LIVE_STATUS
 from tests.test_hanchu_api import MockHanchu
 from tests.test_sunsynk_api import MockSunsynk
+from tests.test_fox_api import MockFoxAPIWithRequests
 
 GE_SERIAL = "AB1234G567"
 SUNSYNK_SN = "2405116013"
@@ -387,17 +388,52 @@ def test_sunsynk_observations(failures):
     _check_failure_logged(failures, "sunsynk", api.log_messages)
 
 
+def _fox_case(observer):
+    """Fox real-time poll: returns (api, call) for a canned two-battery response."""
+    fox = MockFoxAPIWithRequests()
+    if observer is not None:
+        fox.base.component_telemetry_observer = observer
+    response = [{"deviceSN": "TEST", "time": "2025-09-14 18:43:09 BST+0100", "datas": [{"name": "Battery one", "variable": "soc_1", "value": 40}, {"name": "Battery two", "variable": "soc_2", "value": 60}]}]
+    fox.set_mock_response("/op/v1/device/real/query", response)
+    return fox, lambda: run_async(fox.get_real_time_data("TEST"))
+
+
+def _ge_case(observer):
+    """GE Cloud status poll."""
+    api = _ge_api(observer)
+    return api, lambda: _ge_status(api, {"time": "2026-11-04T10:00:00Z", "battery": {"percent": 57}}, {"battery": {"percent": 80}})
+
+
+def _tesla_case(observer):
+    """Teslemetry live status poll."""
+    api = _tesla_api(observer, LIVE_STATUS)
+    return api, lambda: run_async(api.fetch_live_status())
+
+
+def _hanchu_case(observer):
+    """Hanchu status payload."""
+    api = _hanchu_api(observer)
+    return api, lambda: api._apply_status_payload(HANCHU_SN, _hanchu_payload(0.5))
+
+
+def _sunsynk_case(observer):
+    """Sunsynk device poll."""
+    api = _sunsynk_api(observer, {"soc": 50})
+    return api, lambda: run_async(api.fetch_device_data(SUNSYNK_SN))
+
+
 def test_no_observer_no_work(failures):
-    """Without an observer every provider behaves exactly as before and nothing is reported."""
-    api = _ge_api(None)
-    merged = _ge_status(api, {"battery": {"percent": 57}}, {"battery": {"percent": 80}})
-    _check(failures, isinstance(merged, dict) and "battery" in merged, "ge without observer returned {!r}".format(merged))
-    api = _tesla_api(None, LIVE_STATUS)
-    _check(failures, run_async(api.fetch_live_status()) is True, "tesla without observer failed")
-    api = _hanchu_api(None)
-    _check(failures, api._apply_status_payload(HANCHU_SN, _hanchu_payload(0.5)) is True, "hanchu without observer failed")
-    api = _sunsynk_api(None, {"soc": 50})
-    _check(failures, run_async(api.fetch_device_data(SUNSYNK_SN)).get("soc") == 50, "sunsynk without observer failed")
+    """Each provider's return value and stored or published state are the same with no observer as with a recording one."""
+    for label, case in (("fox", _fox_case), ("ge", _ge_case), ("tesla", _tesla_case), ("hanchu", _hanchu_case), ("sunsynk", _sunsynk_case)):
+        outcomes = []
+        recorder = ObservationRecorder()
+        for observer in (None, recorder):
+            api, call = case(observer)
+            returned = call()
+            state = {name: copy.deepcopy(getattr(api, name)) for name in ("dashboard_items", "device_values", "device_energy") if hasattr(api, name)}
+            outcomes.append((returned, state))
+        _check(failures, outcomes[0] == outcomes[1], "{} differs without an observer: {!r} vs {!r}".format(label, outcomes[0], outcomes[1]))
+        _check(failures, len(recorder.events) == 1, "{} recording observer saw {} events".format(label, len(recorder.events)))
 
 
 def run_provider_observations_matrix_tests(my_predbat):

@@ -23,7 +23,7 @@ import argparse
 import traceback
 from math import isfinite
 from datetime import datetime, timezone, timedelta
-from component_base import ComponentBase, writes, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
 from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
 
@@ -1930,11 +1930,15 @@ class SolaxAPI(ComponentBase):
             if result is not None:
                 results.extend(result)
                 measured.add(device_sn)
-        if self.telemetry_observer is not None:
-            for plant, batteries in self.plant_batteries.items():
-                if batteries and set(batteries) <= measured:
-                    self._report_battery_telemetry(plant, batteries)
+        # Only the plant this call was made for, so each plant is reported once per cycle
+        observe_telemetry(self, lambda: self._observe_plant_batteries(plant_id, measured))
         return results
+
+    def _observe_plant_batteries(self, plant_id, measured):
+        """Report one plant's batteries, but only when every one of them answered this cycle."""
+        batteries = self.plant_batteries.get(plant_id)
+        if batteries and set(batteries) <= measured:
+            self._report_battery_telemetry(plant_id, batteries)
 
     def _report_battery_telemetry(self, plant, batteries):
         """Observe the applied multi-battery aggregate, never placeholders or held inputs."""

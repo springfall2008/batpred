@@ -21,7 +21,7 @@ import threading
 import yaml
 from datetime import datetime, timedelta, UTC
 from predbat_metrics import record_api_call
-from component_base import ComponentBase, writes, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -2444,13 +2444,18 @@ class SolisAPI(ComponentBase, OAuthMixin):
             return data
 
         detail = await self._with_retry(detail_operation)
-        if self.telemetry_observer is not None and isinstance(detail, dict) and str(detail.get("sn", inverter_sn)).lower() == str(inverter_sn).lower():
-            soc = telemetry_number(detail.get("batteryCapacitySoc"))
-            voltage = telemetry_number(detail.get("batteryVoltage"))
-            measured = soc is not None and 0 <= soc <= 100 and not (soc == 0 and voltage in (None, 0))
-            self.report_telemetry(inverter_sn, {"batteryCapacitySoc": soc}, source="inverter_detail", sample_time=telemetry_time(detail.get("dataTimestamp"), "milliseconds"),
-                                  updated_fields={"batteryCapacitySoc"} if measured else set())
+        observe_telemetry(self, lambda: self._observe_inverter_detail(inverter_sn, detail))
         return detail
+
+    def _observe_inverter_detail(self, inverter_sn, detail):
+        """Report the battery state of charge accepted from one inverter detail response."""
+        if not isinstance(detail, dict) or str(detail.get("sn", inverter_sn)).lower() != str(inverter_sn).lower():
+            return
+        soc = telemetry_number(detail.get("batteryCapacitySoc"))
+        voltage = telemetry_number(detail.get("batteryVoltage"))
+        measured = soc is not None and 0 <= soc <= 100 and not (soc == 0 and voltage in (None, 0))
+        self.report_telemetry(inverter_sn, {"batteryCapacitySoc": soc}, source="inverter_detail", sample_time=telemetry_time(detail.get("dataTimestamp"), "milliseconds"),
+                              updated_fields={"batteryCapacitySoc"} if measured else set())
 
     # ==================== Configuration and Polling ====================
 

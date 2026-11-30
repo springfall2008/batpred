@@ -49,7 +49,7 @@ import statistics
 import time
 from datetime import datetime
 import aiohttp
-from component_base import ComponentBase, writes, telemetry_number
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number
 from coordinator import inverter_record
 from hanchu_const import (
     HANCHU_ACK_MAP,
@@ -649,8 +649,7 @@ class HanchuAPI(ComponentBase):
             detail["has_generator"] = str(generator).strip().lower() in ("true", "1")
         self._apply_model(sn, payload.get(HANCHU_MODEL_FIELD))
         self._apply_device_status(sn, payload.get(HANCHU_DEVICE_STATUS_FIELD))
-        if self.telemetry_observer is not None:
-            self._observe_status_payload(sn, payload, values)
+        observe_telemetry(self, lambda: self._observe_status_payload(sn, payload, values))
         return True
 
     def _observe_status_payload(self, sn, payload, values):

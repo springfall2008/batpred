@@ -84,7 +84,7 @@ except ImportError:
 
 from datetime import datetime, timedelta, timezone
 from axle import fetch_axle_active
-from component_base import ComponentBase, writes
+from component_base import ComponentBase, writes, observe_telemetry
 from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin, TOKEN_REFRESH_THRESHOLD
@@ -1090,8 +1090,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
     def _report_flow(self, system_id, data, fields, source, sample_time=None, fallback=False):
         """Observe valid fields actually measured by this response, excluding held/default values."""
-        if self.telemetry_observer is None:
-            return
+        observe_telemetry(self, lambda: self._observe_flow(system_id, data, fields, source, sample_time, fallback))
+
+    def _observe_flow(self, system_id, data, fields, source, sample_time, fallback):
+        """Work out which fields this response measured and report them."""
         updated = set()
         for field, keys in fields.items():
             for key in keys:

@@ -23,7 +23,7 @@ import asyncio
 import math
 import json
 import random
-from component_base import ComponentBase, writes, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
 from coordinator import charger_with_stub_car, inverter_record
 from mock_base import MockBase as SharedMockBase
 
@@ -3948,8 +3948,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         # field under a new timestamp. The ordinary merged control cache stays
         # unchanged; the optional display adapter consumes only this raw sample.
         self.live_display_samples[serial.lower()] = result
-        if self.telemetry_observer is not None:
-            self._observe_inverter_status(serial, result)
+        observe_telemetry(self, lambda: self._observe_inverter_status(serial, result))
         if result is None:
             return previous
         return merge_non_null(result, previous)

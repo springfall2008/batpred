@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
-from component_base import ComponentBase, writes, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -610,8 +610,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.publish_sensor("load_power", response.get("load_power", 0), unit="W", friendly="Powerwall Load Power")
         self.publish_sensor("solar_power", response.get("solar_power", 0), unit="W", friendly="Powerwall Solar Power")
         self.update_success_timestamp()
-        if self.telemetry_observer is not None:
-            self._observe_live_status(data)
+        observe_telemetry(self, lambda: self._observe_live_status(data))
         return True
 
     def _observe_live_status(self, data):

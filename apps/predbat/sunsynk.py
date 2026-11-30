@@ -29,7 +29,7 @@ import time
 from datetime import datetime
 import aiohttp
 import yaml
-from component_base import ComponentBase, writes, telemetry_number
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -637,8 +637,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             if field in payload and payload[field] is not None:
                 energy[leaf] = self._as_float(payload[field])
         self.device_energy[sn] = energy
-        if self.telemetry_observer is not None:
-            self._observe_battery_response(sn, responses.get("battery"))
+        observe_telemetry(self, lambda: self._observe_battery_response(sn, responses.get("battery")))
         return values
 
     def _observe_battery_response(self, sn, battery):

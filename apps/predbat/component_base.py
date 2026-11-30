@@ -121,6 +121,21 @@ def telemetry_time(value, unit="seconds"):
         return None
 
 
+def observe_telemetry(component, build):
+    """Run build() to report telemetry, only when the component has an observer, and never let it raise.
+
+    build holds code that exists only to describe a response to the observer. A component without
+    the attribute (a stand-in used by a test) counts as having no observer. A failure is logged once
+    by type, as the vendor data or the observer may put secrets in the text, and the poll carries on.
+    """
+    if getattr(component, "telemetry_observer", None) is None:
+        return
+    try:
+        build()
+    except Exception as exc:
+        component.log("Warn: Component telemetry observation failed ({})".format(type(exc).__name__))
+
+
 def _base_override(component, name):
     """Return the per-instance override base.<name> of a component, or None when its base has none.
 
