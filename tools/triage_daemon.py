@@ -237,6 +237,15 @@ JOURNAL_MAX_CANDIDATES_PER_FLUSH = 15
 # hand the one flow that can push the ability to write anywhere in the clone.
 JOURNAL_BODY_FILE = SCRATCH_DIR / "journal-pr-body.md"
 JOURNAL_BODY_SCOPE = f"//{JOURNAL_BODY_FILE.relative_to('/')}"
+# A GitHub closing keyword followed by an issue or PR reference: fix/fixes/fixed, close/closes/closed,
+# resolve/resolves/resolved (any case, bold/italic markup allowed around it), an optional colon, then #N,
+# owner/repo#N or an issue/PR URL (taken whole, anchor included).
+CLOSING_KEYWORD_REF = re.compile(
+    r"(?<![A-Za-z0-9])((?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[*_]*)(:\s*|\s+)((?:[\w.-]+/[\w.-]+)?#\d+(?![0-9A-Za-z])|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+[^\s)]*)",
+    re.IGNORECASE,
+)
+# Fenced code blocks and inline code spans: GitHub parses no references inside them, so they are left alone.
+MARKDOWN_CODE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
 JOURNAL_BODY_PLACEHOLDER = "<!-- Replace this line with the pull request body. -->\n"
 # Branch prefixes the PR flow may create, matching issue-pr/SKILL.md.
 PR_BRANCH_PREFIXES = ("fix/", "feat/")
@@ -1435,6 +1444,20 @@ def prepare_journal_body():
     JOURNAL_BODY_FILE.write_text(JOURNAL_BODY_PLACEHOLDER)
 
 
+def defuse_closing_keywords(body):
+    """Put the reference after a GitHub closing keyword in backticks, so merging the PR closes nothing.
+
+    The journal PR body names many issues and PRs, and GitHub reads "fix #4756" (or "closes:",
+    "resolved", an owner/repo#N or an issue URL) as a closing reference: merging #6452 closed the
+    unrelated PR #4756 that way. A reference in a code span is not parsed, so it can't close anything.
+    Text already in code is left as it is.
+    """
+    parts = MARKDOWN_CODE.split(body)
+    for index in range(0, len(parts), 2):
+        parts[index] = CLOSING_KEYWORD_REF.sub(lambda match: f"{match.group(1)}{match.group(2)}`{match.group(3)}`", parts[index])
+    return "".join(parts)
+
+
 def journal_pr_body():
     """Return the body the flush wrote, or a fallback if it left the placeholder alone."""
     try:
@@ -1443,7 +1466,7 @@ def journal_pr_body():
         body = ""
     if not body or body == JOURNAL_BODY_PLACEHOLDER.strip():
         return "Automated debug-journal update. The flush did not write a summary this run - see the triage bot's journal-update log for what changed and why."
-    return body
+    return defuse_closing_keywords(body)
 
 
 def open_journal_pr(today):
@@ -1499,7 +1522,7 @@ def open_journal_pr(today):
             "--head",
             branch,
             "--title",
-            title or f"docs(debug-journal): update {today}",
+            defuse_closing_keywords(title) or f"docs(debug-journal): update {today}",
             "--body-file",
             str(body_path),
         ],

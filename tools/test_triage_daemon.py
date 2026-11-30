@@ -1546,6 +1546,31 @@ class JournalPrBodyTests(DaemonPathsTestCase):
         self.assertNotIn("Replace this line", body)
         self.assertTrue(body.startswith("Automated "))
 
+    def test_closing_keywords_cannot_close_anything(self):
+        """#6452's body said "#6301 (fix #4756)", and merging it closed the unrelated PR #4756."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n\n- #6301 (fix #4756) is not merged\n- Fixes: #12, closed owner/repo#3, Resolves https://github.com/springfall2008/batpred/issues/9\n")
+        body = triage_daemon.journal_pr_body()
+        self.assertIn("(fix `#4756`)", body)
+        self.assertIn("Fixes: `#12`", body)
+        self.assertIn("closed `owner/repo#3`", body)
+        self.assertIn("Resolves `https://github.com/springfall2008/batpred/issues/9`", body)
+        self.assertIsNone(triage_daemon.CLOSING_KEYWORD_REF.search(body))
+
+    def test_other_references_are_left_alone(self):
+        """Only a reference straight after a closing keyword changes; words that merely contain one, or a
+        reference already in a code span, do not."""
+        text = "- folded #1, the fix in #2, prefix #3, suffix #4, fixing #5, already fix `#6`, code `fix #7`\n```\nfix #8\n```\n"
+        self.assertEqual(triage_daemon.defuse_closing_keywords(text), text)
+
+    def test_marked_up_and_tight_forms_are_defused(self):
+        """Markdown emphasis round the keyword, a colon with no space, and a URL with an anchor."""
+        text = "_Fixes #3_, **Closes** #4, fix:#5, fix https://github.com/a/b/issues/9#issuecomment-1 now"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "_Fixes `#3`_, **Closes** `#4`, fix:`#5`, fix `https://github.com/a/b/issues/9#issuecomment-1` now",
+        )
+
     def test_a_missing_body_file_falls_back(self):
         """The scratch directory is wiped between runs; a missing file must not crash."""
         if triage_daemon.JOURNAL_BODY_FILE.exists():
@@ -1599,6 +1624,20 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             title_cmd = mock_run.call_args_list[2].args[0]
         self.assertIn("bot/debug-journal-2026-09-09", title_cmd)
         self.assertNotIn("origin/bot/debug-journal-2026-09-09", title_cmd)
+
+    def test_a_closing_keyword_in_the_title_is_defused(self):
+        """The title is the flush commit's subject, which can carry a closing keyword too."""
+        triage_daemon.prepare_journal_body()
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout="docs(debug-journal): note the fix #4756", stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): note the fix `#4756`")
 
     def test_a_missing_scratch_directory_does_not_kill_the_daemon(self):
         """An OSError here is not a CalledProcessError, so it would escape the poll loop and take
