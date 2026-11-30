@@ -150,6 +150,27 @@ def expected_reward_pence(baseline, actual, rate_pence, turn_up=False):
     return int(round(total_kwh * rate_pence))
 
 
+def axle_short_notice(start, first_seen, local_tz=None):
+    """
+    Classify an Axle event from when Predbat first saw it: True (short notice), False (day ahead) or None (unknown).
+
+    First seen on the day it runs, before it started, means it was announced at short notice (a DFS
+    event). First seen on an earlier day means day ahead. First seen only once it had already started
+    (for example past events Predbat finds when it is first installed) says nothing about the notice
+    given, so it is unknown and the day is not excluded.
+    """
+    try:
+        start_time = str2time(start)
+        seen_time = str2time(first_seen)
+    except (ValueError, TypeError):
+        return None
+    if seen_time >= start_time:
+        return None
+    if local_tz is not None:
+        return seen_time.astimezone(local_tz).date() >= start_time.astimezone(local_tz).date()
+    return seen_time.date() >= start_time.date()
+
+
 class SavingBaseline:
     """
     Predbat's own record of half-hourly net import and DFS event days, and the baseline calculation.
@@ -157,7 +178,7 @@ class SavingBaseline:
     Stored data (JSON):
       net:          {"YYYY-MM-DD": [48 x net import kWh or None]} by local clock half hour
       session_days: {"YYYY-MM-DD": {"announced": bool, "joined": bool}}
-      axle_events:  {start_time: {"date": "YYYY-MM-DD", "first_seen": time, "short_notice": bool}}
+      axle_events:  {start_time: {"date": "YYYY-MM-DD", "first_seen": time, "short_notice": bool or None (unknown)}}
     """
 
     def __init__(self, data=None):
@@ -176,7 +197,8 @@ class SavingBaseline:
                     self.session_days[day] = {"announced": bool(flags.get("announced", True)), "joined": bool(flags.get("joined", False))}
             for start, event in (data.get("axle_events") or {}).items():
                 if isinstance(event, dict) and event.get("date"):
-                    self.axle_events[start] = {"date": event["date"], "first_seen": event.get("first_seen"), "short_notice": bool(event.get("short_notice", False))}
+                    first_seen = event.get("first_seen")
+                    self.axle_events[start] = {"date": event["date"], "first_seen": first_seen, "short_notice": axle_short_notice(start, first_seen)}
 
     def to_dict(self):
         """Return the data to save."""
@@ -275,8 +297,7 @@ class SavingBaseline:
             except (ValueError, TypeError):
                 continue
             start_day = start_time.astimezone(local_tz).date()
-            first_seen_day = now_utc.astimezone(local_tz).date()
-            self.axle_events[start] = {"date": start_day.isoformat(), "first_seen": now_utc.isoformat(), "short_notice": first_seen_day >= start_day}
+            self.axle_events[start] = {"date": start_day.isoformat(), "first_seen": now_utc.isoformat(), "short_notice": axle_short_notice(start, now_utc.isoformat(), local_tz)}
             changed = True
         return changed
 

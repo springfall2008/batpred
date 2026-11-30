@@ -136,6 +136,12 @@ def _test_axle_short_notice():
     excluded = store.excluded_days()
     failed |= _check("2026-11-19" in excluded, "short-notice Axle day should be excluded")
     failed |= _check("2026-11-18" not in excluded, "day-ahead Axle day should not be excluded")
+    # First seen only after it had started (e.g. past events found on install): unknown, day not excluded
+    store.record_axle_events([{"start_time": "2026-11-21T07:00:00+0000"}], datetime(2026, 11, 29, 22, 55, tzinfo=timezone.utc), LONDON)
+    failed |= _check(store.axle_events["2026-11-21T07:00:00+0000"]["short_notice"] is None and "2026-11-21" not in store.excluded_days(), "event first seen after it started should be unknown")
+    # Saved data from before this rule is corrected when it loads
+    old_data = {"version": 1, "axle_events": {"2026-11-25T19:00:00+0000": {"date": "2026-11-25", "first_seen": "2026-11-29T22:55:00+00:00", "short_notice": True}}}
+    failed |= _check("2026-11-25" not in SavingBaseline(old_data).excluded_days(), "stale short_notice from saved data should be re-evaluated")
     # A later sighting must not change the first-seen classification
     changed = store.record_axle_events([{"start_time": "2026-11-18T17:00:00+00:00"}], datetime(2026, 11, 18, 16, 0, tzinfo=timezone.utc), LONDON)
     failed |= _check(not changed and "2026-11-18" not in store.excluded_days(), "re-seen Axle event should keep its classification")
