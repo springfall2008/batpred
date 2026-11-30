@@ -3933,13 +3933,31 @@ def intelligent_device_is_charger(dispatch_attribute, target_attribute=None):
     """Is a car's Octopus Intelligent device its charger (True), the car itself (False), or can that not be told (None)?
 
     dispatch_attribute(name) reads an attribute of the car's dispatch sensor, target_attribute(name) one of its
-    Intelligent charge target entity, when there is one. Checked in order:
+    Intelligent charge target entity, when there is one. What intelligent_device_is_charger_explicit() says
+    first; failing that, which size the integration's dispatch sensor fills in: only the charge point's power
+    for a charger, only the battery size for a car.
+    """
+    explicit = intelligent_device_is_charger_explicit(dispatch_attribute, target_attribute)
+    if explicit is not None:
+        return explicit
+    size = dispatch_attribute("vehicle_battery_size_in_kwh")
+    rate = dispatch_attribute("charge_point_power_in_kw")
+    if rate is not None and size is None:
+        return True
+    if size is not None and rate is None:
+        return False
+    return None
+
+
+def intelligent_device_is_charger_explicit(dispatch_attribute, target_attribute=None):
+    """What the Octopus Intelligent device says it is: its charger (True), the car itself (False), or nothing (None).
+
+    Only what is stated, never inferred, for callers where a wrong guess costs more than not knowing - charger
+    control, which would otherwise hand a charger to the wrong party. Checked in order:
 
     - is_charger on the dispatch sensor, published by Predbat's own Octopus and Kraken components.
     - device_type, which the Octopus Energy integration puts on the charge target entity (and is read from the
       dispatch sensor too).
-    - Failing both, which size the integration's dispatch sensor fills in: only the charge point's power for a
-      charger, only the battery size for a car.
     """
     is_charger = dispatch_attribute("is_charger")
     if isinstance(is_charger, (bool, int, float)):
@@ -3955,10 +3973,4 @@ def intelligent_device_is_charger(dispatch_attribute, target_attribute=None):
             return True
         if device_type == INTELLIGENT_DEVICE_TYPE_CAR:
             return False
-    size = dispatch_attribute("vehicle_battery_size_in_kwh")
-    rate = dispatch_attribute("charge_point_power_in_kw")
-    if rate is not None and size is None:
-        return True
-    if size is not None and rate is None:
-        return False
     return None

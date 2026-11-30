@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import threading
 
 from component_base import writes
-from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware
+from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware, intelligent_device_is_charger_explicit, is_entity_id
 
 
 def parse_dispatch_time(value):
@@ -249,9 +249,10 @@ class CarChargerControl:
         see charger_control_octopus_drives_car() for what Predbat does then. None: the car is on
         Octopus Intelligent but which device Octopus drives cannot be told, or not yet.
 
-        Read from the car's own wired dispatch sensor rather than from any one component:
-        the Octopus and Kraken components both publish the device's is_charger on it, and
-        reading it there cannot pair a car with some other car's device.
+        Read from the car's own wired entities rather than from any one component: the Octopus
+        and Kraken components both publish the device's is_charger on its dispatch sensor, the
+        Octopus Energy integration device_type on its charge target, and reading them there
+        cannot pair a car with some other car's device.
         """
         slot = self.charger_control_dispatch_sensor(car_n)
         if not slot:
@@ -260,7 +261,7 @@ class CarChargerControl:
         if car_n == 0 and self.charger_control_slots_claimed():
             # Another charger component (Ohme) supplies car 0's Intelligent slots from the charger itself
             return True
-        return self.charger_control_dispatch_is_charger(slot)
+        return self.charger_control_dispatch_is_charger(car_n, slot)
 
     def charger_control_slots_claimed(self):
         """Has another charger component (Ohme) claimed car 0's Intelligent car wiring.
@@ -273,19 +274,34 @@ class CarChargerControl:
         owner = getattr(self.base, "car_slot_owner", None)
         return bool(owner and owner != "octopus")
 
-    def charger_control_dispatch_is_charger(self, slot):
-        """What a dispatch sensor says about whether its Intelligent device is the charger: True, False or None.
+    def charger_control_dispatch_is_charger(self, car_n, slot):
+        """What car car_n's Intelligent device says it is: the charger (True), the car (False), or nothing (None).
 
-        None for a sensor that does not say - not published yet, one that never does (the Octopus
-        Energy HA integration, an Ohme slot sensor), or one that has lost its value, which is not
-        the same as "not the charger".
+        Read from is_charger on its dispatch sensor (Predbat's Octopus and Kraken components), or
+        device_type on the charge target entity wired as its octopus_charge_limit (the Octopus
+        Energy integration). Only what is stated: guessing from which size the integration fills
+        in would, when wrong, hand the charger to the wrong party. None for a device that does not
+        say - not published yet, an older integration, an Ohme slot sensor - or one that has lost
+        its value, which is not the same as "not the charger".
         """
-        is_charger = self.get_state_wrapper(slot, attribute="is_charger")
-        if is_charger is None:
+        target = self.charger_control_charge_target(car_n)
+        target_attribute = None
+        if target:
+            target_attribute = lambda name: self.get_state_wrapper(target, attribute=name)
+        return intelligent_device_is_charger_explicit(lambda name: self.get_state_wrapper(slot, attribute=name), target_attribute)
+
+    def charger_control_charge_target(self, car_n):
+        """The Intelligent charge target entity wired to this car as octopus_charge_limit, or None for a number or nothing."""
+        targets = self.get_arg("octopus_charge_limit", None, indirect=False)
+        if targets is not None and not isinstance(targets, list):
+            targets = [targets]
+        if not targets or car_n >= len(targets):
             return None
-        if isinstance(is_charger, str) and is_charger.strip().lower() in ("unknown", "unavailable", "none", ""):
+        target = targets[car_n]
+        # An apps.yaml default whose regex matched nothing (yet) is still its literal "re:" string - not an entity
+        if not is_entity_id(target) or target.startswith("re:"):
             return None
-        return parse_control_setting(is_charger)
+        return target
 
     def charger_control_octopus_drives_car(self, car_n):
         """Does Octopus Intelligent deliver this car's dispatches by driving the car itself?
@@ -300,7 +316,7 @@ class CarChargerControl:
             return False
         if car_n == 0 and self.charger_control_slots_claimed():
             return False
-        return self.charger_control_dispatch_is_charger(slot) is False
+        return self.charger_control_dispatch_is_charger(car_n, slot) is False
 
     def charger_control_octopus_discovering(self):
         """Is the Octopus or Kraken component still to wire its Intelligent devices into the car slots?
@@ -362,7 +378,7 @@ class CarChargerControl:
         else:
             setting = self.charger_control_setting or "the {} control setting".format(noun)
             self.log(
-                "Warn: {}: cannot tell whether Octopus Intelligent drives car {}'s {} - its dispatch sensor does not say - so Predbat is leaving the {} alone. Set {}: true in apps.yaml if the {} is not the Octopus device".format(
+                "Warn: {}: cannot tell whether Octopus Intelligent drives car {}'s {} - neither its dispatch sensor nor its octopus_charge_limit entity says - so Predbat is leaving the {} alone. Set {}: true in apps.yaml if the {} is not the Octopus device".format(
                     name, car_n, noun, noun, setting, noun
                 )
             )
