@@ -190,11 +190,11 @@ def test_get_history_refetches_when_older_chunks_come_back_empty(my_predbat=None
     if datetime.fromisoformat(calls[-1][0]) != start or datetime.fromisoformat(calls[-1][1]) != NOW:
         print("ERROR: expected a final single request for the whole window, got {}".format(calls))
         failed += 1
-    elif len(calls) != 4:
-        print("ERROR: expected 3 chunk requests then 1 whole-window request, got {}".format(len(calls)))
-        failed += 1
     else:
         print("✓ window refetched in one request after the chunked read came back short")
+    if len(calls) != 4:
+        print("ERROR: expected 3 chunk requests then 1 whole-window request, got {}".format(len(calls)))
+        failed += 1
 
     return failed
 
@@ -220,6 +220,64 @@ def test_get_history_all_chunks_empty_no_refetch(my_predbat=None):
     return failed
 
 
+def test_get_history_gap_in_middle_refetches(my_predbat=None):
+    """Data, then an empty chunk, then data also refetches the window once (#6240)"""
+    print("\n=== Testing get_history() with an empty chunk between chunks with data ===")
+    failed = 0
+
+    interface = _interface()
+    middle_start = NOW - timedelta(days=6)
+
+    def responder(window_start, window_end):
+        """The middle chunk comes back empty; a whole-window request returns everything."""
+        window_start_dt = datetime.fromisoformat(window_start)
+        if window_start_dt == middle_start:
+            return None
+        return [[_record(window_start_dt + timedelta(hours=1), "500")]]
+
+    calls = _capture(interface, responder)
+    result = interface.get_history("sensor.load_power", NOW, days=9, chunk_days=3)
+
+    if len(calls) != 4 or datetime.fromisoformat(calls[-1][0]) != NOW - timedelta(days=9):
+        print("ERROR: expected 3 chunks then one whole-window request, got {}".format(calls))
+        failed += 1
+    elif not result or len(result[0]) != 1:
+        print("ERROR: expected the whole-window response back, got {}".format(result))
+        failed += 1
+    else:
+        print("✓ middle gap refetched in one request")
+    return failed
+
+
+def test_get_history_failed_refetch_keeps_chunks(my_predbat=None):
+    """If the one-request refetch fails, the history the chunks did return is kept (#6240)"""
+    print("\n=== Testing get_history() when the refetch fails ===")
+    failed = 0
+
+    interface = _interface()
+
+    def responder(window_start, window_end):
+        """The oldest chunk and the whole-window request fail; the newer chunks have data."""
+        window_start_dt = datetime.fromisoformat(window_start)
+        if window_start_dt == NOW - timedelta(days=9):
+            return None
+        return [[_record(window_start_dt + timedelta(hours=1), "500")]]
+
+    calls = _capture(interface, responder)
+    result = interface.get_history("sensor.load_power", NOW, days=9, chunk_days=3)
+
+    stamps = [item["last_updated"] for item in result[0]] if result else []
+    if len(stamps) != 2:
+        print("ERROR: expected the 2 records from the newer chunks, got {}".format(stamps))
+        failed += 1
+    elif len(calls) != 4:
+        print("ERROR: expected 3 chunks and one failed whole-window request, got {}".format(calls))
+        failed += 1
+    else:
+        print("✓ chunked history kept when the refetch fails")
+    return failed
+
+
 def run_history_chunking_tests(my_predbat=None):
     """Run all history chunking tests"""
     print("\n" + "=" * 80)
@@ -232,6 +290,8 @@ def run_history_chunking_tests(my_predbat=None):
     failed += test_get_history_chunks_cover_the_window_exactly(my_predbat)
     failed += test_get_history_refetches_when_older_chunks_come_back_empty(my_predbat)
     failed += test_get_history_all_chunks_empty_no_refetch(my_predbat)
+    failed += test_get_history_gap_in_middle_refetches(my_predbat)
+    failed += test_get_history_failed_refetch_keeps_chunks(my_predbat)
 
     print("\n" + "=" * 80)
     if failed == 0:
