@@ -2995,6 +2995,9 @@ template:
          * states('sensor.sunsynk_battery_voltage')|float]|min }}
 ```
 
+The two max rate sensors above feed `inverter_limit_charge` and `inverter_limit_discharge`, so build them only from limits Predbat does not write: your own `input_number` and the BMS limit, as shown.
+Don't use `number.sunsynk_battery_max_charge_current` or `number.sunsynk_battery_max_discharge_current` in them. Predbat writes its charge and discharge rates to those, so the limit would read back Predbat's own last rate and keep it there (GH#5219).
+
 ## Tesla Powerwall
 
 ### Teslemetry component (beta)
