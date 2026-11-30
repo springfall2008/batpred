@@ -24,7 +24,11 @@ import yaml
 from battery_rate_grid import rate_grid_curve
 from utils import rate_curve_function
 from config import APPS_SCHEMA
-from const import BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES, BATTERY_RATE_GRID_RETRY_MINUTES, BATTERY_RATE_GRID_MAX_AGE_DAYS, BATTERY_RATE_GRID_RESAVE_MINUTES, BATTERY_RATE_GRID_SCAN_MINUTES, TIME_FORMAT
+from const import BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES, BATTERY_RATE_GRID_KEY_SETTLE_MINUTES, BATTERY_RATE_GRID_RETRY_MINUTES, BATTERY_RATE_GRID_MAX_AGE_DAYS, BATTERY_RATE_GRID_RESAVE_MINUTES, BATTERY_RATE_GRID_SCAN_MINUTES, PREDICT_STEP, TIME_FORMAT
+
+# How far apart two plan cycles' reads of a key must be stamped for it to count as settled: the stamps are rounded down to
+# PREDICT_STEP, so one step is held in hand
+SETTLE_GAP = BATTERY_RATE_GRID_KEY_SETTLE_MINUTES + PREDICT_STEP
 
 
 class FakeInverter:
@@ -270,7 +274,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             """
             A new instance `hours_later` after the original's clock, on its own copy of the saved store (or of `payload`), so
             one case's save cannot set up the next; returns the days its scans read and the instance. Run a second time
-            a plan cycle later, as a scan under a key that differs from the stored one waits for a second cycle to agree on it.
+            SETTLE_GAP later, as a scan under a key that differs from the stored one waits for a later cycle to agree on it.
             """
             restarts[0] += 1
             store = make_test_storage(my_predbat, tmpdir + "/t4b_{}".format(restarts[0]))
@@ -283,7 +287,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             scanner = FakeInverter()
             scanner.scan[False] = {}
             restarted.battery_rate_grid_update(scanner, False)
-            restarted.now_utc += timedelta(minutes=5)
+            restarted.now_utc += timedelta(minutes=SETTLE_GAP)
             restarted.battery_rate_grid_update(scanner, False)
             return scanner.days.get(False), restarted
 
@@ -339,6 +343,11 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         restarted.now_utc += timedelta(seconds=40)
         restarted.battery_rate_grid_update(scanner, False)
         failed |= _check("t4b a plan cycle's two fetches do not settle a passing value", scanner.days.get(False) is None, scanner.days.get(False))
+        # Nor does the next plan cycle: its stamp is one PREDICT_STEP on, but the clock is rounded down to the step, so a run
+        # late in one step followed by an on-time one may be seconds apart in real time
+        restarted.now_utc += timedelta(minutes=PREDICT_STEP)
+        restarted.battery_rate_grid_update(scanner, False)
+        failed |= _check("t4b the next plan cycle does not settle it either", scanner.days.get(False) is None, scanner.days.get(False))
         restarted.soc_max = 10.0
         restarted.now_utc += timedelta(minutes=5)
         restarted.battery_rate_grid_update(scanner, False)
@@ -355,7 +364,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         scanner.scan[False] = {}
         pre_key.battery_rate_grid_update(scanner, False)
         failed |= _check("t4b a store without a key waits on the first cycle", scanner.days.get(False) is None, scanner.days.get(False))
-        pre_key.now_utc += timedelta(minutes=5)
+        pre_key.now_utc += timedelta(minutes=SETTLE_GAP)
         pre_key.battery_rate_grid_update(scanner, False)
         failed |= _check("t4b then reads the full window", scanner.days.get(False) == [28], scanner.days.get(False))
         for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 + 2):
@@ -524,7 +533,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             my_predbat.battery_rate_grid_update(inv, False)
             my_predbat.now_utc += timedelta(minutes=5)
         failed |= _check("t4d and is scanned once the wait runs out", inv.days[False][first:] == [28], inv.days[False])
-        # A changed key that holds is scanned once a second plan cycle agrees on it, reading the full window
+        # A changed key that holds is scanned once later plan cycles have agreed on it for SETTLE_GAP, reading the full window
         first = len(inv.days[False])
         my_predbat.now_utc += timedelta(minutes=BATTERY_RATE_GRID_SCAN_MINUTES)
         my_predbat.soc_max = 12.0
@@ -669,7 +678,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         inv.scan[False] = None  # but the history read fails
         first = len(inv.days[False])
         my_predbat.battery_rate_grid_update(inv, False)
-        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         my_predbat.battery_rate_grid_update(inv, False)
         failed |= _check("t4d the settled change is scanned", inv.days[False][first:] == [28], inv.days[False][first:])
         for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
@@ -723,20 +732,20 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         old_key = list(my_predbat.rate_grid_scan_key(False))
         old_key[2] = old_key[2] - 0.05  # measured under another battery_loss
         run_async(storage.save("predbat", "battery_rate_grid_charge", {"samples": _samples(my_predbat), "last_success": (my_predbat.now_utc - timedelta(hours=2)).strftime(TIME_FORMAT), "scan_key": old_key}, format="json"))
-        # Two cycles of failed reads (the store twice and the record on the first, the store twice on the second): the second
-        # cycle's settled key reads the full window into memory
+        # Two cycles of failed reads (the store twice and the record on the first, the store twice on the second), SETTLE_GAP
+        # apart: the second cycle's settled key reads the full window into memory
         my_predbat.components = MockStorageComponents(FlakyStorage(storage, 5))
         inv = FakeInverter()
         inv.scan[False] = _samples(my_predbat)
         for _ in range(3):
             my_predbat.battery_rate_grid_update(inv, False)
-            my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         failed |= _check("t4e one full read while the store could not be read", inv.days[False] == [28], inv.days[False])
         failed |= _check("t4e no key describes the merged samples", my_predbat.battery_rate_grid_scan_basis.get("charge") is None, my_predbat.battery_rate_grid_scan_basis.get("charge"))
         my_predbat.now_utc += timedelta(minutes=BATTERY_RATE_GRID_SCAN_MINUTES)
         for _ in range(3):
             my_predbat.battery_rate_grid_update(inv, False)
-            my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         failed |= _check("t4e so the next scan reads the full window again", inv.days[False] == [28, 28], inv.days[False])
 
         # An empty store under another key holds no samples measured under it: the key of the days scanned meanwhile stands
@@ -748,7 +757,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         inv.scan[False] = _samples(my_predbat)
         for _ in range(3):
             my_predbat.battery_rate_grid_update(inv, False)
-            my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         failed |= _check("t4e an empty store's key does not unset the scanned days' key", my_predbat.battery_rate_grid_scan_basis.get("charge") == my_predbat.rate_grid_scan_key(False), my_predbat.battery_rate_grid_scan_basis.get("charge"))
 
         # A scan forced when the wait ran out, whose history read fails, retries within the hour without waiting again
@@ -788,7 +797,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             """
             A new instance an hour after the original's clock, on a store holding only the no-evidence record (or
             `record_payload`, and the evidence store `evidence` when given); returns the days its discharge scans read, run a
-            second time a plan cycle later as restart() is.
+            second time SETTLE_GAP later as restart() is.
             """
             restarts[0] += 1
             store = make_test_storage(my_predbat, tmpdir + "/t4c_{}".format(restarts[0]))
@@ -802,7 +811,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             restarted.components = MockStorageComponents(FlakyStorage(store, fails))
             scanner = FakeInverter()
             restarted.battery_rate_grid_update(scanner, True)
-            restarted.now_utc += timedelta(minutes=5)
+            restarted.now_utc += timedelta(minutes=SETTLE_GAP)
             restarted.battery_rate_grid_update(scanner, True)
             return scanner.days.get(True)
 
@@ -890,7 +899,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         my_predbat.battery_rate_grid_update(inv, False)
         saved = run_async(storage.load("predbat", "battery_rate_grid_charge"))
         failed |= _check("t6b nothing saved while the store cannot be read", saved == {"samples": {old_day: [[50.0, 12.0, 0.4]]}, "updated": None}, saved and sorted(saved.get("samples", {}).keys()))
-        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         my_predbat.battery_rate_grid_update(inv, False)
         saved = run_async(storage.load("predbat", "battery_rate_grid_charge"))
         failed |= _check("t6b merged once readable", isinstance(saved, dict) and old_day in saved.get("samples", {}) and len(saved.get("samples", {})) == 5, saved and sorted(saved.get("samples", {}).keys()))
@@ -932,7 +941,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             day = charge_day(my_predbat.now_utc, d * 24 * 60 + 60, my_predbat.local_tz)
             gap[day] = [[soc + 0.4, temp + 0.3, rate] for temp in range(5, 25) for soc, rate in ((20, 0.9), (60, 0.5))]
         inv.scan[False] = gap
-        _settle(my_predbat, inv, cycles=2, minutes=5)  # a new install's first scan waits for the key to settle
+        _settle(my_predbat, inv, cycles=2, minutes=SETTLE_GAP)  # a new install's first scan waits for the key to settle
         value = rate_grid_curve(my_predbat.battery_charge_rate_grid, 15)[40]
         failed |= _check("t8 interpolated", my_predbat.battery_rate_grid_source.get("charge") == "learned" and 0.6 < value < 0.8, (my_predbat.battery_rate_grid_source, value))
 
@@ -952,7 +961,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         inv = FakeInverter()
         inv.scan[False] = None  # the history fetch fails
         my_predbat.battery_rate_grid_update(inv, False)  # a new install's first scan waits for the key to settle
-        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         my_predbat.battery_rate_grid_update(inv, False)
         my_predbat.now_utc += timedelta(minutes=30)
         my_predbat.battery_rate_grid_update(inv, False)
@@ -990,7 +999,7 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         inv.curve_scan_coverage = {"grid_discharge": partial_day}  # the history reached part way into this day
         # A store from before scan keys were saved waits for the key to settle (#6287), then reads the full window
         my_predbat.battery_rate_grid_update(inv, True)
-        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.now_utc += timedelta(minutes=SETTLE_GAP)
         my_predbat.battery_rate_grid_update(inv, True)
         failed |= _check("t12 the first scan after a restart reads the full window", inv.days.get(True) == [28], inv.days)
         saved = run_async(storage.load("predbat", "battery_rate_grid_discharge"))

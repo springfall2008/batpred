@@ -4498,11 +4498,12 @@ class Fetch:
         last_success = self.battery_rate_grid_last_success.get(kind)
         # A key that differs from the one the stored samples were measured under (or no key known yet) may be a passing value: a
         # rated rate or battery size read as its default while an entity is unavailable, most likely just after a restart. It
-        # only counts once plan-cycle reads at least BATTERY_RATE_GRID_KEY_SETTLE_MINUTES apart agree on it - in time, as a
-        # plan cycle fetches twice a minute or so apart, and only on those fetches, as a quick update reuses the last cycle's
-        # values. A due scan waits for that, so one bad reading cannot re-measure every stored day against it, for at most
-        # BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES so a key that never settles is still scanned; a quick update never starts
-        # a scan under a changed key
+        # only counts once plan-cycle reads at least BATTERY_RATE_GRID_KEY_SETTLE_MINUTES apart agree on it - in time, and only
+        # on those reads, as a quick update reuses the last cycle's values. now_utc is rounded down to PREDICT_STEP, so two
+        # stamps one step apart may be seconds apart in real time (a run late in one step, then the next on time): the gap is
+        # measured with one step in hand. A due scan waits for that, so one bad reading cannot re-measure every stored day
+        # against it, for at most BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES so a key that never settles is still scanned; a
+        # quick update never starts a scan under a changed key
         if not quick:
             if not self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key):
                 self.battery_rate_grid_basis_since[kind] = self.now_utc
@@ -4511,7 +4512,7 @@ class Fetch:
         # No key known (a new install, a store written before keys were saved, or one not read back yet) counts as a change too
         changed = not self.rate_grid_scan_key_matches(measured_key, scan_key)
         since = self.battery_rate_grid_basis_since.get(kind)
-        settled = since is not None and self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key) and (self.now_utc - since) >= timedelta(minutes=BATTERY_RATE_GRID_KEY_SETTLE_MINUTES)
+        settled = since is not None and self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key) and (self.now_utc - since) >= timedelta(minutes=BATTERY_RATE_GRID_KEY_SETTLE_MINUTES + PREDICT_STEP)
         if changed and settled and self.battery_rate_grid_basis_unconfirmed.get(kind) and not due and (self.now_utc - last_scan) >= timedelta(minutes=BATTERY_RATE_GRID_RETRY_MINUTES):
             # The last full read ran under a key that never settled (the wait ran out): once the current one has, re-measure
             # within the hour rather than at the next daily scan
