@@ -2098,7 +2098,7 @@ class Fetch:
                     self.log("Car {} on Octopus Intelligent, active plan for charge".format(car_n))
                 else:
                     self.log("Car {} on Octopus Intelligent, no active plan".format(car_n))
-            elif not self.car_plan_enabled(car_n):
+            elif not self.car_charging_plan_enable[car_n]:
                 # Nothing will start the charger from a Predbat plan, so planning one would only hold the battery for a
                 # charge that never comes. car_charging_now still holds it while the car is actually charging.
                 self.log("Car {} charging is not planned as car_charging_plan_enable is off".format(car_n))
@@ -4157,14 +4157,6 @@ class Fetch:
             return planned.lower() in self.car_charging_planned_response
         return False
 
-    def car_plan_enabled(self, car_n):
-        """
-        Whether Predbat plans car_n's charging (car_charging_plan_enable). A car with no entry, as when the car
-        lists are set up without it, is planned: on is the default.
-        """
-        plan_enable = getattr(self, "car_charging_plan_enable", None) or []
-        return bool(plan_enable[car_n]) if car_n < len(plan_enable) else True
-
     def get_car_charging_planned(self):
         """
         Get the car attributes
@@ -4210,7 +4202,10 @@ class Fetch:
             self.car_charging_rate[car_n] = self.car_rate_capped(car_n, self.car_charging_rate[car_n])
             self.car_charging_limit[car_n] = dp3((float(self.get_arg("car_charging_limit", 100.0, index=car_n)) * self.car_charging_battery_size[car_n]) / 100.0)
             self.car_charging_exclusive[car_n] = self.get_arg("car_charging_exclusive", False, index=car_n)
-            self.car_charging_plan_enable[car_n] = bool(self.get_arg("car_charging_plan_enable", True, index=car_n))
+            # A list shorter than num_cars reads None past its end (resolve_arg warns "Out of range index"): those cars
+            # keep the default, on, rather than bool(None) turning their planning off
+            plan_enable = self.get_arg("car_charging_plan_enable", None, index=car_n)
+            self.car_charging_plan_enable[car_n] = True if plan_enable is None else bool(plan_enable)
         self.car_max_rate_save()
 
         if self.num_cars > 0:

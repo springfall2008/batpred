@@ -115,12 +115,8 @@ def test_car_charging_plan_enable(my_predbat):
         failed |= _check("car 0 planned", my_predbat.car_planned_by_predbat == {0}, my_predbat.car_planned_by_predbat)
         failed |= _check("car 1 no slots", my_predbat.car_charging_slots[1] == [], my_predbat.car_charging_slots)
 
-        print("Test 7b: a car with no entry (car lists set up without it) is planned - on is the default")
-        _cars(my_predbat, 2, [False])
-        my_predbat.fetch_sensor_data_car_planning()
-        failed |= _check("missing entry planned", my_predbat.car_planned_by_predbat == {1}, my_predbat.car_planned_by_predbat)
-        del my_predbat.car_charging_plan_enable
-        failed |= _check("no list at all is on", my_predbat.car_plan_enabled(0), "car_plan_enabled(0) with no list")
+        print("Test 7b: a list shorter than num_cars leaves the cars past its end on, the default")
+        failed |= _check("short list", _read(my_predbat, 3, [False, False]) == [False, False, True], my_predbat.car_charging_plan_enable)
 
         print("Test 8: an Octopus Intelligent car keeps the slots Octopus gave it, whatever the setting")
         _cars(my_predbat, 1, [False])
