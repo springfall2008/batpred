@@ -7069,7 +7069,20 @@ def _test_async_automatic_config_evc(my_predbat):
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
         ], "car_charging_power should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_power"))
+        # The charger's import power is the car_charging_now evidence, as for Ohme, Zappi, Wallbox and Hypervolt,
+        # so a car seen charging holds the battery even when Predbat does not plan or start the charger
+        assert ge.config_args.get("car_charging_now") == [
+            "sensor.predbat_gecloud_evc100_evc_power_active_import",
+            "sensor.predbat_gecloud_evc200_evc_power_active_import",
+        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.config_args.get("car_charging_now"))
         assert ge.config_args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
+
+        # Test 1b: a car_charging_now the user wrote in apps.yaml is kept
+        ge.config_args = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        ge.base.args_from_apps_yaml = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        await ge.async_automatic_config_evc()
+        assert ge.config_args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.config_args.get("car_charging_now"))
+        ge.base.args_from_apps_yaml = {}
 
         # Test 2: an existing larger num_cars is left alone - another component may own those cars
         ge.config_args = {"num_cars": 3}
@@ -7084,6 +7097,7 @@ def _test_async_automatic_config_evc(my_predbat):
         assert ge.config_args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
         assert ge.config_args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
         assert ge.config_args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
+        assert ge.config_args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
         assert ge.config_args.get("num_cars") is None, "num_cars should be left alone with no chargers"
 
         # Test 4: a charger whose serial has not been read yet is skipped rather than

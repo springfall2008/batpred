@@ -2077,6 +2077,10 @@ class Fetch:
         return force_replan
 
     def fetch_sensor_data_car_planning(self):
+        """
+        Plan each car's charging: Octopus Intelligent cars keep the slots Octopus gave them, cars with
+        car_charging_plan_enable off are not planned, and the rest are planned by Predbat when plugged in or charging.
+        """
         # Work out car plan?
         # Determine which cars are configured with Octopus Intelligent to avoid calling plan_car_charging for them
         iog_entity_id_config = self.get_arg("octopus_intelligent_slot", indirect=False)
@@ -2094,6 +2098,10 @@ class Fetch:
                     self.log("Car {} on Octopus Intelligent, active plan for charge".format(car_n))
                 else:
                     self.log("Car {} on Octopus Intelligent, no active plan".format(car_n))
+            elif not self.car_plan_enabled(car_n):
+                # Nothing will start the charger from a Predbat plan, so planning one would only hold the battery for a
+                # charge that never comes. car_charging_now still holds it while the car is actually charging.
+                self.log("Car {} charging is not planned as car_charging_plan_enable is off".format(car_n))
             elif self.car_charging_planned[car_n] or self.car_charging_now[car_n]:
                 limit_percent = dp1(self.car_charging_limit[car_n] / self.car_charging_battery_size[car_n] * 100) if self.car_charging_battery_size[car_n] else 0
                 self.log(
@@ -4149,6 +4157,14 @@ class Fetch:
             return planned.lower() in self.car_charging_planned_response
         return False
 
+    def car_plan_enabled(self, car_n):
+        """
+        Whether Predbat plans car_n's charging (car_charging_plan_enable). A car with no entry, as when the car
+        lists are set up without it, is planned: on is the default.
+        """
+        plan_enable = getattr(self, "car_charging_plan_enable", None) or []
+        return bool(plan_enable[car_n]) if car_n < len(plan_enable) else True
+
     def get_car_charging_planned(self):
         """
         Get the car attributes
@@ -4166,6 +4182,7 @@ class Fetch:
         self.car_charging_max_rate = [0.0 for c in range(max(self.num_cars, 1))]
         self.car_charging_slots = [[] for c in range(self.num_cars)]
         self.car_charging_exclusive = [False for c in range(self.num_cars)]
+        self.car_charging_plan_enable = [True for c in range(self.num_cars)]
 
         self.car_charging_planned_response = [str(response).lower() for response in self.get_arg("car_charging_planned_response", ["yes", "on", "enable", "true"])]
         self.car_charging_now_response = [str(response).lower() for response in self.get_arg("car_charging_now_response", ["yes", "on", "enable", "true", "charging"])]
@@ -4193,6 +4210,7 @@ class Fetch:
             self.car_charging_rate[car_n] = self.car_rate_capped(car_n, self.car_charging_rate[car_n])
             self.car_charging_limit[car_n] = dp3((float(self.get_arg("car_charging_limit", 100.0, index=car_n)) * self.car_charging_battery_size[car_n]) / 100.0)
             self.car_charging_exclusive[car_n] = self.get_arg("car_charging_exclusive", False, index=car_n)
+            self.car_charging_plan_enable[car_n] = bool(self.get_arg("car_charging_plan_enable", True, index=car_n))
         self.car_max_rate_save()
 
         if self.num_cars > 0:
