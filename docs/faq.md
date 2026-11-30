@@ -189,6 +189,17 @@ If you set **metric_battery_cycle** to say 2p then that would add another 4p to 
 
 *Bottom line, be careful how you configure things.*
 
+## My solar was clipped - why didn't Predbat make room in the battery?
+
+If your array can produce more than your inverter can pass, or more than you may export, some solar is lost on bright days.
+First check that `inverter_limit` and `export_limit` are set, that Predbat has the unclipped Solcast forecast, and, if your export limit curtails your solar, that PV calibration is off.
+
+Some clipping cannot be avoided by any plan. The rest is a trade-off: room made in the battery is only refilled by the clipped solar if the clipping is as large as forecast, and on a short winter day, or a day that
+turns out duller than forecast, the shortfall is bought back from the grid. Raising `pv_metric90_weight` (*expert mode*) to make more room also changes the rest of the plan, including evening exports.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat estimates clipping, what helps (including using extra load such as car charging when it is the export limit that clips),
+and the settings involved.
+
 ## When my battery is charging to 100% it fluctuates between 98% and 100%, and/or gives an error setting reserve
 
 Some inverters e.g. GE AIO inverter won't allow the reserve to be set to 100, in which case set in apps.yaml

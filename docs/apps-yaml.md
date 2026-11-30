@@ -1515,6 +1515,7 @@ Example:
 ```
 
 NB: inverter_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **pv_ac_limit**
 
@@ -1537,6 +1538,7 @@ Example:
 ```
 
 NB: pv_ac_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **export_limit**
 
@@ -1551,6 +1553,8 @@ approval was lower than your maximum inverter power (check your install informat
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **battery_export_permitted**
 
