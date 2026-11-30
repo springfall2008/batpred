@@ -6,6 +6,7 @@ Tests for fetching long history windows from Home Assistant in time-ordered chun
 rather than one request, so only one chunk's response is resident at a time:
 - get_history() splits long windows and covers them exactly
 - the synthesised record Home Assistant returns at each chunk start is dropped
+- a read whose older chunks come back empty is fetched again in one request (#6240)
 """
 
 from datetime import datetime, timedelta, timezone
@@ -151,6 +152,74 @@ def test_get_history_chunks_cover_the_window_exactly(my_predbat=None):
     return failed
 
 
+def test_get_history_refetches_when_older_chunks_come_back_empty(my_predbat=None):
+    """An empty chunk before chunks with data means a short read: fetch the window in one request (#6240)"""
+    print("\n=== Testing get_history() refetch after an empty older chunk ===")
+    failed = 0
+
+    interface = _interface()
+    start = NOW - timedelta(days=8)
+
+    def responder(window_start, window_end):
+        """Answer like Home Assistant did for the reporter (0, 0, then 1198 rows): only a window ending now returns data."""
+        window_start_dt = datetime.fromisoformat(window_start)
+        window_end_dt = datetime.fromisoformat(window_end)
+        if window_end_dt < NOW:
+            return None
+        records = []
+        stamp = window_start_dt
+        while stamp < window_end_dt:
+            records.append(_record(stamp, "500"))
+            stamp += timedelta(hours=6)
+        return [records]
+
+    calls = _capture(interface, responder)
+    result = interface.get_history("sensor.load_power", NOW, days=8, chunk_days=3)
+
+    if not result or not result[0]:
+        print("ERROR: expected history back, got {}".format(result))
+        return failed + 1
+
+    oldest = datetime.fromisoformat(result[0][0]["last_updated"])
+    if oldest != start:
+        print("ERROR: history should reach back to {}, oldest record is {}".format(start, oldest))
+        failed += 1
+    else:
+        print("✓ full 8 days returned despite empty older chunks")
+
+    if datetime.fromisoformat(calls[-1][0]) != start or datetime.fromisoformat(calls[-1][1]) != NOW:
+        print("ERROR: expected a final single request for the whole window, got {}".format(calls))
+        failed += 1
+    elif len(calls) != 4:
+        print("ERROR: expected 3 chunk requests then 1 whole-window request, got {}".format(len(calls)))
+        failed += 1
+    else:
+        print("✓ window refetched in one request after the chunked read came back short")
+
+    return failed
+
+
+def test_get_history_all_chunks_empty_no_refetch(my_predbat=None):
+    """A sensor with no history in the window is not fetched a second time"""
+    print("\n=== Testing get_history() with no history at all ===")
+    failed = 0
+
+    interface = _interface()
+    calls = _capture(interface, lambda start, end: None)
+    result = interface.get_history("sensor.load_power", NOW, days=8, chunk_days=3)
+
+    if result is not None:
+        print("ERROR: expected None, got {}".format(result))
+        failed += 1
+    elif len(calls) != 3:
+        print("ERROR: expected only the 3 chunk requests, got {}".format(len(calls)))
+        failed += 1
+    else:
+        print("✓ no refetch when every chunk is empty")
+
+    return failed
+
+
 def run_history_chunking_tests(my_predbat=None):
     """Run all history chunking tests"""
     print("\n" + "=" * 80)
@@ -161,6 +230,8 @@ def run_history_chunking_tests(my_predbat=None):
     failed += test_get_history_drops_synthesised_boundary_record(my_predbat)
     failed += test_get_history_short_window_makes_one_request(my_predbat)
     failed += test_get_history_chunks_cover_the_window_exactly(my_predbat)
+    failed += test_get_history_refetches_when_older_chunks_come_back_empty(my_predbat)
+    failed += test_get_history_all_chunks_empty_no_refetch(my_predbat)
 
     print("\n" + "=" * 80)
     if failed == 0:
