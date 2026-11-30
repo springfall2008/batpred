@@ -643,8 +643,9 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         my_predbat.now_utc += timedelta(minutes=5)
         my_predbat.battery_rate_grid_update(inv, False)  # back to the stored key: scanned, and the read fails
         first = len(inv.days[False])
-        for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
+        for cycle in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
             my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.soc_max = 7.0 if cycle % 2 == 0 else 9.0  # then never settles, so only the match can end the wait
             my_predbat.battery_rate_grid_update(inv, False)
         failed |= _check("t4d no retry before the hour", inv.days[False][first:] == [], inv.days[False][first:])
         my_predbat.now_utc += timedelta(minutes=5)
@@ -677,7 +678,30 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         my_predbat.now_utc += timedelta(minutes=5)
         my_predbat.soc_max = 8.0  # a passing third value just as the hourly retry falls due
         my_predbat.battery_rate_grid_update(inv, False)
-        failed |= _check("t4d a settled wait does not carry over to a third key", inv.days[False][first:] == [28], inv.days[False][first:])
+        failed |= _check(
+            "t4d a settled wait does not carry over to a third key",
+            inv.days[False][first:] == [28] and my_predbat.battery_rate_grid_basis_wait_since.get("charge") == my_predbat.now_utc,
+            (inv.days[False][first:], my_predbat.battery_rate_grid_basis_wait_since.get("charge")),
+        )
+
+        # Nor does a wait kept by a forced scan whose read failed outlive a key that then settles while no scan is due
+        my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
+        my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir + "/t4d7"))
+        inv = FakeInverter()
+        inv.scan[False] = None
+        for cycle in range(BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES // 5 + 1):
+            my_predbat.soc_max = 8.0 if cycle % 2 == 0 else 7.0  # never settles: the scan is forced and fails
+            my_predbat.battery_rate_grid_update(inv, False)
+            my_predbat.now_utc += timedelta(minutes=5)
+        first = len(inv.days[False])
+        my_predbat.soc_max = 9.0  # then settles while the retry is not due
+        for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
+            my_predbat.battery_rate_grid_update(inv, False)
+            my_predbat.now_utc += timedelta(minutes=5)
+        failed |= _check("t4d no retry before the hour after the forced scan", inv.days[False][first:] == [], inv.days[False][first:])
+        my_predbat.soc_max = 6.0  # and a passing value as the retry falls due
+        my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check("t4d a key that settled while not due ends a kept wait", inv.days[False][first:] == [], inv.days[False][first:])
 
         # Only plan cycles start the wait, so a quick update reading a changed key while a scan is due does not start the hour
         my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
@@ -737,7 +761,9 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             my_predbat.battery_rate_grid_update(inv, False)
             my_predbat.now_utc += timedelta(minutes=5)
         failed |= _check("t4e the wait runs out and the scan fails", inv.days.get(False) == [28], inv.days.get(False))
-        for cycle in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 + 1):
+        # The key goes on never settling: carry on alternating from where the wait left off
+        flips = BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES // 5 + 1
+        for cycle in range(flips, flips + BATTERY_RATE_GRID_RETRY_MINUTES // 5 + 1):
             my_predbat.soc_max = 8.0 if cycle % 2 == 0 else 7.0
             my_predbat.battery_rate_grid_update(inv, False)
             my_predbat.now_utc += timedelta(minutes=5)

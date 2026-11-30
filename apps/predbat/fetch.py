@@ -4518,10 +4518,10 @@ class Fetch:
             due = True
         if settled and not changed:
             self.battery_rate_grid_basis_unconfirmed[kind] = False
-        if not changed or (due and settled and not quick):
-            # The wait is over once the key matches the stored one again or a scan goes ahead under a settled key: one left by
-            # such a scan whose read then failed must not shorten the wait for a different value at its hourly retry. Only a
-            # scan forced when the wait ran out keeps it, so that retry does not wait another hour
+        if not changed or settled:
+            # The wait is over once the key matches the stored one again or has settled: a wait left by a scan whose read then
+            # failed must not shorten the wait for a different value at its hourly retry. Only a key that never settles keeps
+            # it, so the retry of a scan forced when the wait ran out does not wait another hour
             self.battery_rate_grid_basis_wait_since.pop(kind, None)
         if due and changed and not settled and not quick:
             # Only plan cycles start the wait: a quick update never scans under a changed key, so its time does not count
