@@ -70,6 +70,7 @@ from predbat_metrics import metrics
 import time
 from math import ceil
 from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask, cancelled_windows
+from clip_exposure import CLIP_SCENARIOS, clip_charge_rate, clip_exposure
 
 # How many windows the post-settle plan pass revisits when calculate_second_pass is off. The near-term
 # windows are the ones about to be executed, so a small budget keeps the common path cheap; raising it
@@ -2411,6 +2412,55 @@ class Plan:
             p90_signature = p50_signature
         self.pv_forecast_minute90_signatures = (p50_signature, p90_signature)
 
+    def publish_clip_exposure(self, log=True):
+        """Publish, and with log write to the log, how much solar each PV scenario could lose to clipping before midnight.
+
+        See clip_exposure.py. Uses the stepped series the plan is made against, so the cloud model's 5-minute peaks are
+        included, and the central house load (not planned car charging). The state is the PV50 potential clipping in kWh.
+        """
+        steps = max(24 * 60 - self.minutes_now, 0) // PREDICT_STEP
+        series = {"pv10": self.pv_forecast_minute10_step, "pv50": self.pv_forecast_minute_step, "pv90": self.pv_forecast_minute90_step}
+        curr = self.currency_symbols[1]
+
+        attributes = {"friendly_name": "Clipping exposure (PV50) to midnight", "state_class": "measurement", "unit_of_measurement": "kWh", "icon": "mdi:solar-power-variant"}
+        state = 0.0
+        for key, name in CLIP_SCENARIOS:
+            # The PV10 case charges more slowly, as the plan's own PV10 prediction does
+            scaling = self.battery_rate_max_scaling * (self.charge_scaling10 if key == "pv10" else 1.0)
+            charge_rate = clip_charge_rate(self.inverter_hybrid, self.battery_rate_max_charge, self.battery_rate_max_charge_dc, scaling, self.inverter_limit)
+            exposure = clip_exposure(series[key], self.load_minutes_step, steps, self.minutes_now, self.inverter_limit, self.export_limit, charge_rate, self.inverter_hybrid, self.rate_export, self.pv_ac_limit, self.inverter_loss)
+            window = None
+            if exposure["window_start"] is not None:
+                window = "{}-{}".format(self.time_abs_str(exposure["window_start"])[-8:-3], self.time_abs_str(exposure["window_end"])[-8:-3])
+            attributes[key + "_window"] = window
+            attributes[key + "_potential_kwh"] = dp2(exposure["potential_kwh"])
+            attributes[key + "_potential_cost"] = dp2(exposure["potential_cost"])
+            attributes[key + "_unavoidable_kwh"] = dp2(exposure["unavoidable_kwh"])
+            attributes[key + "_refill_kwh"] = dp2(exposure["refill_kwh"])
+            attributes[key + "_refill_cost"] = dp2(exposure["refill_cost"])
+            attributes[key + "_refill_hours"] = dp2(exposure["refill_hours"])
+            attributes[key + "_export_rate_max_after"] = dp2(exposure["export_rate_max_after"])
+            if window and log:
+                self.log(
+                    "Clip exposure {} to midnight: window {}, potential clipping {} kWh ({}{}), unavoidable {} kWh, refill after {} kWh ({}{}) over {} h, best export rate after {}{}".format(
+                        name,
+                        window,
+                        dp2(exposure["potential_kwh"]),
+                        dp1(exposure["potential_cost"]),
+                        curr,
+                        dp2(exposure["unavoidable_kwh"]),
+                        dp2(exposure["refill_kwh"]),
+                        dp1(exposure["refill_cost"]),
+                        curr,
+                        dp1(exposure["refill_hours"]),
+                        dp2(exposure["export_rate_max_after"]),
+                        curr,
+                    )
+                )
+            if key == "pv50":
+                state = dp2(exposure["potential_kwh"])
+        self.dashboard_item(self.prefix + ".clip_exposure", state=state, attributes=attributes)
+
     def calculate_plan(self, recompute=True, debug_mode=False, publish=True):
         """
         Calculate the new plan (best)
@@ -2611,6 +2661,9 @@ class Plan:
         self.pv_forecast_minute_step = pv_forecast_minute_step
         self.pv_forecast_minute10_step = pv_forecast_minute10_step
         self.pv_forecast_minute90_step = pv_forecast_minute90_step
+
+        if publish:
+            self.publish_clip_exposure(log=recompute)
 
         # Yesterday data
         if recompute and self.calculate_savings and publish:
