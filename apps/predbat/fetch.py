@@ -4510,6 +4510,9 @@ class Fetch:
         measured_key = self.battery_rate_grid_scan_basis.get(kind)
         # No key known (a new install, a store written before keys were saved, or one not read back yet) counts as a change too
         changed = not self.rate_grid_scan_key_matches(measured_key, scan_key)
+        if not changed:
+            # Nothing to wait for: a wait left by a scan whose read then failed must not shorten the wait for a later change
+            self.battery_rate_grid_basis_wait_since.pop(kind, None)
         since = self.battery_rate_grid_basis_since.get(kind)
         settled = since is not None and self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key) and (self.now_utc - since) >= timedelta(minutes=BATTERY_RATE_GRID_KEY_SETTLE_MINUTES)
         if changed and settled and self.battery_rate_grid_basis_unconfirmed.get(kind) and not due and (self.now_utc - last_scan) >= timedelta(minutes=BATTERY_RATE_GRID_RETRY_MINUTES):
@@ -4518,7 +4521,8 @@ class Fetch:
             due = True
         if settled and not changed:
             self.battery_rate_grid_basis_unconfirmed[kind] = False
-        if due and changed and not settled:
+        if due and changed and not settled and not quick:
+            # Only plan cycles start the wait: a quick update never scans under a changed key, so its time does not count
             wait_since = self.battery_rate_grid_basis_wait_since.get(kind)
             if wait_since is None:
                 wait_since = self.battery_rate_grid_basis_wait_since[kind] = self.now_utc

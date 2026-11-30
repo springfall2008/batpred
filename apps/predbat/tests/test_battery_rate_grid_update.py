@@ -627,6 +627,48 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         quiet.battery_rate_grid_update(FakeInverter(), False, quick=True)
         failed |= _check("t4d a quick update during the wait reads the store once", counting.reads - before == 1, counting.reads - before)
 
+        # A wait whose key went back to the stored one ends there: when that scan's read fails, its hourly retry still makes a
+        # new passing value wait, rather than scanning under it at once because the old wait has run past the hour
+        my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
+        my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir + "/t4d4"))
+        inv = FakeInverter()
+        inv.scan[False] = _samples(my_predbat)
+        _settle(my_predbat, inv)
+        my_predbat.now_utc += timedelta(minutes=BATTERY_RATE_GRID_SCAN_MINUTES)
+        my_predbat.soc_max = 8.0
+        my_predbat.battery_rate_grid_update(inv, False)  # the due scan waits
+        inv.scan[False] = None  # the history read fails from here on
+        my_predbat.soc_max = 10.0
+        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.battery_rate_grid_update(inv, False)  # back to the stored key: scanned, and the read fails
+        first = len(inv.days[False])
+        for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
+            my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check("t4d no retry before the hour", inv.days[False][first:] == [], inv.days[False][first:])
+        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.soc_max = 8.0  # a passing value just as the hourly retry falls due
+        my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check(
+            "t4d a wait that ended does not cut short the next one",
+            inv.days[False][first:] == [] and my_predbat.battery_rate_grid_basis_wait_since.get("charge") == my_predbat.now_utc,
+            (inv.days[False][first:], my_predbat.battery_rate_grid_basis_wait_since.get("charge")),
+        )
+
+        # Only plan cycles start the wait, so a quick update reading a changed key while a scan is due does not start the hour
+        my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
+        my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir + "/t4d5"))
+        inv = FakeInverter()
+        inv.scan[False] = _samples(my_predbat)
+        _settle(my_predbat, inv)
+        my_predbat.now_utc += timedelta(minutes=BATTERY_RATE_GRID_SCAN_MINUTES)
+        my_predbat.soc_max = 8.0
+        my_predbat.battery_rate_grid_update(inv, False, quick=True)
+        failed |= _check("t4d a quick update does not start the wait", my_predbat.battery_rate_grid_basis_wait_since.get("charge") is None, my_predbat.battery_rate_grid_basis_wait_since.get("charge"))
+        my_predbat.now_utc += timedelta(minutes=1)
+        my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check("t4d the next plan cycle does", my_predbat.battery_rate_grid_basis_wait_since.get("charge") == my_predbat.now_utc, my_predbat.battery_rate_grid_basis_wait_since.get("charge"))
+
         print("Test 4e: days scanned while the store could not be read, merged onto a store under another key, are re-measured (#6287)")
         my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
         storage = make_test_storage(my_predbat, tmpdir + "/t4e")
