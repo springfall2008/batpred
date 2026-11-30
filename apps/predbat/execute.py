@@ -45,7 +45,7 @@ from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_c
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
-from control_monitor import MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from control_monitor import MODE_CHARGING, MODE_DEMAND, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
 """
 Execute Predbat plan
@@ -590,7 +590,10 @@ class Execute:
 
         Called at the end of execute_plan() once every inverter's status is final. An inverter is
         judged only while its final status is the mode its slot was recorded for; in read-only mode
-        or while any inverter is calibrating nothing is judged at all.
+        or while any inverter is calibrating nothing is judged at all. An inverter left in Demand -
+        no charge or export branch set its status - is judged for battery power going to the grid
+        over the current 30-minute slot, but only while Predbat sets the charge or export windows:
+        with both off it is not controlling the battery (GH#6381).
 
         Args:
             status_per_inverter (dict): inverter id -> final core status from execute_plan()
@@ -606,9 +609,15 @@ class Execute:
         if self.set_read_only or any(inverter.in_calibration for inverter in self.inverters):
             monitor.clear_expectation()
             return
+        controlling = self.set_charge_window or self.set_export_window
         for inverter in self.inverters:
             slot = monitor_slots.get(inverter.id)
-            if slot is None or slot[0] != status_per_inverter.get(inverter.id):
+            status = status_per_inverter.get(inverter.id)
+            if slot is None and status is None and controlling:
+                slot_start_minutes = self.minutes_now - self.minutes_now % 30
+                slot = (MODE_DEMAND, slot_start_minutes, slot_start_minutes + 30, None)
+                status = MODE_DEMAND
+            if slot is None or slot[0] != status:
                 monitor.clear_expectation(inverter.id)
                 continue
             mode, start_minutes, end_minutes, target_percent = slot
@@ -650,6 +659,30 @@ class Execute:
             discharge_w = int(round(limit_w))
         return charge_w, discharge_w
 
+    def demand_battery_w(self, inverter):
+        """
+        The battery discharge, in W, the house can use while this inverter is in Demand, or None when it can't be told.
+
+        That is the house load less solar. A grid_power sensor that shows less than the rest of the discharge reaching the
+        grid raises it to match, so a load sensor that misses a circuit is not taken for an export. Only a single inverter
+        is judged: with several, the house load is shared between them and often configured on one inverter alone (the
+        others given a dummy 0), so one inverter's share can't be told. Nothing is judged without a load_power sensor
+        either, as the load would read 0.
+
+        Args:
+            inverter: the Inverter, with load_power, pv_power, grid_power and battery_power read this cycle
+
+        Returns:
+            float or None: the discharge the house can use, in W
+        """
+        if len(self.inverters) != 1 or self.get_arg("load_power", None, indirect=False, index=inverter.id) is None:
+            return None
+        demand_w = max(0.0, inverter.load_power - inverter.pv_power)
+        if self.get_arg("grid_power", None, indirect=False, index=inverter.id) is not None:
+            # grid_power is positive while exporting
+            demand_w = max(demand_w, inverter.battery_power - max(0.0, inverter.grid_power))
+        return demand_w
+
     def observe_control_failures(self, now=None):
         """
         Judge each inverter's fresh reading against what it was last told to do.
@@ -677,7 +710,7 @@ class Execute:
             if inverter.id not in monitor.tracking or not getattr(inverter, "battery_power_valid", True):
                 continue
             charge_w, discharge_w = self.expected_battery_rates(inverter)
-            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now)
+            event = monitor.observe(inverter.id, inverter.battery_power, inverter.soc_percent, charge_w, discharge_w, now, demand_w=self.demand_battery_w(inverter))
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 

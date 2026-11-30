@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 import aiohttp
 
 from component_base import ComponentBase, writes
+from control_monitor import MODE_DEMAND
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -60,14 +61,10 @@ FORCED_ASSERT_SECONDS = 2 * 60 * 60
 # restriction lifts once the installer fixes the permission (GH#5710). Only blocked sites re-read it:
 # the response is large, and fetch_site_info itself stays once per process.
 EXPORT_PERMISSION_RECHECK_SECONDS = 60 * 60
-# A battery export Predbat did not ask for (GH#6381). While the export rule Predbat last sent is pv_only,
-# live_status showing the battery sending this many watts to the grid beyond the solar surplus means the
-# Powerwall is not following its settings. It must be seen on this many consecutive live polls, so the
-# minutes in which a device winds an export down after its window ends are not flagged. The device's own
-# settings are then read back from site_info at once, and again at this interval while it lasts. Evidence
-# only: nothing is re-sent, because which write a Powerwall acts on in this state is not established.
-UNPLANNED_EXPORT_THRESHOLD_W = 1000
-UNPLANNED_EXPORT_POLLS = 3
+# A battery export Predbat did not ask for (GH#6381) is detected by the control-failure monitor as a Demand
+# failure, for every inverter type. While the Powerwall is in one, its own settings are read back from
+# site_info at once, and again at this interval while it lasts. Evidence only: nothing is re-sent, because
+# which write a Powerwall acts on in this state is not established.
 UNPLANNED_EXPORT_RECHECK_SECONDS = 30 * 60
 # components.net_meter_mode value of a site whose installer-level export permission (Tesla One >
 # Import & Export Limits) allows battery export. Any other value, or the key missing, means solar only.
@@ -245,12 +242,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.site_info_done = False
         self.last_soc = None
         self.last_live_status = {}  # The last live_status response, for check_unplanned_export()
-        # An unplanned battery export (GH#6381): consecutive live polls that showed one, the run() seconds of the
-        # first and latest of them (None outside one), when the device settings were last read back (None until
-        # the episode is declared), and its peak
-        self._unplanned_export_polls = 0
+        # An unplanned battery export (GH#6381), while the control-failure monitor has the Powerwall in a Demand
+        # failure: the run() seconds it was first seen, when the device settings were last read back (None outside
+        # one), and its peak
         self._unplanned_export_since = None
-        self._unplanned_export_last_poll = None
         self._unplanned_export_checked = None
         self._unplanned_export_peak_w = 0
         self.soc_max_real = False  # True once soc_max is published from a real device value (not the estimate).
@@ -854,47 +849,35 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         return max(0.0, min(watts("battery_power"), -watts("grid_power") - solar_surplus))
 
     async def check_unplanned_export(self, seconds):
-        """Log a battery export Predbat did not ask for, and read the device's own settings back while it lasts (GH#6381).
+        """Read the device's own settings back while the control-failure monitor has the Powerwall in a Demand failure (GH#6381).
 
-        Called after each live poll. Predbat sends pv_only in every state except a running export, so a battery
-        export above UNPLANNED_EXPORT_THRESHOLD_W while pv_only is the last export rule sent is the device not
-        following its settings. The predbat_teslemetry_* control entities mirror what Predbat sent, not what the
-        device holds, so the only way to see what the device had loaded is to read site_info back
-        (log_device_settings). Nothing is re-sent: a re-send of the same settings is not known to stop it.
-        Read-only mode is skipped, as Predbat is not then the one setting the device. The episode is timed from
-        its first flagged poll. Polls more than two intervals apart (a failed poll, an auth outage) do not count
-        as consecutive until the episode has been declared. A failure in the read-back is logged and never
-        stops run() going on to assert the device state.
+        Called after each live poll. The monitor (control_monitor.py) flags a battery sending power to the grid
+        while Predbat has it in Demand, where pv_only is the export rule sent, so no export was planned. The
+        predbat_teslemetry_* control entities mirror what Predbat sent, not what the device holds, so the only way
+        to see what the device had loaded is to read site_info back (log_device_settings): at once, then every
+        UNPLANNED_EXPORT_RECHECK_SECONDS while the failure lasts, and its end is logged with its length and peak.
+        Nothing is re-sent: a re-send of the same settings is not known to stop it. A failure in the read-back is
+        logged and never stops run() going on to assert the device state.
         """
+        monitor = getattr(self.base, "control_monitor", None)
+        event = monitor.failing_event(0, self._wall_clock().timestamp()) if monitor is not None else None
         export_w = self.battery_export_w(self.last_live_status)
-        watching = not self._is_read_only() and self._last_sent.get("export_rule") == "pv_only"
         declared = self._unplanned_export_checked is not None
-        if not watching or export_w < UNPLANNED_EXPORT_THRESHOLD_W:
+        if event is None or event.get("mode") != MODE_DEMAND:
             if declared:
                 self.log(
-                    "Info: Teslemetry unplanned battery export episode ended after {} minutes (peak {} W); battery now sending {} W to the grid, export rule last sent {}{}".format(
-                        round((seconds - self._unplanned_export_since) / 60),
-                        int(self._unplanned_export_peak_w),
-                        int(export_w),
-                        self._last_sent.get("export_rule"),
-                        ", read-only" if self._is_read_only() else "",
+                    "Info: Teslemetry unplanned battery export episode ended after {} minutes (peak {} W); battery now sending {} W to the grid, export rule last sent {}".format(
+                        round((seconds - self._unplanned_export_since) / 60), int(self._unplanned_export_peak_w), int(export_w), self._last_sent.get("export_rule")
                     )
                 )
             self._reset_unplanned_export()
             return
-        if not declared and self._unplanned_export_since is not None and seconds - self._unplanned_export_last_poll > 2 * LIVE_POLL_SECONDS:
-            self._reset_unplanned_export()
-        if self._unplanned_export_since is None:
-            self._unplanned_export_since = seconds
-        self._unplanned_export_last_poll = seconds
-        self._unplanned_export_polls += 1
         self._unplanned_export_peak_w = max(self._unplanned_export_peak_w, export_w)
-        if self._unplanned_export_polls < UNPLANNED_EXPORT_POLLS:
-            return
         if not declared:
+            self._unplanned_export_since = seconds
             self.log(
-                "Warn: Teslemetry battery is sending {} W to the grid, but the export rule Predbat last sent is pv_only (mode {}, reserve {}%) - the Powerwall is not following its settings, or a Tesla grid-services event is running; reading them back".format(
-                    int(export_w), self._last_sent.get("operation_mode"), self._last_sent.get("backup_reserve")
+                "Warn: Teslemetry battery is sending {} W to the grid in Demand, export rule Predbat last sent {} (mode {}, reserve {}%) - the Powerwall is not following its settings, or a Tesla grid-services event is running; reading them back".format(
+                    int(export_w), self._last_sent.get("export_rule"), self._last_sent.get("operation_mode"), self._last_sent.get("backup_reserve")
                 )
             )
         elif seconds - self._unplanned_export_checked < UNPLANNED_EXPORT_RECHECK_SECONDS:
@@ -909,9 +892,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
 
     def _reset_unplanned_export(self):
         """Clear the unplanned-export episode state (see check_unplanned_export)."""
-        self._unplanned_export_polls = 0
         self._unplanned_export_since = None
-        self._unplanned_export_last_poll = None
         self._unplanned_export_checked = None
         self._unplanned_export_peak_w = 0
 

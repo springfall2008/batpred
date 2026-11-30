@@ -10,7 +10,8 @@
 
 The control ledger (control_ledger.py) catches settings changed OUTSIDE Predbat. This catches the
 other half: Predbat asked for Charging, Exporting, Freeze charging or Freeze exporting, and the
-battery's measured power says it is not happening.
+battery's measured power says it is not happening - or left the inverter in Demand, and the battery
+is sending power to the grid that no export was planned for.
 
 The expensive failure here is a false alarm, so judgement is deliberately conservative: a grace
 period after entering a mode, a shortfall measured against the rate the battery can actually
@@ -29,7 +30,8 @@ MODE_CHARGING = "Charging"
 MODE_EXPORTING = "Exporting"
 MODE_FREEZE_CHARGING = "Freeze charging"
 MODE_FREEZE_EXPORTING = "Freeze exporting"
-JUDGED_MODES = (MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING)
+MODE_DEMAND = "Demand"
+JUDGED_MODES = (MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, MODE_DEMAND)
 
 # Seconds after entering a mode in a slot before any reading is judged - the inverter needs time to
 # act on the command, and cloud integrations can take minutes to report it.
@@ -41,6 +43,9 @@ FAIL_FRACTION = 0.25
 # Below this requested rate there is too little power to judge; also the wrong-way flow a Freeze
 # mode tolerates before it counts as failing.
 FLOOR_W = 200
+# In Demand the battery covers the house: a discharge more than this above the house load less solar is battery
+# power going to the grid that no export was planned for (GH#6381)
+DEMAND_EXPORT_W = 1000
 # Cap on the failed time credited between two readings, so a long gap in polling is not counted.
 MAX_GAP_S = 120
 # A reading closer than this to the previous one is ignored - a plan-cycle fetch and the 60s poll
@@ -80,7 +85,8 @@ def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percen
     """
     Judge one reading against the mode Predbat commanded.
 
-    Battery power follows Predbat's convention: negative is charging, positive is discharging.
+    Battery power follows Predbat's convention: negative is charging, positive is discharging. In
+    Demand, requested_w is the discharge the house can use (its load less solar), not a rate written.
 
     Returns:
         True if the reading is failing, False if it is passing, None if it cannot be judged (the
@@ -98,6 +104,11 @@ def judge_reading(mode, requested_w, target_percent, battery_power_w, soc_percen
         return battery_power_w > FLOOR_W
     if mode == MODE_FREEZE_EXPORTING:
         return -battery_power_w > FLOOR_W
+    if mode == MODE_DEMAND:
+        # requested_w is the discharge the house can use: its load less solar
+        if requested_w is None:
+            return None
+        return battery_power_w > requested_w + DEMAND_EXPORT_W
     return None
 
 
@@ -122,6 +133,8 @@ def format_failure(event, tz=None):
         detail = "{} vs {}W discharge requested".format(power_text, int(event["requested_w"]))
     elif mode == MODE_FREEZE_CHARGING:
         detail = "{}, {} allows at most {}W discharge".format(power_text, mode, FLOOR_W)
+    elif mode == MODE_DEMAND:
+        detail = "{} vs {}W the house can use, so the battery is exporting with no export planned".format(power_text, int(event["requested_w"] or 0))
     else:
         detail = "{}, {} allows at most {}W charge".format(power_text, mode, FLOOR_W)
     return "Warn: Control failure: inverter {} {} {}-{} - {}".format(event["inverter"], mode, clock(event["slot_start"]), clock(event["slot_end"]), detail)
@@ -215,13 +228,14 @@ class ControlMonitor:
         else:
             self.tracking.pop(inverter_id, None)
 
-    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now):
+    def observe(self, inverter_id, battery_power_w, soc_percent, requested_charge_w, requested_discharge_w, now, demand_w=None):
         """
         Judge one reading for one inverter.
 
         The requested rates are passed per reading rather than fixed when the expectation is set,
         because the 60s balancer can change them between plan runs. Charging is judged against the
-        charge rate, Exporting against the discharge rate; the Freeze modes ignore both.
+        charge rate, Exporting against the discharge rate; the Freeze modes ignore both. Demand is
+        judged against demand_w, the discharge the house can use (its load less solar), in W.
 
         Nothing is judged once the commanded end (the deadline) has passed: the 60s poll keeps
         observing when a plan run is skipped, and the battery has rightly left the mode by then.
@@ -246,6 +260,8 @@ class ControlMonitor:
             requested_w = requested_charge_w
         elif mode == MODE_EXPORTING:
             requested_w = requested_discharge_w
+        elif mode == MODE_DEMAND:
+            requested_w = demand_w
         else:
             requested_w = None
         if not judge_reading(mode, requested_w, track["target_percent"], battery_power_w, soc_percent):
@@ -300,6 +316,22 @@ class ControlMonitor:
             if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
                 return True
         return False
+
+    def failing_event(self, inverter_id, now):
+        """
+        The confirmed failure this inverter's slot is still in, or None.
+
+        The per-inverter form of failing(): the slot's event once it is confirmed, while its latest judged
+        reading is still failing and its commanded end has not passed.
+
+        Args:
+            inverter_id: the inverter to look at
+            now (float): epoch seconds
+        """
+        track = self.tracking.get(inverter_id)
+        if track is not None and track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
+            return track["event"]
+        return None
 
     def recent_events(self, now, window_s=DEFAULT_WINDOW_S):
         """Return the events confirmed within the last window_s seconds, oldest first."""

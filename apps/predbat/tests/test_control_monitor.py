@@ -24,6 +24,8 @@ from control_monitor import (
     MODE_EXPORTING,
     MODE_FREEZE_CHARGING,
     MODE_FREEZE_EXPORTING,
+    MODE_DEMAND,
+    DEMAND_EXPORT_W,
     GRACE_S,
     FLOOR_W,
     format_failure,
@@ -77,7 +79,10 @@ def test_judge_reading():
         (MODE_FREEZE_CHARGING, None, None, -3000, 50, False),  # charging is fine during freeze charge
         (MODE_FREEZE_EXPORTING, None, None, -(FLOOR_W + 1), 50, True),  # charging past the floor
         (MODE_FREEZE_EXPORTING, None, None, 3000, 50, False),
-        ("Demand", 3000, 80, 0, 50, None),
+        (MODE_DEMAND, 351, None, 351 + DEMAND_EXPORT_W, 50, False),  # the threshold above the house is tolerated
+        (MODE_DEMAND, 351, None, 352 + DEMAND_EXPORT_W, 50, True),  # battery exporting with none planned
+        (MODE_DEMAND, None, None, 8000, 50, None),  # no house figure to judge against
+        ("Hold charging", 3000, 80, 0, 50, None),  # not a judged mode
     ]
     for mode, requested, target, power, soc, expected in cases:
         got = judge_reading(mode, requested, target, power, soc)
@@ -278,6 +283,52 @@ def test_freeze_modes():
     return False
 
 
+def test_demand_mode():
+    """Demand fails only on a discharge more than DEMAND_EXPORT_W above what the house can use (GH#6381).
+
+    A battery covering the house, a little over it, or with no house figure to judge against, is silent. The
+    failure fires once, failing_event() reports it while the readings keep failing and drops it on a passing one,
+    and format_failure() names it as an export with none planned.
+    """
+    monitor = ControlMonitor()
+    monitor.set_expectation(0, MODE_DEMAND, SLOT_START, SLOT_END, None, T0)
+
+    def demand_feed(offsets, power, demand_w):
+        """Observe a Demand reading at each offset and return the events that came back."""
+        events = []
+        for offset in offsets:
+            event = monitor.observe(0, power, 50.0, 3000, 3000, T0 + offset, demand_w=demand_w)
+            if event is not None:
+                events.append(event)
+        return events
+
+    if demand_feed([300, 360, 420, 480], power=300 + DEMAND_EXPORT_W, demand_w=300):
+        print("ERROR: Demand discharging at the house load plus the threshold was judged failing")
+        return True
+    if demand_feed([540, 600, 660, 720], power=8000, demand_w=None):
+        print("ERROR: Demand with no house figure was judged")
+        return True
+    if monitor.failing_event(0, T0 + 720) is not None:
+        print("ERROR: failing_event reported a Demand slot that has not failed")
+        return True
+    events = demand_feed([780, 840, 900, 960], power=8023, demand_w=351)
+    if len(events) != 1 or events[0]["mode"] != MODE_DEMAND or events[0]["requested_w"] != 351:
+        print("ERROR: Demand exporting 7672W from the battery did not fail once: {}".format(events))
+        return True
+    if monitor.failing_event(0, T0 + 960) is not events[0] or monitor.failing_event(1, T0 + 960) is not None:
+        print("ERROR: failing_event did not report the Demand failure for inverter 0 alone")
+        return True
+    demand_feed([1020], power=351, demand_w=351)
+    if monitor.failing_event(0, T0 + 1020) is not None:
+        print("ERROR: failing_event still reports the Demand failure after a passing reading")
+        return True
+    message = format_failure(events[0], pytz.utc)
+    if "Demand" not in message or "discharging at 8023W vs 351W the house can use" not in message or "no export planned" not in message:
+        print("ERROR: Demand failure message wrong: {}".format(message))
+        return True
+    return False
+
+
 def test_gap_is_capped():
     """A long gap between readings credits at most MAX_GAP_S."""
     monitor = charging_monitor()
@@ -368,7 +419,7 @@ def test_restore_merges_and_dedupes():
     restored = [
         make_event(T0 + 50, slot_start=T0, failed_minutes=5.0),
         make_event(T0 + 10, slot_start=T0 + 7200),
-        {"inverter": 0, "mode": "Demand", "slot_start": T0, "slot_end": T0, "at": T0, "failed_minutes": 0},
+        {"inverter": 0, "mode": "Hold charging", "slot_start": T0, "slot_end": T0, "at": T0, "failed_minutes": 0},
         {"inverter": True, "mode": MODE_CHARGING, "slot_start": T0, "slot_end": T0, "at": T0, "failed_minutes": 0},
         "not an event",
     ]
@@ -786,6 +837,7 @@ def run_control_monitor_tests(my_predbat):
         ("low_requested_rate_silent", test_low_requested_rate_is_silent),
         ("exporting_low_discharge", test_exporting_fails_on_low_discharge),
         ("freeze_modes", test_freeze_modes),
+        ("demand_mode", test_demand_mode),
         ("gap_is_capped", test_gap_is_capped),
         ("close_readings_ignored", test_close_readings_are_ignored),
         ("clear_keeps_events", test_clear_keeps_events),
