@@ -4618,7 +4618,7 @@ class Fetch:
 
         Returns:
             (due, changed, settled): whether to scan now; whether scan_key differs from the key the stored samples were measured
-            against (or none is known); whether scan_key has held since the plan-cycle read that first saw it, for more than BATTERY_RATE_GRID_KEY_SETTLE_MINUTES
+            against (or none is known); whether scan_key matches the last plan-cycle read, and that key has held since the plan-cycle read that first saw it for more than BATTERY_RATE_GRID_KEY_SETTLE_MINUTES (a quick update's own read does not count)
         """
         if not quick:
             if not self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key):
