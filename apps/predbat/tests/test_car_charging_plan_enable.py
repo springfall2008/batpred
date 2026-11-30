@@ -24,6 +24,7 @@ LOW_RATES = [
     {"start": 1440, "end": 1500, "average": 5.0},
 ]
 SAVED_ARGS = ("car_charging_plan_enable", "octopus_intelligent_slot")
+SWITCH = "input_boolean.car_planning_test"
 
 
 def _check(name, condition, detail=""):
@@ -89,6 +90,15 @@ def test_car_charging_plan_enable(my_predbat):
 
         print("Test 3: a list sets each car")
         failed |= _check("list", _read(my_predbat, 2, [True, False]) == [True, False], my_predbat.car_charging_plan_enable)
+
+        print("Test 3b: text values and a switch read as true/false - quoted 'false' or 'off' is off, never bool('off')")
+        failed |= _check("quoted false", _read(my_predbat, 2, "false") == [False, False], my_predbat.car_charging_plan_enable)
+        failed |= _check("quoted off", _read(my_predbat, 2, "off") == [False, False], my_predbat.car_charging_plan_enable)
+        failed |= _check("list of text", _read(my_predbat, 2, ["off", "on"]) == [False, True], my_predbat.car_charging_plan_enable)
+        my_predbat.ha_interface.dummy_items[SWITCH] = "off"
+        failed |= _check("switch off", _read(my_predbat, 2, SWITCH) == [False, False], my_predbat.car_charging_plan_enable)
+        my_predbat.ha_interface.dummy_items[SWITCH] = "on"
+        failed |= _check("switch on", _read(my_predbat, 2, SWITCH) == [True, True], my_predbat.car_charging_plan_enable)
 
         print("Test 4: planning on, a plugged-in car is planned")
         my_predbat.args.pop("octopus_intelligent_slot", None)
