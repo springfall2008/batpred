@@ -78,7 +78,7 @@ Instead of the Octopus Energy direct method, Predbat can also work with the [Oct
 [Octopus Energy direct](#octopus-energy-direct) is recommended unless it can't handle your setup, for example multiple import or export meters.
 
 You can keep the Octopus Energy integration installed for your own dashboards and automations while Predbat uses its direct connection.
-With **octopus_automatic** on (the default), Predbat points its rate and Intelligent settings (`metric_octopus_import`, `octopus_intelligent_slot`, `octopus_ready_time`, `octopus_charge_limit` and so on)
+If you also set up the [direct connection](#octopus-energy-direct) (`octopus_api_account` and `octopus_api_key`), then with **octopus_automatic** on (the default) Predbat points its rate and Intelligent settings (`metric_octopus_import`, `octopus_intelligent_slot`, `octopus_ready_time`, `octopus_charge_limit` and so on)
 at its own entities for the tariffs and Intelligent devices it finds on your account, replacing any lines in `apps.yaml` that point them at the integration's entities
 (the ready time and charge limit are left alone if the Ohme integration has taken the car slots). You can remove those lines so `apps.yaml` shows what is really used.
 
