@@ -242,6 +242,10 @@ EVC_COMMAND_STOP = "stop-charge"
 # Where the EVC control switch is persisted, so an off survives a restart
 EVC_STORAGE_MODULE = "gecloud"
 EVC_CONTROL_STATE = "evc_control_state"
+# A charger with no fresh data point for this long publishes no import power. GE Cloud is read in a 10 minute window
+# and the last reading is kept when it returns none, so a charger that went offline mid-charge would otherwise keep
+# reading as charging (car_charging_now) and hold the house battery until it came back.
+EVC_DATA_STALE_MINUTES = 20
 
 # Unsupported commands
 EVC_BLACKLIST_COMMANDS = ["installation-mode", "perform-factory-reset", "rename-id-tag", "delete-id-tags", "change-randomised-delay-duration"]
@@ -752,6 +756,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.unconfirmed_settings = {}
         self.evc_device = {}
         self.evc_data = {}
+        self.evc_data_fresh = {}
         self.evc_sessions = {}
         self.evc_status_unknown = set()
         self.evc_start_skipped = set()
@@ -1307,9 +1312,22 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             app="gecloud",
         )
 
-    async def publish_evc_data(self, serial, evc_data):
+    def evc_data_stale(self, uuid):
+        """
+        Whether charger uuid has had no fresh data point for EVC_DATA_STALE_MINUTES (or none yet), so its last
+        reading is no evidence of what it is doing now.
+        """
+        fresh = self.evc_data_fresh.get(uuid)
+        if fresh is None:
+            return True
+        return self.now_utc_exact.astimezone(timezone.utc) - fresh > timedelta(minutes=EVC_DATA_STALE_MINUTES)
+
+    async def publish_evc_data(self, serial, evc_data, stale=False):
         """
         Data passed in is a dictionary of measurands according to EVC_DATA_POINTS
+
+        stale: no fresh data point for EVC_DATA_STALE_MINUTES - the import power, which is car_charging_now, is
+        published unavailable rather than as the last reading
         """
         for key in evc_data:
             entity_name = f"sensor.{self.prefix}_gecloud_{serial}"
@@ -1336,7 +1354,12 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 elif measurand == "Power.Active.Export":
                     self.dashboard_item(entity_name + "_evc_power_active_export", state=(state * 1000), attributes={"friendly_name": "EV Charger Export Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"}, app="gecloud")
                 elif measurand == "Power.Active.Import":
-                    self.dashboard_item(entity_name + "_evc_power_active_import", state=(state * 1000), attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"}, app="gecloud")
+                    self.dashboard_item(
+                        entity_name + "_evc_power_active_import",
+                        state=("unavailable" if stale else state * 1000),
+                        attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"},
+                        app="gecloud",
+                    )
                 elif measurand == "Power.Factor":
                     self.dashboard_item(entity_name + "_evc_power_factor", state=state, attributes={"friendly_name": "EV Charger Power Factor", "icon": "mdi:ev-station", "unit_of_measurement": "*", "device_class": "power_factor"}, app="gecloud")
                 elif measurand == "Power.Offered":
@@ -2842,7 +2865,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 serial = self.evc_device[uuid].get("serial_number", "unknown")
                 self.evc_data[uuid] = await self.async_get_evc_device_data(uuid, self.evc_data.get(uuid, {}))
                 self.evc_sessions[uuid] = await self.async_get_evc_sessions(uuid, self.evc_sessions.get(uuid, []))
-                await self.publish_evc_data(serial, self.evc_data[uuid])
+                await self.publish_evc_data(serial, self.evc_data[uuid], stale=self.evc_data_stale(uuid))
                 await self.publish_evc_device(serial, self.evc_device[uuid])
 
             if self.charger_control_active:
@@ -3474,6 +3497,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
 
         # Get the latest measurements from the most recent timestamp
         if data_points:
+            self.evc_data_fresh[uuid] = now
             latest_point = data_points[-1]  # Get most recent data point
             meter_id = latest_point.get("meter_id", -1)
             if meter_id == EVC_METER_CHARGER:
