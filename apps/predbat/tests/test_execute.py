@@ -2100,10 +2100,10 @@ def test_control_monitor_demand(my_predbat):
     An inverter left in Demand is judged for battery power going to the grid (GH#6381).
 
     demand_battery_w() is the house load less solar, raised to what grid_power shows did not reach the grid,
-    and None - nothing judged - without a load_power sensor or with more than one inverter. A single inverter
-    with no charge or export status gets a Demand expectation over the current 30-minute slot, but only while
-    Predbat sets the charge or export windows. The #6381 reading (8023W discharge, 351W load, 7672W export)
-    then fails the slot once.
+    and None - nothing judged - without load_power and grid_power sensors or with more than one inverter. A
+    single inverter with no charge or export status gets a Demand expectation over the current 30-minute slot,
+    ending a second before the next so slots are not joined, but only while Predbat sets the export windows.
+    The #6381 reading (8023W discharge, 351W load, 7672W export) then fails the slot once.
     """
     saved_monitor = my_predbat.control_monitor
     saved_inverters = my_predbat.inverters
@@ -2120,10 +2120,13 @@ def test_control_monitor_demand(my_predbat):
             print("ERROR: Demand judged without a load_power sensor")
             failed = True
         my_predbat.args["load_power"] = ["sensor.load_power"]
+        if my_predbat.demand_battery_w(inverter) is not None:
+            print("ERROR: Demand judged without a grid_power sensor")
+            failed = True
+        my_predbat.args["grid_power"] = ["sensor.grid_power"]
         if my_predbat.demand_battery_w(inverter) != 351:
             print("ERROR: demand_battery_w should be the 351W house load, got {}".format(my_predbat.demand_battery_w(inverter)))
             failed = True
-        my_predbat.args["grid_power"] = ["sensor.grid_power"]
         inverter.grid_power = 500
         if my_predbat.demand_battery_w(inverter) != 7523:
             print("ERROR: a 500W export should leave 7523W of the discharge to the house, got {}".format(my_predbat.demand_battery_w(inverter)))
@@ -2139,23 +2142,29 @@ def test_control_monitor_demand(my_predbat):
         my_predbat.minutes_now = 14 * 60 + 47
         monitor = ControlMonitor()
         my_predbat.control_monitor = monitor
-        my_predbat.set_charge_window = False
+        my_predbat.set_charge_window = True
         my_predbat.set_export_window = False
         my_predbat.record_control_expectations({}, {}, now=0)
         if monitor.tracking:
-            print("ERROR: Demand judged while Predbat sets neither window: {}".format(monitor.tracking))
+            print("ERROR: Demand judged while Predbat does not set the export windows: {}".format(monitor.tracking))
             failed = True
-        my_predbat.set_charge_window = True
+        my_predbat.set_export_window = True
         my_predbat.record_control_expectations({}, {}, now=0)
         track = monitor.tracking.get(0)
         slot_start = (my_predbat.midnight_utc + timedelta(minutes=14 * 60 + 30)).timestamp()
-        if not track or track["mode"] != MODE_DEMAND or track["slot_start"] != slot_start or track["deadline"] != slot_start + 1800:
+        if not track or track["mode"] != MODE_DEMAND or track["slot_start"] != slot_start or abs(track["deadline"] - (slot_start + 1799)) > 0.001:
             print("ERROR: no Demand expectation over the 14:30-15:00 slot: {}".format(track))
             failed = True
         for offset in (GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180):
             my_predbat.observe_control_failures(now=offset)
         if monitor.total != 1 or monitor.events[0]["mode"] != MODE_DEMAND:
             print("ERROR: the #6381 export in Demand should fail once, total {} events {}".format(monitor.total, monitor.events))
+            failed = True
+        # The next slot is judged afresh, not joined to this one
+        my_predbat.minutes_now = 15 * 60 + 2
+        my_predbat.record_control_expectations({}, {}, now=GRACE_S + 240)
+        if monitor.tracking[0]["event"] is not None or monitor.tracking[0]["slot_start"] != slot_start + 1800:
+            print("ERROR: the 15:00 Demand slot was joined to the 14:30 one: {}".format(monitor.tracking[0]))
             failed = True
     finally:
         my_predbat.control_monitor = saved_monitor

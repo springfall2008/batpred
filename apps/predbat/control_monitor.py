@@ -312,10 +312,7 @@ class ControlMonitor:
         Args:
             now (float): epoch seconds
         """
-        for track in list(self.tracking.values()):
-            if track["event"] is not None and track["consecutive"] > 0 and now < track["deadline"]:
-                return True
-        return False
+        return any(self.failing_event(inverter_id, now) is not None for inverter_id in list(self.tracking))
 
     def failing_event(self, inverter_id, now):
         """

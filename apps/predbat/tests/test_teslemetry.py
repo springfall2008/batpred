@@ -53,6 +53,7 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self.last_soc = None
         self.last_live_status = {}
         self._unplanned_export_since = None
+        self._unplanned_export_clear_since = None
         self._unplanned_export_checked = None
         self._unplanned_export_peak_w = 0
         self.soc_max_real = False
@@ -3813,7 +3814,7 @@ def test_teslemetry_unplanned_export_reads_the_device_back():
     poll. While it lasts the device is re-read only every UNPLANNED_EXPORT_RECHECK_SECONDS, and its end is logged
     with its length and peak. Nothing is POSTed at any point: the check is evidence only.
     """
-    from teslemetry import UNPLANNED_EXPORT_RECHECK_SECONDS
+    from teslemetry import UNPLANNED_EXPORT_END_SECONDS, UNPLANNED_EXPORT_RECHECK_SECONDS
 
     api, _ = _make_unplanned_export_api(device_mode="autonomous")
     _poll(api, 0, UNPLANNED_EXPORT_LIVE, failing=None)
@@ -3831,9 +3832,17 @@ def test_teslemetry_unplanned_export_reads_the_device_back():
     _poll(api, 120 + UNPLANNED_EXPORT_RECHECK_SECONDS, UNPLANNED_EXPORT_LIVE)
     assert _site_info_reads(api) == 2
     assert any("still running after 30 minutes" in msg for msg in api.log_messages), api.log_messages
-    # The monitor clears it: the episode ends with its length and peak, and the state resets.
+    # A gap shorter than UNPLANNED_EXPORT_END_SECONDS (the monitor's grace at a new slot) does not end the episode.
     _poll(api, 240 + UNPLANNED_EXPORT_RECHECK_SECONDS, IDLE_LIVE, failing=None)
-    assert any("episode ended after 32 minutes (peak 8649 W)" in msg for msg in api.log_messages), api.log_messages
+    _poll(api, 360 + UNPLANNED_EXPORT_RECHECK_SECONDS, UNPLANNED_EXPORT_LIVE)
+    assert not any("episode ended" in msg for msg in api.log_messages) and _site_info_reads(api) == 2
+    # The monitor clears it for good: the episode ends once that has lasted UNPLANNED_EXPORT_END_SECONDS, timed to when
+    # it cleared, with its peak, and the state resets.
+    _poll(api, 480 + UNPLANNED_EXPORT_RECHECK_SECONDS, IDLE_LIVE, failing=None)
+    _poll(api, 480 + UNPLANNED_EXPORT_RECHECK_SECONDS + UNPLANNED_EXPORT_END_SECONDS - 120, IDLE_LIVE, failing=None)
+    assert not any("episode ended" in msg for msg in api.log_messages)
+    _poll(api, 480 + UNPLANNED_EXPORT_RECHECK_SECONDS + UNPLANNED_EXPORT_END_SECONDS, IDLE_LIVE, failing=None)
+    assert any("episode ended after 36 minutes (peak 8649 W)" in msg for msg in api.log_messages), api.log_messages
     assert api._unplanned_export_since is None and api._unplanned_export_checked is None and api._unplanned_export_peak_w == 0
     assert not any(method == "POST" for method, _, _ in api.requests_made), "the check must never write to the device"
 
@@ -3854,11 +3863,14 @@ def test_teslemetry_unplanned_export_follows_only_a_demand_failure():
 
 def test_teslemetry_unplanned_export_ends_on_a_planned_export_with_the_measured_power():
     """An episode the monitor stops reporting because Predbat starts an export reports the battery's measured export, not 0 W."""
+    from teslemetry import UNPLANNED_EXPORT_END_SECONDS
+
     api, _ = _make_unplanned_export_api()
     _poll(api, 0, UNPLANNED_EXPORT_LIVE)
     assert _site_info_reads(api) == 1
     api._last_sent["export_rule"] = "battery_ok"
     _poll(api, 360, UNPLANNED_EXPORT_LIVE, failing=None)
+    _poll(api, 360 + UNPLANNED_EXPORT_END_SECONDS, UNPLANNED_EXPORT_LIVE, failing=None)
     assert any("episode ended after 6 minutes" in msg and "now sending 7672 W" in msg and "export rule last sent battery_ok" in msg for msg in api.log_messages), api.log_messages
 
 
