@@ -38,9 +38,12 @@ jobs:
     - name: Run unit tests (quick mode)
       env:
         PREDBAT_KERNEL_REQUIRED: "1"
+      # In 4 worker processes, one per CPU of the runner. They run inside this job, rather than as a matrix of jobs,
+      # so pre-commit stays the required check that covers the tests, and the setup above isn't repeated per job.
+      # A failed worker prints its whole log at the end, then the command that repeats its run locally
       run: |
         cd coverage
-        python3 ../apps/predbat/unit_test.py --quick
+        python3 ../apps/predbat/unit_test.py --quick --jobs 4
     - name: Verify checked-in x86_64 kernel binary
       run: |
         cd coverage

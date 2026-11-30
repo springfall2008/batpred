@@ -35,11 +35,17 @@ from utils import (
 from car_cancel import cancelled_mask, step_reverted
 from prediction_batch import EXPORT_FLOOR_SCENARIOS, PredictionBatch, export_end_soc_from_series, floor_export_limits, prediction_cache_key
 from battery_rate_grid import rate_grid_curve
-from prediction_kernel import create_kernel_context, kernel_supported, run_prediction_kernel
+from prediction_kernel import create_kernel_context, kernel_supported, release_export_limit_buffers, run_prediction_kernel
 
 # The limit an inactive export window reads as. Built once at import rather than per minute:
 # run_prediction consults it on every step of the horizon for every simulation.
 IDLE_EXPORT_LIMIT = pack_export_limit(EXPORT_MODE_IDLE)
+
+# A hold above BAND_HOLD_MIN_PERCENT and below BAND_HOLD_ROUND_UP_PERCENT is one a Powerwall cannot keep flat: it runs
+# it as a sawtooth of battery discharge and grid top-ups (teslemetry._settable_reserve, #6423). The same values as
+# teslemetry's SIGNAL_MAX_SETTABLE_RESERVE and SIGNAL_HOLD_ROUND_UP_PERCENT, which a test holds them to.
+BAND_HOLD_MIN_PERCENT = 80
+BAND_HOLD_ROUND_UP_PERCENT = 97
 
 
 def get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp):
@@ -215,6 +221,7 @@ class Prediction(PredictionBatch):
             self.iboost_running_full = False
             self.inverter_can_charge_during_export = base.inverter_can_charge_during_export
             self.inverter_support_feedin_first = base.inverter_support_feedin_first
+            self.inverter_reserve_full_only_above_80 = base.inverter_reserve_full_only_above_80
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
             self.plan_interval_minutes = base.plan_interval_minutes
@@ -235,6 +242,19 @@ class Prediction(PredictionBatch):
         # Window-end SoCs for cached results that were asked for them, keyed on the same hash as
         # prediction_cache (whose entries drop the SoC series)
         self.prediction_cache_export_end = {}
+
+    def release_caches(self):
+        """Drop the memoised results of the plan search once it is over.
+
+        The caches only serve the search that built them: calculate_plan builds a new Prediction every cycle, so
+        nothing reads them in a later cycle, and a run after this simply simulates again (the same engine gives the
+        same result). Dropping them now, rather than when the next cycle replaces this object, lets the rest of
+        the cycle reuse their memory - about 8 MB of small tuples and SoC lists on a typical plan.
+        """
+        self.prediction_cache = {}
+        self.prediction_cache_export_end = {}
+        self.trial_memo = {}
+        release_export_limit_buffers()
 
     def _prepare_single(self, charge_limit, export_limits):
         """Copy the caller's limit lists for a single-scenario trial - shared by thread_run_prediction_single and the batch path.
@@ -760,6 +780,13 @@ class Prediction(PredictionBatch):
         best_soc_keep_orig = self.best_soc_keep
         debug_enable = self.debug_enable
         set_reserve_enable = self.set_reserve_enable
+        # A Powerwall runs a hold in the 81-96% band as a sawtooth: the battery covers the house, then the grid tops it
+        # back up (#6423). The model keeps the hold flat with the house on the grid, so the round-trip loss of serving
+        # the house from the battery and re-importing it is missed: per kWh the hold keeps off the battery, the
+        # device imports 1 / round trip, against the 1 kWh modelled. That extra is charged to metric_keep only.
+        band_hold_enable = self.inverter_reserve_full_only_above_80
+        band_hold_round_trip = inverter_loss * inverter_loss * battery_loss * battery_loss_discharge
+        band_hold_loss_factor = (1.0 / band_hold_round_trip - 1.0) if band_hold_round_trip > 0 else 0.0
         set_export_freeze = self.set_export_freeze
         set_export_freeze_only = self.set_export_freeze_only
         set_charge_window = self.set_charge_window
@@ -817,6 +844,7 @@ class Prediction(PredictionBatch):
             minute_absolute = minute + self.minutes_now
             prev_soc = soc
             reserve_expected = reserve
+            band_hold = False
             force_charging = False
             import_rate = rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
@@ -903,6 +931,9 @@ class Prediction(PredictionBatch):
                 # minimum battery rate modelled as it can leak a little
                 if set_reserve_enable and (soc >= charge_limit_n):
                     reserve_expected = max(charge_limit_n, reserve)
+                    if band_hold_enable:
+                        hold_percent = calc_percent_limit(reserve_expected, soc_max)
+                        band_hold = BAND_HOLD_MIN_PERCENT < hold_percent < BAND_HOLD_ROUND_UP_PERCENT
 
             # Outside the recording window?
             if record and minute >= end_record:
@@ -1286,6 +1317,13 @@ class Prediction(PredictionBatch):
 
                 if diff > 0:
                     battery_draw = min(diff, discharge_rate_now_curve_step, inverter_limit, battery_to_min)
+                    if band_hold:
+                        # What the hold kept the battery from supplying, as the AC energy the house then took from the grid.
+                        # The hold blocks it both through the reserve and by dropping the discharge rate during the charge
+                        # window, so the free battery is taken to run at its full rate.
+                        held_back = min(diff, battery_rate_max_discharge * step, inverter_limit) - battery_draw
+                        if held_back > 0:
+                            metric_keep += held_back * inverter_loss * band_hold_loss_factor * import_rate
                     battery_state = "e-"
                 else:
                     # Battery draw is only subject to inverter limit for the AC part.
