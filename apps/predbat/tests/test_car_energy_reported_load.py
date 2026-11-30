@@ -166,9 +166,8 @@ def test_car_energy_reported_load(my_predbat):
         check("t9 not repeated", len(_warnings(logged)) == count, "logged {}".format(logged))
 
         print("Test 10: the window in progress is left out, as a cloud load sensor can lag it")
-        _setup(my_predbat, load_includes_car=True, sessions=((0, 30), (120, 150)), load_gap=None)
-        # The load sensor has not reported the last 20 minutes of the charge yet
-        my_predbat.load_minutes = {minute: (value if minute >= 20 else my_predbat.load_minutes[20]) for minute, value in my_predbat.load_minutes.items()}
+        # A load sensor that excludes the charger, so the charge in the last 30 minutes would count if that window were read
+        _setup(my_predbat, load_includes_car=False, sessions=((0, 30),))
         check("t10 skipped", my_predbat.car_energy_exceeds_load_windows() == 0, "windows {}".format(my_predbat.car_energy_exceeds_load_windows()))
 
         print("Test 11: sessions that start and end part-way through a window, with the load sensor up to 15 minutes either side, are silent")
