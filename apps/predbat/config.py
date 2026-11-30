@@ -25,6 +25,9 @@ from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARG
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
 PREDBAT_SAVE_RESTORE = ["save current", "restore default"]
 
+# Release notes page for a Predbat release tag
+PREDBAT_RELEASE_URL = "https://github.com/springfall2008/batpred/releases/tag/{}"
+
 # Configuration options inside HA
 CONFIG_ITEMS = [
     {
@@ -33,7 +36,7 @@ CONFIG_ITEMS = [
         "type": "update",
         "title": "Predbat",
         "installed_version": THIS_VERSION,
-        "release_url": f"https://github.com/springfall2008/batpred/releases/tag/{THIS_VERSION}",
+        "release_url": PREDBAT_RELEASE_URL.format(THIS_VERSION),
         "entity_picture": "https://user-images.githubusercontent.com/48591903/249456079-e98a0720-d2cf-4b71-94ab-97fe09b3cee1.png",
         "restore": False,
         "default": False,
@@ -971,6 +974,14 @@ CONFIG_ITEMS = [
         "type": "switch",
         "default": False,
         "reset_inverter": True,
+        "enable": "num_cars",
+        "enable_condition": "num_cars > 0",
+    },
+    {
+        "name": "car_charging_cancel_for_export",
+        "friendly_name": "Allow export to cancel a car charging slot",
+        "type": "switch",
+        "default": False,
         "enable": "num_cars",
         "enable_condition": "num_cars > 0",
     },
@@ -2313,6 +2324,9 @@ INVERTER_DEF = {
         # ...and since firmware 25.18.4 honours no backup reserve between 80 and 100, so above 80% a hold that must
         # not discharge at all (a car hold) can only ask for 100 (GH#6046)
         "reserve_full_only_above_80": True,
+        # The export band reaches the device only once a window starts and it takes a couple of minutes to act, so
+        # a 5 minute export is mostly lost - the optimiser never plans one shorter than this (GH#6434)
+        "min_export_minutes": 10,
     },
     "EnphaseCloud": {
         "name": "EnphaseCloud",
@@ -2905,6 +2919,11 @@ APPS_SCHEMA = {
     "car_charging_soc": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_limit": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_exclusive": {"type": "boolean_list", "entries": "num_cars"},
+    # Predbat's own car planning, per car or one value for all, default on. Off plans no car slots for that car,
+    # so nothing holds the battery for a charge that is only planned - for a charger that nothing will start from
+    # Predbat's plan. A car seen charging (car_charging_now) is still held for. Octopus Intelligent cars are planned
+    # by Octopus and are not affected.
+    "car_charging_plan_enable": {"type": "boolean|boolean_list", "entries": "num_cars", "single_value_ok": True},
     # The car's own maximum charge rate in kW, per car: Fetch caps car_charging_rate at it for every
     # charger integration (car_max_rate_cap()). A list with a number or an entity pointer per car;
     # a blank entry, 0, or a shorter list means no cap for that car. unknown/unavailable is normal
@@ -2919,6 +2938,7 @@ APPS_SCHEMA = {
     "axle_control": {"type": "boolean"},
     "sigenergy_app_key": {"type": "string", "empty": False},
     "sigenergy_app_secret": {"type": "string", "empty": False},
+    "sigenergy_auth_method": {"type": "string", "empty": False},
     "sigenergy_base_url": {"type": "string", "empty": False},
     "sigenergy_mqtt_host": {"type": "string", "empty": False},
     "sigenergy_system_id": {"type": "string|string_list", "empty": False},
@@ -3046,6 +3066,7 @@ APPS_SCHEMA = {
     "enphase_automatic": {"type": "boolean"},
     "enphase_automatic_ignore_pv": {"type": "boolean"},
     "octopus_intelligent_slot": {"type": "sensor|sensor_list", "sensor_type": "boolean|action", "entries": "num_cars", "optional_entries": True},
+    "octopus_intelligent_smart_control": {"type": "sensor|sensor_list", "sensor_type": "boolean", "entries": "num_cars", "optional_entries": True},
     "octopus_intelligent_planned_slot": {"type": "sensor|sensor_list", "sensor_type": "boolean", "entries": "num_cars", "optional_entries": True},
     "octopus_ready_time": {"type": "sensor|sensor_list", "sensor_type": "string", "entries": "num_cars", "optional_entries": True},
     "octopus_charge_limit": {"type": "sensor|sensor_list", "sensor_type": "float", "entries": "num_cars", "optional_entries": True},
