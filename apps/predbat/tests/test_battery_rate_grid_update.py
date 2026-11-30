@@ -14,6 +14,7 @@ import shutil
 import tempfile
 from datetime import timedelta
 
+from tests.fleet_rig import setup_fleet
 from tests.test_infra import TestHAInterface, MockStorageComponents, make_test_storage, run_async
 from predbat import PredBat
 from battery_curve import charge_day
@@ -655,6 +656,29 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
             (inv.days[False][first:], my_predbat.battery_rate_grid_basis_wait_since.get("charge")),
         )
 
+        # A wait ends once its key settles: when the scan under that key then fails, a different passing value at the hourly
+        # retry waits afresh rather than inheriting the old wait's hour
+        my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
+        my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir + "/t4d6"))
+        inv = FakeInverter()
+        inv.scan[False] = _samples(my_predbat)
+        _settle(my_predbat, inv)
+        my_predbat.now_utc += timedelta(minutes=BATTERY_RATE_GRID_SCAN_MINUTES)
+        my_predbat.soc_max = 12.0  # a real change: waits, then settles and is scanned
+        inv.scan[False] = None  # but the history read fails
+        first = len(inv.days[False])
+        my_predbat.battery_rate_grid_update(inv, False)
+        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check("t4d the settled change is scanned", inv.days[False][first:] == [28], inv.days[False][first:])
+        for _ in range(BATTERY_RATE_GRID_RETRY_MINUTES // 5 - 1):
+            my_predbat.now_utc += timedelta(minutes=5)
+            my_predbat.battery_rate_grid_update(inv, False)
+        my_predbat.now_utc += timedelta(minutes=5)
+        my_predbat.soc_max = 8.0  # a passing third value just as the hourly retry falls due
+        my_predbat.battery_rate_grid_update(inv, False)
+        failed |= _check("t4d a settled wait does not carry over to a third key", inv.days[False][first:] == [28], inv.days[False][first:])
+
         # Only plan cycles start the wait, so a quick update reading a changed key while a scan is due does not start the hour
         my_predbat = _make({"battery_charge_power_curve": {100: 0.5}})
         my_predbat.components = MockStorageComponents(make_test_storage(my_predbat, tmpdir + "/t4d5"))
@@ -947,6 +971,15 @@ def run_battery_rate_grid_update_tests(my_predbat_unused=None):
         saved_samples = (saved or {}).get("samples", {})
         failed |= _check("t12 covered days replaced", all(saved_samples.get(day) == [[60.0, 15.0, 1.0]] for day in covered), saved_samples)
         failed |= _check("t12 a day past the history is kept", saved_samples.get(old_day) == [[60.0, 15.0, 0.96]], saved_samples)
+
+        print("Test 13: fetch_inverter_data() passes its quick flag to both rate grid updates (#6287)")
+        my_predbat = _make()
+        setup_fleet(my_predbat, "matched_pair", soc=50, aggregate=False)
+        seen = []
+        my_predbat.battery_rate_grid_update = lambda inverter, discharge, quick=False: seen.append((discharge, quick))
+        my_predbat.fetch_inverter_data()
+        my_predbat.fetch_inverter_data(quick=True)
+        failed |= _check("t13 quick forwarded", seen == [(False, False), (True, False), (False, True), (True, True)], seen)
 
         print("Test 7: the options")
         failed |= _check("t7 new option", "battery_rate_grid_auto" in APPS_SCHEMA and "battery_rate_grid_history_days" in APPS_SCHEMA and "battery_rate_grid_scan_days" in APPS_SCHEMA)
