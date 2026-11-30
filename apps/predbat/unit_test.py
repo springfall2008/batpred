@@ -82,7 +82,7 @@ from tests.test_rate_export_max_forward_calc import test_rate_export_max_forward
 from tests.test_rate_min_forward_calc import test_rate_min_forward_calc
 from tests.test_battery_rate_grid import run_battery_rate_grid_tests
 from tests.test_battery_rate_grid_scan import run_battery_rate_grid_scan_tests
-from tests.test_battery_rate_grid_update import run_battery_rate_grid_update_tests, run_rate_grid_scan_gate_tests
+from tests.test_battery_rate_grid_update import run_battery_rate_grid_update_tests, run_battery_rate_grid_scan_gate_tests
 from tests.test_find_battery_size import run_find_battery_size_tests
 from tests.test_optimise_all_windows import run_optimise_all_windows_kernel_tests
 from tests.test_optimise_solar import run_optimise_solar_tests
@@ -839,7 +839,7 @@ def main():
         ("battery_rate_grid", run_battery_rate_grid_tests, "Battery rate grids: manual grid, isotonic fit, lookup", False),
         ("battery_rate_grid_scan", run_battery_rate_grid_scan_tests, "Battery rate grids: full-rate runs scanned into segments", False),
         ("battery_rate_grid_update", run_battery_rate_grid_update_tests, "Battery rate grids: storage, fallback to manual curves, sensors", False),
-        ("rate_grid_scan_gate", run_rate_grid_scan_gate_tests, "Battery rate grids: the scan key settle gate", False),
+        ("battery_rate_grid_scan_gate", run_battery_rate_grid_scan_gate_tests, "Battery rate grids: the scan key settle gate", False),
         ("find_battery_size", run_find_battery_size_tests, "Find battery size tests", False),
         ("energydataservice", run_energydataservice_tests, "Energy data service tests", False),
         ("saving_session", test_saving_session, "Saving session tests", False),
