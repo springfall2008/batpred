@@ -250,9 +250,10 @@ class CarChargerControl:
         Octopus Intelligent but which device Octopus drives cannot be told, or not yet.
 
         Read from the car's own wired entities rather than from any one component: the Octopus
-        and Kraken components both publish the device's is_charger on its dispatch sensor, the
-        Octopus Energy integration device_type on its charge target, and reading them there
-        cannot pair a car with some other car's device.
+        and Kraken components both publish the device's is_charger on its dispatch sensor, and
+        reading it there cannot pair a car with some other car's device. The Octopus Energy
+        integration's device_type is read from the car's octopus_charge_limit entity instead,
+        which is only the same device as its dispatch sensor if the two are wired in the same order.
         """
         slot = self.charger_control_dispatch_sensor(car_n)
         if not slot:
@@ -360,6 +361,15 @@ class CarChargerControl:
         noun = self.charger_control_noun
         if why == "octopus":
             self.log("Info: {}: Octopus Intelligent drives car {}'s {}, leaving it to Octopus".format(name, car_n, noun))
+        elif why == "car" and self.charger_control_config is True:
+            # Before the Octopus Energy integration said which device it is, control: true was how its users had
+            # Predbat drive a charger Octopus does not - so say plainly that the setting is not what decides now
+            setting = self.charger_control_setting or "the {} control setting".format(noun)
+            self.log(
+                "Warn: {}: Octopus Intelligent drives car {} itself, so Predbat leaves its {} alone even though {} is true - in expert mode, turn on switch.{}_octopus_intelligent_charger_follows_car for Predbat to drive the {} to the dispatches".format(
+                    name, car_n, noun, setting, self.prefix, noun
+                )
+            )
         elif why == "car":
             self.log(
                 "Info: {}: Octopus Intelligent drives car {} itself, leaving its {} alone - in expert mode, turn on switch.{}_octopus_intelligent_charger_follows_car for Predbat to drive the {} to the dispatches".format(

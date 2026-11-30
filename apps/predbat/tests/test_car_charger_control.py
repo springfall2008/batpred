@@ -756,7 +756,15 @@ def test_octopus_rule_integration_car_left_alone_unless_following():
     assert component.charger_control_octopus_drives_car(0) is True
     run_async(component.charger_control_tick(_now()))
     assert component.commands == [], component.commands
-    assert any("drives car 0 itself" in line for line in component.logs), component.logs
+    # control: true used to be how integration users had Predbat drive the charger, so overriding it is a warning
+    warnings = [line for line in component.logs if line.startswith("Warn") and "drives car 0 itself" in line and "is true" in line]
+    assert len(warnings) == 1, component.logs
+
+    # Without control: true it stays the usual Info
+    quiet = _integration_component("ELECTRIC_VEHICLES", control=None)
+    run_async(quiet.charger_control_tick(_now()))
+    assert not any(line.startswith("Warn") for line in quiet.logs), quiet.logs
+    assert any("drives car 0 itself" in line for line in quiet.logs), quiet.logs
 
     component.args["octopus_intelligent_charger_follows_car"] = True
     run_async(component.charger_control_tick(_now()))
@@ -797,9 +805,16 @@ def test_octopus_rule_charge_target_is_per_car_and_an_entity():
     assert component.charger_control_octopus_drives_charger(0) is False
     assert component.charger_control_octopus_drives_charger(1) is True
 
+    # A number or an unmatched regex is not looked up at all - Predbat's real get_state_wrapper warns about a fixed value every cycle
+    read = []
+    get_state = component.get_state_wrapper
+    component.get_state_wrapper = lambda entity_id, default=None, attribute=None: read.append(entity_id) or get_state(entity_id, default=default, attribute=attribute)
     for limits in ([80, target_b], ["re:number.octopus_energy_.+_intelligent_charge_target", target_b], [], 80):
         component.args["octopus_charge_limit"] = limits
+        read.clear()
         assert component.charger_control_octopus_drives_charger(0) is None, limits
+        assert read == [DISPATCH, DISPATCH], (limits, read)
+    component.get_state_wrapper = get_state
     component.args["octopus_charge_limit"] = TARGET
     assert component.charger_control_octopus_drives_charger(0) is False
     assert component.charger_control_octopus_drives_charger(1) is None
