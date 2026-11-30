@@ -1120,4 +1120,19 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
     at(settle + 1, key, False)
     failed |= _check("g8 confirmed", my_predbat.battery_rate_grid_basis_unconfirmed.get("charge") is False)
 
+    print("Test 9: a key that matches the stored one again ends the wait, so a later change waits afresh")
+    reset(key)
+    at(0, other, True)
+    at(1, key, True)
+    failed |= _check("g9 wait ended", "charge" not in my_predbat.battery_rate_grid_basis_wait_since)
+    failed |= _check("g9 a later change waits afresh", at(BATTERY_RATE_GRID_KEY_SETTLE_MAX_MINUTES + 5, other, True) == (False, True, False))
+
+    print("Test 10: only plan cycles start the wait")
+    reset(key)
+    at(0, key, False)
+    at(1, other, True, quick=True)
+    failed |= _check("g10 a quick update starts no wait", "charge" not in my_predbat.battery_rate_grid_basis_wait_since)
+    at(2, other, True)
+    failed |= _check("g10 a plan cycle does", my_predbat.battery_rate_grid_basis_wait_since.get("charge") == start + timedelta(minutes=2))
+
     return failed
