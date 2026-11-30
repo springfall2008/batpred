@@ -269,6 +269,7 @@ def _test_predbat_update(my_predbat):
 
             store = my_predbat.saving_baseline
             failed |= _check(store is not None and store.history_days() >= my_predbat.max_days_previous - 1, "history not recorded")
+            failed |= _check(store.logged_days == store.history_days(), "logged days {} should track the history {}".format(store.logged_days, store.history_days()))
             failed |= _check(excluded_day.isoformat() in store.excluded_days(), "announced session day should be excluded")
             failed |= _check(session_day.isoformat() in store.session_days and store.session_days[session_day.isoformat()]["joined"], "joined session day should be recorded")
             sessions = my_predbat.saving_session_baselines

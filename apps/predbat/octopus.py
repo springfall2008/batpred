@@ -6427,10 +6427,18 @@ class Octopus:
                 except Exception as e:
                     self.log("Warn: Octopus: Failed to load saving session baseline history: {}".format(e))
             self.saving_baseline = SavingBaseline(data)
-            self.log("Octopus: Saving session baseline history has {} days".format(self.saving_baseline.history_days()))
+            self.saving_baseline.logged_days = self.saving_baseline.history_days()
+            if self.saving_baseline.logged_days:
+                self.log("Octopus: Loaded saving session baseline history, {} days".format(self.saving_baseline.logged_days))
+            else:
+                self.log("Octopus: No saving session baseline history saved yet, building it from Home Assistant history")
 
         store = self.saving_baseline
         changed = store.record_net_from_cumulative(self.import_today, self.export_today, self.now_utc, self.local_tz, self.max_days_previous * 24 * 60) > 0
+        # Log only when the history covers a different number of days (startup fill, then about once a day), not every run
+        if store.history_days() != store.logged_days:
+            store.logged_days = store.history_days()
+            self.log("Octopus: Saving session baseline history now covers {} days".format(store.logged_days))
         changed |= store.record_session_events(self.octopus_saving_joined_events, self.local_tz, joined=True)
         changed |= store.record_session_events(self.octopus_saving_available_events, self.local_tz)
         changed |= store.record_axle_events(self.axle_sessions, self.now_utc, self.local_tz)

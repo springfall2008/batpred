@@ -165,6 +165,8 @@ class SavingBaseline:
         self.net = {}
         self.session_days = {}
         self.axle_events = {}
+        # Days of history last reported in the log (not saved), so the log only changes when the history grows
+        self.logged_days = None
         if isinstance(data, dict) and data.get("version") == SAVING_BASELINE_VERSION:
             for day, values in (data.get("net") or {}).items():
                 if isinstance(values, list) and len(values) == SLOTS_PER_DAY:
