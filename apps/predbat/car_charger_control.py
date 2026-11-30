@@ -616,7 +616,8 @@ class CarChargerControl:
 
         The dispatch times on the sensor are judged against the clock rather than its on/off
         state, which only refreshes every couple of minutes and would run the charger on past
-        the end of a dispatch. A sensor with no dispatch times falls back to its state.
+        the end of a dispatch. With no planned sensor set, a sensor with no dispatch times falls
+        back to its state.
 
         While Octopus Smart Control is off the sensor goes on listing the plan Octopus made
         before, which nothing will act on (#5339), so of the planned dispatches only a charger's
