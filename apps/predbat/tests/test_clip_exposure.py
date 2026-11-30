@@ -178,6 +178,64 @@ def test_publish(my_predbat):
     return failed
 
 
+def test_calculate_plan_publishes():
+    """calculate_plan publishes predbat.clip_exposure when it publishes, and leaves it alone with publish=False.
+
+    annual.py and compare.py plan with publish=False and must not write the sensor.
+    """
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    import contextlib
+    import io
+
+    from unit_test import create_predbat
+    from tests.test_infra import reset_inverter
+    from tests.test_random_scenarios import RANDOM_TEMPLATE, apply_scenario_to_predbat
+
+    failed = 0
+    minutes_now = 8 * 60
+    # A 5 kW hybrid with solar peaking at 7 kW from 11:00 to 13:00
+    pv_day = [7.0 if 11 * 60 <= minute < 13 * 60 else (2.0 if 8 * 60 <= minute < 16 * 60 else 0.0) for minute in range(1440)]
+    scenario = {
+        "id": 0,
+        "seed": 0,
+        "params": {
+            "battery": {"soc_max_kwh": 10.0, "initial_soc_percent": 50.0, "rate_max_charge_kw": 4.0, "rate_max_discharge_kw": 4.0},
+            "inverter": {"hybrid": True, "inverter_limit_kw": 5.0, "export_limit_kw": 5.0},
+            "clock": {"minutes_now": minutes_now},
+            "load_scaling": {"nominal": 1.0, "pv10": 1.0, "pv90": 1.0},
+        },
+        "data": {
+            "rate_import_day": [30.0] * 1440,
+            "rate_export_day": [15.0] * 1440,
+            "load_day_kwh": [0.5 / 60.0] * 1440,
+            "pv_day_kw": pv_day,
+        },
+    }
+    plan_predbat = create_predbat()
+    entity = plan_predbat.prefix + ".clip_exposure"
+    with contextlib.redirect_stdout(io.StringIO()):
+        reset_inverter(plan_predbat)
+        plan_predbat.read_debug_yaml(RANDOM_TEMPLATE)
+        plan_predbat.config_root = "./"
+        plan_predbat.save_restore_dir = "./"
+        plan_predbat.load_user_config()
+        apply_scenario_to_predbat(plan_predbat, scenario)
+        plan_predbat.args["threads"] = 0
+        plan_predbat.debug_enable = False
+        plan_predbat.dashboard_values.pop(entity, None)
+        plan_predbat.plan_valid = False
+        plan_predbat.calculate_plan(recompute=True, publish=False)
+    failed = check(failed, entity not in plan_predbat.dashboard_values, "calculate_plan(publish=False) should not publish {}".format(entity))
+    with contextlib.redirect_stdout(io.StringIO()):
+        plan_predbat.plan_valid = False
+        plan_predbat.calculate_plan(recompute=True)
+    item = plan_predbat.dashboard_values.get(entity)
+    failed = check(failed, item is not None, "calculate_plan should publish {}".format(entity))
+    if item:
+        failed = check(failed, item["attributes"]["pv50_window"] is not None and item["state"] > 0, "a 7 kW peak on a 5 kW hybrid should show clipping, got {} {}".format(item["state"], item["attributes"]["pv50_window"]))
+    return failed
+
+
 def run_clip_exposure_tests(my_predbat):
     """Run the clipping exposure tests. Returns True on failure."""
     print("**** Running clipping exposure tests ****")
@@ -192,4 +250,5 @@ def run_clip_exposure_tests(my_predbat):
     failed += test_no_clipping()
     failed += test_export_rates()
     failed += test_publish(my_predbat)
+    failed += test_calculate_plan_publishes()
     return failed > 0
