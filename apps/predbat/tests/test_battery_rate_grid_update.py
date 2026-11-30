@@ -1083,7 +1083,7 @@ def run_battery_rate_grid_scan_gate_tests(my_predbat_unused=None):
     failed |= _check("g4 flip back restarts", at(settle + 3, other, True) == (False, True, False))
     failed |= _check("g4 settles after its own settle time", at(2 * settle + 3, other, True) == (True, True, True))
 
-    print("Test 5: a quick update neither starts a scan under a changed key nor counts towards settling")
+    print("Test 5: a quick update never starts a scan under a changed key, and does not record the key it reads")
     reset(key)
     at(0, other, True)
     failed |= _check("g5 quick never scans", at(10, other, True, quick=True) == (False, True, True))

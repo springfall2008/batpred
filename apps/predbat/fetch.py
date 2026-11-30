@@ -4612,13 +4612,13 @@ class Fetch:
         Args:
             kind: "charge" or "discharge"
             scan_key: rate_grid_scan_key() as read this call
-            due: True when the scan interval has passed since last_scan
+            due: True when the scan interval has passed since last_scan, or no scan has run yet
             quick: True for the quick update between plan cycles
             last_scan: when this direction last scanned (not None when due is False)
 
         Returns:
             (due, changed, settled): whether to scan now; whether scan_key differs from the key the stored samples were measured
-            against (or none is known); whether scan_key has held across plan-cycle reads more than BATTERY_RATE_GRID_KEY_SETTLE_MINUTES apart
+            against (or none is known); whether scan_key has held since the plan-cycle read that first saw it, for more than BATTERY_RATE_GRID_KEY_SETTLE_MINUTES
         """
         if not quick:
             if not self.rate_grid_scan_key_matches(self.battery_rate_grid_previous_basis.get(kind), scan_key):
