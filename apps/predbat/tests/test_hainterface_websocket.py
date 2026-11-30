@@ -1340,16 +1340,18 @@ def test_hainterface_socketloop_callback_can_call_service(my_predbat=None):
     outcome = {}
 
     async def send_json(frame):
-        # Answer the notify call the way Home Assistant does, by its message id
+        """Answer the notify call the way Home Assistant does, by its message id"""
         if frame.get("type") == "call_service" and frame.get("domain") == "notify":
             mock_ws.queue.append(create_mock_websocket_message(WSMsgType.TEXT, {"id": frame["id"], "type": "result", "success": True, "result": {}}))
 
     mock_ws.send_json = AsyncMock(side_effect=send_json)
 
     def notify():
+        """Worker body: send notify/notify over the web socket and wait for the result"""
         return ha_interface.call_service_websocket_command("notify", "notify", {"message": "settings saved"})
 
     async def trigger_callback(service_data):
+        """Select handler that runs the notify through Hass.run_in_executor, as saverestore does"""
         outcome["result"] = await Hass.run_in_executor(mock_base, notify)
 
     mock_base.trigger_callback = trigger_callback
@@ -1381,6 +1383,7 @@ def test_hainterface_socketloop_callbacks_in_order(my_predbat=None):
     events = []
 
     async def trigger_callback(service_data):
+        """Record each handler's start and end, with the first one slow"""
         option = service_data["service_data"]["option"]
         events.append("start " + option)
         if option == "first":
@@ -1418,6 +1421,7 @@ def test_hainterface_socketloop_callback_exception_logged(my_predbat=None):
     calls = []
 
     async def trigger_callback(service_data):
+        """Raise on the first handler call only"""
         calls.append(service_data["service_data"]["option"])
         if len(calls) == 1:
             raise ValueError("handler broke")
@@ -1455,15 +1459,18 @@ def test_hass_run_in_executor(my_predbat=None):
     worker = {}
 
     def slow_add(a, b):
+        """Add two numbers slowly, recording when the worker ran"""
         worker["start"] = time.monotonic()
         time.sleep(0.3)
         worker["end"] = time.monotonic()
         return a + b
 
     async def scenario():
+        """Await a slow worker while a ticker runs on the same loop"""
         ticks = []
 
         async def ticker():
+            """Tick every 20 ms to show the loop is free"""
             for _ in range(20):
                 ticks.append(time.monotonic())
                 await asyncio.sleep(0.02)
@@ -1483,6 +1490,7 @@ def test_hass_run_in_executor(my_predbat=None):
         failed += 1
 
     def broken():
+        """Worker that always raises"""
         raise RuntimeError("worker broke")
 
     result = run_async(Hass.run_in_executor(mock_base, broken))
@@ -1494,11 +1502,13 @@ def test_hass_run_in_executor(my_predbat=None):
     spans = []
 
     def record_span(name):
+        """Record when this worker ran"""
         start = time.monotonic()
         time.sleep(0.1)
         spans.append((name, start, time.monotonic()))
 
     async def two_calls():
+        """Start two executor calls on one loop at once"""
         await asyncio.gather(Hass.run_in_executor(mock_base, record_span, "a"), Hass.run_in_executor(mock_base, record_span, "b"))
 
     run_async(two_calls())
@@ -1510,6 +1520,7 @@ def test_hass_run_in_executor(my_predbat=None):
     # A worker that re-enters on a fresh loop (standalone loopback service call -> trigger_callback ->
     # run_in_executor) must not wait on the outer call's lock. The 2 s bound turns a deadlock into a failure.
     def reenter():
+        """Worker that re-enters run_in_executor on a fresh event loop"""
         return asyncio.run(asyncio.wait_for(Hass.run_in_executor(mock_base, lambda: 7), 2))
 
     result = run_async(Hass.run_in_executor(mock_base, reenter))
@@ -1531,11 +1542,13 @@ def test_hainterface_service_callback_cancel_logged(my_predbat=None):
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
 
     async def slow_callback(service_data):
+        """Handler still running when shutdown cancels it"""
         await asyncio.sleep(10)
 
     mock_base.trigger_callback = slow_callback
 
     async def scenario():
+        """Dispatch a slow handler, then cancel it as shutdown would"""
         ha_interface.ws_callback_lock = asyncio.Lock()
         ha_interface.dispatch_service_callback({"domain": "select", "service": "select_option", "service_data": {"option": "save current"}})
         await asyncio.sleep(0.05)
