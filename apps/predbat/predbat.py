@@ -908,6 +908,19 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.minutes_to_midnight = 24 * 60 - self.minutes_now
         self.log("--------------- PredBat - update at {} with clock skew {} minutes, minutes now {}".format(now_utc, skew, self.minutes_now))
 
+    def planning_clock_overrun(self):
+        """
+        Minutes the wall clock has moved past the planning clock now_utc, in whole PREDICT_STEPs, so 0 while the cycle is still in the step it planned for.
+
+        Reads the clock as update_time() does, clock_skew included, and floors it to PREDICT_STEP the same way.
+        """
+        skew = self.args.get("clock_skew", 0)
+        now = datetime.now(self.local_tz) + timedelta(minutes=skew)
+        elapsed_minutes = (now - self.now_utc).total_seconds() / 60.0
+        if elapsed_minutes < PREDICT_STEP:
+            return 0
+        return int(elapsed_minutes // PREDICT_STEP) * PREDICT_STEP
+
     # @profile
     def _emit_snapshot_metrics(self):
         """Emit point-in-time metrics after each update cycle."""
@@ -1607,7 +1620,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         midnight_utc, minutes_now) for the cycle, including the late recompute of an ageing plan
         below. Wall-clock bookkeeping (control ledger pruning, inverter fetch timestamps, latency
         monitors) stays on the real clock. The late-recompute check assumes the next call comes
-        about RUN_EVERY minutes later. The default None uses the wall clock.
+        about RUN_EVERY minutes later. The default None uses the wall clock, and then a plan that took
+        past the end of the PREDICT_STEP it planned for is planned once more on the current clock
+        before it is executed (see planning_clock_overrun).
 
         scheduled_bookkeeping defaults to scheduled. An embedding host that restores accounting
         values from an external snapshot can pass False to leave scheduled accumulators alone,
@@ -1633,6 +1648,19 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         if plan is None:
             return None
         recompute = plan["recomputed"]
+
+        # A long cycle (the first after a restart can take 10 minutes) ends after the step it planned for has ended, and
+        # executing then acts on that past time: a window that opened meanwhile is planned but not started (#6358). Plan
+        # again on the current clock before executing. Only once, so a cycle that is always slow still executes, and not
+        # for a caller's plan_at, which is a chosen instant rather than the clock
+        if plan_at is None:
+            overrun_minutes = self.planning_clock_overrun()
+            if overrun_minutes > 0:
+                self.log("Warn: This cycle planned for {} but the clock has since moved on {} minutes, planning again on the current clock before executing".format(self.now_utc, overrun_minutes))
+                plan = timed("plan_s", self.plan_once, scheduled=True)
+                if plan is None:
+                    return None
+                recompute = recompute or plan["recomputed"]
 
         # Execute the plan, re-read the inverter first if we had to calculate (as time passes during calculations)
         executed = timed("execute_s", self.execute_once, refetch_inverter=recompute)
