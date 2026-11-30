@@ -1571,6 +1571,14 @@ class JournalPrBodyTests(DaemonPathsTestCase):
             "_Fixes `#3`_, **Closes** `#4`, fix:`#5`, fix `https://github.com/a/b/issues/9#issuecomment-1` now",
         )
 
+    def test_punctuation_after_a_url_stays_outside_the_code_span(self):
+        """A sentence's full stop or an autolink's closing bracket is not part of the URL."""
+        text = "Resolves https://github.com/a/b/issues/9. Also fixes <https://github.com/a/b/pull/10>; done"
+        self.assertEqual(
+            triage_daemon.defuse_closing_keywords(text),
+            "Resolves `https://github.com/a/b/issues/9`. Also fixes <`https://github.com/a/b/pull/10`>; done",
+        )
+
     def test_a_missing_body_file_falls_back(self):
         """The scratch directory is wiped between runs; a missing file must not crash."""
         if triage_daemon.JOURNAL_BODY_FILE.exists():
@@ -1624,6 +1632,35 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             title_cmd = mock_run.call_args_list[2].args[0]
         self.assertIn("bot/debug-journal-2026-09-09", title_cmd)
         self.assertNotIn("origin/bot/debug-journal-2026-09-09", title_cmd)
+
+    def _open_with_message(self, message):
+        """Open the journal PR with the flush commit carrying this message; return (title, body)."""
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout="[]", stderr=""),
+                MagicMock(returncode=0, stdout=message, stderr=""),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            ]
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        return create[create.index("--title") + 1], Path(create[create.index("--body-file") + 1]).read_text()
+
+    def test_a_closing_reference_in_the_commit_body_is_flagged(self):
+        """A merge commit or rebase merge lands the commit message on main verbatim, and the daemon can't
+        rewrite a pushed commit, so the PR body has to tell whoever merges to squash."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertTrue(body.startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
+        self.assertIn("Automated update.", body)
+
+    def test_a_clean_commit_message_adds_no_warning(self):
+        """References without a closing keyword, or inside code, are not a problem."""
+        title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nSee #6301 and `fix #4756`.\n")
+        self.assertEqual(title, "docs(debug-journal): fold 15 findings")
+        self.assertNotIn("WARNING", body)
 
     def test_a_closing_keyword_in_the_title_is_defused(self):
         """The title is the flush commit's subject, which can carry a closing keyword too."""

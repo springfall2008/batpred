@@ -241,11 +241,16 @@ JOURNAL_BODY_SCOPE = f"//{JOURNAL_BODY_FILE.relative_to('/')}"
 # resolve/resolves/resolved (any case, bold/italic markup allowed around it), an optional colon, then #N,
 # owner/repo#N or an issue/PR URL (taken whole, anchor included).
 CLOSING_KEYWORD_REF = re.compile(
-    r"(?<![A-Za-z0-9])((?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[*_]*)(:\s*|\s+)((?:[\w.-]+/[\w.-]+)?#\d+(?![0-9A-Za-z])|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+[^\s)]*)",
+    r"(?<![A-Za-z0-9])((?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[*_]*)(:\s*<?|\s+<?)((?:[\w.-]+/[\w.-]+)?#\d+(?![0-9A-Za-z])|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+(?:[^\s()<>]*[^\s()<>.,;:!?])?)",
     re.IGNORECASE,
 )
 # Fenced code blocks and inline code spans: GitHub parses no references inside them, so they are left alone.
 MARKDOWN_CODE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
+JOURNAL_COMMIT_CLOSING_WARNING = (
+    "> [!WARNING]\n"
+    "> The commit message on this branch puts a closing keyword (fix, closes, resolves...) straight before an issue or PR "
+    "reference. **Squash-merge this PR**: a merge commit or rebase merge would land that message on main and close what it names."
+)
 JOURNAL_BODY_PLACEHOLDER = "<!-- Replace this line with the pull request body. -->\n"
 # Branch prefixes the PR flow may create, matching issue-pr/SKILL.md.
 PR_BRANCH_PREFIXES = ("fix/", "feat/")
@@ -1458,6 +1463,11 @@ def defuse_closing_keywords(body):
     return "".join(parts)
 
 
+def commit_has_closing_reference(message):
+    """Does a commit message close an issue or PR if it lands on main? Text in code is not counted."""
+    return any(CLOSING_KEYWORD_REF.search(part) for part in MARKDOWN_CODE.split(message or "")[::2])
+
+
 def journal_pr_body():
     """Return the body the flush wrote, or a fallback if it left the placeholder alone."""
     try:
@@ -1495,18 +1505,27 @@ def open_journal_pr(today):
     # The local branch, not origin/<branch>: both are present after either granted push form
     # (checked), but the local ref is the one the flush definitely created, so reading it needs
     # no assumption about what a push does to remote-tracking refs.
-    title = subprocess.run(
-        ["git", "-C", str(CLONE_DIR), "log", "-1", "--format=%s", branch],
+    # The whole message, not just the subject: its first line is the title, and the rest is checked
+    # for closing references (below). The flush makes one commit, so the tip is its message.
+    message = subprocess.run(
+        ["git", "-C", str(CLONE_DIR), "log", "-1", "--format=%B", branch],
         capture_output=True,
         text=True,
         check=False,
     ).stdout.strip()
+    title = message.splitlines()[0].strip() if message else ""
     # Re-use the one body path rather than a second file, and re-create the directory: the
     # resolved body has to land somewhere for --body-file, and an OSError here is not a
     # CalledProcessError, so it would escape the daemon's poll loop and kill the process
     # rather than merely failing to open the PR.
     body_path = JOURNAL_BODY_FILE
     body = journal_pr_body()
+    # The daemon can't rewrite a pushed commit, and a merge commit or rebase merge lands its message on
+    # main verbatim, where a closing reference in it closes that issue or PR. Say so at the top, so the
+    # person merging squash-merges (a squash takes the defused title and body instead).
+    if commit_has_closing_reference(message):
+        print(f"[triage] journal: the commit message on {branch} has a closing reference", flush=True)
+        body = f"{JOURNAL_COMMIT_CLOSING_WARNING}\n\n{body}"
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     body_path.write_text(f"{body}\n")
     result = subprocess.run(
