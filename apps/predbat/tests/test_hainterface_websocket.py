@@ -1528,6 +1528,22 @@ def test_hass_run_in_executor(my_predbat=None):
         print("ERROR: a nested call on a fresh event loop should run, got {}".format(result))
         failed += 1
 
+    # A caller cancelled mid-call (web client gone) keeps the lock until its worker finishes
+    spans.clear()
+
+    async def cancel_then_call():
+        """Cancel the first call while its worker runs, then start a second call"""
+        first = asyncio.ensure_future(Hass.run_in_executor(mock_base, record_span, "cancelled"))
+        await asyncio.sleep(0.02)
+        first.cancel()
+        await Hass.run_in_executor(mock_base, record_span, "next")
+
+    run_async(cancel_then_call())
+    spans.sort(key=lambda span: span[1])
+    if len(spans) != 2 or spans[1][1] < spans[0][2]:
+        print("ERROR: a call after a cancelled one should wait for its worker, got {}".format(spans))
+        failed += 1
+
     if not failed:
         print("✓ run_in_executor awaits without blocking, runs one call at a time and logs exceptions")
     return failed
@@ -1549,7 +1565,6 @@ def test_hainterface_service_callback_cancel_logged(my_predbat=None):
 
     async def scenario():
         """Dispatch a slow handler, then cancel it as shutdown would"""
-        ha_interface.ws_callback_lock = asyncio.Lock()
         ha_interface.dispatch_service_callback({"domain": "select", "service": "select_option", "service_data": {"option": "save current"}})
         await asyncio.sleep(0.05)
         for task in list(ha_interface.ws_callback_tasks):

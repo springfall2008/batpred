@@ -737,6 +737,8 @@ class HAInterface(ComponentBase):
         minutes for a send that could not happen until it returned (#3460). The lock keeps handlers
         one at a time and in arrival order, as they were when awaited inline.
         """
+        if self.ws_callback_lock is None:
+            self.ws_callback_lock = asyncio.Lock()
         task = asyncio.create_task(self.run_service_callback(service_data))
         self.ws_callback_tasks.add(task)
         task.add_done_callback(self.ws_callback_tasks.discard)

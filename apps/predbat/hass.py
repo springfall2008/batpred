@@ -244,12 +244,20 @@ class Hass(LogRedaction):
         lock = getattr(loop, "predbat_executor_lock", None)
         if lock is None:
             lock = loop.predbat_executor_lock = asyncio.Lock()
+        # One call at a time per event loop, as when each call blocked its loop: two web page
+        # selections must not interleave their read-modify-write of the same setting. Per loop, not
+        # global, because a standalone loopback service call re-enters on a fresh loop in the worker.
+        # The lock is released when the worker finishes, not when the awaiting task does, so a caller
+        # cancelled mid-call (a web client disconnecting) cannot let the next call overlap its worker.
+        await lock.acquire()
         try:
-            # One call at a time per event loop, as when each call blocked its loop: two web page
-            # selections must not interleave their read-modify-write of the same setting. Per loop, not
-            # global, because a standalone loopback service call re-enters on a fresh loop in the worker.
-            async with lock:
-                return await loop.run_in_executor(None, functools.partial(callback, *args))
+            future = loop.run_in_executor(None, functools.partial(callback, *args))
+        except BaseException:
+            lock.release()
+            raise
+        future.add_done_callback(lambda done: (lock.release(), done.cancelled() or done.exception()))
+        try:
+            return await asyncio.shield(future)
         except Exception as e:
             self.log("Error: {} raised an exception: {}".format(getattr(callback, "__name__", callback), e))
             self.log("Error: " + traceback.format_exc())
