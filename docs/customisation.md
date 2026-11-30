@@ -725,14 +725,14 @@ Predbat works out clipping from your limits and the solar forecast:
 
 Check the inputs first, as most surprises come from them:
 
-- `inverter_limit` and `export_limit` must be set in [apps.yaml](apps-yaml.md#inverter_limit).
+- `inverter_limit` and `export_limit` must be known to Predbat: set them in [apps.yaml](apps-yaml.md#inverter_limit) unless your integration supplies them.
 - Predbat can only see clipping in a forecast that is not already clipped at the inverter rating, so give it the unclipped Solcast forecast (see [Solar Forecast Install](install.md#solar-forecast-install)).
 - If your export limit curtails your solar, turn PV calibration off (see **switch.predbat_metric_pv_calibration_enable** in [Solar PV adjustment options](#solar-pv-adjustment-options)).
   Otherwise the curtailed generation lowers the forecast, and the plan stops expecting the clipping.
 - The PV90% scenario's raised steps (below) are capped at your DC array size plus 20%. Predbat cannot detect the array size from Solcast, or from any forecast read from Home Assistant sensors,
   so in those cases set **pv_array_kwp** in [apps.yaml](apps-yaml.md#pv_array_kwp) to the DC array size, not the inverter rating. Without it the PV90% scenario can overstate clipping.
 
-The forecast arrives as half-hour (or hourly) averages, which rarely reach the limit even on days when the inverter sits at it for hours.
+The forecast arrives as half-hour (or hourly) averages, which smooth out the short peaks.
 The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-minute step while keeping the half-hour total, so its raised steps go over the limit and the plan expects some clipping on
 days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
 
@@ -758,7 +758,7 @@ Predbat's plan may not show this exactly: with the iBoost solar-excess option, t
 
 ### A bigger battery
 
-More battery capacity saves more of the clipping that room in the battery can save, and on a clipping system it fills on more days. Whether it pays for itself depends on how many days clip
+More battery capacity saves more of the clipping that room in the battery can save. Whether it pays for itself depends on how many days clip
 across a year and on what else the extra capacity earns, such as storing cheap overnight import for the evening, so judge it over a year rather than on one bright day.
 The [What If annual prediction](annual-prediction.md) plans sample days across a year with the Predbat planner, and can compare battery sizes, solar, inverter and export limits, and tariffs.
 It works from hourly solar figures without the cloud model, so on a system that clips it understates the clipping and the share of it a bigger battery recovers: treat that part of its answer as a lower bound.

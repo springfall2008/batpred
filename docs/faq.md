@@ -192,7 +192,7 @@ If you set **metric_battery_cycle** to say 2p then that would add another 4p to 
 ## My solar was clipped - why didn't Predbat make room in the battery?
 
 If your array can produce more than your inverter can pass, or more than you may export, some solar is lost on bright days.
-First check that `inverter_limit` and `export_limit` are set, that Predbat has the unclipped Solcast forecast, and, if your export limit curtails your solar, that PV calibration is off.
+First check that Predbat knows your `inverter_limit` and `export_limit` (from `apps.yaml` or your integration), that Predbat has the unclipped Solcast forecast, and, if your export limit curtails your solar, that PV calibration is off.
 
 Some clipping cannot be avoided by any plan. The rest is a trade-off: room made in the battery is only refilled by the clipped solar if the clipping is as large as forecast, and on a short winter day, or a day that
 turns out duller than forecast, the shortfall is bought back from the grid. Raising `pv_metric90_weight` (*expert mode*) to make more room also changes the rest of the plan, including evening exports.
