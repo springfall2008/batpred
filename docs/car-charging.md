@@ -51,8 +51,8 @@ high battery charge levels when the car was charged previously (e.g. last week).
 
         This assumes **import_today** and **export_today** come from your inverter's CT clamp, as they are meant to. If yours come from a smart meter (for example a Glow or Octopus Home Mini sensor), the meter already sees the car, so it would be counted twice - use your inverter's import and export sensors instead.
 
-    If the switch is On but **car_charging_energy** records more than twice your house load in at least two half hours of the last day, your load sensor likely does not include the charger. Predbat then logs a warning,
-    `Warn: car_charging_energy recorded more than twice the house load ...`. What to do depends on where the charger is:
+    If the switch is On but **car_charging_energy** records at least 1 kWh, and more than twice your house load, in each of at least two half hours of the last day, your load sensor likely does not include the charger. Predbat then logs a warning,
+    `Warn: car_charging_energy recorded at least 1 kWh and more than twice the house load in ...`. What to do depends on where the charger is:
     - **Outside the CT clamp** (your inverter's **import_today** misses the car too): turn this switch Off.
     - **Inside the CT clamp** (for example a load template sensor with the charger subtracted, while the inverter still sees the car): leave the switch On and fix **load_today** so it includes the charger. Turning the switch Off here would add the car to today's cost a second time.
 
