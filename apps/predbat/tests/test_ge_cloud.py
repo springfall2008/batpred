@@ -5720,11 +5720,11 @@ def _test_evc_data_stale(my_predbat):
             print("ERROR: A data point 21 minutes old should be stale")
             return 1
 
-        # Stale: the import power is published unavailable (no evidence), the other readings are left as they were
+        # Stale: the import power is published unknown (no evidence - the charger has not said), the other readings are left as they were
         await ge.publish_evc_data("EVC-001", {4: 150500, 13: 7.2}, stale=True)
         power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
-        if power != "unavailable":
-            print("ERROR: Stale import power should be unavailable, got {}".format(power))
+        if power != "unknown":
+            print("ERROR: Stale import power should be unknown, got {}".format(power))
             return 1
         energy = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_energy_active_import_register", {}).get("state")
         if energy != 150.5:

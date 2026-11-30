@@ -242,7 +242,7 @@ EVC_COMMAND_STOP = "stop-charge"
 # Where the EVC control switch is persisted, so an off survives a restart
 EVC_STORAGE_MODULE = "gecloud"
 EVC_CONTROL_STATE = "evc_control_state"
-# A charger with no fresh data point for this long publishes no import power. GE Cloud is read in a 10 minute window
+# A charger with no fresh data point for this long publishes its import power as unknown. GE Cloud is read in a 10 minute window
 # and the last reading is kept when it returns none, so a charger that went offline mid-charge would otherwise keep
 # reading as charging (car_charging_now) and hold the house battery until it came back.
 EVC_DATA_STALE_MINUTES = 20
@@ -1327,7 +1327,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         Data passed in is a dictionary of measurands according to EVC_DATA_POINTS
 
         stale: no fresh data point for EVC_DATA_STALE_MINUTES - the import power, which is car_charging_now, is
-        published unavailable rather than as the last reading
+        published unknown (no evidence) rather than as the last reading
         """
         for key in evc_data:
             entity_name = f"sensor.{self.prefix}_gecloud_{serial}"
@@ -1356,7 +1356,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 elif measurand == "Power.Active.Import":
                     self.dashboard_item(
                         entity_name + "_evc_power_active_import",
-                        state=("unavailable" if stale else state * 1000),
+                        state=("unknown" if stale else state * 1000),
                         attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"},
                         app="gecloud",
                     )
