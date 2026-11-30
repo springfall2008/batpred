@@ -429,6 +429,26 @@ class BatteryThermal:
         except Exception as e:
             self.log("Warn: Battery thermal model update failed, continuing without it: {}".format(e))
 
+    def battery_thermal_check_config(self):
+        """
+        Warn once when battery_temperature_outdoor is on but the thermal model has nothing to run on (GH#5919).
+
+        The model needs the battery temperature history (battery_temperature_history) and an outdoor temperature from the
+        Temperature component (temperature_enable). Without either the plan quietly keeps the history look back, so say why
+        through record_status. Reported once per reason, and re-armed when the configuration is complete again.
+        """
+        reason = None
+        if self.battery_temperature_outdoor:
+            if "battery_temperature_history" not in self.args:
+                reason = "battery_temperature_history is not set"
+            elif not self.get_arg("temperature_enable", False, indirect=False):
+                reason = "the Temperature component is off (temperature_enable)"
+        if reason == self.battery_thermal_config_warned:
+            return
+        self.battery_thermal_config_warned = reason
+        if reason:
+            self.record_status("Warn: battery_temperature_outdoor is on but {}, so the battery temperature forecast uses the history look back".format(reason), had_errors=True)
+
     def battery_thermal_sensors(self):
         """The battery temperature sensors the thermal model is fitted on, as stored with its evidence (GH#5919)."""
         return sorted(battery_temperature_entities(self.get_arg("battery_temperature_history", indirect=False)))

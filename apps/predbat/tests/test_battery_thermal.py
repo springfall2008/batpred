@@ -608,6 +608,64 @@ def test_statistics_merge():
     return failed
 
 
+def test_outdoor_config_warning(my_predbat):
+    """battery_temperature_outdoor without a battery temperature history or outdoor temperature warns once per reason."""
+    print("**** Running battery thermal outdoor switch configuration warning tests ****")
+    failed = False
+    statuses = []
+    saved_status = my_predbat.record_status
+    saved_args = {key: my_predbat.args.get(key, None) for key in ("battery_temperature_history", "temperature_enable")}
+    saved_outdoor = my_predbat.battery_temperature_outdoor
+    saved_warned = my_predbat.battery_thermal_config_warned
+
+    def fake_status(message, debug="", had_errors=False, notify=False, extra=""):
+        """Keep the status messages."""
+        statuses.append((message, had_errors))
+
+    def set_args(history, enable):
+        """Set or clear the two settings the thermal model needs."""
+        for key, value in (("battery_temperature_history", history), ("temperature_enable", enable)):
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
+
+    my_predbat.record_status = fake_status
+    my_predbat.battery_thermal_config_warned = None
+    try:
+        # Off: nothing to say, whatever is missing
+        my_predbat.battery_temperature_outdoor = False
+        set_args(None, None)
+        my_predbat.battery_thermal_check_config()
+        failed = check(failed, not statuses, "off should not warn, got {}".format(statuses))
+
+        # On without the history sensor: warns once, as an error, naming the missing setting
+        my_predbat.battery_temperature_outdoor = True
+        set_args(None, True)
+        my_predbat.battery_thermal_check_config()
+        my_predbat.battery_thermal_check_config()
+        failed = check(failed, len(statuses) == 1 and "battery_temperature_history is not set" in statuses[0][0] and statuses[0][1], "no history sensor should warn once, got {}".format(statuses))
+
+        # Then without the Temperature component: a new reason, so warned again
+        set_args(TEMP_SENSOR, False)
+        my_predbat.battery_thermal_check_config()
+        failed = check(failed, len(statuses) == 2 and "temperature_enable" in statuses[1][0], "the Temperature component off should warn, got {}".format(statuses[1:]))
+
+        # Complete: no warning, and re-armed so a later gap is reported again
+        set_args(TEMP_SENSOR, True)
+        my_predbat.battery_thermal_check_config()
+        failed = check(failed, len(statuses) == 2 and my_predbat.battery_thermal_config_warned is None, "a complete configuration should not warn, got {}".format(statuses[2:]))
+        set_args(TEMP_SENSOR, False)
+        my_predbat.battery_thermal_check_config()
+        failed = check(failed, len(statuses) == 3, "the warning should re-arm after the configuration was complete, got {}".format(statuses[2:]))
+    finally:
+        my_predbat.record_status = saved_status
+        set_args(saved_args["battery_temperature_history"], saved_args["temperature_enable"])
+        my_predbat.battery_temperature_outdoor = saved_outdoor
+        my_predbat.battery_thermal_config_warned = saved_warned
+    return failed
+
+
 def run_battery_thermal_tests(my_predbat=None):
     """Run the battery thermal model tests; returns True on failure."""
     failed = False
@@ -623,4 +681,5 @@ def run_battery_thermal_tests(my_predbat=None):
     failed |= test_statistics_merge()
     if my_predbat is not None:
         failed |= test_fetch_integration(my_predbat)
+        failed |= test_outdoor_config_warning(my_predbat)
     return failed

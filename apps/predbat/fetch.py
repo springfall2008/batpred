@@ -1804,6 +1804,7 @@ class Fetch:
         # Battery thermal model: after the SoC history, so both histories are keyed from this cycle's now (GH#5919)
         if "battery_temperature_history" in self.args:
             self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))
+        self.battery_thermal_check_config()
 
         # Fetch sensor data for cars, e.g. car plan, car energy, car sessions etc.
         self.dispatch_timeline_pending = []
@@ -3010,7 +3011,10 @@ class Fetch:
         """
         Given historical battery temperature data, predict the future temperature
 
-        For now a fairly simple look back over 24 hours is used, can be improved with outdoor temperature later
+        By default a simple look back: the forecast repeats the changes seen over the same hours 24 hours ago. When the
+        thermal model (battery_thermal.py) is fitted it also forecasts from the outdoor temperature forecast and the planned
+        battery power; that forecast is logged and published as attributes, and replaces the look back for the plan when
+        battery_temperature_outdoor is on (GH#5919).
         """
 
         predicted_temp = {}
