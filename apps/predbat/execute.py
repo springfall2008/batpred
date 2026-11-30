@@ -614,7 +614,8 @@ class Execute:
         for inverter in self.inverters:
             slot = monitor_slots.get(inverter.id)
             status = status_per_inverter.get(inverter.id)
-            if slot is None and status is None and self.set_export_window:
+            # Only a single inverter can be judged in Demand (see demand_battery_w)
+            if slot is None and status is None and self.set_export_window and len(self.inverters) == 1:
                 slot_start_minutes = self.minutes_now - self.minutes_now % 30
                 slot = (MODE_DEMAND, slot_start_minutes, slot_start_minutes + 30 - 1 / 60.0, None)
                 status = MODE_DEMAND

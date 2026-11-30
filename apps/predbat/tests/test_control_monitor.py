@@ -311,19 +311,26 @@ def test_demand_mode():
     if monitor.failing_event(0, T0 + 720) is not None:
         print("ERROR: failing_event reported a Demand slot that has not failed")
         return True
-    events = demand_feed([780, 840, 900, 960], power=8023, demand_w=351)
+    # One cloud snapshot read again and again is one reading, however many polls return it
+    if demand_feed([780, 840, 900, 960], power=3000, demand_w=300):
+        print("ERROR: one repeated Demand snapshot confirmed a failure")
+        return True
+    demand_feed([990], power=300, demand_w=300)
+    events = []
+    for step, offset in enumerate([1020, 1080, 1140, 1200]):
+        events += demand_feed([offset], power=8023 + step, demand_w=351)
     if len(events) != 1 or events[0]["mode"] != MODE_DEMAND or events[0]["requested_w"] != 351:
         print("ERROR: Demand exporting 7672W from the battery did not fail once: {}".format(events))
         return True
-    if monitor.failing_event(0, T0 + 960) is not events[0] or monitor.failing_event(1, T0 + 960) is not None:
+    if monitor.failing_event(0, T0 + 1200) is not events[0] or monitor.failing_event(1, T0 + 1200) is not None:
         print("ERROR: failing_event did not report the Demand failure for inverter 0 alone")
         return True
-    demand_feed([1020], power=351, demand_w=351)
-    if monitor.failing_event(0, T0 + 1020) is not None:
+    demand_feed([1260], power=351, demand_w=351)
+    if monitor.failing_event(0, T0 + 1260) is not None:
         print("ERROR: failing_event still reports the Demand failure after a passing reading")
         return True
     message = format_failure(events[0], pytz.utc)
-    if "Demand" not in message or "discharging at 8023W vs 351W the house can use" not in message or "no export planned" not in message:
+    if "Demand" not in message or "vs 351W the house can use" not in message or "no export planned" not in message:
         print("ERROR: Demand failure message wrong: {}".format(message))
         return True
     return False

@@ -2149,13 +2149,21 @@ def test_control_monitor_demand(my_predbat):
             print("ERROR: Demand judged while Predbat does not set the export windows: {}".format(monitor.tracking))
             failed = True
         my_predbat.set_export_window = True
+        my_predbat.inverters = [inverter, expected_rate_inverter(my_predbat)]
+        my_predbat.record_control_expectations({}, {}, now=0)
+        if monitor.tracking:
+            print("ERROR: Demand expectations recorded for two inverters, which can't be judged: {}".format(monitor.tracking))
+            failed = True
+        my_predbat.inverters = [inverter]
         my_predbat.record_control_expectations({}, {}, now=0)
         track = monitor.tracking.get(0)
         slot_start = (my_predbat.midnight_utc + timedelta(minutes=14 * 60 + 30)).timestamp()
         if not track or track["mode"] != MODE_DEMAND or track["slot_start"] != slot_start or abs(track["deadline"] - (slot_start + 1799)) > 0.001:
             print("ERROR: no Demand expectation over the 14:30-15:00 slot: {}".format(track))
             failed = True
-        for offset in (GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180):
+        for step, offset in enumerate((GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180)):
+            # Live readings move a little each poll; an unchanged one would be a repeated snapshot, not counted
+            inverter.battery_power = 8023 + step
             my_predbat.observe_control_failures(now=offset)
         if monitor.total != 1 or monitor.events[0]["mode"] != MODE_DEMAND:
             print("ERROR: the #6381 export in Demand should fail once, total {} events {}".format(monitor.total, monitor.events))
