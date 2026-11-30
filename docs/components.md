@@ -675,9 +675,9 @@ car planning, in serial order so charger N is car N:
 - **car_charging_now** — each charger's `_evc_power_active_import`, so a car counts as
   charging while its charger draws power. Predbat uses it to hold the house battery while the
   car charges (with **switch.predbat_car_charging_from_battery** off, the default), whether or
-  not the charge is in a Predbat plan. A charger that has sent GivEnergy no data for 20 minutes
-  (offline, say) publishes its import power as `unknown`, so its last reading does not keep the
-  battery held. If you have set `car_charging_now` yourself in `apps.yaml`, Predbat keeps yours
+  not the charge is in a Predbat plan. A charger whose last data point is more than 20 minutes old
+  (offline, say) publishes its import power as `unknown` at the next 5 minute poll, so its last
+  reading does not keep the battery held. If you have set `car_charging_now` yourself in `apps.yaml`, Predbat keeps yours
 - **num_cars** — raised to the number of chargers if it is currently lower, never reduced,
   since another component may have registered cars of its own
 

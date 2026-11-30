@@ -2179,9 +2179,11 @@ def _test_async_get_evc_device_data(my_predbat):
             if result.get(21) != 230:  # Voltage
                 print(f"ERROR: Expected Voltage 230, got {result.get(21)}")
                 return 1
-            # A fresh data point is remembered, so the reading can age out if the charger goes quiet
-            if ge_cloud.evc_data_fresh.get(test_uuid) != ge_cloud._now_utc_exact:
-                print(f"ERROR: Expected a fresh data point at {ge_cloud._now_utc_exact}, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
+            # A fresh data point is remembered by its own timestamp (the latest point's), so the reading ages out
+            # 20 minutes after the charger last sent data, not after the poll that happened to see it
+            expected_fresh = datetime(2025, 12, 24, 12, 5, tzinfo=timezone.utc)
+            if ge_cloud.evc_data_fresh.get(test_uuid) != expected_fresh:
+                print(f"ERROR: Expected a fresh data point at {expected_fresh}, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
                 return 1
             fresh_at = ge_cloud.evc_data_fresh[test_uuid]
 
@@ -2877,6 +2879,7 @@ def _test_run_method(my_predbat):
 
         async def mock_publish_evc_data(serial, data, stale=False):
             call_order.append(f"publish_evc_data:{serial}")
+            stale_flags.append((serial, stale))
 
         async def mock_publish_evc_device(serial, device):
             call_order.append(f"publish_evc_device:{serial}")
@@ -2921,6 +2924,7 @@ def _test_run_method(my_predbat):
 
         # Test first run (first=True, seconds=0)
         call_order = []
+        stale_flags = []
         result = await ge_cloud.run(seconds=0, first=True)
 
         if not result:
@@ -2959,6 +2963,19 @@ def _test_run_method(my_predbat):
             print("Expected: {}".format(expected_order))
             print("Got:      {}".format(call_order))
             return 1
+
+        # The run loop tells publish_evc_data whether the charger's data is stale: with no fresh data point yet it is,
+        # so the import power (car_charging_now) is published unknown rather than as a reading nobody sent
+        if stale_flags != [("evc-serial-001", True)]:
+            print("ERROR: publish_evc_data should be told the data is stale with no fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh["evc-001"] = ge_cloud.now_utc_exact
+        stale_flags = []
+        await ge_cloud.run(seconds=300, first=False)
+        if stale_flags != [("evc-serial-001", False)]:
+            print("ERROR: publish_evc_data should be told the data is fresh after a fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh.pop("evc-001", None)
 
         # The EVC wiring is off unless asked for - it registers a car and moves num_cars,
         # so an existing ge_cloud_automatic user must not get it from an upgrade alone
@@ -5720,6 +5737,17 @@ def _test_evc_data_stale(my_predbat):
             print("ERROR: A data point 21 minutes old should be stale")
             return 1
 
+        # A data point stamped ahead of the clock (clock skew) is taken as now, never as fresh into the future
+        async def future_point(*args, **kwargs):
+            return {"data": [{"meter_id": 0, "timestamp": "2099-01-01T00:00:00Z", "measurements": [{"measurand": 13, "value": 7.2}]}]}
+
+        ge.async_get_inverter_data_retry = future_point
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge.async_get_evc_device_data(uuid, {})
+        if ge.evc_data_fresh.get(uuid) != ge.now_utc_exact:
+            print("ERROR: A future-stamped data point should be capped at now, got {}".format(ge.evc_data_fresh.get(uuid)))
+            return 1
+
         # Stale: the import power is published unknown (no evidence - the charger has not said), the other readings are left as they were
         await ge.publish_evc_data("EVC-001", {4: 150500, 13: 7.2}, stale=True)
         power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
@@ -5729,6 +5757,14 @@ def _test_evc_data_stale(my_predbat):
         energy = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_energy_active_import_register", {}).get("state")
         if energy != 150.5:
             print("ERROR: The energy register should still publish when stale, got {}".format(energy))
+            return 1
+
+        # Stale, and the last data point carried no import power at all: the entity is still cleared to unknown
+        ge.dashboard_items.pop("sensor.predbat_gecloud_evc-001_evc_power_active_import", None)
+        await ge.publish_evc_data("EVC-001", {4: 150500}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale with no import measurand, the import power should still be unknown, got {}".format(power))
             return 1
 
         # Fresh again: the reading is back

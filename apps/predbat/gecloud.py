@@ -1312,6 +1312,20 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             app="gecloud",
         )
 
+    def evc_point_time(self, point, now):
+        """
+        When an EV charger data point was taken, from its own timestamp, so staleness runs from the charger's last data
+        and not from the poll that saw it (the query covers the last 10 minutes). A missing or unreadable timestamp is
+        taken as now, and one ahead of the clock is capped at now.
+        """
+        try:
+            stamp = datetime.fromisoformat(str(point.get("timestamp", "")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            return min(stamp.astimezone(timezone.utc), now)
+        except (TypeError, ValueError):
+            return now
+
     def evc_data_stale(self, uuid):
         """
         Whether charger uuid has had no fresh data point for EVC_DATA_STALE_MINUTES (or none yet), so its last
@@ -1322,6 +1336,17 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             return True
         return self.now_utc_exact.astimezone(timezone.utc) - fresh > timedelta(minutes=EVC_DATA_STALE_MINUTES)
 
+    def publish_evc_import_power(self, entity_name, state):
+        """
+        Publish an EV charger's import power (W) - car_charging_now for GE Cloud chargers.
+        """
+        self.dashboard_item(
+            entity_name + "_evc_power_active_import",
+            state=state,
+            attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"},
+            app="gecloud",
+        )
+
     async def publish_evc_data(self, serial, evc_data, stale=False):
         """
         Data passed in is a dictionary of measurands according to EVC_DATA_POINTS
@@ -1329,6 +1354,9 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         stale: no fresh data point for EVC_DATA_STALE_MINUTES - the import power, which is car_charging_now, is
         published unknown (no evidence) rather than as the last reading
         """
+        if stale and not any(EVC_DATA_POINTS.get(key) == "Power.Active.Import" for key in evc_data):
+            # The last data point carried no import power, so the loop below would leave the old reading in place
+            self.publish_evc_import_power(f"sensor.{self.prefix}_gecloud_{serial}".lower(), "unknown")
         for key in evc_data:
             entity_name = f"sensor.{self.prefix}_gecloud_{serial}"
             entity_name = entity_name.lower()
@@ -1354,12 +1382,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 elif measurand == "Power.Active.Export":
                     self.dashboard_item(entity_name + "_evc_power_active_export", state=(state * 1000), attributes={"friendly_name": "EV Charger Export Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"}, app="gecloud")
                 elif measurand == "Power.Active.Import":
-                    self.dashboard_item(
-                        entity_name + "_evc_power_active_import",
-                        state=("unknown" if stale else state * 1000),
-                        attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"},
-                        app="gecloud",
-                    )
+                    self.publish_evc_import_power(entity_name, "unknown" if stale else state * 1000)
                 elif measurand == "Power.Factor":
                     self.dashboard_item(entity_name + "_evc_power_factor", state=state, attributes={"friendly_name": "EV Charger Power Factor", "icon": "mdi:ev-station", "unit_of_measurement": "*", "device_class": "power_factor"}, app="gecloud")
                 elif measurand == "Power.Offered":
@@ -3497,8 +3520,8 @@ class GECloudDirect(ComponentBase, CarChargerControl):
 
         # Get the latest measurements from the most recent timestamp
         if data_points:
-            self.evc_data_fresh[uuid] = now
             latest_point = data_points[-1]  # Get most recent data point
+            self.evc_data_fresh[uuid] = self.evc_point_time(latest_point, now)
             meter_id = latest_point.get("meter_id", -1)
             if meter_id == EVC_METER_CHARGER:
                 for measurement in latest_point.get("measurements", []):
