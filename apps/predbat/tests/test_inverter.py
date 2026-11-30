@@ -997,6 +997,11 @@ def test_zero_limit_sensor_falls_back(test_name, my_predbat, ha):
         if inv.battery_rate_max_export != 0:
             print("ERROR: a 0W inverter_limit_export should be kept as no forced exports, got {}W".format(round(inv.battery_rate_max_export * MINUTE_WATT)))
             failed = True
+        ha.dummy_items["sensor.zero_limit_export"] = -500
+        inv.refresh_config(quiet=True)
+        if inv.battery_rate_max_export != 0:
+            print("ERROR: a negative inverter_limit_export should be taken as 0, got {}W".format(round(inv.battery_rate_max_export * MINUTE_WATT)))
+            failed = True
 
         # battery_rate_max itself reading 0W keeps the last good maximum, so the rates restored after a hold are not 0
         ha.dummy_items["sensor.zero_battery_rate_max"] = 0
