@@ -311,8 +311,12 @@ def test_demand_mode():
     if monitor.failing_event(0, T0 + 720) is not None:
         print("ERROR: failing_event reported a Demand slot that has not failed")
         return True
-    # One cloud snapshot read again and again is one reading, however many polls return it
-    if demand_feed([780, 840, 900, 960], power=3000, demand_w=300):
+    # One cloud snapshot read again and again is one reading, however many polls return it, even while a live load
+    # sensor moves the house figure by a few watts
+    events = []
+    for step, offset in enumerate([780, 840, 900, 960]):
+        events += demand_feed([offset], power=3000, demand_w=300 + step)
+    if events:
         print("ERROR: one repeated Demand snapshot confirmed a failure")
         return True
     demand_feed([990], power=300, demand_w=300)

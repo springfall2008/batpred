@@ -765,7 +765,7 @@ Predbat checks that the battery actually does what it was commanded during each 
 Five minutes after an inverter enters one of these modes, Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
 If the battery stays well short of it (below 25% of that rate) or, in a freeze mode, flows the wrong way by more than 200W, for three readings in a row, the slot is counted as a control failure.
 In Demand the battery should only cover the house, so battery power of more than 1kW reaching the grid (beyond the house load less solar) for three readings in a row is counted too, each 30-minute slot of it as one failure.
-A reading identical to the previous one is not counted again, as a cloud integration can return the same snapshot for several minutes.
+A battery reading identical to the previous one is not counted again, as a cloud integration can return the same snapshot for several minutes.
 That check needs **load_power** and **grid_power** sensors, is made only while Predbat sets the export windows, and only with a single inverter, as several share the house load.
 An export that something other than Predbat starts, such as a grid-services or VPP event Predbat is not told about, is counted the same way.
 Each failed slot logs one warning and is counted once, however long it lasts.

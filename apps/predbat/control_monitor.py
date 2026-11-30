@@ -258,12 +258,13 @@ class ControlMonitor:
         mode = track["mode"]
         if mode == MODE_DEMAND:
             # A cloud integration can hand back the same snapshot for several polls (GivEnergy Cloud refreshes every 5
-            # minutes), and in Demand one snapshot can catch the battery overshooting as a load switches off. A reading
-            # identical to the last judged one is that snapshot again, not new evidence, so it is not counted.
-            reading = (battery_power_w, demand_w)
-            if reading == track.get("last_reading"):
+            # minutes), and in Demand one snapshot can catch the battery overshooting as a load switches off. A battery
+            # reading identical to the last judged one is that snapshot again, not new evidence, so it is not counted.
+            # Keyed on the battery figure alone: demand_w also follows the load sensor, which may be a live clamp whose
+            # jitter would make a frozen battery snapshot look new. A live battery reading moves from poll to poll.
+            if battery_power_w == track.get("last_battery_w"):
                 return None
-            track["last_reading"] = reading
+            track["last_battery_w"] = battery_power_w
         if mode == MODE_CHARGING:
             requested_w = requested_charge_w
         elif mode == MODE_EXPORTING:
