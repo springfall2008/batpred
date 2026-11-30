@@ -199,6 +199,9 @@ class CarChargerControl:
         # car_n -> when that car began waiting for Octopus or Kraken discovery. Kept per car, so one car whose
         # driver is known cannot keep restarting the clock of another still waiting
         self.charger_control_discovery_since = {}
+        # car_n -> what that car's Intelligent device last said it is, so an entity that drops out for a while
+        # (an HA restart, an integration reload) does not swing the charger between Octopus and Predbat
+        self.charger_control_device_said = {}
         self.charger_control_switch_prefix = switch_prefix
         # Guest charging: deliberately not persisted, so a restart puts Predbat back in charge
         self.charger_control_guest = False
@@ -281,15 +284,24 @@ class CarChargerControl:
         Read from is_charger on its dispatch sensor (Predbat's Octopus and Kraken components), or
         device_type on the charge target entity wired as its octopus_charge_limit (the Octopus
         Energy integration). Only what is stated: guessing from which size the integration fills
-        in would, when wrong, hand the charger to the wrong party. None for a device that does not
-        say - not published yet, an older integration, an Ohme slot sensor - or one that has lost
-        its value, which is not the same as "not the charger".
+        in would, when wrong, hand the charger to the wrong party. None for a device that has not
+        said - not published yet, an older integration, an Ohme slot sensor - which is not the same
+        as "not the charger".
+
+        A device that has said and then loses its value (unknown, unavailable, its attributes gone
+        while HA restarts) keeps its last answer until it says again, so the charger is not handed
+        between Octopus and Predbat each time. Not saved: after a Predbat restart it is cannot tell
+        until the device says again.
         """
         target = self.charger_control_charge_target(car_n)
         target_attribute = None
         if target:
             target_attribute = lambda name: self.get_state_wrapper(target, attribute=name)
-        return intelligent_device_is_charger_explicit(lambda name: self.get_state_wrapper(slot, attribute=name), target_attribute)
+        said = intelligent_device_is_charger_explicit(lambda name: self.get_state_wrapper(slot, attribute=name), target_attribute)
+        if said is None:
+            return self.charger_control_device_said.get(car_n)
+        self.charger_control_device_said[car_n] = said
+        return said
 
     def charger_control_charge_target(self, car_n):
         """The Intelligent charge target entity wired to this car as octopus_charge_limit, or None for a number or nothing."""

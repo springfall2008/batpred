@@ -811,13 +811,35 @@ def test_octopus_rule_charge_target_is_per_car_and_an_entity():
     component.get_state_wrapper = lambda entity_id, default=None, attribute=None: read.append(entity_id) or get_state(entity_id, default=default, attribute=attribute)
     for limits in ([80, target_b], ["re:number.octopus_energy_.+_intelligent_charge_target", target_b], [], 80):
         component.args["octopus_charge_limit"] = limits
+        component.charger_control_device_said = {}
         read.clear()
         assert component.charger_control_octopus_drives_charger(0) is None, limits
         assert read == [DISPATCH, DISPATCH], (limits, read)
     component.get_state_wrapper = get_state
     component.args["octopus_charge_limit"] = TARGET
+    component.charger_control_device_said = {}
     assert component.charger_control_octopus_drives_charger(0) is False
     assert component.charger_control_octopus_drives_charger(1) is None
+
+
+def test_octopus_rule_device_keeps_its_answer_while_it_drops_out():
+    """The integration's charge target losing its attributes for a while (an HA restart) does not hand the
+    charger to Predbat under control: true and back again - the device's last answer stands until it says again."""
+    component = _integration_component("ELECTRIC_VEHICLES")
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [], component.commands
+
+    for lost in ({"state": "unavailable"}, {}):
+        component.sensors[TARGET] = lost
+        assert component.charger_control_octopus_drives_charger(0) is False, lost
+        run_async(component.charger_control_tick(_now()))
+        assert component.commands == [], (lost, component.commands)
+
+    # Saying something else replaces it
+    component.sensors[TARGET] = {"state": 80, "device_type": "ELECTRIC_VEHICLE_CHARGERS"}
+    assert component.charger_control_octopus_drives_charger(0) is True
+    component.sensors[TARGET] = {"state": "unavailable"}
+    assert component.charger_control_octopus_drives_charger(0) is True
 
 
 def test_octopus_rule_waits_for_octopus_discovery():
@@ -988,7 +1010,10 @@ def test_octopus_rule_other_slot_owner_second_car():
     component.sensors = {DISPATCH: {"is_charger": False}, dispatch_b: {"is_charger": "unknown"}}
     assert component.charger_control_octopus_drives_charger(0) is True
     assert component.charger_control_octopus_drives_car(0) is False
-    # A second car whose sensor has lost its value cannot be told, rather than handed to Octopus with the Ohme
+    # A second car whose sensor has lost its value keeps what it last said, rather than being handed to Octopus with the Ohme
+    assert component.charger_control_octopus_drives_charger(1) is False
+    assert component.charger_control_octopus_drives_car(1) is True
+    component.charger_control_device_said = {}
     assert component.charger_control_octopus_drives_charger(1) is None
     assert component.charger_control_octopus_drives_car(1) is False
 
@@ -1889,6 +1914,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_rule_integration_sizes_are_not_enough()
     test_octopus_rule_is_charger_wins_over_device_type()
     test_octopus_rule_charge_target_is_per_car_and_an_entity()
+    test_octopus_rule_device_keeps_its_answer_while_it_drops_out()
     test_octopus_rule_waits_for_octopus_discovery()
     test_octopus_rule_does_not_wait_without_octopus_automatic()
     test_octopus_rule_waits_for_kraken()
