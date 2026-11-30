@@ -669,6 +669,29 @@ def run_log_replay(my_predbat, args, overrides, pv_outcome=None, suffix=None):
     return summary
 
 
+def run_log_replays(my_predbat, args, overrides, new_instance=None, replay=None):
+    """Replay args.replay_log once, or once per PV outcome with --replay_pv_outcome all, and return the outcome summaries.
+
+    Each outcome after the first replays on a fresh instance from new_instance (create_predbat), so nothing one
+    simulated day leaves behind reaches the next, and with several outcomes each run's files carry the outcome as a
+    suffix. replay is run_log_replay, passed in by tests. Raises ValueError when --replay_pv_outcome is given without
+    both --debug_file and --replay_log. Returns a list of (outcome, summary) for the replays that produced one.
+    """
+    new_instance = new_instance or create_predbat
+    replay = replay or run_log_replay
+    if args.replay_pv_outcome and not (args.debug_file and args.replay_log):
+        raise ValueError("--replay_pv_outcome replays a log, so it needs both --debug_file and --replay_log")
+    outcomes = list(PV_OUTCOMES) if args.replay_pv_outcome == "all" else [args.replay_pv_outcome]
+    results = []
+    for index, outcome in enumerate(outcomes):
+        instance = my_predbat if index == 0 else new_instance()
+        suffix = outcome if len(outcomes) > 1 else None
+        summary = replay(instance, args, overrides, outcome, suffix)
+        if summary is not None:
+            results.append((outcome or "actual", summary))
+    return results
+
+
 def main():
     # The suite replays the same few debug dumps dozens of times; parse each once (see DEBUG_YAML_PARSE_CACHE)
     import userinterface
@@ -1365,19 +1388,12 @@ def main():
         sys.exit(0)
 
     overrides = dict(parse_override(text) for text in (args.override or []))
-    if args.replay_pv_outcome and not (args.debug_file and args.replay_log):
-        print("ERROR: --replay_pv_outcome replays a log, so it needs both --debug_file and --replay_log")
-        sys.exit(2)
-    if args.debug_file and args.replay_log:
-        outcomes = list(PV_OUTCOMES) if args.replay_pv_outcome == "all" else [args.replay_pv_outcome]
-        results = []
-        for index, outcome in enumerate(outcomes):
-            # Each outcome replays from a fresh instance, so nothing one simulated day leaves behind reaches the next
-            instance = my_predbat if index == 0 else create_predbat()
-            suffix = outcome if len(outcomes) > 1 else None
-            summary = run_log_replay(instance, args, overrides, outcome, suffix)
-            if summary is not None:
-                results.append((outcome or "actual", summary))
+    if args.replay_pv_outcome or (args.debug_file and args.replay_log):
+        try:
+            results = run_log_replays(my_predbat, args, overrides)
+        except ValueError as error:
+            print("ERROR: {}".format(error))
+            sys.exit(2)
         if args.replay_pv_outcome:
             print("\n".join(format_outcome_table(results)))
         sys.exit(0)

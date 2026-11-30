@@ -8,6 +8,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import tests.replay_forward as replay_forward_module
+
 import pytz
 
 from utils import MinuteArray
@@ -328,22 +330,22 @@ def test_pv_outcome_helpers(my_predbat):
             failed += 1
         except ValueError:
             pass
-        if pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 0, 1):
+        if pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 1):
             print("ERROR: a forecast that covers the replay should give no notes")
             failed += 1
-        if not any("ends at 00:01" in note for note in pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 0, 600)):
+        if not any("ends at 00:01" in note for note in pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 600)):
             print("ERROR: a replay past the forecast's end should say so")
             failed += 1
         # An older dump with no p90 falls back to p50, as live does, and says so
         my_predbat.pv_forecast_minute90 = {}
         series = pv_outcome_series(my_predbat, "pv90")
-        notes = pv_outcome_notes(my_predbat, "pv90", series, 0, 1)
+        notes = pv_outcome_notes(my_predbat, "pv90", series, 1)
         if series != {0: 0.05, 1: 0.05} or not any("no separate PV90" in note for note in notes):
             print("ERROR: a dump with no PV90 should fall back to PV50 with a note, got {} and {}".format(series, notes))
             failed += 1
         my_predbat.pv_forecast_minute10 = {}
         # Past the replay's end too, so only the no-forecast note should appear, not a misleading "ends at" one
-        notes = pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 0, 600)
+        notes = pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 600)
         if len(notes) != 1 or "no pv10 PV forecast" not in notes[0]:
             print("ERROR: an outcome with no forecast should give just the note that it feeds no PV, got {}".format(notes))
             failed += 1
@@ -763,7 +765,50 @@ def test_outcome_minutes_across_clock_change():
     return 0
 
 
-STATE_RATES_LOG ="""2026-10-04 11:50:00.000000: --------------- PredBat - update at 2026-10-04 11:50:00+01:00 with clock skew 0 minutes, minutes now 710
+def test_replay_runs_reads_outcome_by_real_time():
+    """replay_runs feeds each gap the outcome PV at real minutes since the yaml, not at the run's wall-clock minute.
+
+    On the day the clocks go back, from a 00:30 BST yaml, runs at 11:00 and 12:00 GMT. The series has PV only at keys
+    720-779: real 12:00-13:00 BST, which is 11:00-12:00 GMT, so the second gap. Read by wall-clock minutes (660 and
+    720 for the two runs) the first gap would take that hour instead. The plan and the battery model are stubbed out,
+    so only replay_runs' own stepping is under test.
+    """
+    zone = pytz.timezone("Europe/London")
+    yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
+    today = (0.0, 0.0, 0.0, 0.0)
+    runs = [
+        {"time": "2026-10-25 11:00:00+00:00", "minute": 11 * 60, "minutes_now": 11 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
+        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
+    ]
+    series = {minute: 1.0 for minute in range(12 * 60, 13 * 60)}
+    bat = SimpleNamespace(soc_kw=5.0, soc_max=10.0, soc_percent=50, minutes_now=30, now_utc=yaml_now, inverters=[], reserve_percent=4, num_cars=0, car_charging_slots=[], replay_rates_logged=True, log=lambda *args: None)
+    fed = []
+
+    def fake_simulate_soc(my_predbat, soc, gap, pv_kwh, load_kwh, totals=None):
+        """Record the PV the gap is fed and leave the battery alone."""
+        fed.append((gap, pv_kwh))
+        return soc
+
+    def fake_apply_run(my_predbat, prev, run):
+        """Move the clock to the run's own wall-clock minute, as apply_run does."""
+        my_predbat.minutes_now = run["minutes_now"]
+
+    stubs = {"simulate_soc": fake_simulate_soc, "apply_run": fake_apply_run, "rebuild_load_pv_models": lambda my_predbat: None, "model_car_charging_now": lambda my_predbat: None, "refresh_load_forecast": lambda my_predbat, run: None}
+    saved = {name: getattr(replay_forward_module, name) for name in stubs}
+    try:
+        for name, stub in stubs.items():
+            setattr(replay_forward_module, name, stub)
+        replay_forward_module.replay_runs(bat, runs, None, None, today, True, True, pv_series=series)
+    finally:
+        for name, original in saved.items():
+            setattr(replay_forward_module, name, original)
+    if fed != [(690, 0.0), (60, 60.0)]:
+        print("ERROR: across the clock change replay_runs should feed the PV hour to the second gap (690 real minutes, then 60), got {}".format(fed))
+        return 1
+    return 0
+
+
+STATE_RATES_LOG = """2026-10-04 11:50:00.000000: --------------- PredBat - update at 2026-10-04 11:50:00+01:00 with clock skew 0 minutes, minutes now 710
 2026-10-04 11:50:01.000000: Replay input: rates changed, from 11:50 import [[0, 7.5], [10, 31.16]] 30 export [[0, 15.0]] 20 import_base [] 0 export_base [[0, 15.0]] 20
 2026-10-04 11:55:00.000000: --------------- PredBat - update at 2026-10-04 11:55:00+01:00 with clock skew 0 minutes, minutes now 715
 2026-10-04 11:55:01.000000: Current data so far today: load 3.96kWh, import 21.27kWh, export 8.57kWh, PV 3.46kWh
@@ -1301,6 +1346,7 @@ def run_replay_forward_tests(my_predbat):
     failed += test_apply_run_clears_p90_signatures()
     failed += test_clocks_go_back()
     failed += test_outcome_minutes_across_clock_change()
+    failed += test_replay_runs_reads_outcome_by_real_time()
     failed += test_replay_state_and_rates()
     failed += test_apply_logged_rates_from_before_midnight()
     failed += test_load_exact()

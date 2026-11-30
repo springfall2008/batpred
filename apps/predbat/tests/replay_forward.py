@@ -539,7 +539,7 @@ def pv_outcome_series(my_predbat, outcome):
     return dict(source or {})
 
 
-def pv_outcome_notes(my_predbat, outcome, series, start, until_minutes):
+def pv_outcome_notes(my_predbat, outcome, series, until_minutes):
     """Warnings about an outcome's PV series that would otherwise make its result misleading, as lines of text.
 
     An empty series feeds no PV at all; a PV90 series identical to PV50 means the forecast source published no p90
@@ -855,7 +855,7 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
     my_predbat.replay_rates_logged = any(run.get("rates") for run in runs)
     if not quiet:
         last_minute = min(until_minutes, runs[-1]["minute"]) if until_minutes is not None else runs[-1]["minute"]
-        for note in pv_outcome_notes(my_predbat, pv_outcome, pv_series, start, last_minute):
+        for note in pv_outcome_notes(my_predbat, pv_outcome, pv_series, last_minute):
             print(note)
     if not quiet and not any(run.get(store) for run in runs for store in REPLAY_INPUT_STORES):
         print("Replay note: this log has no 'Replay input:' lines (Predbat before they were added), so the forecasts come from the yaml and the car, dispatches and other state from the human-readable lines. Expect approximate plans, not a match.")
@@ -941,7 +941,7 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
     # The outcome series counts real minutes from the yaml day's midnight, so it is read by real time elapsed since
     # the yaml rather than by each run's wall-clock minute, which repeats or skips an hour when the clocks change.
     # The series is frozen at the yaml, so its keys stay on the yaml's midnight however the clock moves after
-    # (test_outcome_minutes_across_clock_change)
+    # (test_outcome_minutes_across_clock_change, test_replay_runs_reads_outcome_by_real_time)
     elapsed = my_predbat.minutes_now
     prev = yaml_stand_in(my_predbat.now_utc, yaml_today)
     rows = []

@@ -281,6 +281,58 @@ def run_replay_roundtrip_day_tests(my_predbat):
     return check_roundtrip("Round trip, 24 hours", start, cycles, load_profile, pv_profile, {"battery_size": 18.08, "battery_rate_max": 5500, "inverter_limit": 6000, "export_limit": 6000})
 
 
+def test_replay_pv_outcome_all_wiring():
+    """--replay_pv_outcome all replays every outcome in order, each after the first on a fresh instance, with its suffix.
+
+    The replay itself is stubbed, so this pins run_log_replays' wiring only; run_replay_pv_outcome_tests covers the
+    replays. Also checks the flag is refused without both --debug_file and --replay_log.
+    """
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    from types import SimpleNamespace
+
+    from unit_test import run_log_replays
+
+    failed = 0
+    first = object()
+    made = []
+    calls = []
+
+    def new_instance():
+        """A distinct stand-in instance per outcome."""
+        made.append(object())
+        return made[-1]
+
+    def replay(instance, args, overrides, outcome, suffix):
+        """Record the call and return a summary naming the outcome."""
+        calls.append((instance, outcome, suffix))
+        return {"outcome": outcome}
+
+    args = SimpleNamespace(replay_pv_outcome="all", debug_file="d.yaml", replay_log="p.log")
+    results = run_log_replays(first, args, {}, new_instance=new_instance, replay=replay)
+    if [call[1] for call in calls] != ["actual", "pv10", "pv50", "pv90"] or [call[2] for call in calls] != ["actual", "pv10", "pv50", "pv90"]:
+        print("ERROR: all should replay actual, pv10, pv50, pv90 in order, each with its own suffix, got {}".format([(call[1], call[2]) for call in calls]))
+        failed += 1
+    if calls[0][0] is not first or [call[0] for call in calls[1:]] != made or len(made) != 3:
+        print("ERROR: the first outcome should use the instance given and each later one a fresh instance")
+        failed += 1
+    if [name for name, _ in results] != ["actual", "pv10", "pv50", "pv90"]:
+        print("ERROR: all should return a summary per outcome, got {}".format(results))
+        failed += 1
+    calls.clear()
+    run_log_replays(first, SimpleNamespace(replay_pv_outcome="pv50", debug_file="d.yaml", replay_log="p.log"), {}, new_instance=new_instance, replay=replay)
+    if calls != [(first, "pv50", None)]:
+        print("ERROR: a single outcome should replay once on the instance given, with no suffix, got {}".format(calls))
+        failed += 1
+    for missing in ({"debug_file": None, "replay_log": "p.log"}, {"debug_file": "d.yaml", "replay_log": None}):
+        try:
+            run_log_replays(first, SimpleNamespace(replay_pv_outcome="all", **missing), {}, new_instance=new_instance, replay=replay)
+            print("ERROR: --replay_pv_outcome without {} should be refused".format(" and ".join(name for name, value in missing.items() if not value)))
+            failed += 1
+        except ValueError:
+            pass
+    return failed
+
+
 def run_replay_pv_outcome_tests(my_predbat):
     """A closed-loop replay of an hour of midday PV, once per forecast case: the PV fed in follows the yaml's forecast.
 
@@ -307,6 +359,7 @@ def run_replay_pv_outcome_tests(my_predbat):
             rows = replay_forward(replayer, yaml_path, log_path, quiet=True, simulate=True, pv_outcome=outcome)
             results[outcome] = outcome_summary(replayer, rows)
             pv_at[outcome] = [row["pv_kwh"] for row in rows]
+    failed += test_replay_pv_outcome_all_wiring()
     pv10, pv50, pv90 = results["pv10"], results["pv50"], results["pv90"]
     print("PV outcome replay: " + ", ".join("{} PV {} kWh end SoC {} kWh cost {}p after end value {}p".format(name, summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_p"], summary["cost_less_end_value_p"]) for name, summary in results.items()))
     # The yaml is taken at 11:00 and the runs follow every 5 minutes, so by the 6th run (11:30) PV50 has fed half an
