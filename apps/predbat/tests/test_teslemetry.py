@@ -58,6 +58,7 @@ class MockTeslemetryAPI(TeslemetryAPI):
         self._unplanned_export_checked = None
         self._unplanned_export_peak_w = 0
         self.soc_max_real = False
+        self.reset_soc_estimate()
         self.dashboard_items = {}
         self.log_messages = []
         self.entity_states = {}

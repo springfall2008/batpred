@@ -2228,6 +2228,10 @@ The first time Predbat starts with the Sigenergy Cloud integration enabled, Sige
 You must click the approval link in that email before Predbat can subscribe to live data from the MQTT broker.
 Once approved, the authorisation persists and no further action is required.
 
+Until the request is approved, `sensor.predbat_sigenergy_<slug>_onboard_status` reads `pending_approval`; it reads `active` once Predbat controls the system.
+If the system is ever offboarded, for example with the offboard switch below or by removing and re-adding the Sigenergy connection, Sigenergy removes Predbat's access.
+Predbat then requests access again on its next start, the sensor reads `pending_approval`, and the account holder must approve the new request before Predbat can read or control the system.
+
 ### Temporarily returning control to the Sigenergy app
 
 While your system is in VPP mode, the native Sigenergy app cannot send its own schedule or mode commands.
@@ -2690,6 +2694,7 @@ To run PredBat with Solis hybrid inverters with firmware level prior to FB00 (yo
 5. Ensure that the inverter is set to Control Mode 35 - on the Solax integration this is `Timed Charge/Discharge`.
    If you want to use the `Reserve` functionality within PredBat you will need to select `Backup/Reserve` (code 51) instead but be aware that this is not fully tested.
    In due course, these mode settings will be incorporated into the code.
+   With **energy_control_switch** set in `apps.yaml` Predbat switches the Timed Charge/Discharge mode on and off itself. Without it, Predbat warns, at most once an hour for each warning (as Info in between), when it cannot make sure of grid charging, or cannot set timed discharge for a forced export or an export hold.
 
 6. Your inverter will require a "button press" triggered by Predbat to update the schedules. Some Solis inverter integrations feature a combined charge/discharge update button, in which case a single `apps.yaml` entry of:
 
@@ -2733,7 +2738,7 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
    Grid charging matters too: in any of the `No Grid Charging` modes a charge slot cannot charge from the grid, so Predbat puts the switch back to `Backup/Reserve` if it finds it there (for example after a period controlled by SolisCloud).
    During a freeze or hold Predbat switches to `Backup/Reserve - No Grid Charging`, so the inverter does not import from the grid to reach the raised reserve, and back to `Backup/Reserve` afterwards.
    For **freeze exporting** it switches to `Feed-in priority - No Grid Charging`, so solar goes to the house and then the grid rather than into the battery, while the battery still covers the house load down to the inverter's own minimum SoC.
-   If **energy_control_switch** is missing from your `apps.yaml`, Predbat warns during charge slots and you will need to keep the switch on `Backup/Reserve` yourself.
+   If **energy_control_switch** is missing from your `apps.yaml`, Predbat cannot change the switch, and no single setting covers both charge slots and holds: charge slots need `Backup/Reserve`, while freeze charging and holds need `Backup/Reserve - No Grid Charging`. On `Backup/Reserve`, which allows grid charging, the inverter imports from the grid to reach a reserve Predbat raises for a hold; on a `No Grid Charging` mode a charge slot cannot charge from the grid; and on a mode without the Battery Reserve the battery keeps discharging. Either move the switch by hand between the two settings, or add **energy_control_switch** so Predbat does it. Predbat warns about this during charge slots and during freeze charging and holds, each warning at most once an hour (as Info in between).
    If you use the pre-FB00 setup (`inverter_type: "GS"`) on this firmware, charging can appear to work but exports will not, and Predbat will repeatedly report control interference on the Energy Storage Control Switch.
 
 6. Note: Predbat will read the minimum SoC level set on the inverter via **number.solis_inverter_battery_minimum_soc** configured in `apps.yaml`.
@@ -3022,6 +3027,12 @@ This setup drives the Powerwall through the [Teslemetry](https://www.home-assist
 
 Charging dispatches the battery at minus the charge rate Predbat chose, exporting dispatches it at the discharge rate, and charge or export freeze dispatches 0 W to hold it. Predbat writes a new rate after it sends the dispatch, so the first dispatch of a charge or export window can run at the previous rate (after idle, the maximum) for one cycle. Each dispatch lasts 10 minutes and is re-sent every Predbat cycle, so the Powerwall returns to its normal operation on its own if Predbat stops. Predbat never changes the operation mode, export rule, grid charging or backup reserve with this template.
 
+### How Predbat reads a Powerwall's battery level
+
+Tesla's cloud only updates the battery percentage about every 5 minutes, although the battery power updates every time Predbat polls (every 2 minutes). During a fast export that can leave the reading several percent behind the real battery, so an export would run past its target before Predbat saw it arrive.
+
+So Predbat estimates the level in between. When the percentage changes, Predbat takes it as up to date, then works the level down from it using the battery power it measures, every minute, allowing for your battery discharge and inverter losses (`battery_loss_discharge`, `inverter_loss`). The estimate only ever moves down from the last reading: while charging, Predbat uses the reading as it is, so a hold can never ask the Powerwall for a reserve above its real level (which it would fill from the grid). The `sensor.predbat_teslemetry_soc` sensor shows the estimate, with the reading Tesla last reported in its `raw_percent` attribute and that reading's age in `raw_age_seconds`.
+
 ### How Predbat holds a Powerwall
 
 This applies to both the Teslemetry component and the manual configuration below (`inverter_type: TESLA`).
@@ -3029,6 +3040,10 @@ This applies to both the Teslemetry component and the manual configuration below
 A Powerwall has no way to pause its discharge, so when the plan holds the battery (Freeze charging, Hold charging, Hold for car, Hold for iBoost) Predbat sets the backup reserve to the battery's current charge level, **rounded down** to a whole percent. On most other inverters the reserve is set 1% above the charge level, but a Powerwall charges from the grid to reach a backup reserve above its charge level - even with grid charging turned off - so that would turn every hold into a grid import at whatever the current rate is.
 
 The trade-off is that the battery may drift down by just under 1% before the reserve stops it. If the reserve minimum (`set_reserve_min` / `battery_min_soc`) is above the current charge level, the reserve is still set to that minimum and the Powerwall will charge up to it.
+
+A Powerwall can't hold flat anywhere from 81% to 96%. It honours a reserve of 0-80% or exactly 100%, so a hold in that band runs as a cycle: the battery covers the house, then the grid tops it back up (see the Teslemetry component above). Each top-up loses energy on the way into and out of the battery. When it plans, Predbat counts that loss against a hold in the band, at the import rate during the hold, so it only plans such a hold when the hold is worth more than the loss. Often it will hold at 80% or below, or charge to 97% or above, instead. The predicted cost shown in the plan does not include this loss.
+
+Predbat also never plans an export window shorter than 10 minutes on a Powerwall. The Powerwall takes a couple of minutes to start exporting, so most of a 5 minute export would be lost.
 
 ### Manual configuration via Home Assistant integrations
 
@@ -4216,5 +4231,9 @@ Sets the number of seconds between polls of inverter settings.
 
 Optional, defaults to 0. Set it when the inverter stores its charge and discharge rates in steps of this percentage of nominal battery capacity (the built-in GivEnergy `GE` type uses 1).
 Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle. A read-back above the rate written still has to be within 5% of the rate ceiling, so this suits an inverter that rounds its rates down.
+
+### min_export_minutes
+
+Optional, defaults to 5. The shortest export window, in minutes, that the inverter can act on. Predbat never plans an export window shorter than this, and with several inverters the largest value applies. The built-in Tesla Powerwall `TESLA` type uses 10, because a Powerwall takes a couple of minutes to start exporting (#6434).
 
 <!-- markdownlint-enable MD046 -->

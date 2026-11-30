@@ -333,6 +333,12 @@ class TestHAInterface:
                 print("Warn: Service for entity {} not a switch".format(entity_id))
             elif entity_id in self.dummy_items:
                 self.dummy_items[entity_id] = "off"
+        elif service in ["input_boolean/turn_on", "input_boolean/turn_off"]:
+            entity_id = kwargs.get("entity_id", None)
+            if not entity_id.startswith("input_boolean."):
+                print("Warn: Service for entity {} not an input_boolean".format(entity_id))
+            elif entity_id in self.dummy_items:
+                self.dummy_items[entity_id] = "on" if service.endswith("turn_on") else "off"
         elif service == "select/select_option":
             entity_id = kwargs.get("entity_id", None)
             if not entity_id.startswith("select."):
@@ -416,6 +422,8 @@ class TestInverter:
     def __init__(self):
         self.id = 0
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
 
     def refresh_config(self, quiet=False):
         """
@@ -711,6 +719,8 @@ def reset_inverter(my_predbat):
     my_predbat.battery_loss_discharge = 1.0
     my_predbat.inverter_hybrid = False
     my_predbat.inverter_support_feedin_first = False
+    my_predbat.inverter_reserve_full_only_above_80 = False
+    my_predbat.min_export_minutes = 5
     my_predbat.battery_charge_power_curve = {}
     my_predbat.battery_discharge_power_curve = {}
     my_predbat.battery_rate_max_scaling = 1.0

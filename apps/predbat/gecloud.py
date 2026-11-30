@@ -242,6 +242,10 @@ EVC_COMMAND_STOP = "stop-charge"
 # Where the EVC control switch is persisted, so an off survives a restart
 EVC_STORAGE_MODULE = "gecloud"
 EVC_CONTROL_STATE = "evc_control_state"
+# A charger with no fresh data point for this long publishes its import power as unknown. GE Cloud is read in a 10 minute window
+# and the last reading is kept when it returns none, so a charger that went offline mid-charge would otherwise keep
+# reading as charging (car_charging_now) and hold the house battery until it came back.
+EVC_DATA_STALE_MINUTES = 20
 
 # Unsupported commands
 EVC_BLACKLIST_COMMANDS = ["installation-mode", "perform-factory-reset", "rename-id-tag", "delete-id-tags", "change-randomised-delay-duration"]
@@ -747,8 +751,12 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.register_entity_map = {}
         self.long_poll_active = False
         self.pending_writes = {}
+        # {device: set(setting ids)} whose last read failed, so the cached value was kept but may not be what
+        # the inverter holds; rewrite_unconfirmed_settings() writes a control register's cached value back
+        self.unconfirmed_settings = {}
         self.evc_device = {}
         self.evc_data = {}
+        self.evc_data_fresh = {}
         self.evc_sessions = {}
         self.evc_status_unknown = set()
         self.evc_start_skipped = set()
@@ -1304,10 +1312,51 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             app="gecloud",
         )
 
-    async def publish_evc_data(self, serial, evc_data):
+    def evc_point_time(self, point, now):
+        """
+        When an EV charger data point was taken, from its own timestamp, so staleness runs from the charger's last data
+        and not from the poll that saw it (the query covers the last 10 minutes). A missing or unreadable timestamp is
+        taken as now, and one ahead of the clock is capped at now.
+        """
+        try:
+            stamp = datetime.fromisoformat(str(point.get("timestamp", "")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            return min(stamp.astimezone(timezone.utc), now)
+        except (TypeError, ValueError):
+            return now
+
+    def evc_data_stale(self, uuid):
+        """
+        Whether charger uuid has had no fresh data point for EVC_DATA_STALE_MINUTES (or none yet), so its last
+        reading is no evidence of what it is doing now.
+        """
+        fresh = self.evc_data_fresh.get(uuid)
+        if fresh is None:
+            return True
+        return self.now_utc_exact.astimezone(timezone.utc) - fresh > timedelta(minutes=EVC_DATA_STALE_MINUTES)
+
+    def publish_evc_import_power(self, entity_name, state):
+        """
+        Publish an EV charger's import power (W) - car_charging_now for GE Cloud chargers.
+        """
+        self.dashboard_item(
+            entity_name + "_evc_power_active_import",
+            state=state,
+            attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"},
+            app="gecloud",
+        )
+
+    async def publish_evc_data(self, serial, evc_data, stale=False):
         """
         Data passed in is a dictionary of measurands according to EVC_DATA_POINTS
+
+        stale: no fresh data point for EVC_DATA_STALE_MINUTES - the import power, which is car_charging_now, is
+        published unknown (no evidence) rather than as the last reading
         """
+        if stale and not any(EVC_DATA_POINTS.get(key) == "Power.Active.Import" for key in evc_data):
+            # The last data point carried no import power, so the loop below would leave the old reading in place
+            self.publish_evc_import_power(f"sensor.{self.prefix}_gecloud_{serial}".lower(), "unknown")
         for key in evc_data:
             entity_name = f"sensor.{self.prefix}_gecloud_{serial}"
             entity_name = entity_name.lower()
@@ -1333,7 +1382,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 elif measurand == "Power.Active.Export":
                     self.dashboard_item(entity_name + "_evc_power_active_export", state=(state * 1000), attributes={"friendly_name": "EV Charger Export Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"}, app="gecloud")
                 elif measurand == "Power.Active.Import":
-                    self.dashboard_item(entity_name + "_evc_power_active_import", state=(state * 1000), attributes={"friendly_name": "EV Charger Import Power", "icon": "mdi:ev-station", "unit_of_measurement": "W", "device_class": "power"}, app="gecloud")
+                    self.publish_evc_import_power(entity_name, "unknown" if stale else state * 1000)
                 elif measurand == "Power.Factor":
                     self.dashboard_item(entity_name + "_evc_power_factor", state=state, attributes={"friendly_name": "EV Charger Power Factor", "icon": "mdi:ev-station", "unit_of_measurement": "*", "device_class": "power_factor"}, app="gecloud")
                 elif measurand == "Power.Offered":
@@ -2634,6 +2683,10 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.set_arg_auto("car_charging_plugged", plugged_entities)
         self.log("GECloud: Setting car_charging_power to {}".format(power_entities))
         self.set_arg_auto("car_charging_power", power_entities)
+        # The same import power is the evidence the car is charging, as for Ohme, Zappi, Wallbox and Hypervolt: it holds the
+        # battery for a car seen charging even when Predbat does not plan or start the charger. A user's own sensor wins.
+        self.log("GECloud: Setting car_charging_now to {}".format(power_entities))
+        self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
 
     def select_poll_devices(self, devices):
         """
@@ -2664,7 +2717,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
 
         # Every store rather than just the devices polled until now, so entries that never were polled
         # (settings restored from the storage cache for hardware that has since gone) are dropped too
-        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list)
+        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings)
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:
                 store.pop(device, None)
@@ -2835,7 +2888,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 serial = self.evc_device[uuid].get("serial_number", "unknown")
                 self.evc_data[uuid] = await self.async_get_evc_device_data(uuid, self.evc_data.get(uuid, {}))
                 self.evc_sessions[uuid] = await self.async_get_evc_sessions(uuid, self.evc_sessions.get(uuid, []))
-                await self.publish_evc_data(serial, self.evc_data[uuid])
+                await self.publish_evc_data(serial, self.evc_data[uuid], stale=self.evc_data_stale(uuid))
                 await self.publish_evc_device(serial, self.evc_device[uuid])
 
             if self.charger_control_active:
@@ -2857,6 +2910,11 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 # done, so the next cycle tries again - for a release, that is what stops a
                 # stopped car being stranded
                 self.log("GECloud: Warn: EV charger control failed, will retry: {}".format(exc))
+
+        if not first:
+            # A control register whose read failed last cycle may not hold the cached value, so write it back
+            for device in self.device_list:
+                await self.rewrite_unconfirmed_settings(device)
 
         self.check_control_reread_triggers(first)
         if first or devices_changed or (seconds % (10 * 60) == 0) or self.control_reread_reason:
@@ -2991,10 +3049,9 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         -7	The device is currently locked and cannot be modified	No
 
         """
-        if serial in self.pending_writes:
-            for pending in self.pending_writes[serial]:
-                if pending["setting_id"] == setting_id:
-                    return {"value": pending["value"], "context": "predbat"}
+        found, pending_value = self.pending_write_value(serial, setting_id)
+        if found:
+            return {"value": pending_value, "context": "predbat"}
 
         if self.device_held(serial):
             return None
@@ -3105,6 +3162,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                     await asyncio.sleep(random.random() * (3 + retry))
                 else:
                     self.pending_writes[serial].append({"setting_id": setting_id, "value": data_value})
+                    self.unconfirmed_settings.get(serial, set()).discard(setting_id)
                     self.clear_device_hold(serial)
                     break
             await asyncio.sleep(RETRY_FACTOR * (retry + 1))
@@ -3325,9 +3383,16 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 else:
                     value = None
 
+                found, pending_value = self.pending_write_value(serial, sid)
+                if found:
+                    # Written while this read was in flight: the read may have been answered before the write
+                    # landed, and storing it would rewind the cache to the value from before the write
+                    value = pending_value
+
                 if value is None and sid in results:
-                    # Keep previous failure on read failure
-                    pass
+                    # Keep the previous value on a read failure, but it can no longer be trusted
+                    if not first:
+                        self.unconfirmed_settings.setdefault(serial, set()).add(sid)
                 else:
                     results[sid] = {
                         "name": name,
@@ -3335,7 +3400,76 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                         "validation_rules": validation_rules,
                         "validation": validation,
                     }
+                    if value is not None:
+                        self.unconfirmed_settings.get(serial, set()).discard(sid)
         return results
+
+    def pending_write_value(self, serial, setting_id):
+        """
+        The newest value Predbat wrote to a setting since the pending writes were last cleared, as (found, value)
+
+        The newest rather than the first, as a setting written twice in one cycle (a hold, then its release)
+        holds the later value.
+        """
+        for pending in reversed(self.pending_writes.get(serial, [])):
+            if pending["setting_id"] == setting_id:
+                return True, pending["value"]
+        return False, None
+
+    @writes
+    async def rewrite_unconfirmed_settings(self, device):
+        """
+        Write the cached value back to each control register whose last read failed, once.
+
+        A failed read keeps the cached value, so Predbat goes on believing the register holds it and makes no
+        write of its own when that is already its target - while the inverter may hold something else (a write
+        that timed out but landed later, or a change made elsewhere). Writing the cached value back makes the
+        two agree again. Only registers Predbat drives (control_register_keys()) are written, and each is tried
+        once: if the write fails too, the next failed read marks it again. Nothing is written while read only,
+        with inverter control off or while the device is held off, and the registers stay unconfirmed until then.
+        Returns True if a register was rewritten.
+
+        Plan writes (number_event/switch_event) run on the caller's thread, not this component's loop, so one can
+        land while the rewrite is under way. A plan write that succeeds clears the register's mark, so each mark
+        is checked just before its write rather than taken from a snapshot. A plan write that lands while the
+        rewrite's own request is in flight moves the cached value: the newer value is kept and the register is
+        marked again, so the next cycle writes that value back if nothing has confirmed it by then.
+        """
+        unconfirmed = self.unconfirmed_settings.get(device)
+        if not unconfirmed:
+            return False
+        if not self.inverter_control or self.read_only_now() or self.device_held(device):
+            return False
+        control_keys = self.control_register_keys(device)
+        registers = self.settings.get(device, {})
+        keys = sorted(key for key in unconfirmed if key in control_keys)
+        # A register Predbat does not drive is never rewritten; the next failed read marks it again
+        unconfirmed.intersection_update(control_keys)
+        changed = False
+        for key in keys:
+            if key not in unconfirmed:
+                # Written by the plan since the snapshot, so the inverter holds what Predbat has for it
+                continue
+            unconfirmed.discard(key)
+            setting = registers.get(key, None)
+            if not setting or setting.get("value", None) is None or "writeonly" in (setting.get("validation_rules", None) or []):
+                continue
+            value = setting["value"]
+            self.log("GECloud: Rewriting {} ({}) to {} for {}: its last read failed, so the inverter may not hold the value Predbat has for it".format(setting.get("name", ""), key, value, device))
+            result = await self.async_write_inverter_setting(device, key, value)
+            if setting.get("value", None) != value:
+                # A plan write landed while this one was in flight: keep its newer value, and as the two requests
+                # may have reached the inverter in either order, mark the register so the next cycle checks it
+                self.log("GECloud: Warn: {} ({}) for {} was written to {} during its rewrite, keeping the newer value".format(setting.get("name", ""), key, device, setting.get("value", None)))
+                unconfirmed.add(key)
+            elif result and ("value" in result):
+                setting["value"] = result["value"]
+                changed = True
+            else:
+                self.log("GECloud: Warn: Rewrite of {} ({}) for {} failed, it is checked again on the next control register read".format(setting.get("name", ""), key, device))
+        if changed:
+            await self.publish_registers(device, registers)
+        return changed
 
     async def async_get_smart_device_data(self, uuid):
         """
@@ -3387,6 +3521,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         # Get the latest measurements from the most recent timestamp
         if data_points:
             latest_point = data_points[-1]  # Get most recent data point
+            self.evc_data_fresh[uuid] = self.evc_point_time(latest_point, now)
             meter_id = latest_point.get("meter_id", -1)
             if meter_id == EVC_METER_CHARGER:
                 for measurement in latest_point.get("measurements", []):

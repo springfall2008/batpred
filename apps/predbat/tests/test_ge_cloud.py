@@ -65,6 +65,7 @@ class MockGECloudDirect(GECloudDirect):
         self.evc_device_list = []
         self.evc_device = {}
         self.evc_data = {}
+        self.evc_data_fresh = {}
         self.evc_sessions = {}
         self.evc_status_unknown = set()
         self.evc_start_skipped = set()
@@ -75,6 +76,7 @@ class MockGECloudDirect(GECloudDirect):
         self.entity_states = {}
         self.entity_attributes = {}
         self.pending_writes = {}
+        self.unconfirmed_settings = {}
         self.register_entity_map = {}
         self.polling_mode = False
         # ge_cloud_poll_settings off, the components.py default; register read state as initialize() leaves it
@@ -361,6 +363,7 @@ def test_ge_cloud(my_predbat=None):
         ("publish_registers", _test_publish_registers, "Publish registers"),
         ("publish_registers_bracketed_options", _test_publish_registers_bracketed_options, "Publish registers with bracketed or unparseable option validation"),
         ("publish_evc_data", _test_publish_evc_data, "Publish EVC data"),
+        ("evc_data_stale", _test_evc_data_stale, "A charger with no fresh data point publishes no import power"),
         ("automatic_config", _test_async_automatic_config, "Automatic config"),
         ("grid_charge_only", _test_grid_charge_only, "Charge rate marked grid_charge_only on the 3-phase register set"),
         ("discovery_direct", _test_build_discovery_battery_only_direct, "build_discovery: single battery, direct composition"),
@@ -406,6 +409,13 @@ def test_ge_cloud(my_predbat=None):
         ("inverter_control_setting", _test_inverter_control_setting, "ge_cloud_inverter_control defaults to on"),
         ("inverter_control_off_run", _test_inverter_control_off_run, "Inverter control off skips inverter config and default options"),
         ("inverter_control_off_user_writes", _test_inverter_control_off_user_writes, "Inverter control off still sends the user's writes, but not Predbat's"),
+        ("read_keeps_write_made_during_read", _test_read_keeps_write_made_during_read, "A register read does not rewind a write made while it was running"),
+        ("pending_write_latest_wins", _test_pending_write_latest_wins, "A read answered from pending writes returns the newest write"),
+        ("failed_read_marks_unconfirmed", _test_failed_read_marks_unconfirmed, "A failed register read marks the setting unconfirmed, a good read or write clears it"),
+        ("rewrite_unconfirmed_settings", _test_rewrite_unconfirmed_settings, "An unconfirmed control register is rewritten once on the next cycle"),
+        ("rewrite_unconfirmed_concurrent_write", _test_rewrite_unconfirmed_concurrent_write, "A plan write that lands during the rewrite of an unconfirmed register is kept"),
+        ("rewrite_unconfirmed_respects_control", _test_rewrite_unconfirmed_respects_control, "Unconfirmed registers are not rewritten read only, without inverter control or while held"),
+        ("run_rewrites_unconfirmed", _test_run_rewrites_unconfirmed, "The settings cycle rewrites a control register whose read failed last cycle"),
         ("evc_direct_setting", _test_evc_direct_setting, "ge_cloud_evc_direct starts GE Cloud Direct for the EV charger alone"),
         ("inverter_roles", _test_inverter_roles_from_settings, "ge_cloud_direct monitors the inverter, ge_cloud_inverter_control controls it"),
         ("evc_control_off_releases_held", _test_evc_control_off_releases_held, "EVC control turned off in config still releases a charger an earlier session stopped"),
@@ -2169,6 +2179,13 @@ def _test_async_get_evc_device_data(my_predbat):
             if result.get(21) != 230:  # Voltage
                 print(f"ERROR: Expected Voltage 230, got {result.get(21)}")
                 return 1
+            # A fresh data point is remembered by its own timestamp (the latest point's), so the reading ages out
+            # 20 minutes after the charger last sent data, not after the poll that happened to see it
+            expected_fresh = datetime(2025, 12, 24, 12, 5, tzinfo=timezone.utc)
+            if ge_cloud.evc_data_fresh.get(test_uuid) != expected_fresh:
+                print(f"ERROR: Expected a fresh data point at {expected_fresh}, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
+                return 1
+            fresh_at = ge_cloud.evc_data_fresh[test_uuid]
 
         # Scenario 2: No data returned (network issue) - should return previous data
         previous_data = {1: 25.0, 13: 5750, 19: 70}
@@ -2184,6 +2201,10 @@ def _test_async_get_evc_device_data(my_predbat):
             # Should return previous data when API fails
             if result != previous_data:
                 print(f"ERROR: Expected previous data to be returned, got {result}")
+                return 1
+            # ...and it is not a fresh data point
+            if ge_cloud.evc_data_fresh.get(test_uuid) != fresh_at:
+                print(f"ERROR: A failed read should leave the last fresh time alone, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
                 return 1
 
         # Scenario 3: Empty data array - should return previous data (bug fix)
@@ -2856,8 +2877,9 @@ def _test_run_method(my_predbat):
             call_order.append(f"async_get_evc_sessions:{uuid}")
             return []
 
-        async def mock_publish_evc_data(serial, data):
+        async def mock_publish_evc_data(serial, data, stale=False):
             call_order.append(f"publish_evc_data:{serial}")
+            stale_flags.append((serial, stale))
 
         async def mock_publish_evc_device(serial, device):
             call_order.append(f"publish_evc_device:{serial}")
@@ -2902,6 +2924,7 @@ def _test_run_method(my_predbat):
 
         # Test first run (first=True, seconds=0)
         call_order = []
+        stale_flags = []
         result = await ge_cloud.run(seconds=0, first=True)
 
         if not result:
@@ -2940,6 +2963,19 @@ def _test_run_method(my_predbat):
             print("Expected: {}".format(expected_order))
             print("Got:      {}".format(call_order))
             return 1
+
+        # The run loop tells publish_evc_data whether the charger's data is stale: with no fresh data point yet it is,
+        # so the import power (car_charging_now) is published unknown rather than as a reading nobody sent
+        if stale_flags != [("evc-serial-001", True)]:
+            print("ERROR: publish_evc_data should be told the data is stale with no fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh["evc-001"] = ge_cloud.now_utc_exact
+        stale_flags = []
+        await ge_cloud.run(seconds=300, first=False)
+        if stale_flags != [("evc-serial-001", False)]:
+            print("ERROR: publish_evc_data should be told the data is fresh after a fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh.pop("evc-001", None)
 
         # The EVC wiring is off unless asked for - it registers a car and moves num_cars,
         # so an existing ge_cloud_automatic user must not get it from an upgrade alone
@@ -3410,7 +3446,7 @@ def _test_run_rediscovers_removed_inverter(my_predbat):
             print("ERROR: the removed inverter should not be polled, got status {} settings {}".format(calls["status"], calls["settings"]))
             return 1
         # Anything kept for it would be republished or acted on as if it were live
-        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list"):
+        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list", "unconfirmed_settings"):
             if "inv002" in getattr(ge_cloud, name):
                 print("ERROR: {} should no longer hold the removed inverter, got {}".format(name, list(getattr(ge_cloud, name).keys())))
                 return 1
@@ -5673,6 +5709,75 @@ def _test_publish_registers_bracketed_options(my_predbat):
     return 0
 
 
+def _test_evc_data_stale(my_predbat):
+    """
+    A charger that stops returning data points (offline mid-charge) must not keep its last import power.
+
+    async_get_evc_device_data() returns the previous reading when GE Cloud has no data point, and the import power is
+    car_charging_now: left as it was, a charger that dropped off Wi-Fi at 7 kW held the house battery until it came back.
+    """
+
+    async def test():
+        ge = MockGECloudDirect()
+        uuid = "evc-001"
+        start = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+        ge._now_utc_exact = start
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A charger with no fresh data point yet should read as stale")
+            return 1
+
+        ge.evc_data_fresh[uuid] = start
+        ge._now_utc_exact = start + timedelta(minutes=19)
+        if ge.evc_data_stale(uuid):
+            print("ERROR: A data point 19 minutes old should not be stale")
+            return 1
+        ge._now_utc_exact = start + timedelta(minutes=21)
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A data point 21 minutes old should be stale")
+            return 1
+
+        # A data point stamped ahead of the clock (clock skew) is taken as now, never as fresh into the future
+        async def future_point(*args, **kwargs):
+            return {"data": [{"meter_id": 0, "timestamp": "2099-01-01T00:00:00Z", "measurements": [{"measurand": 13, "value": 7.2}]}]}
+
+        ge.async_get_inverter_data_retry = future_point
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge.async_get_evc_device_data(uuid, {})
+        if ge.evc_data_fresh.get(uuid) != ge.now_utc_exact:
+            print("ERROR: A future-stamped data point should be capped at now, got {}".format(ge.evc_data_fresh.get(uuid)))
+            return 1
+
+        # Stale: the import power is published unknown (no evidence - the charger has not said), the other readings are left as they were
+        await ge.publish_evc_data("EVC-001", {4: 150500, 13: 7.2}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale import power should be unknown, got {}".format(power))
+            return 1
+        energy = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_energy_active_import_register", {}).get("state")
+        if energy != 150.5:
+            print("ERROR: The energy register should still publish when stale, got {}".format(energy))
+            return 1
+
+        # Stale, and the last data point carried no import power at all: the entity is still cleared to unknown
+        ge.dashboard_items.pop("sensor.predbat_gecloud_evc-001_evc_power_active_import", None)
+        await ge.publish_evc_data("EVC-001", {4: 150500}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale with no import measurand, the import power should still be unknown, got {}".format(power))
+            return 1
+
+        # Fresh again: the reading is back
+        await ge.publish_evc_data("EVC-001", {13: 7.2}, stale=False)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != 7200:
+            print("ERROR: Fresh import power should be 7200, got {}".format(power))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
 def _test_publish_evc_data(my_predbat):
     """Test publishing EV charger data"""
 
@@ -7061,7 +7166,20 @@ def _test_async_automatic_config_evc(my_predbat):
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
         ], "car_charging_power should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_power"))
+        # The charger's import power is the car_charging_now evidence, as for Ohme, Zappi, Wallbox and Hypervolt,
+        # so a car seen charging holds the battery even when Predbat does not plan or start the charger
+        assert ge.config_args.get("car_charging_now") == [
+            "sensor.predbat_gecloud_evc100_evc_power_active_import",
+            "sensor.predbat_gecloud_evc200_evc_power_active_import",
+        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.config_args.get("car_charging_now"))
         assert ge.config_args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
+
+        # Test 1b: a car_charging_now the user wrote in apps.yaml is kept
+        ge.config_args = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        ge.base.args_from_apps_yaml = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        await ge.async_automatic_config_evc()
+        assert ge.config_args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.config_args.get("car_charging_now"))
+        ge.base.args_from_apps_yaml = {}
 
         # Test 2: an existing larger num_cars is left alone - another component may own those cars
         ge.config_args = {"num_cars": 3}
@@ -7076,6 +7194,7 @@ def _test_async_automatic_config_evc(my_predbat):
         assert ge.config_args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
         assert ge.config_args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
         assert ge.config_args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
+        assert ge.config_args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
         assert ge.config_args.get("num_cars") is None, "num_cars should be left alone with no chargers"
 
         # Test 4: a charger whose serial has not been read yet is skipped rather than
@@ -9753,6 +9872,322 @@ def _test_inverter_control_off_user_writes(my_predbat):
             return 1
         if any("enable_ac_charge is off" in message for message in ge_cloud.log_messages):
             print("ERROR: the AC charge gate should not be re-asserted with inverter control off, got {}".format(ge_cloud.log_messages))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _stale_read_registers():
+    """A device's register list and cached settings for the stale read tests: eco mode (24) and the battery reserve (71)."""
+    register_list = [
+        {"id": 24, "name": "Enable Eco Mode", "validation_rules": ["boolean"], "validation": None},
+        {"id": 71, "name": "Battery Reserve % Limit", "validation_rules": ["between:4,100"], "validation": None},
+    ]
+    settings = {
+        24: {"name": "Enable Eco Mode", "value": False, "validation_rules": ["boolean"], "validation": None},
+        71: {"name": "Battery Reserve % Limit", "value": 5, "validation_rules": ["between:4,100"], "validation": None},
+    }
+    return register_list, settings
+
+
+def _test_read_keeps_write_made_during_read(my_predbat):
+    """A register read that was sent before a write and answered after it must not rewind the cache to the value from before the write"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": datain["value"] == "True"}
+            if setting_id == 24:
+                # The plan thread turns eco on while this read is in flight, as switch_event does...
+                result = await ge_cloud.async_write_inverter_setting("inv1", 24, True)
+                ge_cloud.settings["inv1"][24]["value"] = result["value"]
+                # ...and the read, sent before that write, still answers with the old value
+                return {"value": False}
+            return {"value": 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+        if results[24]["value"] is not True:
+            print("ERROR: a read sent before the eco write must not rewind it, got {}".format(results[24]))
+            return 1
+        if results[71]["value"] != 5:
+            print("ERROR: the reserve read should be kept, got {}".format(results[71]))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_pending_write_latest_wins(my_predbat):
+    """With two writes to one setting in a cycle, a read answered from pending writes returns the newer one"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.pending_writes = {"inv1": [{"setting_id": 71, "value": 60}, {"setting_id": 71, "value": 5}]}
+
+        async def mock_api(*args, **kwargs):
+            raise AssertionError("a setting with a pending write should not be read from the API")
+
+        ge_cloud.async_get_inverter_data = mock_api
+        result = await ge_cloud.async_read_inverter_setting("inv1", 71)
+        if not result or result.get("value") != 5:
+            print("ERROR: expected the newest pending write (5), got {}".format(result))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_failed_read_marks_unconfirmed(my_predbat):
+    """A failed read keeps the cached value but marks the setting unconfirmed; a good read or a good write confirms it again"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        fail = {71}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": int(datain["value"])}
+            if setting_id in fail:
+                return {"value": -1, "success": False}
+            return {"value": False if setting_id == 24 else 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            # A failed read: the cached 5 is kept, but no longer trusted
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if results[71]["value"] != 5:
+                print("ERROR: a failed read should keep the cached value, got {}".format(results[71]))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: only the failed setting should be unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # A good read confirms it
+            fail.clear()
+            ge_cloud.settings["inv1"] = results
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good read should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # So does a good write
+            ge_cloud.unconfirmed_settings["inv1"] = {71}
+            await ge_cloud.async_write_inverter_setting("inv1", 71, 5)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good write should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # The startup pass that skips the reads (first=True) is not a failure
+            ge_cloud.pending_writes = {"inv1": []}
+            await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71}, first=True)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a read that was never sent should not mark a setting unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_settings(my_predbat):
+    """An unconfirmed control register is written back once with its cached value; one Predbat does not drive is left alone"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        _, settings = _stale_read_registers()
+        settings[99] = {"name": "Some Other Setting", "value": 3, "validation_rules": [], "validation": None}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        ge_cloud.unconfirmed_settings = {"inv1": {71, 99}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+        published = []
+        response = {"value": 5}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            written.append((serial, setting_id, datain.get("value") if datain else None))
+            return dict(response)
+
+        async def mock_publish(device, registers, select_key=None):
+            published.append(device)
+
+        ge_cloud.async_get_inverter_data = mock_api
+        ge_cloud.publish_registers = mock_publish
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if written != [("inv1", 71, "5")]:
+            print("ERROR: only the unconfirmed control register should be rewritten, got {}".format(written))
+            return 1
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: nothing should be left unconfirmed after the rewrite, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if published != ["inv1"]:
+            print("ERROR: the rewritten registers should be published once, got {}".format(published))
+            return 1
+        if not any("Rewriting" in message and "71" in message for message in ge_cloud.log_messages):
+            print("ERROR: the rewrite should be logged, got {}".format(ge_cloud.log_messages))
+            return 1
+
+        # A rewrite that fails is tried once only: the next failed read marks it again
+        written.clear()
+        response["value"] = -1
+        ge_cloud.unconfirmed_settings = {"inv1": {71}}
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if not written or any(item[1] != 71 for item in written):
+            print("ERROR: the failed rewrite should have been sent for 71, got {}".format(written))
+            return 1
+        sent = len(written)
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: a failed rewrite should not be retried every cycle, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if sent > DEVICE_TIMEOUT_ATTEMPTS:
+            print("ERROR: the second call should not rewrite again, got {} calls".format(sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_concurrent_write(my_predbat):
+    """A plan write that lands during the rewrite wins: a register it wrote first is skipped, and one it wrote mid-request keeps the newer value and is marked again"""
+
+    async def test():
+        def plan_write(ge_cloud, key, value):
+            """What a successful number_event() leaves behind: a pending write, the mark cleared and the cache updated"""
+            ge_cloud.pending_writes["inv1"].append({"setting_id": key, "value": value})
+            ge_cloud.unconfirmed_settings["inv1"].discard(key)
+            ge_cloud.settings["inv1"][key]["value"] = value
+
+        for case in ("before", "in_flight"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {24, 71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                # "before": the plan writes 71 while 24 is being rewritten, before the rewrite reaches 71.
+                # "in_flight": the plan writes 71 while the rewrite's own request for 71 is in flight.
+                if (case == "before" and setting_id == 24) or (case == "in_flight" and setting_id == 71):
+                    plan_write(ge_cloud, 71, 81)
+                return {"value": False if setting_id == 24 else 5}
+
+            async def mock_publish(device, registers, select_key=None):
+                pass
+
+            ge_cloud.async_get_inverter_data = mock_api
+            ge_cloud.publish_registers = mock_publish
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                await ge_cloud.rewrite_unconfirmed_settings("inv1")
+
+            if settings[71]["value"] != 81:
+                print("ERROR: {}: the plan's newer write should be kept in the cache, got {}".format(case, settings[71]["value"]))
+                return 1
+            if case == "before":
+                if written != [24]:
+                    print("ERROR: before: a register the plan wrote should not be rewritten, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1"):
+                    print("ERROR: before: nothing should be left unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+            else:
+                if written != [24, 71]:
+                    print("ERROR: in_flight: both registers should have been sent, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                    print("ERROR: in_flight: the register written mid-rewrite should be marked again, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+                if not any("during its rewrite" in message for message in ge_cloud.log_messages):
+                    print("ERROR: in_flight: the clash should be logged, got {}".format(ge_cloud.log_messages))
+                    return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_respects_control(my_predbat):
+    """Nothing is rewritten while read only, with inverter control off or while the device is held; the setting stays unconfirmed for later"""
+
+    async def test():
+        for case in ("read_only", "no_control", "held"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            if case == "read_only":
+                ge_cloud._read_only = True
+            elif case == "no_control":
+                ge_cloud.inverter_control = False
+            else:
+                ge_cloud.device_hold["inv1"] = {"until": ge_cloud._now_utc_exact + timedelta(minutes=5), "seconds": 300, "code": -2}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                return {"value": 5}
+
+            ge_cloud.async_get_inverter_data = mock_api
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            if written:
+                print("ERROR: {}: nothing should be written, got {}".format(case, written))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: {}: the setting should stay unconfirmed, got {}".format(case, ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_rewrites_unconfirmed(my_predbat):
+    """The next settings cycle after a failed read writes the cached value back"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        _make_run_mocks(ge_cloud)
+        result = await ge_cloud.run(seconds=0, first=True)
+        if not result:
+            print("ERROR: run() should return True")
+            return 1
+
+        _, settings = _stale_read_registers()
+        ge_cloud.settings = {"inv001": settings}
+        ge_cloud.pending_writes = {"inv001": []}
+        ge_cloud.unconfirmed_settings = {"inv001": {71}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                written.append((serial, setting_id, datain.get("value")))
+                return {"value": 5}
+            return {}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.run(seconds=60, first=False)
+        if written != [("inv001", 71, "5")]:
+            print("ERROR: the next cycle should rewrite the unconfirmed reserve, got {}".format(written))
             return 1
         return 0
 
