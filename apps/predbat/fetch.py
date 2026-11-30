@@ -3013,8 +3013,8 @@ class Fetch:
 
         By default a simple look back: the forecast repeats the changes seen over the same hours 24 hours ago. When the
         thermal model (battery_thermal.py) is fitted it also forecasts from the outdoor temperature forecast and the planned
-        battery power; that forecast is logged and published as attributes, and replaces the look back for the plan when
-        battery_temperature_outdoor is on (GH#5919).
+        battery power. That forecast is logged and kept for the plan's debug column, with the fit published as attributes,
+        and it replaces the look back (in the plan and in this sensor's results) when battery_temperature_outdoor is on (GH#5919).
         """
 
         predicted_temp = {}

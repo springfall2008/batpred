@@ -46,7 +46,7 @@ THERMAL_MAX_CHANGE_PER_MINUTE = 0.4
 THERMAL_TEMPERATURE_MIN = -30.0
 THERMAL_TEMPERATURE_MAX = 60.0
 # Battery thermal model (GH#5919): its least squares sums are kept in storage under BATTERY_THERMAL_STORE_KEY and grow each cycle,
-# halving every BATTERY_THERMAL_HALF_LIFE_DAYS; an empty store is seeded from BATTERY_THERMAL_FIT_DAYS of history (retried hourly)
+# halving every BATTERY_THERMAL_HALF_LIFE_DAYS; an empty store is seeded from BATTERY_THERMAL_FIT_DAYS of history (retried hourly, backing off to daily)
 BATTERY_THERMAL_STORE_KEY = "battery_thermal"
 BATTERY_THERMAL_FIT_DAYS = 7
 BATTERY_THERMAL_RETRY_MINUTES = 60
@@ -431,23 +431,24 @@ class BatteryThermal:
 
     def battery_thermal_check_config(self):
         """
-        Warn once when battery_temperature_outdoor is on but the thermal model has nothing to run on (GH#5919).
+        Warn when battery_temperature_outdoor is on but the thermal model has nothing to run on (GH#5919).
 
         The model needs the battery temperature history (battery_temperature_history) and an outdoor temperature from the
         Temperature component (temperature_enable). Without either the plan quietly keeps the history look back, so say why
-        through record_status. Reported once per reason, and re-armed when the configuration is complete again.
+        through record_status. Repeated every cycle while the setting is missing, as for the other configuration warnings,
+        so it stays on the status sensor.
         """
-        reason = None
-        if self.battery_temperature_outdoor:
-            if "battery_temperature_history" not in self.args:
-                reason = "battery_temperature_history is not set"
-            elif not self.get_arg("temperature_enable", False, indirect=False):
-                reason = "the Temperature component is off (temperature_enable)"
-        if reason == self.battery_thermal_config_warned:
+        if not self.battery_temperature_outdoor:
             return
-        self.battery_thermal_config_warned = reason
-        if reason:
-            self.record_status("Warn: battery_temperature_outdoor is on but {}, so the battery temperature forecast uses the history look back".format(reason), had_errors=True)
+        if "battery_temperature_history" not in self.args:
+            reason = "battery_temperature_history is not set"
+        elif not self.get_arg("temperature_enable", False, indirect=False):
+            reason = "the Temperature component is off (temperature_enable)"
+        else:
+            return
+        message = "Warn: battery_temperature_outdoor is on but {}, so the battery temperature forecast uses the history look back".format(reason)
+        self.log(message)
+        self.record_status(message, had_errors=True)
 
     def battery_thermal_sensors(self):
         """The battery temperature sensors the thermal model is fitted on, as stored with its evidence (GH#5919)."""
@@ -521,7 +522,8 @@ class BatteryThermal:
         months without reading months of history. Each cycle adds the steps since the last one from the in-memory battery
         temperature and battery level (soc_kw_h0) histories, with the outdoor temperature from the temperature component,
         and scales the older evidence to halve every BATTERY_THERMAL_HALF_LIFE_DAYS. With nothing stored yet the sums are
-        seeded from BATTERY_THERMAL_FIT_DAYS of history, retried hourly until that finds data.
+        seeded from BATTERY_THERMAL_FIT_DAYS of history, retried hourly at first and then less often, up to daily, until
+        that finds data.
 
         As for the rate grids, an empty store and a failed read both come back as None, so a store that never reads back
         is only treated as empty (and saved over) after BATTERY_THERMAL_LOAD_ATTEMPTS cycles over BATTERY_THERMAL_LOAD_WAIT_MINUTES.
