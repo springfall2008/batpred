@@ -1,29 +1,49 @@
 name: code-quality
 on:
   pull_request:
+  # Runs on main as well so its pip and pre-commit caches exist: a cache saved by a PR run is visible only to that PR,
+  # while every PR can read main's, so without this the pre-commit environments were rebuilt on every run
+  push:
+    branches: [main]
+  # Nightly on main (scheduled runs use the default branch), so a failure that comes from the date or from a new
+  # dependency release, rather than from a merge, shows on main before it shows up on the next unrelated PR (#6244).
+  # Just after midnight UTC, when a test written against "today" first goes wrong. kernel-binaries only runs on a PR
+  # from this repo, so a scheduled run skips it.
+  schedule:
+  - cron: "17 0 * * *"
+  workflow_dispatch:
 jobs:
   pre-commit:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/setup-python@v4
+    - uses: actions/setup-python@v5
       with:
-        python-version: 3.x
+        # Pinned rather than 3.x: a new Python lands on the runners before numpy (pinned in requirements.txt) ships
+        # wheels for it, and pip then builds numpy from source - 3.15 made that 4+ minutes of every run
+        python-version: "3.14"
+        cache: pip
+        cache-dependency-path: requirements.txt
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-    - uses: pre-commit/action@v3.0.0
+    - uses: pre-commit/action@v3.0.1
     - uses: pre-commit-ci/lite-action@v1.1.0
-      if: always()
+      # Pushes fixes back to a PR branch, so there is nothing for it to do on main
+      if: always() && github.event_name == 'pull_request'
     - name: Build prediction kernel
       run: bash apps/predbat/build_kernel.sh
     - name: Run unit tests (quick mode)
       env:
         PREDBAT_KERNEL_REQUIRED: "1"
+      # In 4 worker processes, one per CPU of the runner. They run inside this job, rather than as a matrix of jobs,
+      # so pre-commit stays the required check that covers the tests, and the setup above isn't repeated per job.
+      # A failed worker prints its whole log at the end, then the command that repeats its run locally
       run: |
         cd coverage
-        python3 ../apps/predbat/unit_test.py --quick
+        python3 ../apps/predbat/unit_test.py --quick --jobs 4
     - name: Verify checked-in x86_64 kernel binary
       run: |
         cd coverage
@@ -33,6 +53,7 @@ jobs:
   # back to the PR branch when they change (same auto-fix pattern as pre-commit)
   kernel-binaries:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     if: github.event.pull_request.head.repo.full_name == github.repository

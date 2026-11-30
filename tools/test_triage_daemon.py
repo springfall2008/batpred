@@ -57,6 +57,7 @@ class DaemonPathsTestCase(unittest.TestCase):
         self._patch("GITNEXUS_RUNNER", base / "batpred" / ".gitnexus" / "run.cjs")
         self._patch("GITNEXUS_HEAD_FILE", base / "gitnexus-head")
         self._patch("MCP_CONFIG_FILE", base / "mcp-gitnexus.json")
+        self._patch("MEMORY_ENV_FILE", base / "agent-memory.env")
         self._patch("JOURNAL_BODY_FILE", base / "scratch" / "journal-pr-body.md")
 
     def _patch(self, name, value):
@@ -173,6 +174,16 @@ class EnsureTriagedTests(unittest.TestCase):
         """A comment containing the triage disclosure line counts as already triaged."""
         mock_run.return_value = MagicMock(stdout=json.dumps({"comments": [{"body": "This is an automated first-pass triage of..."}]}))
         self.assertTrue(triage_daemon.find_triage_comment(4720))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_find_triage_comment_true_when_the_disclosure_opens_capitalised(self, mock_run):
+        """The skill words its own opening line, and 46 of 62 sampled triage comments start with a
+        capital A. A case-sensitive match missed them, so swapping BOT_TRIAGED for BOT_PR (#5964)
+        or BOT_REVIEW (#5741) triaged the issue all over again; #5741 got a second comment."""
+        for opening in ("🤖 Automated first-pass triage — a maintainer will review before any action is taken.", "**Automated first-pass triage** — a maintainer will review before any action is taken."):
+            with self.subTest(opening=opening):
+                mock_run.return_value = MagicMock(stdout=json.dumps({"comments": [{"body": opening + "\n\nClassification: **enhancement**"}]}))
+                self.assertTrue(triage_daemon.find_triage_comment(4720))
 
     @patch("triage_daemon.subprocess.run")
     def test_find_triage_comment_false_when_no_match(self, mock_run):
@@ -352,7 +363,7 @@ class LabelSwapTests(unittest.TestCase):
     def test_mark_pr_opened_with_cleanup_flags_review_and_cleanup_together(self, mock_run):
         """A PR this run just opened gets BOT_REVIEW and BOT_CLEANUP in one edit, so the
         review's findings are acted on without anyone relabelling it by hand."""
-        mock_run.return_value = MagicMock(stdout=json.dumps([{"number": 4742}]))
+        mock_run.side_effect = self._bot_pr_gh()
         triage_daemon.mark_pr_opened(4720, cleanup=True)
         calls = [call.args[0] for call in mock_run.call_args_list]
         self.assertIn(["gh", "pr", "edit", "4742", "--repo", "springfall2008/batpred", "--add-label", "BOT_REVIEW", "--add-label", "BOT_CLEANUP"], calls)
@@ -375,6 +386,92 @@ class LabelSwapTests(unittest.TestCase):
         triage_daemon.mark_pr_opened(4720)  # must not raise
         calls = [call.args[0] for call in mock_run.call_args_list]
         self.assertFalse(any(call[:3] == ["gh", "pr", "edit"] for call in calls))
+
+    @staticmethod
+    def _bot_pr_gh(requester_stdout="latest-requester\n", requester_rc=0):
+        """A subprocess.run stand-in: the PR search finds #4742, the events lookup prints
+        requester_stdout, and every other gh call succeeds."""
+
+        def fake_run(cmd, *args, **kwargs):
+            """Answer one gh call by its leading words."""
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return MagicMock(stdout=json.dumps([{"number": 4742}]), returncode=0)
+            if cmd[:2] == ["gh", "api"]:
+                return MagicMock(stdout=requester_stdout, returncode=requester_rc, stderr="")
+            return MagicMock(stdout="", returncode=0, stderr="")
+
+        return fake_run
+
+    @patch("triage_daemon.subprocess.run")
+    def test_mark_pr_opened_by_bot_labels_and_assigns_the_requester(self, mock_run):
+        """A PR the bot just opened gets BOT_PR_OPENED in the same edit as its review labels, and
+        is assigned to whoever added BOT_PR, since its author is always the bot's credential."""
+        mock_run.side_effect = self._bot_pr_gh()
+        triage_daemon.mark_pr_opened(4720, cleanup=True, opened_by_bot=True)
+        calls = [call.args[0] for call in mock_run.call_args_list]
+        self.assertIn(["gh", "pr", "edit", "4742", "--repo", "springfall2008/batpred", "--add-label", "BOT_REVIEW", "--add-label", "BOT_CLEANUP", "--add-label", "BOT_PR_OPENED"], calls)
+        self.assertIn(["gh", "pr", "edit", "4742", "--repo", "springfall2008/batpred", "--add-assignee", "latest-requester"], calls)
+
+    @patch("triage_daemon.subprocess.run")
+    def test_mark_pr_opened_not_by_bot_does_not_claim_the_pr(self, mock_run):
+        """A PR found already open may be a person's own - it is neither labelled as the bot's
+        nor reassigned."""
+        mock_run.side_effect = self._bot_pr_gh()
+        triage_daemon.mark_pr_opened(4720)
+        calls = [call.args[0] for call in mock_run.call_args_list]
+        self.assertFalse(any(call[:3] == ["gh", "pr", "edit"] and ("BOT_PR_OPENED" in call or "--add-assignee" in call) for call in calls))
+        self.assertFalse(any(call[:2] == ["gh", "api"] for call in calls))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_assign_bot_pr_requester_skips_when_lookup_fails(self, mock_run):
+        """A failed events lookup skips the assignee and does not raise."""
+        mock_run.side_effect = self._bot_pr_gh(requester_stdout="", requester_rc=1)
+        triage_daemon.assign_bot_pr_requester(4742, 4720)
+        calls = [call.args[0] for call in mock_run.call_args_list]
+        self.assertFalse(any("--add-assignee" in call for call in calls))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_assign_bot_pr_requester_swallows_a_hung_gh(self, mock_run):
+        """The PR is already open and labelled, so a gh call that times out is logged, not raised."""
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="gh", timeout=120)
+        triage_daemon.assign_bot_pr_requester(4742, 4720)  # must not raise
+
+    @patch("triage_daemon.subprocess.run")
+    def test_assign_bot_pr_requester_failed_edit_does_not_raise(self, mock_run):
+        """An unassignable login makes the edit fail; that is logged and the flow carries on."""
+        fake = self._bot_pr_gh()
+
+        def failing_edit(cmd, *args, **kwargs):
+            """Fail the assignee edit, answer everything else as normal."""
+            if "--add-assignee" in cmd:
+                return MagicMock(stdout="", returncode=1, stderr="not a collaborator")
+            return fake(cmd, *args, **kwargs)
+
+        mock_run.side_effect = failing_edit
+        triage_daemon.assign_bot_pr_requester(4742, 4720)  # must not raise
+        calls = [call.args[0] for call in mock_run.call_args_list]
+        self.assertTrue(any("--add-assignee" in call for call in calls))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_find_bot_pr_requester_reports_why_a_lookup_failed(self, mock_run):
+        """A lookup that errors says why, rather than reading like an issue with no requester."""
+        mock_run.return_value = MagicMock(stdout="", returncode=1, stderr="HTTP 401: Bad credentials")
+        with patch("builtins.print") as mock_print:
+            self.assertIsNone(triage_daemon.find_bot_pr_requester(4720))
+        printed = " ".join(str(call.args[0]) for call in mock_print.call_args_list)
+        self.assertIn("lookup failed", printed)
+        self.assertIn("Bad credentials", printed)
+
+    @patch("triage_daemon.subprocess.run")
+    def test_find_bot_pr_requester_takes_the_latest_label_event(self, mock_run):
+        """BOT_PR re-added after a failure has several labeled events, one line each across
+        pages; the most recent one is the person who asked this time. Null actors are
+        filtered in the query, so 'null' is never taken for a login."""
+        mock_run.side_effect = self._bot_pr_gh(requester_stdout="earlier-requester\n\nlatest-requester\n")
+        self.assertEqual(triage_daemon.find_bot_pr_requester(4720), "latest-requester")
+        cmd = mock_run.call_args_list[0].args[0]
+        self.assertEqual(cmd[:4], ["gh", "api", "--paginate", "repos/springfall2008/batpred/issues/4720/events"])
+        self.assertIn(".actor != null", cmd[-1])
 
     @patch("triage_daemon.subprocess.run")
     def test_mark_pr_failed_swaps_labels(self, mock_run):
@@ -426,6 +523,14 @@ class PermissionModelTests(unittest.TestCase):
     def test_triage_allowed_tools_still_contains_the_broad_gh_grant(self):
         """Sanity check that the refactor didn't drop the base allowlist's core entry."""
         self.assertIn("Bash(gh *)", triage_daemon.ALLOWED_TOOLS.split(","))
+
+    def test_every_investigating_flow_may_run_the_forward_replay_wrapper(self):
+        """The skills tell triage, follow-up, PR, review and cleanup runs to use tools/triage_replay.py; it is
+        allowed today only by the broad Bash(python3 *) rule, so narrowing that rule must not drop it silently."""
+        command = "python3 tools/triage_replay.py --yaml /s/predbat_debug.yaml --log /s/predbat.log --out /s/replay"
+        for name in ("ALLOWED_TOOLS", "ALLOWED_TOOLS_PR", "ALLOWED_TOOLS_REVIEW", "ALLOWED_TOOLS_CLEANUP"):
+            rules = getattr(triage_daemon, name).split(",")
+            self.assertTrue(any(rule.startswith("Bash(") and bash_rule_matches(rule, command) for rule in rules), name)
 
     def test_pr_disallowed_tools_still_blocks_dangerous_gh_subcommands(self):
         """Everything dangerous stays denied for the PR flow too."""
@@ -1011,6 +1116,13 @@ class OllamaContextWindowTests(unittest.TestCase):
             env = triage_daemon.claude_env(review_only=True)
         self.assertEqual(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000")
 
+    def test_deepseek_flash_gets_its_real_window(self):
+        """deepseek-v4.1-flash:cloud is a 1M-token model the daemon runs under --ollama_review;
+        unlisted, Claude Code warned it did not recognise the model and assumed 200k."""
+        with patch.object(triage_daemon, "OLLAMA_REVIEW_MODEL", "deepseek-v4.1-flash:cloud"):
+            env = triage_daemon.claude_env(review_only=True)
+        self.assertEqual(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000")
+
 
 class ProcessNewIssueTests(unittest.TestCase):
     """The issue-triage orchestrator. Before it existed, triage() sat bare in the main loop
@@ -1159,6 +1271,16 @@ class GitnexusIndexTests(DaemonPathsTestCase):
         self.assertIn("analyze", commands[-1])
         self.assertEqual(triage_daemon.GITNEXUS_HEAD_FILE.read_text(), "abc1234")
 
+    def test_analyze_does_not_rewrite_tracked_files(self):
+        """A plain analyze rewrites AGENTS.md, CLAUDE.md and the GitNexus skills, which left
+        every flow on a dirty clone and made PR #5997's finished cleanup look unpushed."""
+        self._install_runner()
+        with patch("triage_daemon.subprocess.run") as mock_run:
+            mock_run.side_effect = [MagicMock(returncode=0, stdout="abc1234\n"), MagicMock(returncode=0, stdout="")]
+            triage_daemon.refresh_gitnexus_index()
+            commands = [call.args[0] for call in mock_run.call_args_list]
+        self.assertIn("--index-only", commands[-1])
+
     def test_analyze_is_skipped_when_head_is_unchanged(self):
         """analyze takes ~37s and sync_repo() runs before every flow, so an unguarded call
         would spend minutes an hour rebuilding an index for a tree that had not moved."""
@@ -1245,6 +1367,78 @@ class McpScopeTests(DaemonPathsTestCase):
         self.assertEqual(args[args.index("--mcp-config") + 1], str(triage_daemon.MCP_CONFIG_FILE))
 
 
+class SharedMemoryConfigTests(DaemonPathsTestCase):
+    """The shared-memory server joins the pinned config only from the bot's own credentials file."""
+
+    URL = "https://example.supabase.co/functions/v1/agent-memory"
+    TOKEN = "amm_" + "b" * 43
+
+    def write_env(self, text, mode=0o600):
+        triage_daemon.MEMORY_ENV_FILE.write_text(text)
+        triage_daemon.MEMORY_ENV_FILE.chmod(mode)
+
+    def write_config(self, gitnexus="/usr/local/bin/gitnexus"):
+        with patch("triage_daemon.shutil.which", return_value=gitnexus):
+            return triage_daemon.write_mcp_config()
+
+    def test_credentials_add_the_server_beside_gitnexus(self):
+        self.write_env(f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN={self.TOKEN}\n")
+        self.assertTrue(self.write_config())
+        servers = json.loads(triage_daemon.MCP_CONFIG_FILE.read_text())["mcpServers"]
+        self.assertEqual(sorted(servers), ["gitnexus", "shared-memory"])
+        self.assertEqual(servers["shared-memory"], {"type": "http", "url": self.URL, "headers": {"Authorization": f"Bearer {self.TOKEN}"}})
+
+    def test_the_config_holding_the_token_is_owner_only(self):
+        self.write_env(f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN={self.TOKEN}\n")
+        self.write_config()
+        self.assertEqual(triage_daemon.MCP_CONFIG_FILE.stat().st_mode & 0o777, 0o600)
+
+    def test_shell_exports_are_ignored(self):
+        """An operator's personal all-scopes token in the environment must never become the bot's."""
+        with patch.dict(os.environ, {"AGENT_MEMORY_URL": self.URL, "AGENT_MEMORY_TOKEN": self.TOKEN}):
+            self.write_config()
+        servers = json.loads(triage_daemon.MCP_CONFIG_FILE.read_text())["mcpServers"]
+        self.assertEqual(list(servers), ["gitnexus"])
+
+    def test_memory_alone_still_writes_a_config(self):
+        """No gitnexus binary no longer means no config when memory is configured."""
+        self.write_env(f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN={self.TOKEN}\n")
+        self.assertTrue(self.write_config(gitnexus=None))
+        self.assertEqual(list(json.loads(triage_daemon.MCP_CONFIG_FILE.read_text())["mcpServers"]), ["shared-memory"])
+        self.assertIn("--strict-mcp-config", triage_daemon.claude_mcp_args())
+
+    def test_comments_export_and_quotes_are_tolerated(self):
+        self.write_env(f"# bot credentials\nexport AGENT_MEMORY_URL='{self.URL}'\nAGENT_MEMORY_TOKEN=\"{self.TOKEN}\"\nOTHER=x\n")
+        self.assertEqual(triage_daemon.read_memory_env(), {"AGENT_MEMORY_URL": self.URL, "AGENT_MEMORY_TOKEN": self.TOKEN})
+
+    def test_an_unusable_file_is_reported_not_used(self):
+        for text in (f"AGENT_MEMORY_URL={self.URL}\n", f"AGENT_MEMORY_URL=ftp://x\nAGENT_MEMORY_TOKEN={self.TOKEN}\n", f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN=sk-nope\n"):
+            with self.subTest(text=text):
+                self.write_env(text)
+                with patch("builtins.print") as mock_print:
+                    self.assertIsNone(triage_daemon.read_memory_env())
+                self.assertIn("without shared memory", mock_print.call_args.args[0])
+
+    def test_a_world_readable_file_is_warned_about(self):
+        self.write_env(f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN={self.TOKEN}\n", mode=0o644)
+        with patch("builtins.print") as mock_print:
+            self.assertIsNotNone(triage_daemon.read_memory_env())
+        self.assertIn("chmod 600", mock_print.call_args.args[0])
+
+    def test_an_explicit_path_overrides_the_default(self):
+        other = Path(self.tmp_dir.name) / "elsewhere.env"
+        other.write_text(f"AGENT_MEMORY_URL={self.URL}\nAGENT_MEMORY_TOKEN={self.TOKEN}\n")
+        other.chmod(0o600)
+        with patch("triage_daemon.shutil.which", return_value=None):
+            self.assertTrue(triage_daemon.write_mcp_config(str(other)))
+        self.assertIn("shared-memory", json.loads(triage_daemon.MCP_CONFIG_FILE.read_text())["mcpServers"])
+
+    def test_inherited_memory_variables_are_stripped_from_claude(self):
+        with patch.dict(os.environ, {"AGENT_MEMORY_TOKEN": "amm_operator", "AGENT_MEMORY_URL": self.URL, "AGENT_MEMORY_DB_URL": "postgres://x"}):
+            env = triage_daemon.claude_env()
+        self.assertFalse([k for k in env if k.startswith("AGENT_MEMORY_")])
+
+
 class McpPermissionTests(unittest.TestCase):
     """The second, independent layer: even if another server were loaded, its tools are not
     permitted. Under dontAsk anything not named in the allowlist is denied."""
@@ -1256,6 +1450,20 @@ class McpPermissionTests(unittest.TestCase):
         for name in self.FLOWS:
             with self.subTest(flow=name):
                 self.assertIn("mcp__gitnexus__*", getattr(triage_daemon, name).split(","))
+
+    def test_every_flow_may_use_shared_memory_but_never_delete_from_it(self):
+        """Recall, store, link and claim, yes; delete, prune and both kinds of unlinking are denied, and deny wins over allow."""
+        for name in self.FLOWS:
+            with self.subTest(flow=name):
+                self.assertIn("mcp__shared-memory__*", getattr(triage_daemon, name).split(","))
+                denied = getattr(triage_daemon, "DIS" + name).split(",")
+                self.assertIn("mcp__shared-memory__delete", denied)
+                self.assertIn("mcp__shared-memory__prune", denied)
+                self.assertIn("mcp__shared-memory__unrelate_memories", denied)
+                self.assertIn("mcp__shared-memory__unlink_memory", denied)
+                # Claiming and releasing stay allowed: the bot claims a ticket while it works and releases it when done.
+                self.assertNotIn("mcp__shared-memory__claim_memory", denied)
+                self.assertNotIn("mcp__shared-memory__release_claim", denied)
 
     def test_no_flow_gets_a_blanket_mcp_grant(self):
         """A blanket grant would reach the operator's Slack and Drive servers."""
@@ -1300,7 +1508,7 @@ class CleanupModelTests(unittest.TestCase):
         contributor's deliberate spelling on circular evidence (#4846), and improvising a push
         to main after a fork branch refused one."""
         source = Path(triage_daemon.__file__).read_text()
-        start = source.index("def cleanup_pr(pr_number):")
+        start = source.index("def cleanup_pr(pr_number, force=False):")
         block = source[start : source.index("\ndef ", start + 10)]
         self.assertNotIn("review_only=True", block)
 
@@ -1720,6 +1928,16 @@ class TriageTests(DaemonPathsTestCase):
         cmd = mock_run.call_args[0][0]
         self.assertNotIn("--max-budget-usd", cmd)
 
+    @patch("triage_daemon.subprocess.run")
+    def test_gets_a_turn_budget_matching_the_write_flows(self, mock_run):
+        """100 turns still failed 13 of 154 triage runs between mid-October and 2026-11-05,
+        and in Ollama mode --max-turns is the only cap left, so the number has to cover a hard
+        investigation - the run that finally finished #5889 took 94 tool calls."""
+        mock_run.return_value = MagicMock(returncode=0)
+        triage_daemon.triage(4720)
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "150")
+
 
 class CreatePrTests(DaemonPathsTestCase):
     """Tests for create_pr(), new in the bot PR flow."""
@@ -1813,12 +2031,17 @@ class ProcessBotPrIssueTests(unittest.TestCase):
             "mark_pr_opened",
             "mark_pr_failed",
             "mark_pr_not_actionable",
+            "read_claim_blocked",
+            "mark_pr_claimed",
+            "remove_force_label",
         ]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
             self.addCleanup(patcher.stop)
         # Most tests don't exercise the actionable check; default it out of the way.
         self.patches["is_actionable"].return_value = True
+        # Nobody else holds the claim unless a test says so.
+        self.patches["read_claim_blocked"].return_value = None
 
     def test_marks_opened_when_pr_already_exists_on_entry(self):
         """A pre-existing PR (e.g. from a crashed prior run that never reached the
@@ -1847,12 +2070,39 @@ class ProcessBotPrIssueTests(unittest.TestCase):
 
     def test_marks_opened_when_a_pr_exists_afterwards(self):
         """If a PR references the issue after create_pr() runs, swap to BOT_PR_OPENED - and
-        since this run opened it, queue the cleanup that acts on its review as well."""
+        since this run opened it, queue the cleanup that acts on its review as well, and claim
+        the PR as the bot's for its requester."""
         self.patches["has_existing_pr"].side_effect = [False, True]
         self.patches["ensure_triaged"].return_value = True
         triage_daemon.process_bot_pr_issue({"number": 4720, "labels": [], "title": "Solis TOU bit refused"})
-        self.patches["mark_pr_opened"].assert_called_once_with(4720, cleanup=True)
+        self.patches["mark_pr_opened"].assert_called_once_with(4720, cleanup=True, opened_by_bot=True)
         self.patches["mark_pr_failed"].assert_not_called()
+
+    def test_stops_as_claimed_when_someone_else_holds_the_issue(self):
+        """The skill found another member's claim and wrote the stop file: BOT_PR_CLAIMED, not failed."""
+        blocked = {"holder": "trefor", "until": "2026-11-23T10:00:00Z", "description": "fixing the parser"}
+        self.patches["has_existing_pr"].side_effect = [False, False]
+        self.patches["ensure_triaged"].return_value = True
+        self.patches["read_claim_blocked"].return_value = blocked
+        triage_daemon.process_bot_pr_issue({"number": 4720, "labels": [], "title": "Solis TOU bit refused"})
+        self.patches["mark_pr_claimed"].assert_called_once_with(4720, blocked)
+        self.patches["mark_pr_failed"].assert_not_called()
+        self.patches["mark_pr_opened"].assert_not_called()
+
+    def test_bot_force_forces_the_claim_and_is_removed_after_the_run(self):
+        """BOT_FORCE passes force to the skill once, then the label goes so a later run doesn't force again."""
+        self.patches["has_existing_pr"].side_effect = [False, True]
+        self.patches["ensure_triaged"].return_value = True
+        triage_daemon.process_bot_pr_issue({"number": 4720, "labels": [{"name": "BOT_FORCE"}], "title": "Solis TOU bit refused"})
+        self.patches["create_pr"].assert_called_once_with(4720, force=True)
+        self.patches["remove_force_label"].assert_called_once_with("issue", 4720)
+
+    def test_without_bot_force_nothing_is_forced_or_removed(self):
+        self.patches["has_existing_pr"].side_effect = [False, True]
+        self.patches["ensure_triaged"].return_value = True
+        triage_daemon.process_bot_pr_issue({"number": 4720, "labels": [], "title": "Solis TOU bit refused"})
+        self.patches["create_pr"].assert_called_once_with(4720)
+        self.patches["remove_force_label"].assert_not_called()
 
     def test_marks_failed_when_no_pr_exists_afterwards(self):
         """If no PR exists after create_pr() runs (quality gate failed), swap to BOT_PR_FAILED."""
@@ -1970,6 +2220,36 @@ class ReporterRepliedSinceBotTests(unittest.TestCase):
         """A waiting_for_user a human applied, with no bot comment, is not the bot's to clear."""
         mock_run.return_value = MagicMock(stdout=comments_json(("maintainer", "please attach a log"), ("reporter", "attached")))
         self.assertFalse(triage_daemon.reporter_replied_since_bot(5300, "reporter"))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_reporter_reply_after_a_capitalised_triage_comment(self, mock_run):
+        """Most real triage comments open "Automated first-pass triage". Missing one left the issue
+        looking as if the bot had never spoken, so the reporter's answer never woke it."""
+        mock_run.return_value = MagicMock(stdout=comments_json(("maintainer", "🤖 Automated first-pass triage — a maintainer will review before any action is taken."), ("reporter", "log attached")))
+        self.assertTrue(triage_daemon.reporter_replied_since_bot(5300, "reporter"))
+
+
+class IsBotCommentTests(unittest.TestCase):
+    """Tests for is_bot_comment()."""
+
+    def test_recognises_each_disclosure_line_whatever_its_case(self):
+        """The skills word their opening lines themselves, so the case of the disclosure varies."""
+        for body in (
+            "🤖 Automated first-pass triage — a maintainer will review before any action is taken.",
+            "🤖 This is an automated follow-up triage review (a maintainer will review before any action is taken).",
+            "**Automated me-too check** - this looks like a different problem.",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(triage_daemon.is_bot_comment({"body": body}))
+
+    def test_recognises_the_attachment_nudge(self):
+        """The nudge from the issue-attachment-nudge workflow is long and mentions .log and .yaml, so it must not be taken for a me-too post."""
+        import issue_attachment_nudge
+
+        self.assertTrue(triage_daemon.is_bot_comment({"body": issue_attachment_nudge.render(issue_attachment_nudge.REASON_OFFER)}))
+
+    def test_an_ordinary_comment_is_not_the_bots(self):
+        self.assertFalse(triage_daemon.is_bot_comment({"body": "Same here, my battery stopped charging too."}))
 
 
 class WakeWaitingIssueTests(unittest.TestCase):
@@ -2193,6 +2473,14 @@ class TriageFollowupTests(DaemonPathsTestCase):
         self.assertIn(triage_daemon.DISALLOWED_TOOLS, cmd)
 
     @patch("triage_daemon.subprocess.run")
+    def test_gets_a_turn_budget_for_rereading_the_original_triage(self, mock_run):
+        """#5955 and #5556 both died on "Reached max turns (60)" in early November 2026."""
+        mock_run.return_value = MagicMock(returncode=0)
+        triage_daemon.triage_followup(4720)
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "100")
+
+    @patch("triage_daemon.subprocess.run")
     def test_raises_on_a_non_zero_exit(self, mock_run):
         """Unlike create_pr(), a follow-up failure raises - process_bot_review_issue()
         treats this the same way as a first-pass triage failure."""
@@ -2390,24 +2678,35 @@ class MarkPrReviewFailedTests(unittest.TestCase):
 
 
 class ReviewPrTests(DaemonPathsTestCase):
-    """Tests for review_pr(), new - runs /code-review under the comment-only permission set."""
+    """Tests for review_pr(), new - runs /pr-review under the comment-only permission set."""
 
     @patch("triage_daemon.subprocess.run")
     def test_invokes_claude_with_the_review_permission_set(self, mock_run):
-        """Runs /code-review at the high effort level with --comment, under the
-        review-only allow/deny lists - no write/push/commit access."""
+        """Runs the /pr-review skill with the scratch dir, under the review-only
+        allow/deny lists - no write/push/commit access."""
         mock_run.return_value = MagicMock(returncode=0)
         triage_daemon.review_pr(4742)
         cmd = mock_run.call_args[0][0]
-        self.assertIn("/code-review 4742 high --comment", cmd[2])
+        self.assertEqual(cmd[2], f"/pr-review 4742 scratch={triage_daemon.SCRATCH_DIR}")
         self.assertIn(triage_daemon.ALLOWED_TOOLS_REVIEW, cmd)
         self.assertIn(triage_daemon.DISALLOWED_TOOLS_REVIEW, cmd)
 
     @patch("triage_daemon.subprocess.run")
+    def test_does_not_let_the_forked_review_post(self, mock_run):
+        """/code-review runs its review in a forked subagent, and a fork sees neither our skill
+        nor the appended system prompt. Given --comment it posts on its own with whatever gh api
+        spelling it picks - PR #5304's run passed `-f body="$(cat ...)"` and every call was denied.
+        The daemon must invoke /pr-review, never /code-review."""
+        mock_run.return_value = MagicMock(returncode=0)
+        triage_daemon.review_pr(4742)
+        cmd = mock_run.call_args[0][0]
+        self.assertNotIn("/code-review", cmd[2])
+        self.assertNotIn("--comment", cmd[2])
+
+    @patch("triage_daemon.subprocess.run")
     def test_appends_the_gh_api_form_system_prompt(self, mock_run):
-        """/code-review is built in, so the only place to pin its gh api command form is an
-        appended system prompt - without it the posting step picks `--method POST` first and
-        is denied, which is exactly how PR #4758's review came back empty."""
+        """/pr-review reviews and posts from the main session, which does see an appended system
+        prompt, so the gh api command-form rules and the journal request both reach it."""
         mock_run.return_value = MagicMock(returncode=0)
         triage_daemon.review_pr(4742)
         cmd = mock_run.call_args[0][0]
@@ -2451,6 +2750,96 @@ class ReviewPrTests(DaemonPathsTestCase):
         self.assertEqual(cmd[cmd.index("--model") + 1], "glm-5.3-flash:cloud")
         env = mock_run.call_args.kwargs["env"]
         self.assertEqual(env["ANTHROPIC_BASE_URL"], triage_daemon.OLLAMA_BASE_URL)
+
+
+class PrReviewSkillTests(unittest.TestCase):
+    """Tests for .claude/skills/pr-review/SKILL.md - the skill review_pr() invokes. It does the
+    whole review in the main session and posts it itself, because a forked review cannot see
+    any instruction about how to post."""
+
+    SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "pr-review" / "SKILL.md"
+
+    def skill_commands(self):
+        """Return every command line from the skill's ```bash blocks, with placeholders filled in."""
+        commands, in_block = [], False
+        for line in self.SKILL.read_text().splitlines():
+            if line.startswith("```"):
+                in_block = line == "```bash"
+                continue
+            if in_block and line.strip():
+                commands.append(line.replace("<pr-number>", "4742").replace("<scratch>", str(triage_daemon.SCRATCH_DIR)))
+        return commands
+
+    def test_reviews_in_this_session(self):
+        """The built-in /code-review reviews in a forked subagent that sees neither this skill nor
+        the appended system prompt - PR #5304's and #5574's reviews both posted nothing that way.
+        The skill must do the review itself: no /code-review, no subagents, no --comment."""
+        text = self.SKILL.read_text()
+        self.assertIn("Do not invoke `/code-review`", text)
+        self.assertIn("do not start subagents", text)
+        self.assertNotIn("Invoke the Skill tool", text)
+        self.assertNotIn("--comment", text)
+
+    def test_reviews_the_prs_own_code(self):
+        """The clone sits on main. PR #5574's review read main for context because its fetch was
+        spelled `git -C <path> fetch` and denied; the skill checks out the PR's head instead."""
+        commands = self.skill_commands()
+        self.assertIn("git fetch origin pull/4742/head", commands)
+        self.assertIn("git checkout --detach FETCH_HEAD", commands)
+
+    def test_every_prescribed_command_is_allowed_and_not_denied(self):
+        """Every command the skill prescribes must match a rule in ALLOWED_TOOLS_REVIEW and none in
+        DISALLOWED_TOOLS_REVIEW exactly as written, or every run is denied the way #5304's was."""
+        allowed = triage_daemon.ALLOWED_TOOLS_REVIEW.split(",")
+        denied = triage_daemon.DISALLOWED_TOOLS_REVIEW.split(",")
+        commands = self.skill_commands()
+        self.assertTrue(commands)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(any(bash_rule_matches(rule, command) for rule in allowed))
+                self.assertFalse(any(bash_rule_matches(rule, command) for rule in denied))
+
+    def test_posts_one_review_with_the_body_in_a_file(self):
+        """The one POST reads its body from a file - an inline body holding backticks is command
+        substitution to the shell, which is how #5574's comment was denied."""
+        command = next(line for line in self.skill_commands() if line.startswith("gh api ") and "/reviews" in line)
+        self.assertIn("--input", command)
+        self.assertNotIn("body=", command)
+
+    def test_review_is_comment_only_and_disclosed(self):
+        """A bot must never approve or request changes, and every body it posts discloses that it is automated."""
+        text = self.SKILL.read_text()
+        self.assertIn('"event": "COMMENT"', text)
+        self.assertIn("_Automated comment from the triage bot._", text)
+
+    def test_opens_with_a_traffic_light_verdict(self):
+        """The review body leads with one of three verdicts, so a maintainer knows from the first
+        line whether to approve, wait for fixes, or look closer - and the verdict never turns the
+        review into an approval or a request for changes. Each verdict is spelled one way only - the
+        form the template and example use, with no trailing full stop - so every review writes it
+        identically (PR #6418 review)."""
+        text = self.SKILL.read_text()
+        for verdict in ("🟢 Green - Recommend approval", "🟡 Amber - Recommend addressing the feedback, then approval", "🔴 Red - Needs a closer look"):
+            with self.subTest(verdict=verdict):
+                self.assertIn(f"- **{verdict}**: ", text)
+                self.assertNotIn(f"{verdict}.", text)
+        self.assertIn("_Automated comment from the triage bot._\\n\\n**Verdict: <colour emoji> <colour> - <recommendation>**", text)
+        self.assertIn("`**Verdict: 🟡 Amber - Recommend addressing the feedback, then approval**`", text)
+        self.assertIn("stays `COMMENT` whatever the colour", text)
+
+    def test_carries_the_maintainer_rules(self):
+        """The maintainer's standing review rules: tests for every change, docs for user-facing
+        changes, no unjustified getattr(), components through ComponentBase rather than self.base,
+        no extra complexity, SOLID design."""
+        text = self.SKILL.read_text()
+        for rule in ("**Tests cover the change.**", "**User-facing changes are documented.**", "**No `getattr()` without a very good reason.**", "**Components go through `ComponentBase`.**", "**No extra complexity.**", "**SOLID design.**"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
+    def test_never_runs_the_prs_code(self):
+        """A BOT_REVIEW label can land on a fork's PR, and this session holds a credential that can
+        post to the repo, so the review must stay a reading exercise."""
+        self.assertIn("Never run the PR's code", self.SKILL.read_text())
 
 
 class ProcessBotReviewPrTests(unittest.TestCase):
@@ -2762,12 +3151,26 @@ class ForkHeadSkipTests(unittest.TestCase):
     def setUp(self):
         """Patch every collaborator process_bot_cleanup_pr() calls."""
         self.patches = {}
-        for name in ["sync_repo", "reset_scratch", "cleanup_pr", "unfinished_cleanup_reason", "remove_pr_cleanup_label", "mark_pr_cleanup_failed", "mark_pr_cleanup_unsupported"]:
+        for name in [
+            "sync_repo",
+            "reset_scratch",
+            "cleanup_pr",
+            "unfinished_cleanup_reason",
+            "remove_pr_cleanup_label",
+            "mark_pr_cleanup_failed",
+            "mark_pr_cleanup_unsupported",
+            "read_claim_blocked",
+            "mark_pr_cleanup_claimed",
+            "remove_force_label",
+            "resolve_addressed_threads",
+        ]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
             self.addCleanup(patcher.stop)
         # A finished run by default - the tests that want an unfinished one say so
         self.patches["unfinished_cleanup_reason"].return_value = ""
+        # Nobody else holds the claim unless a test says so.
+        self.patches["read_claim_blocked"].return_value = None
 
     def test_a_fork_head_pr_is_never_checked_out_or_cleaned(self):
         """Nothing should run against a PR whose fixes could not be pushed back anyway."""
@@ -2789,12 +3192,26 @@ class ProcessBotCleanupPrTests(unittest.TestCase):
     def setUp(self):
         """Patch every collaborator process_bot_cleanup_pr() calls."""
         self.patches = {}
-        for name in ["sync_repo", "reset_scratch", "cleanup_pr", "unfinished_cleanup_reason", "remove_pr_cleanup_label", "mark_pr_cleanup_failed", "mark_pr_cleanup_unsupported"]:
+        for name in [
+            "sync_repo",
+            "reset_scratch",
+            "cleanup_pr",
+            "unfinished_cleanup_reason",
+            "remove_pr_cleanup_label",
+            "mark_pr_cleanup_failed",
+            "mark_pr_cleanup_unsupported",
+            "read_claim_blocked",
+            "mark_pr_cleanup_claimed",
+            "remove_force_label",
+            "resolve_addressed_threads",
+        ]:
             patcher = patch.object(triage_daemon, name)
             self.patches[name] = patcher.start()
             self.addCleanup(patcher.stop)
         # A finished run by default - the tests that want an unfinished one say so
         self.patches["unfinished_cleanup_reason"].return_value = ""
+        # Nobody else holds the claim unless a test says so.
+        self.patches["read_claim_blocked"].return_value = None
 
     def test_cleans_up_then_removes_the_label(self):
         """A successful cleanup syncs, cleans up, then removes BOT_CLEANUP."""
@@ -2804,6 +3221,56 @@ class ProcessBotCleanupPrTests(unittest.TestCase):
         self.patches["cleanup_pr"].assert_called_once_with(4742)
         self.patches["remove_pr_cleanup_label"].assert_called_once_with(4742)
         self.patches["mark_pr_cleanup_failed"].assert_not_called()
+
+    def test_resolves_the_addressed_threads_before_removing_the_label(self):
+        """A PR cannot merge with an unresolved thread, so a finished cleanup resolves the threads
+        it addressed - after the push is confirmed, and before BOT_CLEANUP goes."""
+        order = MagicMock()
+        order.attach_mock(self.patches["unfinished_cleanup_reason"], "unfinished")
+        order.attach_mock(self.patches["resolve_addressed_threads"], "resolve")
+        order.attach_mock(self.patches["remove_pr_cleanup_label"], "remove_label")
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.assertEqual([call[0] for call in order.mock_calls], ["unfinished", "resolve", "remove_label"])
+        self.patches["resolve_addressed_threads"].assert_called_once()
+
+    def test_only_replies_from_this_run_count_towards_resolving(self):
+        """The resolver is given the run's start, taken before /pr-cleanup runs, so a reply left by
+        an earlier run cannot resolve a thread a reviewer has since reopened."""
+        with patch.object(triage_daemon.time, "time", return_value=1764340000.0):
+            triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["resolve_addressed_threads"].assert_called_once_with(4742, 1764340000.0)
+
+    def test_resolves_nothing_when_the_run_did_not_finish(self):
+        """Unpushed work means nothing is fixed on the PR yet, so every thread stays open - as it
+        does for a failed invocation or a claim held by someone else."""
+        self.patches["unfinished_cleanup_reason"].return_value = "The run exited cleanly but left uncommitted changes."
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["unfinished_cleanup_reason"].return_value = ""
+        self.patches["read_claim_blocked"].return_value = {"holder": "trefor", "until": None, "description": ""}
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["read_claim_blocked"].return_value = None
+        self.patches["cleanup_pr"].side_effect = subprocess.CalledProcessError(1, ["claude"])
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["resolve_addressed_threads"].assert_not_called()
+
+    def test_stops_as_claimed_when_someone_else_holds_the_pr(self):
+        """The skill found another member's claim on the PR's memory: BOT_CLEANUP_CLAIMED, label not just removed."""
+        blocked = {"holder": "trefor", "until": None, "description": "reworking this myself"}
+        self.patches["read_claim_blocked"].return_value = blocked
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings"})
+        self.patches["mark_pr_cleanup_claimed"].assert_called_once_with(4742, blocked)
+        self.patches["remove_pr_cleanup_label"].assert_not_called()
+        self.patches["mark_pr_cleanup_failed"].assert_not_called()
+
+    def test_bot_force_on_the_pr_forces_the_cleanup_claim_once(self):
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings", "labels": [{"name": "BOT_FORCE"}]})
+        self.patches["cleanup_pr"].assert_called_once_with(4742, force=True)
+        self.patches["remove_force_label"].assert_called_once_with("pr", 4742)
+
+    def test_bot_force_is_removed_even_when_the_cleanup_fails(self):
+        self.patches["cleanup_pr"].side_effect = subprocess.CalledProcessError(1, ["claude"])
+        triage_daemon.process_bot_cleanup_pr({"number": 4742, "title": "Add confirmed findings", "labels": [{"name": "BOT_FORCE"}]})
+        self.patches["remove_force_label"].assert_called_once_with("pr", 4742)
 
     def test_failed_cleanup_marks_failed_instead_of_removing_the_label(self):
         """A cleanup_pr() failure swaps to BOT_FAILED rather than retrying next poll."""
@@ -2941,6 +3408,14 @@ class JournalCapturePromptTests(unittest.TestCase):
         """Most runs learn nothing new. Without an explicit opt-out the model writes something
         anyway, and the daily PR fills with restatements of what the journal already says."""
         self.assertIn("nothing", triage_daemon.JOURNAL_CAPTURE_PROMPT.lower())
+
+    def test_asks_for_symptoms_and_facts_not_file_paths_or_line_numbers(self):
+        """The journal reached 730KB largely on per-issue detail: file:line citations that
+        drifted, and long stories behind each fix. Candidates arrive in whatever shape this
+        prompt asks for, so it has to ask for the symptom and the fact behind it."""
+        prompt = triage_daemon.JOURNAL_CAPTURE_PROMPT.lower()
+        self.assertIn("symptom", prompt)
+        self.assertIn("no file paths or line numbers", prompt)
 
 
 class JournalCaptureReachesEveryFlowTests(DaemonPathsTestCase):
@@ -3110,16 +3585,21 @@ class JournalFlushInvocationTests(DaemonPathsTestCase):
         self.assertEqual(cmd[cmd.index("--allowedTools") + 1], triage_daemon.ALLOWED_TOOLS_JOURNAL)
         self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], triage_daemon.DISALLOWED_TOOLS_JOURNAL)
 
-    def test_the_flush_gets_a_turn_budget_matching_the_other_write_flows(self):
+    def test_the_flush_gets_a_larger_turn_budget_than_the_other_write_flows(self):
         """80 turns stopped being enough on 2026-09-13, and every run from then to 2026-09-19
         died on `Error: Reached max turns (80)`. The flush reads a journal that grew from 73KB
         to 130KB in a week and verifies every candidate against main, so it is not the cheap
-        flow the old budget assumed - issue-pr and pr-cleanup have had 150 all along."""
+        flow the old budget assumed - issue-pr and pr-cleanup have had 150 all along.
+
+        150 then ran out in turn: by 2026-11-05 the journal was 730KB, and four of the five
+        flushes from 2026-10-31 died on "Reached max turns (150)", one of them on the
+        pre-commit step just before it would have committed. So the flush now gets more than the
+        other write flows, not the same."""
         with patch("triage_daemon.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout=OPENED_PR_JSON)
             triage_daemon.flush_journal("2026-09-07")
             cmd = mock_run.call_args_list[0][0][0]
-        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "150")
+        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "250")
 
     def test_tells_the_skill_where_the_queue_is(self):
         """The queue lives outside the clone, so the path has to be passed in and added to the
@@ -3491,6 +3971,303 @@ class FlowFailedRaisedTests(DaemonPathsTestCase):
                 run(4960)
             self.assertEqual(raised.exception.log_path.name, name)
             self.assertEqual(raised.exception.returncode, 2)
+
+
+def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z"):
+    """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY.
+
+    By default the thread holds a review comment plus one reply, posted after RUN_START.
+    """
+    return {
+        "id": thread_id,
+        "isResolved": resolved,
+        "first": {"nodes": [{"databaseId": first_comment_id}]},
+        "last": {"totalCount": count, "nodes": [{"body": last_body, "createdAt": created}]},
+    }
+
+
+def graphql_threads_page(nodes, end_cursor=None):
+    """A gh api graphql stdout for one page of review threads; a cursor means another page follows."""
+    page = {"pageInfo": {"hasNextPage": end_cursor is not None, "endCursor": end_cursor}, "nodes": nodes}
+    return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": page}}}})
+
+
+class ResolveAddressedThreadsTests(unittest.TestCase):
+    """Tests for resolve_addressed_threads() - the daemon resolving the review threads /pr-cleanup
+    listed as addressed, because a PR cannot merge while a thread is unresolved and the cleanup
+    flow is denied the GraphQL call that resolves one."""
+
+    BOT_REPLY = "_Automated reply from the triage bot._\n\nFixed in abc1234."
+    # The cleanup run started at 15:00; graphql_thread()'s replies default to 15:30.
+    RUN_START = triage_daemon.parse_github_time("2026-11-28T15:00:00Z")
+
+    def setUp(self):
+        """Point SCRATCH_DIR at a temporary directory and fake every gh call."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = patch.object(triage_daemon, "SCRATCH_DIR", Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.pages = []
+        self.mutation_returncode = 0
+        run_patcher = patch.object(triage_daemon.subprocess, "run", side_effect=self.fake_run)
+        self.mock_run = run_patcher.start()
+        self.addCleanup(run_patcher.stop)
+
+    def fake_run(self, cmd, **kwargs):
+        """Answer the threads query from self.pages, one page per call, and every mutation with self.mutation_returncode."""
+        if any(arg.startswith("query=mutation") for arg in cmd):
+            return subprocess.CompletedProcess(cmd, self.mutation_returncode, stdout="{}", stderr="forbidden")
+        return subprocess.CompletedProcess(cmd, 0, stdout=self.pages.pop(0), stderr="")
+
+    def write_list(self, content):
+        """Write the skill's resolved-threads.json into the scratch directory."""
+        (Path(self.tmp.name) / triage_daemon.RESOLVED_THREADS_FILENAME).write_text(content)
+
+    def resolved_ids(self):
+        """Return the thread ids every resolveReviewThread mutation was sent for, in order."""
+        ids = []
+        for call in self.mock_run.call_args_list:
+            cmd = call.args[0]
+            if any(arg.startswith("query=mutation") for arg in cmd):
+                ids += [arg[len("id=") :] for arg in cmd if arg.startswith("id=")]
+        return ids
+
+    def test_no_list_resolves_nothing_and_calls_nothing(self):
+        """A run that addressed no threads writes no file, and the daemon makes no GitHub call."""
+        self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.mock_run.assert_not_called()
+
+    def test_a_malformed_list_resolves_nothing(self):
+        """Leaving a thread open is the safe failure, so anything unreadable resolves nothing."""
+        for content in ("not json", "[1, 2]", '{"comment_ids": "12"}'):
+            with self.subTest(content=content):
+                self.write_list(content)
+                self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.mock_run.assert_not_called()
+
+    def test_only_integer_ids_are_taken(self):
+        """A string or boolean id is dropped rather than coerced, so `true` can never match comment 1."""
+        self.write_list(json.dumps({"comment_ids": [11, "12", True, 13.0]}))
+        self.assertEqual(triage_daemon.read_resolved_threads(), {11})
+
+    def test_resolves_a_listed_thread_whose_newest_comment_is_the_bot_reply(self):
+        """The plain case: listed, unresolved, and the bot's reply is the thread's last word."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a"])
+
+    def test_leaves_unlisted_resolved_and_answered_threads_open(self):
+        """Only a listed, unresolved thread whose newest comment is still the bot's reply is
+        resolved. Unlisted means the bot pushed back or did not fix it; a reviewer's later reply
+        means the conversation is still live."""
+        self.write_list(json.dumps({"comment_ids": [11, 12, 13]}))
+        self.pages = [
+            graphql_threads_page(
+                [
+                    graphql_thread("PRRT_listed", 11, self.BOT_REPLY),
+                    graphql_thread("PRRT_already", 12, self.BOT_REPLY, resolved=True),
+                    graphql_thread("PRRT_answered", 13, "That still breaks the midnight case."),
+                    graphql_thread("PRRT_unlisted", 14, self.BOT_REPLY),
+                ]
+            )
+        ]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_listed"])
+
+    def test_a_reply_from_before_this_run_does_not_count(self):
+        """GitHub lets a reviewer reopen a resolved thread without commenting. If an earlier run's reply
+        were enough, the daemon would resolve that deliberately reopened thread again (PR #6419 review)."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_old", 11, self.BOT_REPLY, created="2026-11-28T14:59:59Z")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.assertEqual(self.resolved_ids(), [])
+
+    def test_a_thread_holding_only_the_bots_review_comment_is_not_a_reply(self):
+        """A bot review comment opens with a disclosure line too; with no reply under it nothing was answered."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_lone", 11, "_Automated comment from the triage bot._\n\nOff by one.", count=1)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.assertEqual(self.resolved_ids(), [])
+
+    def test_a_reply_opening_with_the_comment_marker_is_still_the_bots(self):
+        """The appended prompt has also named the comment marker for replies, so a reply that
+        follows it must not silently stop every thread resolving (PR #6419 review)."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, "_Automated comment from the triage bot._\n\nFixed in abc1234.")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a"])
+
+    def test_a_reply_with_no_readable_time_stays_open(self):
+        """Without a creation time there is no evidence the reply is from this run."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY, created=None)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+
+    def test_parses_github_timestamps(self):
+        """GitHub's Z-suffixed ISO 8601 times become epoch seconds; anything else is None."""
+        self.assertEqual(triage_daemon.parse_github_time("1970-01-01T00:01:00Z"), 60.0)
+        self.assertIsNone(triage_daemon.parse_github_time(None))
+        self.assertIsNone(triage_daemon.parse_github_time("yesterday"))
+
+    def test_reads_every_page_of_threads(self):
+        """A PR with more than 100 threads spans pages; the second page is asked for by cursor."""
+        self.write_list(json.dumps({"comment_ids": [11, 21]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY)], end_cursor="CURSOR1"), graphql_threads_page([graphql_thread("PRRT_b", 21, self.BOT_REPLY)])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 2)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
+        second_query = self.mock_run.call_args_list[1].args[0]
+        self.assertIn("cursor=CURSOR1", second_query)
+        self.assertIn("pr=4742", second_query)
+
+    def test_a_failed_thread_listing_is_logged_not_raised(self):
+        """The fixes have already been pushed, so a GitHub error must not mark the run failed."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.mock_run.side_effect = subprocess.CalledProcessError(1, ["gh"])
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+
+    def test_a_failed_mutation_is_not_counted_and_does_not_stop_the_rest(self):
+        """One thread GitHub refuses to resolve does not stop the daemon trying the others."""
+        self.write_list(json.dumps({"comment_ids": [11, 12]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_a", 11, self.BOT_REPLY), graphql_thread("PRRT_b", 12, self.BOT_REPLY)])]
+        self.mutation_returncode = 1
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+        self.assertEqual(self.resolved_ids(), ["PRRT_a", "PRRT_b"])
+
+
+class PrCleanupSkillTests(unittest.TestCase):
+    """Tests for .claude/skills/pr-cleanup/SKILL.md's side of thread resolution."""
+
+    SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "pr-cleanup" / "SKILL.md"
+
+    def test_lists_addressed_threads_in_the_file_the_daemon_reads(self):
+        """The skill writes the file name and shape read_resolved_threads() expects."""
+        text = self.SKILL.read_text()
+        self.assertIn(f"<scratch>/{triage_daemon.RESOLVED_THREADS_FILENAME}", text)
+        self.assertIn('{"comment_ids": [', text)
+
+    def test_the_appended_prompt_names_the_reply_marker_for_replies(self):
+        """cleanup_pr() appends GH_API_ENDPOINT_FIRST_PROMPT, so its disclosure example must not
+        steer replies away from the marker the skill prescribes (PR #6419 review)."""
+        prompt = triage_daemon.GH_API_ENDPOINT_FIRST_PROMPT
+        self.assertIn(f"'{triage_daemon.BOT_REPLY_MARKER}' for a review-thread reply", prompt)
+        self.assertIn(f"'{triage_daemon.BOT_COMMENT_MARKER}' for a comment", prompt)
+
+    def test_replies_open_with_the_marker_the_daemon_checks(self):
+        """resolve_addressed_threads() only resolves a thread whose newest comment opens with
+        BOT_REPLY_MARKER, so the skill has to prescribe that exact line."""
+        self.assertIn(f"`{triage_daemon.BOT_REPLY_MARKER}`", self.SKILL.read_text())
+
+    def test_never_prescribes_a_graphql_call_under_the_daemon(self):
+        """The cleanup permission set denies gh api graphql; a bash block running it would be
+        denied on every daemon run."""
+        in_block = False
+        for line in self.SKILL.read_text().splitlines():
+            if line.startswith("```"):
+                in_block = line == "```bash"
+                continue
+            if in_block:
+                self.assertNotIn("graphql", line)
+        self.assertFalse(any(rule.startswith("Bash(gh api graphql") for rule in triage_daemon.ALLOWED_TOOLS_CLEANUP.split(",")))
+
+
+class ClaimHandlingTests(unittest.TestCase):
+    """The stop file a skill writes when another member holds the claim, and the comments and
+    label swaps that follow it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = patch.object(triage_daemon, "SCRATCH_DIR", Path(self.tmp.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_no_stop_file_means_not_blocked(self):
+        self.assertIsNone(triage_daemon.read_claim_blocked())
+
+    def test_the_stop_file_is_read(self):
+        blocked = {"holder": "trefor", "until": "2026-11-23T10:00:00Z", "description": "fixing the parser"}
+        (Path(self.tmp.name) / "claim-blocked.json").write_text(json.dumps(blocked))
+        self.assertEqual(triage_daemon.read_claim_blocked(), blocked)
+
+    def test_an_unreadable_stop_file_still_means_blocked(self):
+        """The skill decided to stop; a malformed file must not turn that into a PR attempt or a failure."""
+        (Path(self.tmp.name) / "claim-blocked.json").write_text("not json")
+        self.assertEqual(triage_daemon.read_claim_blocked(), {"holder": "another member", "until": None, "description": ""})
+
+    def test_the_note_names_the_holder_the_end_and_how_to_take_over(self):
+        note = triage_daemon.claim_blocked_note({"holder": "trefor", "until": "2026-11-23T10:00:00Z", "description": "fixing the parser"}, "BOT_PR")
+        for part in ["trefor", "until 2026-11-23T10:00:00Z", "fixing the parser", "`BOT_FORCE`", "`BOT_PR`"]:
+            self.assertIn(part, note)
+
+    def test_an_indefinite_claim_reads_as_such_and_a_long_reason_is_cut(self):
+        note = triage_daemon.claim_blocked_note({"holder": "trefor", "until": None, "description": "x" * 500 + "\nsecond line"}, "BOT_CLEANUP")
+        self.assertIn("indefinitely", note)
+        self.assertNotIn("\n", note.split("Reason:")[-1].split("To take over")[0].strip())
+        self.assertLess(len(note), 700)
+
+    def test_force_label_detection(self):
+        self.assertTrue(triage_daemon.has_force_label([{"name": "BOT_PR"}, {"name": "BOT_FORCE"}]))
+        self.assertFalse(triage_daemon.has_force_label([{"name": "BOT_PR"}]))
+        self.assertFalse(triage_daemon.has_force_label(None))
+
+    @patch("triage_daemon.subprocess.run")
+    def test_mark_pr_claimed_comments_then_swaps_the_label(self, mock_run):
+        triage_daemon.mark_pr_claimed(4720, {"holder": "trefor", "until": None, "description": "mine"})
+        comment, edit = (c[0][0] for c in mock_run.call_args_list)
+        self.assertEqual(comment[:4], ["gh", "issue", "comment", "4720"])
+        self.assertIn("trefor", comment[comment.index("--body") + 1])
+        self.assertEqual(edit[:4], ["gh", "issue", "edit", "4720"])
+        self.assertEqual(edit[edit.index("--remove-label") + 1], "BOT_PR")
+        self.assertEqual(edit[edit.index("--add-label") + 1], "BOT_PR_CLAIMED")
+
+    @patch("triage_daemon.subprocess.run")
+    def test_mark_pr_cleanup_claimed_comments_then_swaps_the_label(self, mock_run):
+        triage_daemon.mark_pr_cleanup_claimed(4742, {"holder": "trefor", "until": None, "description": "mine"})
+        comment, edit = (c[0][0] for c in mock_run.call_args_list)
+        self.assertEqual(comment[:4], ["gh", "pr", "comment", "4742"])
+        self.assertEqual(edit[:4], ["gh", "pr", "edit", "4742"])
+        self.assertEqual(edit[edit.index("--remove-label") + 1], "BOT_CLEANUP")
+        self.assertEqual(edit[edit.index("--add-label") + 1], "BOT_CLEANUP_CLAIMED")
+
+    @patch("triage_daemon.subprocess.run")
+    def test_remove_force_label_is_best_effort(self, mock_run):
+        """Removing BOT_FORCE must never fail the flow that has already run."""
+        triage_daemon.remove_force_label("issue", 4720)
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[:4], ["gh", "issue", "edit", "4720"])
+        self.assertEqual(cmd[cmd.index("--remove-label") + 1], "BOT_FORCE")
+        self.assertFalse(mock_run.call_args.kwargs.get("check", False))
+
+
+class ForceArgumentTests(DaemonPathsTestCase):
+    """create_pr() and cleanup_pr() pass force=true to the skill only when asked."""
+
+    @patch("triage_daemon.subprocess.run")
+    def test_create_pr_passes_force_only_when_asked(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0)
+        triage_daemon.create_pr(4720)
+        self.assertNotIn("force=true", mock_run.call_args[0][0][2])
+        triage_daemon.create_pr(4720, force=True)
+        self.assertIn("force=true", mock_run.call_args[0][0][2])
+
+    @patch("triage_daemon.subprocess.run")
+    def test_cleanup_pr_passes_force_only_when_asked(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0)
+        triage_daemon.cleanup_pr(4742)
+        self.assertNotIn("force=true", mock_run.call_args[0][0][2])
+        triage_daemon.cleanup_pr(4742, force=True)
+        self.assertIn("force=true", mock_run.call_args[0][0][2])
 
 
 if __name__ == "__main__":

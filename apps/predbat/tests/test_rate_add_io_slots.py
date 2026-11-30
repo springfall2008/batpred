@@ -8,7 +8,8 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
-from datetime import timedelta
+import json
+from datetime import datetime, timedelta, timezone
 from tests.test_infra import reset_rates
 from const import REPEAT_FULL_LOG_SECONDS
 from utils import RepeatLogGate
@@ -149,7 +150,10 @@ def run_rate_add_io_slots_tests(my_predbat):
     saved_effective = my_predbat.dynamic_load_car_effective
     saved_slot_log = my_predbat.io_slot_log_gate
     original_forecast_minutes = my_predbat.forecast_minutes
+    saved_octopus_slots = my_predbat.octopus_slots
     my_predbat.io_adjusted = {}
+    # The cap is shared with the other cars' dispatches (#5215), so none left by an earlier test may count here
+    my_predbat.octopus_slots = [[] for _ in range(len(saved_octopus_slots))]
     try:
         failed = run_rate_add_io_slots_cases(my_predbat)
     finally:
@@ -162,6 +166,7 @@ def run_rate_add_io_slots_tests(my_predbat):
         my_predbat.dynamic_load_car_effective = saved_effective
         my_predbat.io_slot_log_gate = saved_slot_log
         my_predbat.forecast_minutes = original_forecast_minutes
+        my_predbat.octopus_slots = saved_octopus_slots
 
     if failed:
         print("\n**** rate_add_io_slots tests: FAILED ****")
@@ -404,12 +409,14 @@ def run_rate_add_io_slots_cases(my_predbat):
     slot_end = slot_start + timedelta(minutes=1, seconds=16)  # 13:38:27 (fully within the same 5-min and 30-min slot)
     slots = [{"start": slot_start.strftime(TIME_FORMAT), "end": slot_end.strftime(TIME_FORMAT), "charge_in_kwh": 0.16, "source": "smart-charge", "location": "AT_HOME"}]
 
-    expected_rates = {}
-    # 13:30-14:00 slot (minutes 810-839) - should be cheap because IOG slot touches it
-    for minute in range(810, 840):
-        expected_rates[minute] = 4.0
-
-    failed |= run_rate_add_io_slots_test("test14_tiny_overlap_issue3328", my_predbat, slots, True, 12, expected_rates)
+    # The dispatch is under OCTOPUS_SLOT_MIN_MINUTES, so it only makes 13:30-14:00 (minutes 810-839) cheap
+    # once dynamic load has seen the car charging in that half hour - until then the half hour keeps its rate
+    saved_periods = my_predbat.dynamic_load_car_confirmed_periods
+    my_predbat.dynamic_load_car_confirmed_periods = {}
+    failed |= run_rate_add_io_slots_test("test14_tiny_overlap_issue3328_unconfirmed", my_predbat, slots, True, 12, {minute: 10.0 for minute in range(810, 840)})
+    my_predbat.dynamic_load_car_confirmed_periods = {0: {midnight_utc + timedelta(minutes=840)}}
+    failed |= run_rate_add_io_slots_test("test14_tiny_overlap_issue3328", my_predbat, slots, True, 12, {minute: 4.0 for minute in range(810, 840)})
+    my_predbat.dynamic_load_car_confirmed_periods = saved_periods
 
     # Test 15: Midday-to-midday cap boundary
     # 14 slots starting at 22:00 today (minute 1320) and crossing midnight into the early hours of tomorrow.
@@ -599,6 +606,21 @@ def run_rate_add_io_slots_cases(my_predbat):
 
     failed |= run_rate_add_io_slots_test("test24_completed_bump_charge_still_excluded", my_predbat, slots, True, 12, expected_rates)
 
+    # Test 24b: A boost running now, as Octopus lists it - a planned dispatch of type BOOST at home - is billed
+    # at the day rate, so the house is not planned to charge in it. The same window with no source, as Ohme's
+    # session slots carried it, was priced off-peak and had the battery charged from the grid at peak rate,
+    # which is why the car slots on Octopus Intelligent now come from Octopus's own sensor.
+    print("\n**** Test 24b: A boost in progress is not off-peak, the same slot with no source is ****")
+    boost_start = midnight_utc + timedelta(minutes=my_predbat.minutes_now - 10)
+    boost_end = boost_start + timedelta(minutes=100)
+    block_start = ((my_predbat.minutes_now - 10) // 30) * 30
+    for source, rate in (("BOOST", 10.0), (None, 4.0)):
+        slot = {"start": boost_start.strftime(TIME_FORMAT), "end": boost_end.strftime(TIME_FORMAT), "charge_in_kwh": 12.7, "location": "AT_HOME"}
+        if source:
+            slot["source"] = source
+        expected_rates = {minute: rate for minute in range(block_start, block_start + 30)}
+        failed |= run_rate_add_io_slots_test("test24b_boost_in_progress_source_{}".format(source), my_predbat, [slot], True, 12, expected_rates)
+
     # Test 25: A completed non-home dispatch consumes the day's low-rate budget, so a later planned
     # AT_HOME slot in the same midday-to-midday period goes over the cap. This is the other half of
     # the #4946 relaxation: once a completed AWAY dispatch is billed off-peak it must also spend a
@@ -628,6 +650,65 @@ def run_rate_add_io_slots_cases(my_predbat):
     failed |= run_rate_add_io_slots_flag_tests(my_predbat, midnight_utc, TIME_FORMAT)
     failed |= run_rate_add_io_slots_log_test(my_predbat, midnight_utc, TIME_FORMAT)
     failed |= run_cap_minutes_tests(my_predbat, midnight_utc, TIME_FORMAT)
+    failed |= run_cap_actual_charging_tests(my_predbat, midnight_utc, TIME_FORMAT)
+    failed |= run_shared_cap_tests(my_predbat, midnight_utc, TIME_FORMAT)
+    failed |= run_rate_add_io_short_slot_tests(my_predbat, midnight_utc, TIME_FORMAT)
+    return failed
+
+
+def run_rate_add_io_short_case(testname, my_predbat, slots, octopus_slot_max, confirmed, expected_rates):
+    """
+    Run rate_add_io_slots over a 10p day with car half hours confirmed charging as given
+    ({car_n: [end minute of each confirmed half hour]}) and check the rates.
+    """
+    my_predbat.dynamic_load_car_confirmed_periods = {car_n: {my_predbat.midnight_utc + timedelta(minutes=end) for end in ends} for car_n, ends in confirmed.items()}
+    return run_rate_add_io_slots_test(testname, my_predbat, slots, True, octopus_slot_max, expected_rates)
+
+
+def run_rate_add_io_short_slot_tests(my_predbat, midnight_utc, time_format):
+    """
+    A dispatch shorter than OCTOPUS_SLOT_MIN_MINUTES (Octopus now issues one-minute ones) is not given the
+    low rate, nor any of the daily cap, unless dynamic load saw the car charging in its half hour.
+    """
+    failed = False
+
+    def dispatch(start_minute, end_minute):
+        """A raw AT_HOME smart-charge dispatch from start_minute to end_minute past midnight."""
+        start = midnight_utc + timedelta(minutes=start_minute)
+        end = midnight_utc + timedelta(minutes=end_minute)
+        return {"start": start.strftime(time_format), "end": end.strftime(time_format), "charge_in_kwh": 0.1, "source": "smart-charge", "location": "AT_HOME"}
+
+    expensive_1400 = {minute: 10.0 for minute in range(840, 870)}
+    cheap_1400 = {minute: 4.0 for minute in range(840, 870)}
+    saved_periods = my_predbat.dynamic_load_car_confirmed_periods
+    saved_billing = my_predbat.args.get("intelligent_dispatch_billing")
+    try:
+        print("\n**** Short dispatches: unconfirmed one-minute dispatches are not low rate ****")
+        # 14:13-14:14, still to come at 10:00
+        failed |= run_rate_add_io_short_case("short_future_unconfirmed", my_predbat, [dispatch(853, 854)], 12, {}, expensive_1400)
+        failed |= run_rate_add_io_short_case("short_exactly_minimum", my_predbat, [dispatch(853, 858)], 12, {}, cheap_1400)
+        failed |= run_rate_add_io_short_case("short_future_confirmed", my_predbat, [dispatch(853, 854)], 12, {0: [870]}, cheap_1400)
+        # Seen charging in a different half hour, or a different car seen charging: not this dispatch
+        failed |= run_rate_add_io_short_case("short_other_half_hour_confirmed", my_predbat, [dispatch(853, 854)], 12, {0: [900]}, expensive_1400)
+        failed |= run_rate_add_io_short_case("short_other_car_confirmed", my_predbat, [dispatch(853, 854)], 12, {1: [870]}, expensive_1400)
+        # 08:13-08:14, already over: the completed-dispatch exemption does not override the short test
+        failed |= run_rate_add_io_short_case("short_completed_unconfirmed", my_predbat, [dispatch(493, 494)], 12, {}, {minute: 10.0 for minute in range(480, 510)})
+        failed |= run_rate_add_io_short_case("short_completed_confirmed", my_predbat, [dispatch(493, 494)], 12, {0: [510]}, {minute: 4.0 for minute in range(480, 510)})
+        # An unconfirmed short dispatch spends none of the cap: with one slot (30 minutes) a day, 15:00-15:29
+        # leaves a minute for 16:00-16:05 - which the blip would otherwise have taken
+        expected = dict(expensive_1400)
+        expected.update({minute: 4.0 for minute in range(900, 930)})
+        expected.update({minute: 4.0 for minute in range(960, 990)})
+        failed |= run_rate_add_io_short_case("short_does_not_spend_cap", my_predbat, [dispatch(853, 854), dispatch(900, 929), dispatch(960, 965)], 1, {}, expected)
+        # Under the window billing rule the whole planned window is billed off-peak, car charging or not
+        my_predbat.args["intelligent_dispatch_billing"] = "window"
+        failed |= run_rate_add_io_short_case("short_window_billing", my_predbat, [dispatch(853, 854)], 12, {}, cheap_1400)
+    finally:
+        my_predbat.dynamic_load_car_confirmed_periods = saved_periods
+        if saved_billing is None:
+            my_predbat.args.pop("intelligent_dispatch_billing", None)
+        else:
+            my_predbat.args["intelligent_dispatch_billing"] = saved_billing
     return failed
 
 
@@ -718,6 +799,504 @@ def run_cap_minutes_tests(my_predbat, midnight_utc, time_format):
         slots = [dispatch((9, 40), (9, 50), 1.0), dispatch((9, 30), (10, 30), 0.0), dispatch((11, 0), (11, 20)), dispatch((11, 30), (11, 50))]
         expected_rates = rates_for((570, 630, 4.0), (660, 690, 4.0), (690, 720, 4.0))
         failed |= run_cap_minutes_case("cap_minutes_running_zero_kwh_overlap", my_predbat, slots, 3, expected_rates, [(600, 630, 4), (660, 680, 4), (690, 700, 4), (700, 710, 10)])
+    finally:
+        for key, value in saved.items():
+            setattr(my_predbat, key, value)
+
+    return failed
+
+
+def run_cap_actual_charging_tests(my_predbat, midnight_utc, time_format):
+    """
+    Octopus counts the time the car actually charged towards the daily cap ("the actual amount of time the car is charged
+    for is what's counted towards the 6 hour cap"), but reports completed dispatches in whole half hours. A past minute
+    Predbat's own record shows no car charging through uses none of the cap (#6252).
+
+    Now is 10:00, so everything here from midnight to midday shares one midday-to-midday budget. The record is fed a
+    reading every minute, as the 15 second poll and each cycle would, by octopus_cap_record().
+    """
+    failed = False
+    keys = (
+        "num_cars",
+        "car_charging_soc",
+        "car_charging_limit",
+        "car_charging_loss",
+        "rate_max_base",
+        "now_utc",
+        "now_utc_real",
+        "octopus_slots",
+        "octopus_cap_runs",
+        "octopus_cap_saved",
+        "octopus_cap_last",
+        "octopus_cap_idle",
+        "octopus_cap_idle_midnight",
+        "octopus_cap_idle_reason",
+        "octopus_cap_published",
+        "dynamic_load_car_sensors",
+        "midnight_utc",
+        "components",
+    )
+    saved = {key: getattr(my_predbat, key) for key in keys}
+    saved_slot_max = my_predbat.args.get("octopus_slot_max")
+    my_predbat.num_cars = 1
+    my_predbat.car_charging_soc = [0.0]
+    my_predbat.car_charging_limit = [100.0]
+    my_predbat.car_charging_loss = 1.0
+    my_predbat.rate_max_base = 10
+    minutes_now = my_predbat.minutes_now
+    my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+    my_predbat.now_utc_real = my_predbat.now_utc
+    my_predbat.components = None
+    live = {}  # car_n -> its live car_charging_now reading: True charging, False not, None no evidence
+    my_predbat.car_charging_now_reading = lambda car_n: live.get(car_n, False)
+
+    def dispatch(start, end, kwh=2.0):
+        """A smart-charge dispatch at home between two (hour, minute) times today"""
+        start_time = midnight_utc + timedelta(hours=start[0], minutes=start[1])
+        end_time = midnight_utc + timedelta(hours=end[0], minutes=end[1])
+        return {"start": start_time.strftime(time_format), "end": end_time.strftime(time_format), "charge_in_kwh": kwh, "source": "smart-charge", "location": "AT_HOME"}
+
+    def rates_for(*spans):
+        """Expected rates from (start, end, rate) spans of minutes"""
+        return {minute: rate for start, end, rate in spans for minute in range(start, end)}
+
+    def spans(*charging, unknown=()):
+        """A car's reading at a minute: charging in each (start, end) span, no evidence in each unknown span, else not"""
+
+        def reading(minute):
+            if any(start <= minute < end for start, end in charging):
+                return True
+            if any(start <= minute < end for start, end in unknown):
+                return None
+            return False
+
+        return reading
+
+    def load(*cars, slot_cars=None, slot_max=1, sensors=None, first=-720, skip=(), restart_at=None):
+        """
+        Feed the record a reading every minute from first to now, skipping the minutes in skip, with each car's reading
+        from its function in cars (see spans()), then load the idle minutes. Every car has dispatches, or only those in
+        slot_cars, and a sensor, or only those in sensors; octopus_slot_max is slot_max. At restart_at the record is saved
+        and loaded again, as a restart does
+        """
+        my_predbat.args["octopus_slot_max"] = slot_max
+        my_predbat.num_cars = max(len(cars), 1)
+        my_predbat.octopus_slots = [["dispatch"] if slot_cars is None or car_n in slot_cars else [] for car_n in range(my_predbat.num_cars)]
+        my_predbat.dynamic_load_car_sensors = {car_n: "binary_sensor.car_charging_{}".format(car_n) for car_n in range(len(cars)) if sensors is None or car_n in sensors}
+        my_predbat.octopus_cap_runs = []
+        my_predbat.octopus_cap_saved = None
+        my_predbat.octopus_cap_last = None
+        for minute in range(first, minutes_now + 1):
+            if minute in skip:
+                continue
+            if minute == restart_at:
+                my_predbat.octopus_cap_save()
+                my_predbat.octopus_cap_runs = []
+                my_predbat.octopus_cap_last = None
+                my_predbat.octopus_cap_load()
+            for car_n, reading in enumerate(cars):
+                live[car_n] = reading(minute)
+            my_predbat.octopus_cap_record(midnight_utc + timedelta(minutes=minute), save=bool(my_predbat.components))
+        my_predbat.octopus_cap_idle = my_predbat.octopus_cap_idle_load()
+        my_predbat.octopus_cap_idle_midnight = my_predbat.midnight_utc
+
+    def check_idle(testname, expected_idle, expected_busy):
+        """Check the minutes that should, and should not, use none of the cap"""
+        idle = my_predbat.octopus_cap_idle_minutes() or set()
+        wrong = [minute for minute in expected_idle if minute not in idle] + [minute for minute in expected_busy if minute in idle]
+        if wrong:
+            print("ERROR: {} minutes {} are wrongly idle or not".format(testname, wrong))
+            return True
+        return False
+
+    def check_none(testname):
+        """Check there is nothing to go by"""
+        if my_predbat.octopus_cap_idle_minutes() is not None:
+            print("ERROR: {} should give no idle minutes".format(testname))
+            return True
+        return False
+
+    settled = minutes_now - 10  # The last 10 minutes count, as a late charging reading may still cut them
+    try:
+        # A completed half hour, 08:00-08:30, the car charged the first 10 minutes of: it uses 10 minutes of a 30-minute
+        # cap, so the 20 minutes planned at 10:30 still fit and only the 10 at 11:00 are over the cap. The 10 minutes
+        # before the charge count too, as a charger can report a charge late
+        slots = [dispatch((8, 0), (8, 30)), dispatch((10, 30), (10, 50)), dispatch((11, 0), (11, 10))]
+        print("\n**** Cap actual charging: a completed half hour charged for 10 minutes ****")
+        load(spans((480, 490)))
+        failed |= check_idle("cap_actual_ten_minutes", list(range(-720, 470)) + list(range(490, settled)), list(range(470, 490)) + list(range(settled, minutes_now + 30)))
+        failed |= run_cap_minutes_case("cap_actual_ten_minutes", my_predbat, slots, 1, rates_for((480, 510, 4.0), (630, 660, 4.0), (660, 690, 10.0)), [(630, 650, 4), (660, 670, 10)])
+        # ...and the published sensor shows 10 minutes used and the 20 planned at 10:30, which leaves nothing
+        my_predbat.octopus_slots = [slots]
+        my_predbat.publish_octopus_cap()
+        used = my_predbat.get_state_wrapper(my_predbat.prefix + ".octopus_cap_used")
+        attributes = {name: my_predbat.get_state_wrapper(my_predbat.prefix + ".octopus_cap_used", attribute=name) for name in ("planned_minutes", "cap_minutes", "remaining_minutes")}
+        if used != 10 or attributes != {"planned_minutes": 20, "cap_minutes": 30, "remaining_minutes": 0}:
+            print("ERROR: cap_actual_sensor: expected 10 minutes used, 20 planned of 30 but got {} {}".format(used, attributes))
+            failed = True
+        # ...but with octopus_slot_low_rate off no dispatch is priced cheap, so the car plan counts none, and the sensor
+        # is cleared rather than showing the whole cap left
+        saved_low_rate = my_predbat.args.get("octopus_slot_low_rate")
+        my_predbat.args["octopus_slot_low_rate"] = False
+        try:
+            my_predbat.publish_octopus_cap()
+        finally:
+            if saved_low_rate is None:
+                my_predbat.args.pop("octopus_slot_low_rate", None)
+            else:
+                my_predbat.args["octopus_slot_low_rate"] = saved_low_rate
+        used = my_predbat.get_state_wrapper(my_predbat.prefix + ".octopus_cap_used")
+        if used != 0 or my_predbat.octopus_cap_published:
+            print("ERROR: cap_actual_sensor_no_low_rate: expected the sensor cleared to 0, got {}".format(used))
+            failed = True
+
+        # Without a car_charging_now sensor every minute counts, as before
+        print("\n**** Cap actual charging: no sensor ****")
+        load(spans((480, 490)), sensors=[])
+        failed |= check_none("cap_actual_no_sensor")
+        failed |= run_cap_minutes_case("cap_actual_no_sensor", my_predbat, slots, 1, rates_for((480, 510, 4.0), (630, 690, 10.0)), [(630, 650, 10), (660, 670, 10)])
+
+        # Nothing before the first reading is known, nor while the sensor was unknown or unavailable, nor in the 10 minutes
+        # before either
+        print("\n**** Cap actual charging: no evidence ****")
+        load(spans((480, 490), unknown=[(540, 550)]), first=300)
+        failed |= check_idle("cap_actual_unknown", list(range(300, 470)) + list(range(490, 530)) + list(range(550, settled)), list(range(-720, 300)) + list(range(470, 490)) + list(range(530, 550)))
+
+        # A gap in the readings of up to 5 minutes (the poll skipped while the plan is calculated) is bridged; a longer
+        # one (HA unreachable, a long cycle) counts, as the car may have charged in it, and so do the 10 minutes before
+        # it, as a charge that started just before the gap and was reported late can no longer cut them
+        print("\n**** Cap actual charging: gaps in the readings ****")
+        load(spans(), skip=range(400, 404))
+        failed |= check_idle("cap_actual_short_gap", range(-720, settled), [])
+        load(spans(), skip=range(400, 410))
+        failed |= check_idle("cap_actual_long_gap", list(range(-720, 389)) + list(range(410, settled)), range(389, 410))
+        # ...and when the first reading after a gap longer than the lag is charging, which cuts back only 10 minutes from itself
+        load(spans((412, 420)), skip=range(400, 412))
+        failed |= check_idle("cap_actual_long_gap_charging", list(range(-720, 389)) + list(range(420, settled)), range(389, 420))
+
+        # A restart keeps the record through storage, but the time Predbat was down is not known even when short, and the
+        # last 10 minutes before it come off, as a charge reported late can no longer cut them
+        print("\n**** Cap actual charging: restart ****")
+        store = {}
+
+        class FakeStorage:
+            """Storage that keeps what it is given"""
+
+            async def save(self, module, filename, data, format="yaml", expiry=None):
+                """Keep data"""
+                store[(module, filename)] = json.loads(json.dumps(data))
+                return True
+
+            async def load(self, module, filename):
+                """Give back what was kept"""
+                return store.get((module, filename))
+
+        fake_storage = FakeStorage()
+        my_predbat.components = type("Components", (), {"get_component": lambda self, name: fake_storage if name == "storage" else None})()
+        try:
+            load(spans((480, 490)), restart_at=520)
+            failed |= check_idle("cap_actual_restart", list(range(-720, 470)) + list(range(490, 509)) + list(range(520, settled)), list(range(470, 490)) + list(range(509, 520)))
+            if not store.get(("predbat", "octopus_cap")):
+                print("ERROR: cap_actual_restart: the record was not saved")
+                failed = True
+
+            # A cut that failed to save is saved again on the next cycle, though the record has not changed since
+            print("\n**** Cap actual charging: a failed save is tried again ****")
+            load(spans())
+            my_predbat.octopus_cap_save()
+            fail_saves = [True]
+            real_save = FakeStorage.save
+
+            async def failing_save(self, module, filename, data, format="yaml", expiry=None):
+                """Fail while fail_saves is set"""
+                if fail_saves:
+                    return False
+                return await real_save(self, module, filename, data, format=format, expiry=expiry)
+
+            FakeStorage.save = failing_save
+            try:
+                live[0] = True
+                my_predbat.octopus_cap_record(midnight_utc + timedelta(minutes=minutes_now + 1))
+                fail_saves.clear()
+                my_predbat.octopus_cap_record(midnight_utc + timedelta(minutes=minutes_now + 2), save="cycle")
+            finally:
+                FakeStorage.save = real_save
+            saved_runs = (store.get(("predbat", "octopus_cap")) or {}).get("runs")
+            if saved_runs != my_predbat.octopus_cap_runs:
+                print("ERROR: cap_actual_save_retry: saved {} but the record is {}".format(saved_runs, my_predbat.octopus_cap_runs))
+                failed = True
+        finally:
+            my_predbat.components = None
+
+        # Built for today's midnight_utc, so never read with the clock a day back (calculate_yesterday() re-running the car plan)
+        print("\n**** Cap actual charging: yesterday's clock ****")
+        load(spans((480, 490)))
+        my_predbat.midnight_utc = midnight_utc - timedelta(days=1)
+        failed |= check_none("cap_actual_yesterday")
+        my_predbat.midnight_utc = midnight_utc
+
+        # Any car charging is charging for the cap, whichever car has the dispatches, as Predbat cannot tell which charger
+        # the dispatched car is on
+        print("\n**** Cap actual charging: two cars ****")
+        load(spans((480, 490)), spans((490, 500)))
+        failed |= check_idle("cap_actual_two_cars", list(range(-720, 470)) + list(range(500, settled)), range(470, 500))
+        load(spans((480, 490)), spans((490, 500)), slot_cars=[0])
+        failed |= check_idle("cap_actual_two_cars_one_iog", list(range(-720, 470)) + list(range(500, settled)), range(470, 500))
+        # ...a car with dispatches but no sensor could be charging in any minute
+        load(spans((480, 490)), spans(), sensors=[0])
+        failed |= check_none("cap_actual_two_cars_no_sensor")
+        # ...including when it only had dispatches after the record was taken without it
+        load(spans((480, 490)), spans(), slot_cars=[0], sensors=[0])
+        my_predbat.octopus_slots = [["dispatch"], ["dispatch"]]
+        my_predbat.octopus_cap_idle = my_predbat.octopus_cap_idle_load()
+        failed |= check_none("cap_actual_late_car_no_sensor")
+        # ...but a car with no dispatches and no sensor does not stop the saving
+        load(spans((480, 490)), spans(), slot_cars=[0], sensors=[0])
+        failed |= check_idle("cap_actual_other_car_no_sensor", list(range(-720, 470)) + list(range(490, settled)), range(470, 490))
+
+        # The 15 second poll adds a reading on the real clock, and nothing before the first cycle has set midnight_utc
+        print("\n**** Cap actual charging: the poll ****")
+        load(spans())
+        before = [list(run) for run in my_predbat.octopus_cap_runs]
+        my_predbat.midnight_utc = None
+        my_predbat.octopus_cap_poll()
+        my_predbat.midnight_utc = midnight_utc
+        if my_predbat.octopus_cap_runs != before:
+            print("ERROR: cap_actual_poll: the poll recorded before midnight_utc was set")
+            failed = True
+        my_predbat.octopus_cap_poll()
+        if not my_predbat.octopus_cap_last or abs(my_predbat.octopus_cap_last[0] - datetime.now(timezone.utc).timestamp()) > 60:
+            print("ERROR: cap_actual_poll: the poll should record on the real clock, got {}".format(my_predbat.octopus_cap_last))
+            failed = True
+
+        # With no cap (octopus_slot_max 48, the default off IOG-SMB tariffs) nothing is recorded
+        print("\n**** Cap actual charging: no cap ****")
+        load(spans((480, 490)), slot_max=48)
+        failed |= check_none("cap_actual_no_cap")
+        if my_predbat.octopus_cap_runs:
+            print("ERROR: cap_actual_no_cap: nothing should be recorded")
+            failed = True
+        # ...and the cap used sensor, published before, is cleared rather than left showing the last figures
+        my_predbat.octopus_cap_published = True
+        my_predbat.publish_octopus_cap()
+        if my_predbat.get_state_wrapper(my_predbat.prefix + ".octopus_cap_used") != 0:
+            print("ERROR: cap_actual_no_cap: octopus_cap_used should be cleared to 0")
+            failed = True
+
+        # Under the window billing rule the whole planned window is billed whether the car charges or not, so it is counted whole
+        print("\n**** Cap actual charging: window billing rule ****")
+        load(spans((480, 490)))
+        saved_billing = my_predbat.args.get("intelligent_dispatch_billing")
+        my_predbat.args["intelligent_dispatch_billing"] = "window"
+        try:
+            failed |= run_cap_minutes_case("cap_actual_window_billing", my_predbat, slots, 1, rates_for((480, 510, 4.0), (630, 690, 10.0)), [(630, 650, 10), (660, 670, 10)])
+        finally:
+            if saved_billing is None:
+                my_predbat.args.pop("intelligent_dispatch_billing", None)
+            else:
+                my_predbat.args["intelligent_dispatch_billing"] = saved_billing
+
+        # A completed hour, 08:00-09:00, charged 08:00-08:20 and 08:40-08:55, against a 30-minute cap: the pause, but for
+        # the 10 minutes before the second charge, still fits while the budget lasts, the budget runs out at 08:40, and
+        # both half hours stay cheap as the car charged in each inside it. The car is billed at peak for 08:40-08:55, the
+        # minutes it charged beyond the cap (not the idle 08:55-09:00), and the plan after is over it
+        print("\n**** Cap actual charging: the budget runs out inside a completed dispatch ****")
+        slots = [dispatch((8, 0), (9, 0)), dispatch((10, 30), (10, 50))]
+        load(spans((480, 500), (520, 535)))
+        failed |= run_cap_minutes_case("cap_actual_runs_out", my_predbat, slots, 1, rates_for((480, 540, 4.0), (630, 660, 10.0)), [(630, 650, 10)])
+        over_cap = sorted(minute for minute in my_predbat.octopus_over_cap_minutes(0, slots) if minute < minutes_now)
+        if over_cap != list(range(520, 535)):
+            print("ERROR: cap_actual_runs_out: past over-cap minutes should be 520-534 but got {}".format(over_cap))
+            failed = True
+    finally:
+        my_predbat.__dict__.pop("car_charging_now_reading", None)
+        for key, value in saved.items():
+            setattr(my_predbat, key, value)
+        if saved_slot_max is None:
+            my_predbat.args.pop("octopus_slot_max", None)
+        else:
+            my_predbat.args["octopus_slot_max"] = saved_slot_max
+
+    return failed
+
+
+def run_shared_cap_case(testname, my_predbat, car_slots, octopus_slot_max, expected_rates, expected_car_slots):
+    """
+    Run every car's dispatches through rate_add_io_slots() and then load_octopus_slots(), car by car,
+    checking the rates they build between them and each car's plan as (start, end, average). Fetch plans
+    the cars before it builds the rates, but both work the cap out from octopus_slots alone, not from each other
+    """
+    failed = False
+    print("**** Running Test: rate_add_io_slots {} ****".format(testname))
+    my_predbat.args["octopus_slot_low_rate"] = True
+    my_predbat.args["octopus_slot_max"] = octopus_slot_max
+    my_predbat.octopus_slots = [list(slots) for slots in car_slots]
+    rates = {minute: 10.0 for minute in range(-96 * 60, 3 * 24 * 60)}
+    for car_n in range(len(car_slots)):
+        rates = my_predbat.rate_add_io_slots(car_n, rates, my_predbat.octopus_slots[car_n])
+    for minute, expected_rate in expected_rates.items():
+        if rates.get(minute) != expected_rate:
+            print("ERROR: {} minute {} should have rate {} but got {}".format(testname, minute, expected_rate, rates.get(minute)))
+            failed = True
+    for car_n in range(len(car_slots)):
+        plan = [(slot["start"], slot["end"], slot["average"]) for slot in my_predbat.load_octopus_slots(car_n, my_predbat.octopus_slots[car_n], False)]
+        if plan != expected_car_slots[car_n]:
+            print("ERROR: {} car {} slots should be {} but got {}".format(testname, car_n, expected_car_slots[car_n], plan))
+            failed = True
+    return failed
+
+
+def run_shared_cap_tests(my_predbat, midnight_utc, time_format):
+    """
+    The daily cap is per account, so with two cars on Intelligent Octopus Go their dispatches share one
+    allowance, used up earliest first whichever car they are for, in the rates and the car plans alike (#5215)
+
+    Now is 10:00 and the dispatches here are from 13:00 on, in the midday-to-midday period from today's noon,
+    but for the across-midday case, which has one starting in the period before.
+    """
+    failed = False
+    saved = {
+        key: getattr(my_predbat, key)
+        for key in (
+            "num_cars",
+            "car_charging_soc",
+            "car_charging_limit",
+            "car_charging_loss",
+            "car_charging_rate",
+            "rate_max_base",
+            "octopus_slots",
+            "octopus_surplus",
+            "dynamic_load_car_effective",
+            "dynamic_load_car_confirmed",
+            "dynamic_load_car_confirmed_periods",
+            "minutes_now",
+            "rate_min_base",
+            "rate_import",
+        )
+    }
+    my_predbat.dynamic_load_car_effective = {}  # Neither car cancelled by dynamic load, whatever an earlier test left
+    my_predbat.minutes_now = 10 * 60
+    my_predbat.rate_min_base = 4
+    my_predbat.num_cars = 2
+    my_predbat.car_charging_soc = [0.0, 0.0]
+    my_predbat.car_charging_limit = [100.0, 100.0]
+    my_predbat.car_charging_loss = 1.0
+    my_predbat.car_charging_rate = [7.4, 7.4]
+    my_predbat.rate_max_base = 10
+    my_predbat.octopus_surplus = set()
+
+    def dispatch(start, end, kwh=2.0):
+        """A smart-charge dispatch at home between two (hour, minute) times today"""
+        start_time = midnight_utc + timedelta(hours=start[0], minutes=start[1])
+        end_time = midnight_utc + timedelta(hours=end[0], minutes=end[1])
+        return {"start": start_time.strftime(time_format), "end": end_time.strftime(time_format), "charge_in_kwh": kwh, "source": "smart-charge", "location": "AT_HOME"}
+
+    def rates_for(*spans):
+        """Expected rates from (start, end, rate) spans of minutes"""
+        return {minute: rate for start, end, rate in spans for minute in range(start, end)}
+
+    try:
+        # 40 minutes each against a 60-minute cap: car 0's come first and all fit, leaving 20 for car 1.
+        # Its plan splits 20 minutes in, and the rates keep the half hour that falls in cheap but not the next
+        print("\n**** Shared cap: two cars cannot use more than one allowance ****")
+        car_slots = [[dispatch((13, 0), (13, 40))], [dispatch((14, 0), (14, 40))]]
+        expected_rates = rates_for((780, 840, 4.0), (840, 870, 4.0), (870, 900, 10.0))
+        failed |= run_shared_cap_case("shared_cap_one_allowance", my_predbat, car_slots, 2, expected_rates, [[(780, 820, 4)], [(840, 860, 4), (860, 880, 10)]])
+
+        # Car 1's dispatch at 13:00 comes before car 0's at 15:00, so it takes the whole 60-minute cap,
+        # though car 0 is priced and planned first
+        print("\n**** Shared cap: earliest dispatch first, whichever car ****")
+        car_slots = [[dispatch((15, 0), (16, 0))], [dispatch((13, 0), (14, 0))]]
+        expected_rates = rates_for((780, 840, 4.0), (900, 960, 10.0))
+        failed |= run_shared_cap_case("shared_cap_earliest_first", my_predbat, car_slots, 2, expected_rates, [[(900, 960, 10)], [(780, 840, 4)]])
+
+        # The cars' dispatches take turns, so the budget runs out part-way through car 0's second one
+        print("\n**** Shared cap: dispatches interleaved between the cars ****")
+        car_slots = [[dispatch((13, 0), (13, 30)), dispatch((15, 0), (15, 40))], [dispatch((14, 0), (14, 30)), dispatch((16, 0), (16, 30))]]
+        expected_rates = rates_for((780, 810, 4.0), (840, 870, 4.0), (900, 930, 4.0), (930, 960, 10.0), (960, 990, 10.0))
+        failed |= run_shared_cap_case("shared_cap_interleaved", my_predbat, car_slots, 3, expected_rates, [[(780, 810, 4), (900, 930, 4), (930, 940, 10)], [(840, 870, 4), (960, 990, 10)]])
+
+        # The allowance is in clock time: both cars charging 13:00-14:00 use 60 minutes of it, not 120, so with
+        # a 90-minute cap car 0's 14:00 dispatch still fits and car 1's at 14:30 is the one over the cap
+        print("\n**** Shared cap: fully overlapping dispatches use the allowance once ****")
+        car_slots = [[dispatch((13, 0), (14, 0)), dispatch((14, 0), (14, 30))], [dispatch((13, 0), (14, 0)), dispatch((14, 30), (15, 0))]]
+        expected_rates = rates_for((780, 870, 4.0), (870, 900, 10.0))
+        failed |= run_shared_cap_case("shared_cap_full_overlap", my_predbat, car_slots, 3, expected_rates, [[(780, 840, 4), (840, 870, 4)], [(780, 840, 4), (870, 900, 10)]])
+
+        # Car 1's 13:30-14:30 overlaps car 0's 13:00-14:00 by half an hour: that half hour is cheap for car 1
+        # without using more of the 60-minute cap, and the half hour after it is over the cap
+        print("\n**** Shared cap: a partial overlap ****")
+        car_slots = [[dispatch((13, 0), (14, 0))], [dispatch((13, 30), (14, 30))]]
+        expected_rates = rates_for((780, 840, 4.0), (840, 870, 10.0))
+        failed |= run_shared_cap_case("shared_cap_partial_overlap", my_predbat, car_slots, 2, expected_rates, [[(780, 840, 4)], [(810, 840, 4), (840, 870, 10)]])
+
+        # Two dispatches from the same minute go to the lower car first. Counted in clock time they share
+        # their first half hour, so the 30-minute cap ends at 13:30 whichever car comes first
+        print("\n**** Shared cap: dispatches starting at the same minute ****")
+        car_slots = [[dispatch((13, 0), (13, 30))], [dispatch((13, 0), (14, 0))]]
+        expected_rates = rates_for((780, 810, 4.0), (810, 840, 10.0))
+        expected_plans = [[(780, 810, 4)], [(780, 810, 4), (810, 840, 10)]]
+        failed |= run_shared_cap_case("shared_cap_same_start", my_predbat, car_slots, 1, expected_rates, expected_plans)
+        failed |= run_shared_cap_case("shared_cap_same_start_swapped", my_predbat, car_slots[::-1], 1, expected_rates, expected_plans[::-1])
+
+        # Car 0's 10:30-13:00 belongs to the period up to midday and has 60 minutes of it, car 1's 12:30-13:30
+        # to the next. The half hour from 12:30 that car 1 is granted is cheap for car 0 too, though car 0
+        # was over its own period's cap there, so its plan agrees with the rates
+        print("\n**** Shared cap: an overlap across midday ****")
+        car_slots = [[dispatch((10, 30), (13, 0), 5.0)], [dispatch((12, 30), (13, 30))]]
+        expected_rates = rates_for((630, 690, 4.0), (690, 750, 10.0), (750, 810, 4.0))
+        failed |= run_shared_cap_case("shared_cap_across_midday", my_predbat, car_slots, 2, expected_rates, [[(630, 690, 4), (690, 750, 10), (750, 780, 4)], [(750, 810, 4)]])
+
+        # Another car's dispatch that is not billed off-peak - away from home, or a bump charge - uses none of the cap
+        print("\n**** Shared cap: another car's away and bump-charge dispatches use none of it ****")
+        away = dict(dispatch((13, 0), (13, 30)), location="AWAY")
+        bump = dict(dispatch((13, 30), (14, 0)), source="bump-charge")
+        car_slots = [[dispatch((14, 0), (15, 0))], [away, bump]]
+        expected_rates = rates_for((780, 840, 10.0), (840, 900, 4.0))
+        # A tariff rate unlike rate_max_base, so the bump charge is seen to be priced at the tariff, not over the cap
+        my_predbat.rate_import = {**my_predbat.rate_import, **{minute: 7.0 for minute in range(780, 840)}}
+        failed |= run_shared_cap_case("shared_cap_not_billed_off_peak", my_predbat, car_slots, 2, expected_rates, [[(840, 900, 4)], [(810, 840, 7.0)]])
+
+        # A car dynamic load has cancelled gets no cheap rate from now, so its dispatch uses none of the cap and the
+        # other car's later one gets it all. Rates only: the car plan still counts a cancelled car's minutes (#5215)
+        print("\n**** Shared cap: a cancelled car's dispatch uses none of it in the rates ****")
+        my_predbat.args["octopus_slot_max"] = 2
+        my_predbat.dynamic_load_car_effective = {1: True}
+        my_predbat.dynamic_load_car_confirmed = {}
+        my_predbat.octopus_slots = [[dispatch((14, 0), (15, 0))], [dispatch((13, 0), (14, 0))]]
+        rates = {minute: 10.0 for minute in range(-96 * 60, 3 * 24 * 60)}
+        for car_n in range(2):
+            rates = my_predbat.rate_add_io_slots(car_n, rates, my_predbat.octopus_slots[car_n])
+        for minute, expected_rate in rates_for((780, 840, 10.0), (840, 900, 4.0)).items():
+            if rates.get(minute) != expected_rate:
+                print("ERROR: shared_cap_cancelled_car minute {} should have rate {} but got {}".format(minute, expected_rate, rates.get(minute)))
+                failed = True
+        my_predbat.dynamic_load_car_effective = {}
+
+        # Another car's dispatch too short to trust (#5657) is judged against that car's own charging: car 1's
+        # unconfirmed one-minute 13:13-13:14 is not cheap and uses none of the 30-minute cap, so car 0's 13:30-14:00
+        # gets all of it - even though car 0 itself was seen charging in the 13:00 half hour
+        print("\n**** Shared cap: another car's short unconfirmed dispatch uses none of it ****")
+        my_predbat.dynamic_load_car_confirmed_periods = {0: {midnight_utc + timedelta(minutes=810)}}
+        # A tariff rate unlike rate_max_base and rate_min_base, so car 1's short dispatch is seen to be priced at the tariff
+        my_predbat.rate_import = {**my_predbat.rate_import, **{minute: 7.0 for minute in range(780, 840)}}
+        car_slots = [[dispatch((13, 30), (14, 0))], [dispatch((13, 13), (13, 14), 0.1)]]
+        expected_rates = rates_for((780, 810, 10.0), (810, 840, 4.0))
+        failed |= run_shared_cap_case("shared_cap_short_unconfirmed", my_predbat, car_slots, 1, expected_rates, [[(810, 840, 4)], [(793, 794, 7.0)]])
+        my_predbat.dynamic_load_car_confirmed_periods = {}
+
+        # The same one-minute dispatch held as running (octopus_held_dispatches()) is exempt from the short test,
+        # so it is cheap and its minute comes out of the 30-minute cap before car 0's half hour
+        print("\n**** Shared cap: another car's short held dispatch uses its minute ****")
+        car_slots = [[dispatch((13, 30), (14, 0))], [dict(dispatch((13, 13), (13, 14), 0.1), held=True)]]
+        expected_rates = rates_for((780, 810, 4.0), (810, 840, 4.0))
+        failed |= run_shared_cap_case("shared_cap_short_held", my_predbat, car_slots, 1, expected_rates, [[(810, 839, 4), (839, 840, 10)], [(793, 794, 4)]])
+
+        # A second car with no dispatches leaves the first exactly as it is on its own
+        print("\n**** Shared cap: a second car with no dispatches changes nothing ****")
+        car_slots = [[dispatch((13, 0), (13, 40)), dispatch((14, 0), (14, 40))], []]
+        expected_rates = rates_for((780, 840, 4.0), (840, 870, 4.0), (870, 900, 10.0))
+        failed |= run_shared_cap_case("shared_cap_second_car_idle", my_predbat, car_slots, 2, expected_rates, [[(780, 820, 4), (840, 860, 4), (860, 880, 10)], []])
     finally:
         for key, value in saved.items():
             setattr(my_predbat, key, value)

@@ -54,6 +54,8 @@ Put the account number in `apps.yaml` and the API key in `secrets.yaml`, referen
 
 The API key can read and change your Octopus account, so keep it out of `apps.yaml`, which is more likely to be shared or attached to a bug report - see [Storing secrets](apps-yaml.md#storing-secrets).
 
+Predbat also reads your half-hourly billing from Octopus every few hours, for your import meter and your export meter if you have one, and shows it next to its own costs on the [History view](web-interface.md#plan-view) and in `sensor.predbat_billing` (see [Cost saving data](output-data.md#cost-saving-data)).
+
 ### Octopus Free energy sessions
 
 Predbat can obtain details of Free energy sessions directly from the Octopus Web Site.
@@ -152,6 +154,8 @@ Predbat can automatically join you to Octopus saving sessions - now called Power
 
 Note: **You must have signed up to both the Octopus Octoplus and then the Saving Session/Power Down schemes to benefit from these events**
 
+Note 2: **You should not opt in for Axle short notice events alongside Octopus Saving Session/Power Down schemes as NESO rules only allow you to have a single DFS provider**
+
 For Predbat to automatically manage Octopus saving sessions the following additional configuration item in `apps.yaml` is used.
 Like the electricity rates, this is set in the `apps.yaml` template to a regular expression that should auto-discover the Octopus Energy integration.
 
@@ -181,7 +185,7 @@ available sessions on your behalf.
 
 If an available saving session overlaps an Axle VPP session (any overlap in time), Predbat will **not** auto-join the saving session, as the two events cannot both be honoured for the same period. The Axle session takes priority.
 
-When auto-join is On, and there are no overlapping events, Predbat will join a saving session as soon as the event appears. In some cases this may not be desirable, for example when signed up to Axle short notice events, where a saving session could be announced before a conflicting Axle event. In such cases Predbat would have already joined the saving session, leading to potentially overlapping events. To resolve this, **octopus_saving_auto_join_lead_hours** can be configured to set how soon Predbat is allowed to join a saving session (default 0 = join immediately). Setting a value of e.g. "3" would mean Predbat will wait until 3 hours before the start of the saving session event before attempting to join, giving the opportunity for short notice events from Axle or other sources to be announced and considered first.
+When auto-join is On, and there are no overlapping events, Predbat will join a saving session as soon as the event appears. In some cases this may not be desirable, to resolve this, **octopus_saving_auto_join_lead_hours** can be configured to set how soon Predbat is allowed to join a saving session (default 0 = join immediately). Setting a value of e.g. "3" would mean Predbat will wait until 3 hours before the start of the saving session event before attempting to join.
 
 Predbat will also **not** auto-join a session whose reward rate doesn't exceed the **octopus_saving_session_min_octopoints_per_kwh** configuration item in `apps.yaml` (default 0 octopoints/kWh - joins any session with a positive reward). Raise this if you want to also skip low-value sessions you don't consider worth the disruption. The default of 0 additionally works around the Octopus Energy integration currently reporting some non-joinable events (national Power Up/free electricity slots) inside the same data set at 0 p/kWh - see [#4593](https://github.com/springfall2008/batpred/issues/4593).
 
@@ -197,6 +201,22 @@ If necessary, a pre-charge may happen at some point during the day to maintain t
 This needs the automatic import threshold (**input_number.predbat_rate_low_threshold** set to 0): a manual threshold is a cap
 Predbat will not charge above, even ahead of a session - see [rate thresholds](customisation.md#battery-margins-and-metrics-options).
 
+#### How Octopus calculates the reward (battery owners)
+
+Octopus rewards a Power Down session on the *change* in your net energy use (import minus export) compared with your typical use for the same half-hours:
+the average over the last 10 weekdays for a weekday session, or the last 4 weekend days for a weekend or bank holiday session
+(see the [Octopus Saving Sessions FAQ](https://octopus.energy/blog/saving-sessions-faqs/#down)).
+
+Predbat cannot know that baseline, so it values every kWh exported (or import avoided) during the session at the full reward rate, as if your typical use at that time were zero.
+If your battery normally covers your evening peak, or Predbat normally exports at that time, your baseline is already low and the reward you actually receive can be much
+smaller than the plan assumes. Predbat may then hold the battery charged for hours before the session, importing at your normal rate meanwhile, for income that does not arrive.
+
+If that matches your experience, you can reduce or remove the session's influence on the plan while still letting Predbat auto-join, so you keep whatever reward you do earn:
+
+- Increase **octopus_saving_session_octopoints_per_penny** in `apps.yaml`. The session rate is the octopoints per kWh divided by this value, so e.g. `100000` makes it
+  effectively zero and Predbat plans the session like any other day (any **input_number.predbat_load_scaling_saving** you have set below 1.0 still applies to the session).
+- Or raise **octopus_saving_session_min_octopoints_per_kwh** so low-value sessions are not joined at all.
+
 Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
 or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.
 
@@ -204,6 +224,16 @@ If you do not have an export tariff then forced export will not apply and Predba
 
 If you do not want Predbat to automatically join Octopus saving sessions and manage your battery activity for the session,
 simply delete or comment out the **octopus_saving_session** entry in `apps.yaml`.
+
+### Intelligent dispatches cancelled for an export
+
+With **switch.predbat_car_charging_cancel_for_export** On the plan can cancel a car charging slot to export over it, for example to export through a saving session that overlaps an Intelligent Octopus dispatch - see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
+Octopus bills a half hour of a dispatch at the cheap rate only when the car charges in it, so the plan prices a cancelled dispatch the way it would be billed:
+
+- Outside the fixed 23:30-05:30 off-peak window, the half hours of a cancelled dispatch are costed at the peak rate (the highest base import rate in the forecast) instead of the dispatch rate. Inside 23:30-05:30 they are cheap anyway and keep their rate.
+- A half hour that another car's dispatch, one that is not cancelled, still covers stays cheap, as the rate applies to the whole house. A saving session or free session rate on it still applies.
+- Under the window billing rule (**intelligent_dispatch_billing** set to `window`, the default with `kraken_provider: eon`) the supplier bills the whole planned dispatch at the cheap rate whether or not the car charges, so a cancelled dispatch keeps its cheap rate.
+- Octopus smart control is never touched: Predbat does not suspend smart charging or change your target. The car is held off at its charger, and Octopus goes on planning and reporting its dispatches as normal.
 
 ### Octopus free (Power Up) events
 
@@ -260,25 +290,28 @@ In `apps.yaml` configure the following lines:
 e.g. (for DNO region A)
 
 ```yaml
-  rates_import_octopus_url : "https://api.octopus.energy/v1/products/FLUX-IMPORT-23-02-14/electricity-tariffs/E-1R-FLUX-IMPORT-23-02-14-A/standard-unit-rates"
-  rates_import_octopus_url : "https://api.octopus.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-A/standard-unit-rates"
+  rates_import_octopus_url : "https://api.oegb-kraken.energy/v1/products/FLUX-IMPORT-23-02-14/electricity-tariffs/E-1R-FLUX-IMPORT-23-02-14-A/standard-unit-rates"
+  rates_import_octopus_url : "https://api.oegb-kraken.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-A/standard-unit-rates"
 
-  rates_export_octopus_url: "https://api.octopus.energy/v1/products/FLUX-EXPORT-23-02-14/electricity-tariffs/E-1R-FLUX-EXPORT-23-02-14-A/standard-unit-rates"
-  rates_export_octopus_url: "https://api.octopus.energy/v1/products/AGILE-OUTGOING-19-05-13/electricity-tariffs/E-1R-AGILE-OUTGOING-19-05-13-A/standard-unit-rates/"
+  rates_export_octopus_url: "https://api.oegb-kraken.energy/v1/products/FLUX-EXPORT-23-02-14/electricity-tariffs/E-1R-FLUX-EXPORT-23-02-14-A/standard-unit-rates"
+  rates_export_octopus_url: "https://api.oegb-kraken.energy/v1/products/AGILE-OUTGOING-19-05-13/electricity-tariffs/E-1R-AGILE-OUTGOING-19-05-13-A/standard-unit-rates/"
 ```
 
 If you configure the rates_import_octopus_url then Predbat will use this instead of metric_octopus or rates_import.
 Similarly, rates_export_octopus_url takes precedence over metric_octopus_export or rates_export.
 
-A full list of available Octopus products is at <https://api.octopus.energy/v1/products/>.
+Octopus has moved its API from `api.octopus.energy` to `api.oegb-kraken.energy`, and the old address will stop working in due course.
+If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a reminder; change them to `api.oegb-kraken.energy` when convenient.
+
+A full list of available Octopus products is at <https://api.oegb-kraken.energy/v1/products/>.
 
 If you view this page, search for the tariff by name, then copy the URL it shows into a new tab.
 
-E.g. <https://api.octopus.energy/v1/products/GO-VAR-22-10-14/>
+E.g. <https://api.oegb-kraken.energy/v1/products/GO-VAR-22-10-14/>
 
 Look through that page to find the right URL for usage charges in your DNO area
 
-<https://api.octopus.energy/v1/products/GO-VAR-22-10-14//electricity-tariffs/E-1R-GO-VAR-22-10-14-A/standard-unit-rates>
+<https://api.oegb-kraken.energy/v1/products/GO-VAR-22-10-14/electricity-tariffs/E-1R-GO-VAR-22-10-14-A/standard-unit-rates>
 
 (For area A)
 
@@ -302,8 +335,15 @@ The following entries are required for the Kraken component in `apps.yaml`:
 
 Full details of what to configure are given in the [component documentation](components.md#kraken-energy-kraken)
 
+As with Octopus, Predbat reads your half-hourly billing every few hours and shows it on the [History view](web-interface.md#plan-view) and in `sensor.predbat_billing`.
+E.ON Next publishes each half hour as a single charge rather than split into rate buckets.
+
 If you have an EV on a smart-charging tariff with Eon.Next (such as Next Drive Smart), Eon bills every half hour of a planned charging dispatch at the cheap rate whether or not the car charged in it, unlike Octopus Intelligent.
 With `kraken_provider: eon` Predbat prices dispatches that way automatically; see **intelligent_dispatch_billing** in the [car charging documentation](car-charging.md) to change it.
+
+With `kraken_provider: edf`, free hours you have booked through EDF Flextras are read from EDF every 30 minutes and priced at 0p in the plan, in the same way as [Octopus free electricity sessions](#octopus-free-power-up-events).
+They are published on `sensor.predbat_kraken_<account>_free_electricity`.
+EDF Power Perks sessions are announced by text message only and are not available from EDF's API, so they are not picked up automatically - use the [manual rate overrides](#manually-over-riding-energy-rates) to add one.
 
 ## Energidataservice Integration
 
@@ -539,6 +579,12 @@ You can also override the import or export energy rates (regardless of whether t
 Rate override is used to set the specific date and time period where your rates are different, e.g. an Octopus Power Up session (zero rate for an hour or two),
 or the British Gas half-price electricity on Sundays.
 
+Overrides are meant for events and adjustments on top of your tariff, not for describing the tariff itself.
+Set your normal day-to-day rates with [rate bands](#rate-bands-to-manually-configure-energy-rates) (or the Octopus integration/URL) and use overrides only for the periods that differ.
+Some features measure prices against your normal tariff with overrides left out: for example the
+[marginal cost cheap/moderate sensors](output-data.md#cheapmoderate-binary-sensors), so a free Power Up session entered as an override
+does not stop other slots reading as cheap.
+
 Unfortunately, there aren't any API's available to feed this information automatically into Predbat so you will have to define your own input controls and use the [Predbat Manual API](manual-api.md#example-solution-to-over-ride-predicted-house-load),
 or edit `apps.yaml` manually to set the appropriate rate over-ride dates and times:
 
@@ -649,6 +695,28 @@ Or, if you prefer to set import/export calibration manually rather than auto-det
   futurerate_peak_end: "19:00:00"
 ```
 
+### AgilePredict forecast
+
+Nord Pool day-ahead prices only reach the end of tomorrow, and only once the day-ahead auction has run (late morning UK time).
+[AgilePredict](https://agilepredict.com) publishes a forecast of Octopus Agile prices for each region up to 14 days ahead, so it can also fill the
+hours that neither Octopus nor Nord Pool has published yet - for example the second day of the plan before 4pm.
+
+- **futurerate_agilepredict** - When `true`, Predbat fetches the AgilePredict forecast and uses it for any future minute that has no published Agile
+  rate and no Nord Pool price. Published rates always take priority, then Nord Pool prices (if `futurerate_url` is set), then the forecast.
+  It uses the same `futurerate_adjust_import`, `futurerate_adjust_export` and `futurerate_adjust_auto` settings to decide whether to apply the
+  forecast to import, export or both. The forecast is already in Agile prices so it is not calibrated.
+- **futurerate_agilepredict_region** - Optional Octopus region letter (A-P). By default the region is taken from the end of the Octopus tariff
+  code of `metric_octopus_import` (or `metric_octopus_export`).
+- **futurerate_agilepredict_url** - Optional, overrides the AgilePredict API address (default `https://prices.fly.dev/api/`).
+
+```yaml
+  futurerate_agilepredict: true
+  futurerate_adjust_auto: true
+```
+
+Predbat fetches the next five days of the forecast and caches it for three hours. AgilePredict is a free community service, so please do not poll it more often.
+The forecast is only applied to your Agile import/export rates, not to gas or to tariffs being compared.
+
 ## Axle VPP
 
 [Axle in the UK](https://vpp.axle.energy/landing) provide a Virtual Power Plant (VPP) service to the National Grid. In times of strain in the energy grid, Axle will command inverters to export, and in return you get paid £1/kWh.
@@ -660,6 +728,8 @@ You should sign up for the Axle 'Events Only' service, not 'Full Control' which 
 Once signed up to Axle, Predbat's [Axle Energy VPP component](https://springfall2008.github.io/batpred/components/#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
 
 During an Axle export event, **axle_pence_per_kwh** is added to both your export rate and your import rate for the event period. This reflects that importing (charging) instead of exporting during the event carries the same opportunity cost as missing out on the payment, so Predbat will not plan to charge cheaply through an event just because your normal import rate happens to be low at that time.
+
+The same boost is applied to every tariff in the [tariff comparison](compare.md#running-a-comparison), so an Axle event doesn't make your current tariff look better than the others.
 
 The following configuration options for the Axle VPP can be set in `apps.yaml`:
 

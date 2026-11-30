@@ -28,17 +28,24 @@ import json
 import math
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Optional
 
 import aiohttp
+import pytz
 
-from component_base import ComponentBase
+from component_base import ComponentBase, new_http_session, writes
+from coordinator import charger_with_stub_car
 from mock_base import MockBase
 from predbat_metrics import record_api_call
-from utils import parse_car_plan_windows, in_car_plan_window
+from utils import CAR_PLAN_TIME_FORMAT
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 
 WALLBOX_AUTH_URL = "https://user-api.wall-box.com/"
 WALLBOX_API_URL = "https://api.wall-box.com/"
+
+# connectionStatus the OCPP configuration reports once the charger is connected to its backend
+WALLBOX_OCPP_CONNECTED = 4
 
 API_TIMEOUT = 30
 USER_AGENT = "Predbat"
@@ -112,6 +119,10 @@ CHARGING_STATUS_IDS = (193, 194, 195)
 # No car is plugged in: Disconnected, Ready, and Locked with no car
 UNPLUGGED_STATUS_IDS = (0, 161, 162, 163, 165, 209)
 PAUSED_STATUS_IDS = (178, 182)
+# Positively no car plugged in - Ready, and Locked with no car - for binary_sensor.<prefix>_plugged. Disconnected (0, 163) is
+# left out: it is what a charger that reported nothing reads as, and on a live Pulsar Plus status 0 is the charger dropping
+# off Wallbox's cloud - seen for 2-14 minutes mid-charge and for over two hours with no car - so it says nothing about the cable
+EMPTY_STATUS_IDS = (161, 162, 165, 209)
 
 # config_data.operation_mode when an OCPP backend, not the Wallbox cloud, runs the charger
 OPERATION_MODE_OCPP = "ocpp"
@@ -277,9 +288,11 @@ def basic_auth_header(username, password):
 class WallboxTransport:
     """Owns the Wallbox tokens and performs every HTTP call."""
 
-    def __init__(self, log, username, password):
+    def __init__(self, log, username, password, session_factory=None):
         """Store the credentials and start with no token."""
         self.log = log
+        # Called for every HTTP session; the owning component passes its http_session
+        self._session_factory = session_factory or new_http_session
         self.username = username
         self.password = password
         self.token = None
@@ -320,7 +333,7 @@ class WallboxTransport:
                 bad credentials, and an empty response body is accepted.
         """
         try:
-            async with aiohttp.ClientSession() as session:
+            async with self._session_factory() as session:
                 async with session.request(method, url, headers=headers, json=body, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT)) as response:
                     status = response.status
                     if status == 429:
@@ -435,6 +448,25 @@ class WallboxTransport:
         """Hand the charger back to its own schedule and Eco-Smart mode after a manual stop."""
         return await self._remote_action(charger_id, REMOTE_ACTION_RESUME_SCHEDULE)
 
+    async def get_ocpp_configuration(self, charger_id):
+        """Return the charger's OCPP configuration. It includes the backend password, so it is never logged."""
+        return await self._api("GET", "v3/chargers/{}/ocpp-configuration".format(charger_id))
+
+    async def set_ocpp_mode(self, charger_id, ocpp):
+        """Connect the charger to its OCPP backend (True) or hand it back to the Wallbox cloud (False).
+
+        Wallbox keeps the backend settings across the switch, so they are read and written back with
+        only the type changed. The error messages carry no body, so the password stays out of them.
+        """
+        configuration = await self.get_ocpp_configuration(charger_id)
+        body = {key: configuration.get(key) for key in ("address", "chargePointIdentity", "password")}
+        missing = [key for key, value in body.items() if not value]
+        if missing:
+            # Writing back a blank would wipe the stored backend settings, so send nothing. Names only, never values
+            raise WallboxApiError("the OCPP configuration of charger {} has no {}, so the connection was not changed".format(charger_id, ", ".join(missing)))
+        body["type"] = "ocpp" if ocpp else "wallbox"
+        return await self._api("POST", "v3/chargers/{}/ocpp-configuration".format(charger_id), body=body, write=True)
+
     async def set_locked(self, charger_id, locked):
         """Lock or unlock the charger."""
         return await self._api("PUT", "v2/charger/{}".format(charger_id), body={"locked": 1 if locked else 0}, write=True)
@@ -451,27 +483,49 @@ class WallboxTransport:
         return await self._api("PUT", "v4/chargers/{}/eco-smart".format(charger_id), body={"data": {"attributes": attributes, "type": "eco_smart"}}, write=True)
 
 
+def plugged_state(charger):
+    """
+    binary_sensor.<prefix>_plugged for a charger: on with a car connected, off when its status positively says there is
+    none, and unavailable otherwise (Disconnected, an error, updating, or a status not known) - no reading, not an unplug.
+    """
+    if charger.connected:
+        return "on"
+    if charger.status_id in EMPTY_STATUS_IDS:
+        return "off"
+    return "unavailable"
+
+
 wallbox_attribute_table = {
     "status": {"friendly_name": "Wallbox Status", "icon": "mdi:information-outline"},
     "power": {"friendly_name": "Wallbox Power", "icon": "mdi:lightning-bolt", "unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
     "session_energy": {"friendly_name": "Wallbox Session Energy", "icon": "mdi:lightning-bolt", "unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing"},
     "connected": {"friendly_name": "Wallbox Car Connected", "icon": "mdi:ev-plug-type2"},
+    "plugged": {"friendly_name": "Wallbox Car Plugged In", "icon": "mdi:ev-plug-type2"},
     "charging": {"friendly_name": "Wallbox Charging", "icon": "mdi:battery-charging"},
     "charging_switch": {"friendly_name": "Wallbox Charge", "icon": "mdi:ev-station"},
     "locked": {"friendly_name": "Wallbox Locked", "icon": "mdi:lock"},
+    "ocpp": {"friendly_name": "Wallbox OCPP Connection", "icon": "mdi:lan-connect"},
     "max_charging_current": {"friendly_name": "Wallbox Maximum Charging Current", "icon": "mdi:current-ac", "unit_of_measurement": "A", "min": MIN_CHARGING_CURRENT, "step": 1},
     "eco_smart": {"friendly_name": "Wallbox Eco-Smart", "icon": "mdi:solar-power", "options": ECO_SMART_OPTIONS},
     "control": {"friendly_name": "Wallbox Charge Control", "icon": "mdi:ev-station"},
 }
 
 
-class WallboxAPI(ComponentBase):
-    """Wallbox component: monitoring, controls and Predbat-led charging for Wallbox chargers."""
+class WallboxAPI(ComponentBase, CarChargerControl):
+    """Wallbox component: monitoring, controls and Predbat-led charging for Wallbox chargers.
+
+    Predbat-led charging runs on the shared CarChargerControl loop, so a Wallbox follows Octopus
+    Intelligent the way the other chargers do, has a guest charging switch, and keeps the chargers
+    Predbat paused across a restart. Wallbox adds records of its own, schedule_pending: chargers
+    resumed on release but not yet handed back to their own schedule, a separate call that can fail
+    on its own - and force_schedule_pending, the same for a force hold's hand-back.
+    """
 
     def initialize(self, username, password, automatic=True, wallbox_control=False, poll_seconds=120):
         """Set up component state and the transport."""
         self.automatic = automatic
-        self.wallbox_control = bool(wallbox_control)
+        self.wallbox_control = parse_control_setting(wallbox_control)
+        self.charger_control_setup("wallbox", "Wallbox", WALLBOX_STORAGE_MODULE, WALLBOX_CONTROL_STATE, "control_enabled", control=self.wallbox_control, switch_prefix="wallbox", control_setting="wallbox_control")
         # ComponentBase.start() calls run() every 60 seconds, so the interval is a whole number of those
         self.poll_seconds = min(MAX_POLL_SECONDS, max(MIN_POLL_SECONDS, int(round(_to_float(poll_seconds, DEFAULT_POLL_SECONDS) / 60.0)) * 60))
 
@@ -485,23 +539,22 @@ class WallboxAPI(ComponentBase):
         # Charger ids in car order: entry N is car N. Append-only, so a car never changes number while Predbat runs
         self.car_order = []
         self._auto_configured_order = None
-        self.control_active = False
-        self.paused_by_predbat = set()
-        self.control_windows = {}
         self.lock_warned = set()
         self.ocpp_warned = set()
-        self.control_state_loaded = False
-        self.control_state_dirty = False
+        # Chargers Predbat itself paused - one already paused, by the user or the app, is not Predbat's to resume
+        self.paused_by_predbat = set()
         # Chargers Predbat has resumed on release but not yet handed back to their own schedule
         self.schedule_pending = set()
-        self.release_announced = False
-        self.control_enabled = True
+        # Chargers whose force pause has been refused for their state during the current hold, so it is said once
+        self.force_pause_refused = set()
+        # Chargers a force hold has resumed but not yet handed back to their own schedule
+        self.force_schedule_pending = set()
         self.transport = None
 
         if not username or not password:
             self.log("Error: wallbox: wallbox_username and wallbox_password must both be set")
             return
-        self.transport = WallboxTransport(self.log, username, password)
+        self.transport = WallboxTransport(self.log, username, password, self.http_session)
 
     def entity_prefix(self, charger):
         """Return the entity name prefix for a charger, e.g. predbat_wallbox_12345."""
@@ -523,6 +576,52 @@ class WallboxAPI(ComponentBase):
         """The chargers that have been read, in car order."""
         return [self.chargers[charger_id] for charger_id in self.car_order if charger_id in self.chargers]
 
+    def build_discovery(self):
+        """Describe each charger, and the car it charges, for the discovery catalogue.
+
+        One charger record per charger in car order (ordered_chargers()), keyed "wallbox:{serial}" by
+        the hardware serial, with the Wallbox charger id - the id its entities are named by - beside it
+        in hardware_ids. Neither is secret, so both stay readable in the catalogue. A charger whose
+        status carries no serial is still reported, as "wallbox:charger:{id}", rather than going missing.
+        Wallbox knows nothing about the vehicle, so each car is a stub. The entities are the four
+        automatic_config() binds, filtered to those Home Assistant has seen; car_charging_now is left
+        out because it only re-binds the power sensor.
+
+        Never reported: the charger's name (user-chosen), its location (timezone, country, postcode),
+        and the number plate and user fields the status payload also carries.
+
+        Returns None when no charger has been read.
+        """
+        chargers = []
+        cars = []
+        for charger in self.ordered_chargers():
+            prefix = self.entity_prefix(charger)
+            descriptors = {
+                "car_charging_planned": {"entity_id": "binary_sensor.{}_connected".format(prefix), "domain": "binary_sensor", "access": "r"},
+                "car_charging_plugged": {"entity_id": "binary_sensor.{}_plugged".format(prefix), "domain": "binary_sensor", "access": "r"},
+                "car_charging_energy": {"entity_id": "sensor.{}_session_energy".format(prefix), "domain": "sensor", "access": "r"},
+                "car_charging_power": {"entity_id": "sensor.{}_power".format(prefix), "domain": "sensor", "access": "r"},
+            }
+            info = {"vendor": "Wallbox"}
+            if charger.part_number:
+                info["model"] = charger.part_number
+            if charger.software_version:
+                info["firmware"] = charger.software_version
+            device_id = "wallbox:{}".format(charger.serial) if charger.serial else "wallbox:charger:{}".format(charger.charger_id)
+            hardware_ids = {"serial": charger.serial} if charger.serial else {}
+            hardware_ids["charger_id"] = str(charger.charger_id)
+            record, car = charger_with_stub_car(
+                device_id,
+                hardware_ids=hardware_ids,
+                info=info,
+                entities=self.discovery_entities(descriptors),
+            )
+            chargers.append(record)
+            cars.append(car)
+        if not chargers:
+            return None
+        return {"automatic": self.automatic, "chargers": chargers, "cars": cars}
+
     def warn_refused_once(self, exc):
         """Log a refusal from the plan-led loop once: it would otherwise repeat on every poll."""
         if not self.refusal_warned:
@@ -536,7 +635,8 @@ class WallboxAPI(ComponentBase):
         car_charging_now takes the power sensors, which count as charging from
         CAR_CHARGING_NOW_POWER_W; a value the user set in apps.yaml is kept. Session
         energy resets with each session, which the shared incrementing-sensor handling
-        already copes with. car_charging_soc is not set: a Type 2 connector cannot
+        already copes with. car_charging_plugged takes the _plugged sensors, for the
+        manual car SoC's reset on unplug (see plugged_state()). car_charging_soc is not set: a Type 2 connector cannot
         report the car's state of charge.
         """
         if not self.car_order:
@@ -544,12 +644,16 @@ class WallboxAPI(ComponentBase):
         prefixes = ["{}_wallbox_{}".format(self.prefix, charger_id) for charger_id in self.car_order]
         energy_entities = ["sensor.{}_session_energy".format(prefix) for prefix in prefixes]
         planned_entities = ["binary_sensor.{}_connected".format(prefix) for prefix in prefixes]
+        plugged_entities = ["binary_sensor.{}_plugged".format(prefix) for prefix in prefixes]
         power_entities = ["sensor.{}_power".format(prefix) for prefix in prefixes]
 
         self.log("Info: wallbox: setting car_charging_energy to {}".format(energy_entities))
         self.set_arg_auto("car_charging_energy", energy_entities)
         self.log("Info: wallbox: setting car_charging_planned to {}".format(planned_entities))
         self.set_arg_auto("car_charging_planned", planned_entities)
+        # The cable alone, for the manual car SoC's reset on unplug - unavailable when the charger reports nothing useful
+        self.log("Info: wallbox: setting car_charging_plugged to {}".format(plugged_entities))
+        self.set_arg_auto("car_charging_plugged", plugged_entities)
         self.log("Info: wallbox: setting car_charging_power and car_charging_now to {}".format(power_entities))
         self.set_arg_auto("car_charging_power", power_entities)
         self.set_arg_auto("car_charging_now", power_entities, overwrite=False)
@@ -562,7 +666,8 @@ class WallboxAPI(ComponentBase):
         if not self.transport:
             return False
         # Every cycle until it succeeds: a read that failed at start-up must not lose the paused list
-        await self.load_control_state()
+        if not self.charger_control_loaded:
+            await self.charger_control_load_enabled()
         if first:
             self.enable_control()
             self.skip_cycles = 0
@@ -571,9 +676,14 @@ class WallboxAPI(ComponentBase):
             return True
         try:
             refresh = await self.process_events()
-            if first or refresh or (seconds % self.poll_seconds) == 0:
-                return await self.poll(seconds, first)
-            return True
+            ok = True
+            # Every cycle while a force hold is under way or about to start, as each of its steps waits on a fresh read
+            if first or refresh or (seconds % self.poll_seconds) == 0 or self.charger_control_force_hold_busy(self.now_utc_exact):
+                ok = await self.poll(seconds, first)
+            # Every cycle, polled or not: a report that failed to file is retried on the next run()
+            # rather than the next poll - see ComponentBase.refresh_discovery()
+            self.refresh_discovery()
+            return ok
         except WallboxRateLimitError:
             self.backoff_cycles = min(RATE_LIMIT_MAX_CYCLES, max(RATE_LIMIT_MIN_CYCLES, self.backoff_cycles * 2))
             self.skip_cycles = self.backoff_cycles
@@ -641,13 +751,7 @@ class WallboxAPI(ComponentBase):
             # Once per car order: at start-up, and again only when a charger is added
             self.automatic_config()
             self._auto_configured_order = list(self.car_order)
-        try:
-            await self.control_tick(self.now_utc_exact)
-        except WallboxRefusedError as exc:
-            self.warn_refused_once(exc)
-        except WallboxApiError as exc:
-            # Monitoring succeeded, so a refused control is a warning, not a failed cycle
-            self.log("Warn: wallbox: charge control failed: {}".format(exc))
+        await self.control_tick(self.now_utc_exact)
         self.backoff_cycles = 0
         self.update_success_timestamp()
         return True
@@ -666,9 +770,10 @@ class WallboxAPI(ComponentBase):
 
     async def publish_data(self):
         """Publish every known charger as Predbat entities."""
-        if self.control_active:
+        if self.charger_control_active:
             # Published only while control could act on it, so the switch is never a lie
-            self.dashboard_item("switch.{}_wallbox_control".format(self.prefix), state="on" if self.control_enabled else "off", attributes=wallbox_attribute_table["control"], app="wallbox")
+            self.dashboard_item("switch.{}_wallbox_control".format(self.prefix), state="on" if self.charger_control_enabled else "off", attributes=wallbox_attribute_table["control"], app="wallbox")
+            self.charger_control_publish_guest("wallbox")
         for charger in self.ordered_chargers():
             prefix = self.entity_prefix(charger)
             status_attributes = self.charger_attributes(charger, "status")
@@ -694,9 +799,11 @@ class WallboxAPI(ComponentBase):
             self.dashboard_item("sensor.{}_power".format(prefix), state=charger.power_w, attributes=self.charger_attributes(charger, "power"), app="wallbox")
             self.dashboard_item("sensor.{}_session_energy".format(prefix), state=charger.session_energy_kwh, attributes=self.charger_attributes(charger, "session_energy"), app="wallbox")
             self.dashboard_item("binary_sensor.{}_connected".format(prefix), state="on" if charger.connected else "off", attributes=self.charger_attributes(charger, "connected"), app="wallbox")
+            self.dashboard_item("binary_sensor.{}_plugged".format(prefix), state=plugged_state(charger), attributes=self.charger_attributes(charger, "plugged"), app="wallbox")
             self.dashboard_item("binary_sensor.{}_charging".format(prefix), state="on" if charger.charging else "off", attributes=self.charger_attributes(charger, "charging"), app="wallbox")
             self.dashboard_item("switch.{}_charging".format(prefix), state="on" if charger.charging else "off", attributes=self.charger_attributes(charger, "charging_switch"), app="wallbox")
             self.dashboard_item("switch.{}_locked".format(prefix), state="on" if charger.locked else "off", attributes=self.charger_attributes(charger, "locked"), app="wallbox")
+            self.dashboard_item("switch.{}_ocpp".format(prefix), state="on" if charger.ocpp else "off", attributes=self.charger_attributes(charger, "ocpp"), app="wallbox")
             self.dashboard_item("number.{}_max_charging_current".format(prefix), state=charger.max_charging_current, attributes=current_attributes, app="wallbox")
             if charger.eco_smart is not None:
                 self.dashboard_item("select.{}_eco_smart".format(prefix), state=charger.eco_smart, attributes=self.charger_attributes(charger, "eco_smart"), app="wallbox")
@@ -766,14 +873,15 @@ class WallboxAPI(ComponentBase):
         """Queue a select change for the run loop."""
         self.queued_events.append((self.select_event_handler, entity_id, value))
 
+    @writes
     async def switch_event_handler(self, entity_id, service):
         """Pause/resume or lock/unlock in response to a charger switch."""
+        if await self.charger_control_guest_event(entity_id, service):
+            return
         if service not in ("turn_on", "turn_off"):
             return
         if entity_id.endswith("_wallbox_control"):
-            self.control_enabled = service == "turn_on"
-            self.log("Info: wallbox: charge control switched {}".format("on" if self.control_enabled else "off"))
-            await self.save_control_state()
+            await self.charger_control_set_enabled(service == "turn_on")
             return
         charger = self.charger_for_entity(entity_id)
         if not charger:
@@ -790,7 +898,14 @@ class WallboxAPI(ComponentBase):
         elif entity_id.endswith("_locked"):
             self.log("Info: wallbox: {} {}".format("locking" if turn_on else "unlocking", charger.name))
             await self.transport.set_locked(self.api_id(charger), turn_on)
+        elif entity_id.endswith("_ocpp"):
+            self.log("Info: wallbox: switching the OCPP connection of {} {}".format(charger.name, "on" if turn_on else "off"))
+            await self.transport.set_ocpp_mode(self.api_id(charger), turn_on)
+            if turn_on:
+                # The user has handed the charger back to its backend, so a hold for an export must not take it off again
+                await self.charger_control_end_force_hold(charger.charger_id, "the OCPP switch was turned on")
 
+    @writes
     async def number_event_handler(self, entity_id, value):
         """Set the maximum charging current, clamped to what the charger allows."""
         if not entity_id.endswith("_max_charging_current"):
@@ -808,6 +923,7 @@ class WallboxAPI(ComponentBase):
         self.log("Info: wallbox: setting {} maximum charging current to {}A".format(charger.name, amps))
         await self.transport.set_max_charging_current(self.api_id(charger), amps)
 
+    @writes
     async def select_event_handler(self, entity_id, value):
         """Set the Eco-Smart mode on a charger that supports it."""
         if not entity_id.endswith("_eco_smart") or value not in ECO_SMART_OPTIONS:
@@ -824,234 +940,288 @@ class WallboxAPI(ComponentBase):
         Control needs automatic configuration because a charger is driven from its own
         car's plan, and it is automatic configuration that makes charger N car N.
         """
-        self.control_active = False
+        self.charger_control_active = False
         if not self.wallbox_control:
             return
         if not self.automatic:
             self.log("Warn: wallbox: wallbox_control needs wallbox_automatic to map each charger to a car, charge control is disabled")
             return
-        self.control_active = True
+        self.charger_control_active = True
         self.log("Info: wallbox: Predbat-led charge control enabled")
 
-    async def load_control_state(self):
-        """Restore the control switch and the chargers Predbat still owes a release.
-
-        The saved lists are what let a restart with control turned off still release a
-        charger an earlier session left paused. A read that raises is tried again on the
-        next cycle, as Sunsynk's cache restore does; an empty answer is taken as nothing
-        saved. What is read is merged into what this session already knows, never
-        replacing it. Fails soft with no Storage component.
-        """
-        if self.control_state_loaded or self.storage is None:
-            return
-        try:
-            saved = await self.storage.load(WALLBOX_STORAGE_MODULE, WALLBOX_CONTROL_STATE)
-        except Exception as exc:
-            self.log("Warn: wallbox: could not read the saved charge control state: {}".format(exc))
-            return
-        self.control_state_loaded = True
-        if not isinstance(saved, dict):
-            return
-        if "control_enabled" in saved:
-            self.control_enabled = bool(saved["control_enabled"])
-        for key, target in (("paused", self.paused_by_predbat), ("schedule", self.schedule_pending)):
-            values = saved.get(key)
-            if isinstance(values, list):
-                target.update(str(charger_id) for charger_id in values)
-
-    async def save_control_state(self):
-        """Persist the control switch and the chargers Predbat still owes a release.
-
-        Returns True when the state is safely stored, or there is nowhere to store it. A
-        failed write leaves control_state_dirty set, so the next cycle tries again rather
-        than trusting a record that only exists in memory.
-        """
-        if self.storage is None:
-            self.control_state_dirty = False
-            return True
-        state = {"control_enabled": self.control_enabled, "paused": sorted(self.paused_by_predbat), "schedule": sorted(self.schedule_pending)}
-        try:
-            saved = await self.storage.save(WALLBOX_STORAGE_MODULE, WALLBOX_CONTROL_STATE, state)
-        except Exception as exc:
-            saved = False
-            self.log("Warn: wallbox: could not save the charge control state: {}".format(exc))
-        else:
-            if saved is False:
-                self.log("Warn: wallbox: could not save the charge control state, will try again")
-        self.control_state_dirty = saved is False
-        if not self.control_state_dirty:
-            # What is on disk is now this session's state, so there is nothing older left to read
-            self.control_state_loaded = True
-        return not self.control_state_dirty
-
-    def control_read_only_now(self):
-        """Is Predbat in read only mode - the live attribute first, then the config argument."""
-        read_only = getattr(self.base, "set_read_only", None)
-        if read_only is None:
-            read_only = self.get_arg("set_read_only", False)
-        return bool(read_only)
-
-    def refresh_car_windows(self, now):
-        """Read each car's planned charging windows into control_windows.
-
-        A car with no slot sensor yet is simply absent, so its charger is left alone.
-        Returns True once at least one car's plan has been read.
-        """
-        windows = {}
-        for car_n in range(len(self.car_order)):
-            postfix = "" if car_n == 0 else "_{}".format(car_n)
-            planned = self.get_state_wrapper("binary_sensor.{}_car_charging_slot{}".format(self.prefix, postfix), attribute="planned")
-            if planned is None:
-                continue
-            windows[car_n] = parse_car_plan_windows(planned, now, self.local_tz)
-        self.control_windows = windows
-        return bool(windows)
-
     async def control_tick(self, now):
-        """Run one cycle of charge control, releasing rather than just going quiet.
+        """Run one cycle of the shared charge control, reporting a refused or failed command rather than failing the poll.
 
-        Called on every poll whether or not control is available, because a charger a
-        previous session paused must be released even when control has since been turned off.
-        """
-        if self.control_state_dirty:
-            await self.save_control_state()
-        reason = None
-        if not self.control_active:
-            reason = "charge control is not enabled"
-        elif self.control_read_only_now():
-            reason = "Predbat is in read only mode"
-        elif not self.control_enabled:
-            reason = "the charge control switch is off"
-        if reason:
-            if self.paused_by_predbat or self.schedule_pending:
-                if not self.release_announced:
-                    self.log("Info: wallbox: releasing the chargers because {}".format(reason))
-                    self.release_announced = True
-                await self.release_chargers()
-            return
-        self.release_announced = False
-        if self.schedule_pending:
-            # Predbat is in charge again, so there is no schedule to hand back
-            self.schedule_pending.clear()
-            self.control_state_dirty = True
-        await self.control_charge(now)
-
-    async def per_charger(self, charger, action):
-        """Run one charger's control step so that its failure cannot stop the other chargers.
-
-        A refusal or an API error belongs to this charger: it is logged and whatever was
-        owed stays owed. A rate limit or a sign in failure belongs to the whole account
-        and is left to reach run().
+        Called on every poll whether or not control is enabled: a charger an earlier session paused is
+        still released when control has since been turned off. A rate limit or a sign in failure belongs
+        to the whole account and is left to reach run().
         """
         try:
-            await action
+            await self.charger_control_tick(now)
         except WallboxRefusedError as exc:
             self.warn_refused_once(exc)
         except WallboxApiError as exc:
-            self.log("Warn: wallbox: charge control failed for {}: {}".format(charger.name, exc))
+            # Monitoring succeeded, so a refused control is a warning, not a failed cycle
+            self.log("Warn: wallbox: charge control failed: {}".format(exc))
 
-    async def release_chargers(self):
-        """Resume every charger Predbat paused and hand each back to its own schedule.
+    # An account-wide refusal stops the control loop at once rather than going on to the next charger, so it
+    # reaches run() for its back-off or sign in handling - see CarChargerControl.charger_control_each()
+    charger_control_fatal_errors = (WallboxRateLimitError, WallboxAuthError)
 
-        A charger stays on the list until a fresh status either lets it be released or
-        shows there is nothing left to do. One that cannot be read, or reports Updating,
-        Error, Unknown or locked with a car, is neither: it is kept for the next poll.
+    def charger_control_extra_state(self):
+        """Save the pauses Predbat sent and the schedule hand-backs still owed alongside the shared control state.
+
+        Those owed after a force hold are saved only while there are some, so the document is unchanged for
+        anyone not using car_charging_cancel_for_export.
         """
-        try:
-            for charger_id in sorted(self.paused_by_predbat | self.schedule_pending):
-                charger = self.chargers.get(charger_id)
-                if charger is None or charger_id in self.stale_ids:
-                    continue
-                await self.per_charger(charger, self.release_one(charger))
-        finally:
-            if self.control_state_dirty:
-                await self.save_control_state()
+        extra = {"paused": sorted(self.paused_by_predbat), "schedule": sorted(self.schedule_pending)}
+        if self.force_schedule_pending:
+            extra["force_schedule"] = sorted(self.force_schedule_pending)
+        return extra
 
-    async def release_one(self, charger):
-        """Release one charger: resume it if it is still paused, then restore its schedule.
+    def charger_control_restore_extra(self, saved):
+        """Restore the schedule hand-backs, and take over the paused list an earlier version saved.
 
-        The schedule step is tracked on its own, because a resume that worked followed by
-        a schedule call that failed leaves a charger that reports Charging and would
-        otherwise never be handed back.
+        The earlier "paused" list becomes held stops, so a charger an older Predbat paused is still
+        released after the upgrade.
+        """
+        schedule = saved.get("schedule")
+        if isinstance(schedule, list):
+            for charger_id in schedule:
+                self.schedule_pending.add(str(charger_id))
+                # Held, so a release reaches it and hands it back - an earlier version kept no held state
+                self.charger_control_state.setdefault(str(charger_id), True)
+        paused = saved.get("paused")
+        if isinstance(paused, list):
+            for charger_id in paused:
+                self.paused_by_predbat.add(str(charger_id))
+                if str(charger_id) not in self.charger_control_state:
+                    self.charger_control_state[str(charger_id)] = False
+                    self.charger_control_unconfirmed.add(str(charger_id))
+        force_schedule = saved.get("force_schedule")
+        if isinstance(force_schedule, list):
+            # Owed by a force hold restored alongside, whose hand-back goes on to send it
+            self.force_schedule_pending.update(str(charger_id) for charger_id in force_schedule)
+
+    def charger_control_chargers(self):
+        """The chargers that have been read, in car order, so charger N follows car N."""
+        return [(charger.charger_id, charger) for charger in self.ordered_chargers()]
+
+    def charger_control_car_count(self):
+        """One car per charger: automatic configuration raises num_cars to match."""
+        return len(self.car_order)
+
+    def charger_control_unplugged(self, charger):
+        """Does the charger positively say there is no car - not Disconnected, which is also a charger dropping off Wallbox's cloud."""
+        return charger.charger_id not in self.stale_ids and charger.status_id in EMPTY_STATUS_IDS
+
+    def charger_control_car_plugged(self, charger):
+        """Is a car plugged in, for ending guest charging - anything but a positive no-car status reads as plugged in."""
+        return charger.status_id not in EMPTY_STATUS_IDS
+
+    def charger_control_connected(self, charger):
+        """Can Predbat act on this charger now: freshly read, a car connected, and neither locked nor run by an OCPP backend.
+
+        Updating, Error and Unknown read as not connected, so nothing is sent and anything held is kept
+        until the charger reports again. A lock or an OCPP backend is warned about once.
+        """
+        if charger.charger_id in self.stale_ids or not charger.connected:
+            return False
+        if self.held_by_ocpp(charger):
+            return False
+        return not self.held_by_lock(charger, once=True)
+
+    def charger_control_drifted(self, charger, charge):
+        """Has the charger been paused, or started charging, against what Predbat set - e.g. from the Wallbox app."""
+        return charger.paused if charge else charger.charging
+
+    @writes
+    async def charger_control_send(self, charger, charge, car_n):
+        """Resume a paused charger inside a window, pause a charging one outside.
+
+        Nothing else is sent. A Scheduled charger is following its own schedule and a Waiting one is
+        waiting on the car, and resume does nothing for either; a charger that later starts charging
+        outside a window reads as drifted and is paused then.
+        """
+        if charge and charger.paused:
+            self.log("Info: wallbox: resuming {} for car {}".format(charger.name, car_n))
+            await self.transport.resume(self.api_id(charger))
+            if charger.charger_id in self.paused_by_predbat:
+                # Predbat's pause is undone, so a later one by the user is not Predbat's to resume
+                self.paused_by_predbat.discard(charger.charger_id)
+                await self.charger_control_save()
+        elif not charge and charger.charging:
+            self.log("Info: wallbox: pausing {} for car {}".format(charger.name, car_n))
+            # Recorded and stored before it is sent: a pause whose reply is lost may still have been applied
+            if charger.charger_id not in self.paused_by_predbat:
+                self.paused_by_predbat.add(charger.charger_id)
+                await self.charger_control_save()
+            await self.transport.pause(self.api_id(charger))
+
+    @writes
+    async def charger_control_release_one(self, charger, charge):
+        """Release one charger: resume it if Predbat paused it and it is still paused, then hand it back to its own schedule.
+
+        Only a pause Predbat sent is undone - a charger the user paused in the app stays paused. The
+        schedule step is tracked on its own, because a resume that worked followed by a schedule call
+        that failed leaves a charger that reports Charging and would otherwise never be handed back. A
+        resume that fails leaves the charger owed and still paused, so the next cycle resumes it again.
+        A charger that cannot be read, or reports Updating, Error, Unknown, Disconnected or locked with a
+        car, is deferred: it stays held for the next poll.
         """
         charger_id = charger.charger_id
-        api_id = self.api_id(charger)
-        if charger.status_id in UNPLUGGED_STATUS_IDS:
+        if charger_id in self.stale_ids:
+            raise ChargerControlDeferred()
+        if charger.status_id in EMPTY_STATUS_IDS:
+            # No car, so nothing is owed
             if charger_id in self.paused_by_predbat or charger_id in self.schedule_pending:
                 self.paused_by_predbat.discard(charger_id)
                 self.schedule_pending.discard(charger_id)
-                self.control_state_dirty = True
+                await self.charger_control_save()
             return
         if charger_id in self.paused_by_predbat:
+            if not charger.connected or self.held_by_lock(charger, once=True):
+                raise ChargerControlDeferred()
             if charger.paused:
-                if self.held_by_lock(charger, once=True):
-                    # Cannot be resumed until it is unlocked, so it stays on the list
-                    return
                 self.log("Info: wallbox: releasing {}".format(charger.name))
                 self.schedule_pending.add(charger_id)
-                self.control_state_dirty = True
-                await self.transport.resume(api_id)
-                self.paused_by_predbat.discard(charger_id)
-            elif charger.connected and not charger.locked:
-                # Charging, Scheduled or Waiting: it is no longer paused, so nothing is owed
-                self.paused_by_predbat.discard(charger_id)
-                self.control_state_dirty = True
-            else:
-                return
+                await self.charger_control_save()
+                await self.transport.resume(self.api_id(charger))
+            # Resumed, or no longer paused anyway: nothing more is owed for the pause
+            self.paused_by_predbat.discard(charger_id)
+            await self.charger_control_save()
         if charger_id in self.schedule_pending:
-            await self.transport.resume_schedule(api_id)
+            await self.transport.resume_schedule(self.api_id(charger))
             self.schedule_pending.discard(charger_id)
-            self.control_state_dirty = True
+            await self.charger_control_save()
 
-    async def control_charge(self, now):
-        """Drive each charger from its car's plan: resume a paused one inside a window, pause a charging one outside.
+    def charger_control_can_force_hold(self, charger):
+        """Can a Wallbox be force-held off for a slot cancelled for an export: paused, after leaving OCPP mode if a backend runs it.
 
-        Nothing else is sent. A Scheduled charger is following its own schedule and a
-        Waiting one is waiting on the car, and resume does nothing for either.
+        Only with automatic configuration, as for Predbat-led control: it is what makes charger N car N, so without
+        it a slot cancelled for one car could hold off a charger another car is on.
         """
-        if not self.refresh_car_windows(now):
-            return
-        try:
-            for car_n, charger_id in enumerate(self.car_order):
-                charger = self.chargers.get(charger_id)
-                if charger is None or car_n not in self.control_windows or charger_id in self.stale_ids:
-                    continue
-                wanted = in_car_plan_window(self.control_windows[car_n], now)
-                await self.per_charger(charger, self.control_one(car_n, charger, wanted))
-        finally:
-            if self.control_state_dirty:
-                await self.save_control_state()
+        return bool(self.automatic)
 
-    async def control_one(self, car_n, charger, wanted):
-        """Apply the plan to one charger."""
+    async def force_switch_ocpp(self, charger, ocpp):
+        """Switch a force-held charger's OCPP connection on or off, unless its OCPP configuration already says it is.
+
+        The status can go on reporting the old mode for a while after the switch is made, so a read that still
+        shows it does not send the switch again - one sent again mid reconnect might start the reconnect over.
+        """
+        configuration = await self.transport.get_ocpp_configuration(self.api_id(charger))
+        if isinstance(configuration, dict) and (configuration.get("type") == OPERATION_MODE_OCPP) == ocpp:
+            return
+        self.log("Info: wallbox: switching the OCPP connection of {} {} for a hold for an export".format(charger.name, "on" if ocpp else "off"))
+        await self.transport.set_ocpp_mode(self.api_id(charger), ocpp)
+
+    async def charger_control_force_pause(self, charger, saved):
+        """Take one step towards stopping a force-held charger: out of OCPP mode first if a backend runs it, then a pause.
+
+        The first call records whether an OCPP backend ran the charger, so the hand-back reconnects only one the
+        hold disconnected. For one in OCPP mode it records that and nothing more, so the record is saved before the
+        switch goes out: a switch applied but whose reply was lost - or a restart mid-call - would otherwise leave the
+        next call reading the charger out of OCPP mode, and the backend never reconnected. A pause sent before the charger has really left OCPP mode is accepted and ignored (seen
+        live), so while a read still shows it in OCPP mode only the switch is made. Wallbox can go on reporting
+        Charging for minutes after a pause lands, and a pause sent again then answers 409: that is said once per hold
+        and the pause tried again next cycle. A charger that could not be read is left for the next cycle.
+
+        For one not in OCPP mode the hand-back resumes only a pause the hold sent - one the user had paused stays
+        paused - so the first time it is to be paused, that is recorded and returned to be saved, and the pause goes
+        out on the next call, for the same reason the OCPP record is saved before the switch.
+        """
         charger_id = charger.charger_id
-        if charger.status_id in UNPLUGGED_STATUS_IDS:
-            if charger_id in self.paused_by_predbat:
-                self.paused_by_predbat.discard(charger_id)
-                self.control_state_dirty = True
+        if charger_id in self.stale_ids:
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "ocpp" not in saved:
+            saved = {"ocpp": charger.ocpp}
+            self.force_pause_refused.discard(charger_id)
+            # Left by a hold the user ended before its hand-back was through, so not this hold's to send
+            self.force_schedule_pending.discard(charger_id)
+            if charger.ocpp:
+                return saved
+        if saved["ocpp"] and charger.ocpp:
+            await self.force_switch_ocpp(charger, False)
+        elif charger.charging:
+            if not saved["ocpp"] and not saved.get("paused_by_hold"):
+                return dict(saved, paused_by_hold=True)
+            try:
+                await self.transport.pause(self.api_id(charger))
+            except WallboxStateError as exc:
+                if charger_id not in self.force_pause_refused:
+                    self.force_pause_refused.add(charger_id)
+                    self.log("Info: wallbox: {} refused the pause for a hold for an export, it may already be paused and still reporting Charging ({}) - trying again each cycle".format(charger.name, exc))
+        return saved
+
+    def charger_control_force_stopped(self, charger, saved):
+        """Is a force-held charger confirmed stopped: freshly read, its status known and not charging, and out of OCPP mode if the hold took it out.
+
+        Disconnected, Error, Updating and Unknown say nothing: a Pulsar dropping off Wallbox's cloud mid-charge reads
+        as Disconnected, so it is not taken as stopped, or the pause it still needs would never be sent.
+        """
+        if not self.force_read_definite(charger) or charger.charging:
+            return False
+        return not ((saved or {}).get("ocpp") and charger.ocpp)
+
+    def force_read_definite(self, charger):
+        """Does the charger's last read say something definite: read this cycle, and a car connected or positively none."""
+        return charger.charger_id not in self.stale_ids and (charger.connected or charger.status_id in EMPTY_STATUS_IDS)
+
+    async def charger_control_force_resume(self, charger, saved):
+        """Take one step towards handing back a force-held charger: reconnect the OCPP backend the hold disconnected, or undo the pause it sent.
+
+        No resume is sent to a reconnected OCPP charger: its backend restarts the charge (seen live with Octopus). saved
+        is {} when no pause had returned, and the backend is then reconnected only if it is known the hold took it off.
+        A failure - the OCPP switch answered 502 once live - is raised, and the step tried again next cycle.
+
+        Otherwise only a pause the hold sent is undone, as charger_control_release_one() undoes Predbat-led control's:
+        a resume, then a hand-back to the charger's own schedule and Eco-Smart, tracked on its own so one that fails
+        after the resume worked is sent again next cycle. A charger the user paused, or saved {}, is left as it is.
+        """
+        if saved.get("ocpp"):
+            if not charger.ocpp:
+                await self.force_switch_ocpp(charger, True)
             return
-        if self.held_by_ocpp(charger):
+        if not saved.get("paused_by_hold"):
             return
-        if not charger.connected:
-            # Updating, Error or Unknown: say nothing, and keep the record until the charger reports again
+        charger_id = charger.charger_id
+        if charger_id in self.stale_ids:
+            raise ChargerControlDeferred()
+        if charger.status_id in EMPTY_STATUS_IDS:
+            # No car, so nothing is owed
+            if charger_id in self.force_schedule_pending:
+                self.force_schedule_pending.discard(charger_id)
+                await self.charger_control_save()
             return
-        if self.held_by_lock(charger, once=True):
-            return
-        if wanted and charger.paused:
-            self.log("Info: wallbox: resuming {} for car {}".format(charger.name, car_n))
+        if not charger.connected or self.held_by_lock(charger, once=True):
+            raise ChargerControlDeferred()
+        if charger.paused:
+            self.log("Info: wallbox: resuming {} after its hold for an export".format(charger.name))
+            if charger_id not in self.force_schedule_pending:
+                self.force_schedule_pending.add(charger_id)
+                await self.charger_control_save()
             await self.transport.resume(self.api_id(charger))
-            if charger_id in self.paused_by_predbat:
-                self.paused_by_predbat.discard(charger_id)
-                self.control_state_dirty = True
-        elif not wanted and charger.charging:
-            self.log("Info: wallbox: pausing {} for car {}".format(charger.name, car_n))
-            # Recorded and stored before it is sent: a pause whose reply is lost, or one
-            # followed by a crash, may still have been applied, and release ignores a
-            # recorded charger that turns out not to be paused
-            if charger_id not in self.paused_by_predbat:
-                self.paused_by_predbat.add(charger_id)
-                await self.save_control_state()
-            await self.transport.pause(self.api_id(charger))
+        if charger_id in self.force_schedule_pending:
+            await self.transport.resume_schedule(self.api_id(charger))
+            self.force_schedule_pending.discard(charger_id)
+            await self.charger_control_save()
+
+    async def charger_control_force_handed_back(self, charger, saved):
+        """Is the hand-back confirmed: the OCPP backend connected again, or the charger no longer paused and back on its own schedule.
+
+        Live, the OCPP-on write was answered 502 once, the retry went through, and the reconnect then took about
+        2.5 minutes - about 7 from the first attempt. Not paused counts only on a definite read: a Pulsar dropped off
+        Wallbox's cloud reads as Disconnected, and taking that as handed back would drop the hold with the charger
+        still paused and no resume sent. A charger the hold never paused has nothing to undo, so a definite read is enough.
+        """
+        if saved.get("ocpp"):
+            configuration = await self.transport.get_ocpp_configuration(self.api_id(charger))
+            return isinstance(configuration, dict) and configuration.get("type") == OPERATION_MODE_OCPP and _to_int(configuration.get("connectionStatus"), 0) == WALLBOX_OCPP_CONNECTED
+        if not self.force_read_definite(charger):
+            return False
+        if not saved.get("paused_by_hold"):
+            return True
+        return not charger.paused and charger.charger_id not in self.force_schedule_pending
 
 
 def print_charger_table(chargers):  # pragma: no cover
@@ -1065,9 +1235,83 @@ def print_charger_table(chargers):  # pragma: no cover
         )
 
 
+FORCE_HOLD_CLI_POLL_SECONDS = 30
+FORCE_HOLD_CLI_GRACE_MINUTES = 30
+
+
+def print_force_hold_state(component, key):  # pragma: no cover
+    """Print the charger table and the hold record for a charger. The saved record is reduced to its OCPP flag, so nothing secret is shown."""
+    print("\n[{}]".format(datetime.now().strftime("%H:%M:%S")))
+    print_charger_table(component.ordered_chargers())
+    hold = component.charger_control_force_holds.get(key)
+    if hold is None:
+        print("Hold: none")
+    else:
+        shown = {name: value for name, value in hold.items() if name != "saved"}
+        shown["saved_ocpp"] = (hold.get("saved") or {}).get("ocpp")
+        print("Hold: {}".format(json.dumps(shown, sort_keys=True)))
+
+
+def publish_cancelled_window(mock_base, car_n, window):  # pragma: no cover
+    """Publish a (start, end) window as car car_n's cancelled_for_export, in the planned attribute's shape, or no window for None."""
+    entity = "binary_sensor.{}_car_charging_slot{}".format(mock_base.prefix, "" if car_n == 0 else "_{}".format(car_n))
+    cancelled = [] if window is None else [{"start": window[0].strftime(CAR_PLAN_TIME_FORMAT), "end": window[1].strftime(CAR_PLAN_TIME_FORMAT)}]
+    mock_base.entities[entity] = {"state": "off", "attributes": {"cancelled_for_export": cancelled}}
+
+
+async def run_force_hold_cli(component, mock_base, charger, minutes):  # pragma: no cover
+    """Hold a charger off for a number of minutes the way a slot cancelled for an export would, then hand it back.
+
+    Polls every 30 seconds, printing the charger and the hold, until the hold has gone or 30 minutes after its end.
+    Ctrl-C ends the window now and keeps polling until the hand-back is confirmed, so OCPP is not left off. A second
+    Ctrl-C gives up, and the OCPP connection can then be restored with --ocpp on. A killed process cannot
+    hand back, and nothing is saved between runs, so --ocpp on is the way back from that too.
+    """
+    key = charger.charger_id
+    car_n = component.car_order.index(key)
+    mock_base.args["car_charging_cancel_for_export"] = True
+    start = datetime.now(pytz.utc).replace(microsecond=0)
+    end = start + timedelta(minutes=minutes)
+    publish_cancelled_window(mock_base, car_n, (start, end))
+    print("\nHolding {} off until {} UTC. Ctrl-C hands it back early; a second Ctrl-C gives up (then run --ocpp on)".format(charger.name, end.strftime("%H:%M:%S")))
+    deadline = end + timedelta(minutes=FORCE_HOLD_CLI_GRACE_MINUTES)
+    handing_back = False
+    started = False
+    while True:
+        try:
+            try:
+                await component.poll(0, False)
+            except Exception as exc:  # a failed poll is tried again next time round
+                print("Poll failed: {}".format(exc))
+            print_force_hold_state(component, key)
+            if key in component.charger_control_force_holds:
+                started = True
+            elif started:
+                print("\nThe hold is over and the charger is handed back")
+                return
+            else:
+                print("\nNo hold was started - the car is probably unplugged, or the charger could not be read")
+                return
+            if datetime.now(pytz.utc) > deadline:
+                print("\nThe hand-back was not confirmed within {} minutes of the end. Check the charger, and run --ocpp on if it is still off OCPP".format(FORCE_HOLD_CLI_GRACE_MINUTES))
+                return
+            await asyncio.sleep(FORCE_HOLD_CLI_POLL_SECONDS)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            # Anywhere in the cycle, including mid-poll: OCPP must not be left off
+            if handing_back:
+                print("\nGave up. If OCPP is still off, run --ocpp on")
+                return
+            handing_back = True
+            print("\nInterrupted: ending the window now and handing the charger back. Ctrl-C again to give up")
+            # The switch off is what makes the component hand back at its next poll; the empty window stops a restart
+            mock_base.args["car_charging_cancel_for_export"] = False
+            publish_cancelled_window(mock_base, car_n, None)
+
+
 async def run_wallbox_cli(args):  # pragma: no cover
     """Run one Wallbox component cycle, and optionally one control, against the live API."""
-    mock_base = MockBase()
+    # A force hold writes plan windows, which are read back in a pytz zone
+    mock_base = MockBase(local_tz=pytz.utc) if args.force_hold is not None else MockBase()
     arg_dict = {
         "username": args.username,
         "password": args.password,
@@ -1116,6 +1360,10 @@ async def run_wallbox_cli(args):  # pragma: no cover
         print("\nGET {}:".format(args.get))
         print(json.dumps(await transport.get(args.get), indent=2, sort_keys=True, default=str))
 
+    if args.force_hold is not None:
+        await run_force_hold_cli(component, mock_base, charger, args.force_hold)
+        return
+
     # The same calls the component issues, so they can be tried by hand against a live charger
     if (args.pause or args.resume or args.resume_schedule) and component.held_by_lock(charger):
         print("\nNot sent: {} is locked. Run --unlock first".format(charger.name))
@@ -1131,6 +1379,8 @@ async def run_wallbox_cli(args):  # pragma: no cover
         action = ("lock", transport.set_locked(target, True))
     elif args.unlock:
         action = ("unlock", transport.set_locked(target, False))
+    elif args.ocpp:
+        action = ("set OCPP {}".format(args.ocpp), transport.set_ocpp_mode(target, args.ocpp == "on"))
     elif args.max_current is not None:
         action = ("set max current {}A".format(args.max_current), transport.set_max_charging_current(target, args.max_current))
     elif args.eco_smart:
@@ -1142,6 +1392,11 @@ async def run_wallbox_cli(args):  # pragma: no cover
     print("Waiting {}s for the charger to report the change...".format(COMMAND_SETTLE_SECONDS))
     await asyncio.sleep(COMMAND_SETTLE_SECONDS)
     print_charger_table([normalise_charger(target, await transport.get_status(target))])
+    if args.ocpp:
+        # The type and connection state only: the configuration also carries the backend password
+        configuration = await transport.get_ocpp_configuration(target)
+        if isinstance(configuration, dict):
+            print("OCPP configuration: type {}, connectionStatus {} (4 is connected). The charger status can lag by minutes, so trust last_sync".format(configuration.get("type"), configuration.get("connectionStatus")))
 
 
 def main():  # pragma: no cover
@@ -1159,6 +1414,8 @@ def main():  # pragma: no cover
     group.add_argument("--resume-schedule", action="store_true", help="Hand the charger back to its own schedule")
     group.add_argument("--lock", action="store_true", help="Lock the charger")
     group.add_argument("--unlock", action="store_true", help="Unlock the charger")
+    group.add_argument("--ocpp", choices=["on", "off"], default=None, help="Connect the charger to its OCPP backend (on) or hand it to the Wallbox cloud (off), then read it back")
+    group.add_argument("--force-hold", type=int, default=None, metavar="MINUTES", help="Hold the charger off for this many minutes as a slot cancelled for an export would (OCPP off, then paused), then hand it back. Ctrl-C hands back early")
     group.add_argument("--max-current", type=int, default=None, help="Set the maximum charging current in amps")
     group.add_argument("--eco-smart", choices=ECO_SMART_OPTIONS, default=None, help="Set the Eco-Smart mode")
     args = parser.parse_args()
@@ -1169,6 +1426,9 @@ def main():  # pragma: no cover
     except WallboxError as exc:
         # A refused control or a failed read is an answer, not a crash
         print("\nWallbox call failed: {}".format(exc))
+    except KeyboardInterrupt:
+        # asyncio.run re-raises an interrupt it has already handled once the run has finished
+        pass
 
 
 if __name__ == "__main__":

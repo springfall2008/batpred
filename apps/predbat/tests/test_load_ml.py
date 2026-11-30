@@ -16,7 +16,7 @@ import tempfile
 import os
 from dateutil import parser
 
-from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, relu_derivative, huber_loss
+from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, huber_loss
 
 
 def test_load_ml(my_predbat=None):
@@ -34,7 +34,7 @@ def test_load_ml(my_predbat=None):
 
     # Registry of all sub-tests
     sub_tests = [
-        ("relu_functions", _test_relu_functions, "ReLU activation and derivative"),
+        ("relu_functions", _test_relu_functions, "ReLU activation"),
         ("huber_loss_functions", _test_huber_loss_functions, "Huber loss computation"),
         ("forward_pass", _test_forward_pass, "Forward pass computation"),
         ("backward_pass", _test_backward_pass, "Backward pass gradient computation"),
@@ -46,11 +46,15 @@ def test_load_ml(my_predbat=None):
         ("dataset_with_temp", _test_dataset_with_temp, "Dataset creation with temperature features"),
         ("normalization", _test_normalization, "Z-score normalization correctness"),
         ("ema_normalization", _test_ema_normalization, "EMA normalization drift tracking during fine-tuning"),
+        ("normalization_bounded", _test_normalization_bounded, "Normalised features held within FEATURE_Z_LIMIT on every normalisation path"),
+        ("rate_spike_bounded_inputs", _test_rate_spike_bounded_inputs, "A rate spike reaches the network bounded, in training and in prediction"),
         ("adam_optimizer", _test_adam_optimizer, "Adam optimiser step"),
         ("training_convergence", _test_training_convergence, "Training convergence on synthetic data"),
         ("training_with_pv", _test_training_with_pv, "Training with PV input features"),
         ("training_with_temp", _test_training_with_temp, "Training with temperature input features"),
         ("model_persistence", _test_model_persistence, "Model save/load with version check"),
+        ("model_version_discards_unbounded", _test_model_version_discards_unbounded, "A model saved before the inputs were bounded is discarded on load"),
+        ("model_limit_mismatch_discards", _test_model_limit_mismatch_discards, "A model saved under a different input limit is discarded on load"),
         ("cold_start", _test_cold_start, "Cold start with insufficient data"),
         ("fine_tune", _test_fine_tune, "Fine-tune on recent data"),
         ("curriculum_training", _test_curriculum_training, "Curriculum training with progressive window expansion"),
@@ -68,6 +72,7 @@ def test_load_ml(my_predbat=None):
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
         ("nan_inf_robustness", _test_nan_inf_robustness, "LoadPredictor handles NaN, Inf, and None across input channels without NaN loss"),
         ("database_zero_preservation", _test_database_zero_preservation, "Database save/load preserves 0.0 values across roundtrip"),
+        ("database_iboost_prep_mismatch", _test_database_iboost_prep_mismatch, "Database is discarded when its iBoost subtraction differs from the current config"),
         ("curriculum_90day_intermediate_passes", _test_curriculum_90day_intermediate_passes, "Curriculum training across 90-day window with 8 intermediate passes"),
         # ("real_data_training", _test_real_data_training, "Train on real data with chart"),
         # ("pretrained_model_prediction", _test_pretrained_model_prediction, "Load pre-trained model and generate predictions with chart"),
@@ -98,17 +103,12 @@ def test_load_ml(my_predbat=None):
 
 
 def _test_relu_functions():
-    """Test ReLU activation and derivative"""
+    """Test ReLU activation"""
     # Test ReLU
     x = np.array([-2, -1, 0, 1, 2])
     expected = np.array([0, 0, 0, 1, 2])
     result = relu(x)
     assert np.allclose(result, expected), f"ReLU output mismatch: {result} vs {expected}"
-
-    # Test ReLU derivative
-    expected_deriv = np.array([0, 0, 0, 1, 1])
-    result_deriv = relu_derivative(x)
-    assert np.allclose(result_deriv, expected_deriv), f"ReLU derivative mismatch: {result_deriv} vs {expected_deriv}"
 
 
 def _test_huber_loss_functions():
@@ -554,6 +554,92 @@ def _test_normalization():
     assert np.allclose(y, y_denorm, atol=1e-5), "Denormalization should recover original"
 
 
+def _test_normalization_bounded():
+    """Normalised features are held within +/- FEATURE_Z_LIMIT on every normalisation path: prediction and validation
+    (_normalize_features, copied or in place) and training batches (WindowedFeatures rows and its full matrix) (#6147)"""
+    import load_predictor
+    from load_predictor import WindowedFeatures, FEATURE_Z_LIMIT, LOOKBACK_STEPS, NUM_TIME_FEATURES
+
+    assert FEATURE_Z_LIMIT == 5.0, f"Expected FEATURE_Z_LIMIT 5.0, got {FEATURE_Z_LIMIT}"
+    predictor = LoadPredictor()
+    predictor.feature_mean = np.zeros(TOTAL_FEATURES, dtype=np.float32)
+    predictor.feature_std = np.ones(TOTAL_FEATURES, dtype=np.float32)
+    import_start = 3 * LOOKBACK_STEPS
+
+    # A +/-100p rate against a 1p spread, and an ordinary load value that must pass untouched
+    X = np.zeros((2, TOTAL_FEATURES), dtype=np.float32)
+    X[0, import_start] = 100.0
+    X[1, import_start] = -100.0
+    X[0, 0] = 2.5
+    out = predictor._normalize_features(X)
+    assert out[0, import_start] == FEATURE_Z_LIMIT and out[1, import_start] == -FEATURE_Z_LIMIT, f"The spike should be held at +/-{FEATURE_Z_LIMIT}, got {out[:, import_start]}"
+    assert out[0, 0] == 2.5, f"A value inside the limit should pass untouched, got {out[0, 0]}"
+    assert X[0, import_start] == 100.0, "Normalising a copy should leave the input alone"
+    assert np.array_equal(predictor._normalize_features(X.copy(), in_place=True), out), "In-place normalisation should be bounded the same way"
+
+    # Training batches come from WindowedFeatures, which normalises as it assembles rows
+    steps = LOOKBACK_STEPS + 10
+    channels = [np.zeros(steps, dtype=np.float32) for _ in range(5)]
+    channels[3][5] = 100.0  # import channel: inside every window of the five targets below
+    windows = WindowedFeatures(channels, np.zeros((steps, NUM_TIME_FEATURES), dtype=np.float32), np.arange(5, dtype=np.int64))
+    windows.mean = predictor.feature_mean
+    windows.std = predictor.feature_std
+    assert np.max(np.abs(windows[np.arange(5)])) == FEATURE_Z_LIMIT, "Training batch rows should be bounded"
+    assert np.max(np.abs(np.asarray(windows))) == FEATURE_Z_LIMIT, "The materialised training matrix should be bounded"
+
+    # With the limit off the spike goes through, so it is the limit that holds it
+    saved_limit = load_predictor.FEATURE_Z_LIMIT
+    try:
+        load_predictor.FEATURE_Z_LIMIT = 0
+        assert predictor._normalize_features(X)[0, import_start] == 100.0, "With the limit off the spike should pass through"
+        assert np.max(windows[np.arange(5)]) == 100.0, "With the limit off training rows should pass the spike through"
+    finally:
+        load_predictor.FEATURE_Z_LIMIT = saved_limit
+
+
+def _test_rate_spike_bounded_inputs():
+    """A rate spike far outside training (a saving session in the history, an Axle event in the forecast) reaches the
+    network no further than FEATURE_Z_LIMIT from normal, in training and in prediction (#6147, #6259)"""
+    from load_predictor import FEATURE_Z_LIMIT
+
+    now_utc = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    midnight_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    np.random.seed(42)
+    load_data = _create_synthetic_load_data(n_days=3, now_utc=now_utc)
+    history_minutes = range(0, 3 * 24 * 60 + STEP_MINUTES, STEP_MINUTES)
+    # A flat 6.6p / 12p tariff, with a one-hour 106.6p saving session ten hours ago
+    import_rates = {minute: 106.6 if 600 <= minute < 660 else 6.6 for minute in history_minutes}
+    export_rates = {minute: 12.0 for minute in history_minutes}
+
+    predictor = LoadPredictor(learning_rate=0.005)
+    seen = []
+    real_forward = predictor._forward
+
+    def recording_forward(X, training=False):
+        """Note the largest normalised input reaching the network, then run the real forward pass."""
+        seen.append(float(np.max(np.abs(X))))
+        return real_forward(X, training=training)
+
+    predictor._forward = recording_forward
+    predictor.train(load_data, now_utc, import_rates=import_rates, export_rates=export_rates, is_initial=True, epochs=2, time_decay_days=7)
+    assert seen, "Training should run the network"
+    assert max(seen) <= FEATURE_Z_LIMIT + 1e-5, f"Training inputs should be bounded, got {max(seen)}"
+    assert max(seen) >= FEATURE_Z_LIMIT - 1e-5, f"The saving session should have reached the limit in training, got {max(seen)}"
+
+    # A +100p event eight hours ahead on both rates, as an Axle VPP event is published
+    seen.clear()
+    future_import = dict(import_rates)
+    future_export = dict(export_rates)
+    for minute in range(STEP_MINUTES, 48 * 60 + STEP_MINUTES, STEP_MINUTES):
+        event = 100.0 if 8 * 60 < minute <= 9 * 60 else 0.0
+        future_import[-minute] = 6.6 + event
+        future_export[-minute] = 12.0 + event
+    predictions = predictor.predict(load_data, now_utc, midnight_utc, import_rates=future_import, export_rates=future_export)
+    assert predictions, "Prediction should succeed"
+    assert max(seen) <= FEATURE_Z_LIMIT + 1e-5, f"Prediction inputs should be bounded, got {max(seen)}"
+    assert max(seen) >= FEATURE_Z_LIMIT - 1e-5, f"The forecast event should have reached the limit, got {max(seen)}"
+
+
 def _test_ema_normalization():
     """Test EMA normalization drift tracking during fine-tuning.
 
@@ -775,6 +861,93 @@ def _test_model_persistence():
         assert np.allclose(out1, out2), "Predictions should match after load"
 
     finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def _test_model_version_discards_unbounded():
+    """A model saved before the normalised inputs were bounded (version 10) is discarded on load, so it is retrained
+    from the saved history: bounding the inputs does not revive the ReLU units unbounded rate spikes killed (#6147)"""
+    import json
+    from load_predictor import MODEL_VERSION
+
+    assert MODEL_VERSION == 11, f"Expected MODEL_VERSION 11, got {MODEL_VERSION}"
+    predictor = LoadPredictor()
+    predictor._initialize_weights()
+    predictor.feature_mean = np.zeros(TOTAL_FEATURES, dtype=np.float32)
+    predictor.feature_std = np.ones(TOTAL_FEATURES, dtype=np.float32)
+
+    with tempfile.NamedTemporaryFile(suffix=".npz", delete=False) as f:
+        temp_path = f.name
+    try:
+        assert predictor.save(temp_path), "Model save should succeed"
+        assert LoadPredictor().load(temp_path), "A model saved at the current version should load"
+
+        # Rewrite it as a version 10 model, as saved by the previous release
+        with np.load(temp_path, allow_pickle=True) as data:
+            arrays = {key: data[key] for key in data.files}
+        metadata = json.loads(str(arrays["metadata_json"]))
+        metadata["model_version"] = 10
+        arrays["metadata_json"] = json.dumps(metadata)
+        np.savez(temp_path, **arrays)
+
+        logged = []
+        old = LoadPredictor(log_func=logged.append)
+        assert not old.load(temp_path), "A version 10 model should be discarded"
+        assert not old.model_initialized, "A discarded model should leave the predictor untrained"
+        assert any("version mismatch" in line for line in logged), f"The discard should be logged, got {logged}"
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def _test_model_limit_mismatch_discards():
+    """The input limit a model was trained under is saved with it, and a model saved under a different limit (or none)
+    is discarded on load, so tuning FEATURE_Z_LIMIT can't leave old weights predicting under a transform they never saw"""
+    import json
+    import load_predictor
+
+    predictor = LoadPredictor()
+    predictor._initialize_weights()
+    predictor.feature_mean = np.zeros(TOTAL_FEATURES, dtype=np.float32)
+    predictor.feature_std = np.ones(TOTAL_FEATURES, dtype=np.float32)
+
+    def rewrite(path, change):
+        """Rewrite a saved model's metadata with change applied."""
+        with np.load(path, allow_pickle=True) as data:
+            arrays = {key: data[key] for key in data.files}
+        metadata = json.loads(str(arrays["metadata_json"]))
+        change(metadata)
+        arrays["metadata_json"] = json.dumps(metadata)
+        np.savez(path, **arrays)
+
+    def refused(path):
+        """True when a fresh predictor refuses the model at path and logs the limit mismatch."""
+        logged = []
+        fresh = LoadPredictor(log_func=logged.append)
+        return not fresh.load(path) and not fresh.model_initialized and any("input limit mismatch" in line for line in logged)
+
+    with tempfile.NamedTemporaryFile(suffix=".npz", delete=False) as f:
+        temp_path = f.name
+    saved_limit = load_predictor.FEATURE_Z_LIMIT
+    try:
+        assert predictor.save(temp_path), "Model save should succeed"
+        with np.load(temp_path, allow_pickle=True) as data:
+            assert json.loads(str(data["metadata_json"])).get("feature_z_limit") == saved_limit, "The limit should be saved with the model"
+        assert LoadPredictor().load(temp_path), "A model saved under the current limit should load"
+
+        # The constant is tuned after the model was saved
+        load_predictor.FEATURE_Z_LIMIT = 4.0
+        assert refused(temp_path), "A model saved under 5.0 should be discarded once the limit is 4.0"
+        load_predictor.FEATURE_Z_LIMIT = saved_limit
+
+        # The saved metadata names another limit, or none at all
+        rewrite(temp_path, lambda metadata: metadata.update(feature_z_limit=4.0))
+        assert refused(temp_path), "A model saved under limit 4.0 should be discarded"
+        rewrite(temp_path, lambda metadata: metadata.pop("feature_z_limit"))
+        assert refused(temp_path), "A model saved without a limit should be discarded"
+    finally:
+        load_predictor.FEATURE_Z_LIMIT = saved_limit
         if os.path.exists(temp_path):
             os.unlink(temp_path)
 
@@ -1039,7 +1212,8 @@ def _test_component_retrain_interval():
 
 def _test_component_run_data_merge():
     """Test LoadMLComponent.run() - mocks _fetch_load_data and verifies:
-    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save).
+    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save) and
+       the run still records a success so the component is not reported as failed.
     2. Run 2 (first=False, last_train_time=None): initial training fires because the model
        has never been trained; old keys are shifted before new data is merged.
     3. Run 3 (first=False, model just trained): only a fetch+predict cycle runs (no retrain),
@@ -1153,8 +1327,12 @@ def _test_component_run_data_merge():
         assert component.initial_training_done is False, "initial_training_done should still be False after first run"
         assert save_call_count[0] == 0, f"save_database_history should NOT be called on first run (deferred), called {save_call_count[0]} times"
         assert training_call_count[0] == 0, f"Training should NOT run on first run, ran {training_call_count[0]} times"
+        # Deferring initial training is a healthy state, not a failure: without a success timestamp
+        # components.is_alive() reads the component as dead and the next plan run reports
+        # "component errors: ML Load Forecaster" until training starts a minute later.
+        assert component.last_updated_time() is not None, "Deferred initial training must still record a success so the component reads as alive"
 
-        print("    PASS: Run 1: data populated, training deferred, no save")
+        print("    PASS: Run 1: data populated, training deferred, no save, success recorded")
 
         # ── Advance time by ELAPSED_MINUTES ─────────────────────────────────────
         mock_base.now_utc = mock_base.now_utc + timedelta(minutes=ELAPSED_MINUTES)
@@ -1887,6 +2065,10 @@ def _test_component_fetch_load_data():
 
     # Create mock base object with all necessary properties
     class MockBase:
+        def car_rate_capped(self, car_n, rate):
+            """Pass-through: no car_charging_max_rate cap in these tests."""
+            return rate
+
         def __init__(self):
             self.prefix = "predbat"
             self.config_root = None
@@ -2095,9 +2277,21 @@ def _test_component_fetch_load_data():
         print("    PASS: Car charging subtraction works")
 
     # Test 3b: Car charging threshold-based detection (without sensor)
-    async def test_car_charging_threshold_detection():
-        """Test that car charging is detected based on load threshold when no sensor is configured."""
+    async def test_car_charging_threshold_detection(car_max_rate=None, rate_changed_to=None):
+        """Test that car charging is detected based on load threshold when no sensor is configured.
+
+        With car_max_rate set, the base caps car 0's rate as Fetch does (car_charging_max_rate), and the
+        estimated car load subtracted must use the capped rate, not car_charging_rate.
+
+        With rate_changed_to set, car_charging_rate changes after the component starts, and the estimate
+        must use the new rate rather than the one read at startup.
+        """
         mock_base_threshold = MockBase()
+        car_rate_kw = 7.5 if rate_changed_to is None else rate_changed_to
+        if car_max_rate is not None:
+            mock_base_threshold.car_rate_capped = lambda car_n, rate: min(rate, car_max_rate) if car_n == 0 else rate
+            car_rate_kw = min(car_rate_kw, car_max_rate)
+        car_step_kwh = car_rate_kw / 60.0 * 5  # estimated car energy per 5-minute step
 
         # Create load data at 5-minute intervals with varying consumption following Predbat convention:
         # minute 0 = now (highest cumulative), minute 1440 = 24h ago (lowest)
@@ -2126,17 +2320,19 @@ def _test_component_fetch_load_data():
         age = 1.0
 
         # Override get_arg to DISABLE car_charging_energy sensor but keep car_charging_hold enabled
+        threshold_args = {
+            "load_today": ["sensor.load_today"],
+            "load_power": None,
+            "car_charging_energy": None,  # No sensor - will use threshold detection
+            "load_scaling": 1.0,
+            "car_charging_energy_scale": 1.0,
+            "car_charging_hold": True,  # Enable threshold-based detection
+            "car_charging_threshold": 6.0,  # 6.0 kW/h threshold (0.5 kWh per 5 min)
+            "car_charging_rate": 7.5,  # 7.5 kW/h charging rate (0.625 kWh per 5 min)
+        }
+
         def mock_get_arg_threshold(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
-            return {
-                "load_today": ["sensor.load_today"],
-                "load_power": None,
-                "car_charging_energy": None,  # No sensor - will use threshold detection
-                "load_scaling": 1.0,
-                "car_charging_energy_scale": 1.0,
-                "car_charging_hold": True,  # Enable threshold-based detection
-                "car_charging_threshold": 6.0,  # 6.0 kW/h threshold (0.5 kWh per 5 min)
-                "car_charging_rate": 7.5,  # 7.5 kW/h charging rate (0.625 kWh per 5 min)
-            }.get(key, default)
+            return threshold_args.get(key, default)
 
         mock_base_threshold.get_arg = mock_get_arg_threshold
 
@@ -2146,6 +2342,8 @@ def _test_component_fetch_load_data():
 
         component = LoadMLComponent(mock_base_threshold, load_ml_enable=True)
         # Component will use default thresholds from get_arg
+        if rate_changed_to is not None:
+            threshold_args["car_charging_rate"] = rate_changed_to
 
         result_data, result_age, result_now, result_pv, result_temp, result_import_rates, result_export_rates = await component._fetch_load_data()
 
@@ -2158,12 +2356,13 @@ def _test_component_fetch_load_data():
         # car_charging_rate = 7.5 kW/h / 60 = 0.125 kW/min
         # Estimated car delta per 5-min: 0.125 * 5 = 0.625 kWh
 
+        assert 1440 in result_data and 1420 in result_data, "Threshold minutes 1440/1420 missing from result, so the car-estimate checks below would not run"
         # At minute 1440: load delta = 1.0 kWh (exceeds 0.5 threshold)
         # Should subtract estimated car delta: 1.0 - 0.625 = 0.375 kWh
         if 1440 in result_data:
             value_1440 = result_data[1440]
-            expected = 0.375  # 1.0 - 0.625 (threshold triggered)
-            assert abs(value_1440 - expected) < 0.01, f"At minute 1440 (high load), expected ~{expected} kWh (1.0 - 0.625 car estimate), got {value_1440:.4f}"
+            expected = 1.0 - car_step_kwh  # 1.0 - 0.625 uncapped, 1.0 - 0.3 with a 3.6 kW cap (threshold triggered)
+            assert abs(value_1440 - expected) < 0.01, f"At minute 1440 (high load), expected ~{expected} kWh (1.0 - car estimate {car_step_kwh}), got {value_1440:.4f}"
 
         # Per-step format: each key holds the energy for that single 5-min interval only
         # At minute 1435: load = 0.2 kWh (below 0.5 threshold, no car charging detected)
@@ -2188,10 +2387,10 @@ def _test_component_fetch_load_data():
         # Subtract estimated car delta: 1.0 - 0.625 = 0.375
         if 1420 in result_data:
             value_1420 = result_data[1420]
-            expected = 0.375  # Car detected, subtract estimate
+            expected = 1.0 - car_step_kwh  # Car detected, subtract estimate
             assert abs(value_1420 - expected) < 0.01, f"At minute 1420 (high load again), expected ~{expected} kWh, got {value_1420:.4f}"
 
-        print("    PASS: Car charging threshold detection works")
+        print("    PASS: Car charging threshold detection works (car_max_rate {}, rate_changed_to {})".format(car_max_rate, rate_changed_to))
 
     # Test 4: Load power fill
     async def test_load_power_fill():
@@ -2485,12 +2684,186 @@ def _test_component_fetch_load_data():
 
         print("    ✓ Rate history is fetched as optional data")
 
+    async def test_rate_results_not_padded(with_history=True):
+        """The results attribute of predbat.rates / rates_export only starts at yesterday's midnight. Minutes older than
+        that must come from the rate history (or be left out, so the stored database keeps them), not be padded with the
+        oldest results value - that padding flattened 21+ days of rate history and overwrote the saved one (GH#6147)."""
+        from datetime import timedelta
+        from const import PREDICT_STEP
+
+        mock_base = MockBase()
+        yesterday = mock_base.midnight_utc - timedelta(days=1)
+        import_results = {}
+        export_results = {}
+        for slot in range(0, 4 * 48):  # yesterday 00:00 to two days ahead, 30 minute slots
+            stamp = (yesterday + timedelta(minutes=30 * slot)).strftime("%Y-%m-%dT%H:%M:%S%z")
+            import_results[stamp] = 6.6 if slot % 48 < 14 else 35.0
+            export_results[stamp] = 12.0 if slot % 48 < 14 else 15.0
+
+        def mock_get_state_wrapper(entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+            if attribute == "results" and entity_id == "predbat.rates":
+                return import_results
+            if attribute == "results" and entity_id == "predbat.rates_export":
+                return export_results
+            return default
+
+        days = 7
+        history_minutes = days * 24 * 60
+
+        def mock_import_export(days_to_fetch, now_utc, key, **kwargs):
+            """Recorder history of the rates (20p import / 5p export) over the whole window, nothing for other keys"""
+            if not with_history:
+                return {}
+            if key == "predbat.rates":
+                return {minute: 20.0 for minute in range(history_minutes)}
+            if key == "predbat.rates_export":
+                return {minute: 5.0 for minute in range(history_minutes)}
+            return {}
+
+        load_data, age = create_load_minutes(days)
+        mock_base.get_state_wrapper = mock_get_state_wrapper
+        mock_base.minute_data_load = MagicMock(return_value=(load_data, age))
+        mock_base.minute_data_import_export = MagicMock(side_effect=mock_import_export)
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        result_data, result_age, _, _, _, import_rates, export_rates = await component._fetch_load_data()
+        assert result_data is not None and result_age == days, f"Expected {days} days of load data, got {result_age}"
+
+        oldest_result = int((mock_base.now_utc - yesterday).total_seconds() / 60)
+        recent = oldest_result - 30
+        assert import_rates[recent] in (6.6, 35.0) and export_rates[recent] in (12.0, 15.0), f"Minute {recent} should come from results, got {import_rates[recent]} / {export_rates[recent]}"
+        assert import_rates[-60] in (6.6, 35.0), f"Future rates should come from results, got {import_rates[-60]}"
+        for minute in (oldest_result + 60, 3 * 24 * 60, history_minutes - 2 * PREDICT_STEP):
+            minute = minute - minute % PREDICT_STEP
+            if with_history:
+                assert import_rates.get(minute) == 20.0, f"Import rate at minute {minute} should come from the history (20.0), got {import_rates.get(minute)}"
+                assert export_rates.get(minute) == 5.0, f"Export rate at minute {minute} should come from the history (5.0), got {export_rates.get(minute)}"
+            else:
+                assert minute not in import_rates, f"Import rate at minute {minute} is older than the results and should be left out, got {import_rates.get(minute)}"
+                assert minute not in export_rates, f"Export rate at minute {minute} is older than the results and should be left out, got {export_rates.get(minute)}"
+
+        if not with_history:
+            # Merged into the stored history, the older stored rates survive and the fresh results win where they exist
+            component.load_data = {minute: 0.1 for minute in range(0, history_minutes, PREDICT_STEP)}
+            component.import_rates_data = {minute: 25.0 for minute in range(0, history_minutes, PREDICT_STEP)}
+            component.export_rates_data = {minute: 8.0 for minute in range(0, history_minutes, PREDICT_STEP)}
+            component._merge_fetch_data(result_data, result_age, 0, {}, {}, import_rates, export_rates)
+            minute = 3 * 24 * 60
+            assert component.import_rates_data[minute] == 25.0, f"Stored import rate at minute {minute} was overwritten with {component.import_rates_data[minute]}"
+            assert component.export_rates_data[minute] == 8.0, f"Stored export rate at minute {minute} was overwritten with {component.export_rates_data[minute]}"
+            assert component.import_rates_data[recent] in (6.6, 35.0), f"Fresh results should win over the stored rate, got {component.import_rates_data[recent]}"
+
+        print("    ✓ Rate results are not padded over older history ({})".format("recorder history" if with_history else "stored history"))
+
+    # Test: iBoost/diverter energy is subtracted from the training load, as the standard forecast does (GH#5825)
+    async def test_iboost_energy_subtraction(iboost_energy_subtract=True):
+        """With iboost_energy_today configured and iboost_energy_subtract on, each step's load loses that step's
+        iBoost energy (floored at zero); with the switch off the load is left alone and the sensor isn't fetched."""
+        mock_base = MockBase()
+
+        # Load: 1.0 kWh per 5-min step over 24h (backwards cumulative, minute 0 = now)
+        load_data = {}
+        cumulative = 289.0
+        for minute in range(0, 1446, 5):
+            load_data[minute] = cumulative
+            cumulative -= 1.0
+
+        # iBoost: 0.4 kWh per step, except 1.5 kWh in the step ending at minute 700 (exceeds load, must floor at 0)
+        iboost_data = {}
+        cumulative = 200.0
+        for minute in range(0, 1446, 5):
+            iboost_data[minute] = cumulative
+            cumulative -= 1.5 if minute == 700 else 0.4
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return {
+                "load_today": ["sensor.load_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "car_charging_hold": False,
+                "iboost_energy_today": ["sensor.eddi_energy_today"],
+                "iboost_energy_subtract": iboost_energy_subtract,
+            }.get(key, default)
+
+        def mock_import_export(days, now_utc, key, **kwargs):
+            """Return iBoost history for the iBoost key and nothing for anything else (rates)"""
+            return dict(iboost_data) if key == "iboost_energy_today" else {}
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=(dict(load_data), 1.0))
+        mock_base.minute_data_import_export = MagicMock(side_effect=mock_import_export)
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        result_data, _, result_now, _, _, _, _ = await component._fetch_load_data()
+
+        iboost_calls = [call for call in mock_base.minute_data_import_export.call_args_list if call.args[2] == "iboost_energy_today"]
+        if iboost_energy_subtract:
+            assert len(iboost_calls) == 1, f"Expected iboost_energy_today to be fetched once, got {iboost_calls}"
+            for minute in (5, 100, 1435):
+                assert abs(result_data[minute] - 0.6) < 0.001, f"At minute {minute} expected 0.6 kWh (1.0 load - 0.4 iBoost), got {result_data[minute]}"
+            assert result_data[700] == 0, f"At minute 700 iBoost (1.5) exceeds load (1.0), expected 0 kWh, got {result_data[700]}"
+            print("    ✓ iBoost energy subtracted from ML training load")
+        else:
+            assert not iboost_calls, f"iboost_energy_today must not be fetched with iboost_energy_subtract off, got {iboost_calls}"
+            for minute in (5, 100, 700, 1435):
+                assert abs(result_data[minute] - 1.0) < 0.001, f"At minute {minute} expected 1.0 kWh with subtraction off, got {result_data[minute]}"
+            print("    ✓ iBoost energy left in ML training load with iboost_energy_subtract off")
+
+    # Test: the car threshold heuristic judges diverter-free load, as get_filtered_load_window does
+    async def test_iboost_before_car_threshold():
+        """With no car sensor (threshold mode), a step whose load only crosses the car threshold because of the
+        diverter must not have the car estimate subtracted: iBoost comes off first, then the threshold is tested."""
+        mock_base = MockBase()
+
+        # Load 1.0 kWh per step (above the 0.5 kWh/step threshold), iBoost 0.6 kWh per step -> 0.4 kWh clean load
+        load_data = {}
+        iboost_data = {}
+        load_cumulative = 289.0
+        iboost_cumulative = 200.0
+        for minute in range(0, 1446, 5):
+            load_data[minute] = load_cumulative
+            iboost_data[minute] = iboost_cumulative
+            load_cumulative -= 1.0
+            iboost_cumulative -= 0.6
+
+        def mock_get_arg(key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return {
+                "load_today": ["sensor.load_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "car_charging_hold": True,
+                "car_charging_threshold": 6.0,
+                "car_charging_rate": 7.5,
+                "iboost_energy_today": ["sensor.eddi_energy_today"],
+                "iboost_energy_subtract": True,
+            }.get(key, default)
+
+        def mock_import_export(days, now_utc, key, **kwargs):
+            """Return iBoost history for the iBoost key and nothing for anything else (rates)"""
+            return dict(iboost_data) if key == "iboost_energy_today" else {}
+
+        mock_base.get_arg = mock_get_arg
+        mock_base.minute_data_load = MagicMock(return_value=(dict(load_data), 1.0))
+        mock_base.minute_data_import_export = MagicMock(side_effect=mock_import_export)
+        mock_base.fill_load_from_power = MagicMock(side_effect=lambda x, y: x)
+
+        component = LoadMLComponent(mock_base, load_ml_enable=True)
+        result_data, _, _, _, _, _, _ = await component._fetch_load_data()
+
+        for minute in (5, 100, 700, 1435):
+            assert abs(result_data[minute] - 0.4) < 0.001, f"At minute {minute} expected 0.4 kWh (1.0 load - 0.6 iBoost, below car threshold), got {result_data[minute]}"
+        print("    ✓ Car threshold tested on load after iBoost subtraction")
+
     # Run all sub-tests
     print("  Running LoadMLComponent._fetch_load_data tests:")
     run_async(test_basic_fetch())
     run_async(test_missing_sensor())
     run_async(test_car_charging_subtraction())
     run_async(test_car_charging_threshold_detection())
+    run_async(test_car_charging_threshold_detection(car_max_rate=3.6))
+    run_async(test_car_charging_threshold_detection(rate_changed_to=3.0))
     run_async(test_load_power_fill())
     run_async(test_exception_handling())
     run_async(test_empty_load_data())
@@ -2498,6 +2871,11 @@ def _test_component_fetch_load_data():
     run_async(test_temperature_no_data())
     run_async(test_step_size_calculation())
     run_async(test_rate_history_is_optional())
+    run_async(test_rate_results_not_padded())
+    run_async(test_rate_results_not_padded(with_history=False))
+    run_async(test_iboost_energy_subtraction())
+    run_async(test_iboost_energy_subtraction(iboost_energy_subtract=False))
+    run_async(test_iboost_before_car_threshold())
     print("  All _fetch_load_data tests passed!")
 
 
@@ -2690,6 +3068,23 @@ def _test_component_publish_entity():
     assert call["attributes"]["results"] == {}, "results should be empty dict"
 
     print("    PASS: Empty predictions handled correctly")
+
+    # Test 3: the predictor hands back numpy values, and round() keeps them numpy. They must be published as plain
+    # floats, as a numpy scalar in an entity attribute reaches the debug yaml as a pickled object.
+    # Mutation check: dropping the float() conversions in _publish_entity fails this.
+    mock_base.dashboard_calls = []
+    component.load_minutes_now = np.float64(10.5)
+    component.current_predictions = {0: np.float64(0.1), 5: np.float64(0.2), 60: np.float64(1.3), 480: np.float32(9.7), 1440: np.float64(28.9)}
+    component._publish_entity()
+
+    published = list(mock_base.dashboard_calls[0]["attributes"]["results"].values()) + [mock_base.dashboard_calls[1]["state"]]
+    stats = mock_base.dashboard_calls[1]["attributes"]
+    published += [stats[key] for key in ("load_today", "load_today_h1", "load_today_h8", "load_total", "power_today_now", "power_today_h1", "power_today_h8")]
+    leaked = [value for value in published if type(value) is not float]
+    assert not leaked, f"Expected every published value to be a plain float, got {[type(value).__name__ for value in leaked]}"
+    assert abs(stats["load_today_h1"] - 11.8) < 0.01, f"Expected load_today_h1 11.8 from numpy predictions, got {stats['load_today_h1']}"
+
+    print("    PASS: numpy predictions published as plain floats")
 
     print("  All _publish_entity tests passed!")
 
@@ -3346,6 +3741,84 @@ def _test_database_zero_preservation():
             assert 10 not in component3.temperature_data
             assert component3.pv_data.get(5) == 1.5
             assert 0 not in component3.pv_data
+
+    asyncio.run(run_test())
+
+
+def _test_database_iboost_prep_mismatch():
+    """Test that a saved database is only reloaded when its iBoost subtraction matches the current config (GH#5825)."""
+    import asyncio
+    import json
+    from load_ml_component import LoadMLComponent
+
+    class MockBase:
+        """Minimal base for LoadMLComponent with switchable iBoost subtraction."""
+
+        def __init__(self, config_root, iboost_subtract):
+            """Initialize MockBase."""
+            self.prefix = "predbat"
+            self.config_root = config_root
+            self.now_utc = datetime.now(timezone.utc)
+            self.midnight_utc = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            self.minutes_now = (self.now_utc - self.midnight_utc).seconds // 60
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.iboost_subtract = iboost_subtract
+
+        def log(self, msg):
+            """Record log message."""
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Mock get_arg, with an iBoost sensor configured and the switch as given."""
+            return {"load_today": ["sensor.load_today"], "iboost_energy_today": ["sensor.eddi_energy_today"], "iboost_energy_subtract": self.iboost_subtract}.get(key, default)
+
+    async def save_and_reload(tmpdir, save_subtract, load_subtract, drop_flag=False):
+        """Save a database with one iBoost setting, optionally strip the flag as a pre-fix file would lack it, and reload it with another."""
+        filepath = os.path.join(tmpdir, "predbat_ml_history.npz")
+        component = LoadMLComponent(MockBase(tmpdir, save_subtract), load_ml_enable=True)
+        component.database_filepath = filepath
+        component.load_ml_database_days = 1
+        component.load_data = {m: 0.25 for m in range(0, 1440, 5)}
+        component.load_data_age_days = 1.0
+        await component.save_database_history()
+
+        if drop_flag:
+            with np.load(filepath, allow_pickle=False) as saved:
+                arrays = {key: saved[key] for key in saved.files}
+            metadata = json.loads(str(arrays["metadata_json"]))
+            metadata.pop("iboost_subtracted")
+            arrays["metadata_json"] = np.array(json.dumps(metadata))
+            np.savez_compressed(filepath, **arrays)
+
+        base = MockBase(tmpdir, load_subtract)
+        component2 = LoadMLComponent(base, load_ml_enable=True)
+        component2.database_filepath = filepath
+        await component2.load_database_history()
+        return component2, base
+
+    async def run_test():
+        """Run the matching, mismatching and pre-fix database cases."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            component, base = await save_and_reload(tmpdir, True, True)
+            assert component.load_data and len(component.load_data) == 288, f"Matching iBoost prep should reload all 288 steps, got {len(component.load_data or {})}"
+
+            component, base = await save_and_reload(tmpdir, False, False)
+            assert component.load_data and len(component.load_data) == 288, f"Matching (off) iBoost prep should reload all 288 steps, got {len(component.load_data or {})}"
+
+            component, base = await save_and_reload(tmpdir, False, True)
+            assert not component.load_data, "Database saved without iBoost subtraction must be discarded once subtraction is on"
+            assert any("iBoost subtraction mismatch" in msg for msg in base.log_messages), f"Expected a mismatch warning, got {base.log_messages}"
+
+            component, base = await save_and_reload(tmpdir, True, False)
+            assert not component.load_data, "Database saved with iBoost subtraction must be discarded once subtraction is off"
+
+            component, base = await save_and_reload(tmpdir, True, True, drop_flag=True)
+            assert not component.load_data, "A pre-fix database (no iboost_subtracted flag) must be discarded when subtraction is on"
+
+            component, base = await save_and_reload(tmpdir, True, False, drop_flag=True)
+            assert component.load_data and len(component.load_data) == 288, "A pre-fix database must still reload when no iBoost subtraction applies"
 
     asyncio.run(run_test())
 

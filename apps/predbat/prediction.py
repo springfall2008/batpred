@@ -18,28 +18,34 @@ plans and select the one with the lowest cost metric.
 """
 
 from datetime import timedelta
-from const import PREDICT_STEP, PV_SCENARIO_PV10, PV_SCENARIO_PV90, RUN_EVERY, TIME_FORMAT, EXPORT_LIMIT_FREEZE, EXPORT_LIMIT_IDLE, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, CAR_SOLAR_EXPORT_ALWAYS
+from const import KEEP_TARGET_MIN_RATE, PREDICT_STEP, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90, RUN_EVERY, TIME_FORMAT, EXPORT_LIMIT_FREEZE, EXPORT_LIMIT_IDLE, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, CAR_SOLAR_EXPORT_ALWAYS
 
 from utils import (
     remove_intersecting_windows,
-    get_charge_rate_curve_cached,
-    get_discharge_rate_curve_cached,
+    rate_curve_function,
     find_charge_rate,
     calc_percent_limit,
     in_iboost_slot,
     in_car_slot,
-    charge_curve_to_tuple,
     export_mode_of,
     export_power_of,
     export_target_of,
     pack_export_limit,
 )
-from prediction_batch import PredictionBatch, prediction_cache_key
-from prediction_kernel import create_kernel_context, kernel_supported, run_prediction_kernel
+from car_cancel import cancelled_mask, step_reverted
+from prediction_batch import EXPORT_FLOOR_SCENARIOS, PredictionBatch, export_end_soc_from_series, floor_export_limits, prediction_cache_key
+from battery_rate_grid import rate_grid_curve
+from prediction_kernel import create_kernel_context, kernel_supported, release_export_limit_buffers, run_prediction_kernel
 
 # The limit an inactive export window reads as. Built once at import rather than per minute:
 # run_prediction consults it on every step of the horizon for every simulation.
 IDLE_EXPORT_LIMIT = pack_export_limit(EXPORT_MODE_IDLE)
+
+# A hold above BAND_HOLD_MIN_PERCENT and below BAND_HOLD_ROUND_UP_PERCENT is one a Powerwall cannot keep flat: it runs
+# it as a sawtooth of battery discharge and grid top-ups (teslemetry._settable_reserve, #6423). The same values as
+# teslemetry's SIGNAL_MAX_SETTABLE_RESERVE and SIGNAL_HOLD_ROUND_UP_PERCENT, which a test holds them to.
+BAND_HOLD_MIN_PERCENT = 80
+BAND_HOLD_ROUND_UP_PERCENT = 97
 
 
 def get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp):
@@ -87,6 +93,7 @@ class Prediction(PredictionBatch):
         soc_max=None,
         kernel_static_cache=None,
         car_charging_slots=None,
+        car_cancel=None,
     ):
         """Build a Prediction, optionally copying simulation state from a base PredBat instance.
 
@@ -98,7 +105,12 @@ class Prediction(PredictionBatch):
 
         car_charging_slots, when given, replaces base.car_charging_slots - the live plan passes
         car_charging_slots_model() so a car charging now outside its plan is modelled too.
+
+        car_cancel, when given, is the car_cancel.CarCancelTable for those slots: a target export over a slot in
+        it cancels that slot in the prediction. Only the live plan passes one; None leaves the engine unchanged.
         """
+        # Set before the kernel context is built below, which copies the table into it
+        self.car_cancel = car_cancel
         if base:
             self.minutes_now = base.minutes_now
             self.log = base.log
@@ -201,11 +213,8 @@ class Prediction(PredictionBatch):
             self.battery_rate_max_charge_dc = base.battery_rate_max_charge_dc
             self.battery_rate_max_discharge = base.battery_rate_max_discharge
             self.battery_rate_max_export = base.battery_rate_max_export
-            self.battery_charge_power_curve = base.battery_charge_power_curve
-            self.battery_discharge_power_curve = base.battery_discharge_power_curve
+            self.battery_charge_rate_grid, self.battery_discharge_rate_grid = base.rate_grids()
             self.battery_temperature = base.battery_temperature
-            self.battery_temperature_charge_curve = base.battery_temperature_charge_curve
-            self.battery_temperature_discharge_curve = base.battery_temperature_discharge_curve
             self.battery_temperature_prediction = base.battery_temperature_prediction
             self.battery_rate_max_scaling = base.battery_rate_max_scaling
             self.battery_rate_max_scaling_discharge = base.battery_rate_max_scaling_discharge
@@ -218,6 +227,7 @@ class Prediction(PredictionBatch):
             self.rate_import = base.rate_import
             self.rate_export = base.rate_export
             self.io_adjusted = base.io_adjusted
+            self.io_confirmed_credit = base.io_confirmed_credit
             # The tariff's own highest import rate, without event rewards - the floor for a dispatch that goes away
             self.rate_max = base.rate_import_tariff_max
             self.pv_forecast_minute_step = pv_forecast_minute_step
@@ -234,6 +244,7 @@ class Prediction(PredictionBatch):
             self.iboost_running_full = False
             self.inverter_can_charge_during_export = base.inverter_can_charge_during_export
             self.inverter_support_feedin_first = base.inverter_support_feedin_first
+            self.inverter_reserve_full_only_above_80 = base.inverter_reserve_full_only_above_80
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
             self.plan_interval_minutes = base.plan_interval_minutes
@@ -248,7 +259,25 @@ class Prediction(PredictionBatch):
         # Outside the `if base:` block on purpose: a Prediction built without a base is still a valid
         # object and its first enqueue_prediction would otherwise raise AttributeError
         self.pending_batch = []
+        # Trials prepared for the pending batch, shared by the scenarios of each trial - see PredictionBatch.shared_trial
+        self.trial_memo = {}
         self.batch_threads = 1
+        # Window-end SoCs for cached results that were asked for them, keyed on the same hash as
+        # prediction_cache (whose entries drop the SoC series)
+        self.prediction_cache_export_end = {}
+
+    def release_caches(self):
+        """Drop the memoised results of the plan search once it is over.
+
+        The caches only serve the search that built them: calculate_plan builds a new Prediction every cycle, so
+        nothing reads them in a later cycle, and a run after this simply simulates again (the same engine gives the
+        same result). Dropping them now, rather than when the next cycle replaces this object, lets the rest of
+        the cycle reuse their memory - about 8 MB of small tuples and SoC lists on a typical plan.
+        """
+        self.prediction_cache = {}
+        self.prediction_cache_export_end = {}
+        self.trial_memo = {}
+        release_export_limit_buffers()
 
     def _prepare_single(self, charge_limit, export_limits):
         """Copy the caller's limit lists for a single-scenario trial - shared by thread_run_prediction_single and the batch path.
@@ -259,6 +288,11 @@ class Prediction(PredictionBatch):
         """
         return list(charge_limit), list(export_limits)
 
+    def _prepare_single_queued(self, charge_limit, export_limits):
+        """_prepare_single for a queued trial: copied once per batch and shared by the trial's scenarios (see shared_trial)"""
+        key = ("single", id(charge_limit), id(export_limits))
+        return self.shared_trial(key, (charge_limit, export_limits), lambda: self._prepare_single(charge_limit, export_limits))
+
     def _prepare_charge(self, try_soc, window_n, charge_limit, all_n):
         """Build the trial charge limits - shared by thread_run_prediction_charge/_charge_min_max and the batch path"""
         try_charge_limit = charge_limit.copy()
@@ -268,6 +302,16 @@ class Prediction(PredictionBatch):
         else:
             try_charge_limit[window_n] = try_soc
         return try_charge_limit
+
+    def _prepare_charge_queued(self, try_soc, window_n, charge_limit, all_n):
+        """_prepare_charge for a queued trial: prepared once per batch and shared by the trial's scenarios (see shared_trial)"""
+        key = ("charge", id(charge_limit), try_soc, window_n, tuple(all_n) if all_n else None)
+        return self.shared_trial(key, (charge_limit,), lambda: self._prepare_charge(try_soc, window_n, charge_limit, all_n))
+
+    def _prepare_export_queued(self, this_export_limit, start, window_n, export_window, export_limits, all_n):
+        """_prepare_export for a queued trial: prepared once per batch and shared by the trial's scenarios (see shared_trial)"""
+        key = ("export", id(export_window), id(export_limits), this_export_limit, start, window_n, tuple(all_n) if all_n else None)
+        return self.shared_trial(key, (export_window, export_limits), lambda: self._prepare_export(this_export_limit, start, window_n, export_window, export_limits, all_n))
 
     def thread_run_prediction_single(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step):
         """Run one single-scenario prediction now and return its result.
@@ -305,7 +349,7 @@ class Prediction(PredictionBatch):
         The window lists and dicts are read at flush time, not now, so the caller must not mutate
         anything it passed in before calling get() on the returned handle.
         """
-        charge_limit, export_limits = self._prepare_single(charge_limit, export_limits)
+        charge_limit, export_limits = self._prepare_single_queued(charge_limit, export_limits)
         return self.enqueue_prediction(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step, self.prediction_cache_enable)
 
     def thread_run_prediction_charge(self, try_soc, window_n, charge_limit, charge_window, export_window, export_limits, pv_scenario, all_n, end_record):
@@ -357,7 +401,7 @@ class Prediction(PredictionBatch):
         The window lists and dicts are read at flush time, not now, so the caller must not mutate
         anything it passed in before calling get() on the returned handle.
         """
-        try_charge_limit = self._prepare_charge(try_soc, window_n, charge_limit, all_n)
+        try_charge_limit = self._prepare_charge_queued(try_soc, window_n, charge_limit, all_n)
         return self.enqueue_prediction(try_charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, PREDICT_STEP, self.prediction_cache_enable)
 
     def scan_soc_range(self, predict_soc, window):
@@ -438,7 +482,7 @@ class Prediction(PredictionBatch):
         The window lists and dicts are read at flush time, not now, so the caller must not mutate
         anything it passed in before calling get() on the returned handle.
         """
-        try_charge_limit = self._prepare_charge(try_soc, window_n, charge_limit, all_n)
+        try_charge_limit = self._prepare_charge_queued(try_soc, window_n, charge_limit, all_n)
         range_window = None if all_n else charge_window[window_n]
         return self.enqueue_prediction(try_charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, PREDICT_STEP, False, want_range=True, range_window=range_window)
 
@@ -496,14 +540,14 @@ class Prediction(PredictionBatch):
         ) = self.run_prediction(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record=end_record, cache=self.prediction_cache_enable)
         return metricmid, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g
 
-    def queue_run_prediction_export(self, this_export_limit, start, window_n, charge_limit, charge_window, export_window, export_limits, pv_scenario, all_n, end_record):
+    def queue_run_prediction_export(self, this_export_limit, start, window_n, charge_limit, charge_window, export_window, export_limits, pv_scenario, all_n, end_record, want_export_end_soc=False):
         """Queue an export-window trial prediction, returning a handle.
 
         The window lists and dicts are read at flush time, not now, so the caller must not mutate
         anything it passed in before calling get() on the returned handle.
         """
-        export_window, export_limits = self._prepare_export(this_export_limit, start, window_n, export_window, export_limits, all_n)
-        return self.enqueue_prediction(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, PREDICT_STEP, self.prediction_cache_enable)
+        export_window, export_limits = self._prepare_export_queued(this_export_limit, start, window_n, export_window, export_limits, all_n)
+        return self.enqueue_prediction(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, PREDICT_STEP, self.prediction_cache_enable, want_export_end_soc=want_export_end_soc)
 
     def find_charge_window_optimised(self, charge_windows, charge_limit, is_export=False):
         """
@@ -524,9 +568,39 @@ class Prediction(PredictionBatch):
                 charge_window_optimised[minute] = window_n
         return charge_window_optimised
 
-    def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, save=None, step=PREDICT_STEP, cache=False):
+    def nominal_export_end_socs(self, charge_limit, charge_window, export_window, export_limits, end_record, step):
+        """The SoC at the end of each export window in this plan's nominal run, from the memo or by running it"""
+        key = prediction_cache_key(charge_limit, charge_window, export_limits, export_window, PV_SCENARIO_NOMINAL, end_record, step)
+        end_socs = self.prediction_cache_export_end.get(key)
+        if end_socs is None:
+            predict_soc = self.run_prediction(charge_limit, charge_window, export_window, export_limits, PV_SCENARIO_NOMINAL, end_record, step=step)[11]
+            end_socs = export_end_soc_from_series(predict_soc, export_window, self.minutes_now, export_limits)
+            self.prediction_cache_export_end[key] = end_socs
+        return end_socs
+
+    def rate_curves(self, temperature):
+        """
+        (charge, discharge) battery ceiling curves for one battery temperature: 101 entries by SoC percent in kW per
+        minute, read from the rate grids (rated x grid value). Memoised per temperature, as a forecast holds one value
+        for hours at a time.
+        """
+        memo = self.__dict__.setdefault("rate_curve_memo", {})
+        curves = memo.get(temperature)
+        if curves is None:
+            curves = (
+                rate_grid_curve(self.battery_charge_rate_grid, temperature, rated=self.battery_rate_max_charge),
+                rate_grid_curve(self.battery_discharge_rate_grid, temperature, rated=self.battery_rate_max_discharge),
+            )
+            memo[temperature] = curves
+        return curves
+
+    def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, save=None, step=PREDICT_STEP, cache=False, export_floor=True, series=True):
         """
         Run a prediction scenario given a charge limit, return the results
+
+        Pass series=False when the per-step SoC series (field 11 of the result) will not be read. It
+        then comes back as an empty dict, from either engine, and the kernel skips producing it,
+        which is the larger part of what a single kernel run costs.
 
         PARITY RULE: The hot loop below is mirrored by the C++ kernel in prediction_kernel.cpp
         for the scenarios it supports. Any behavioural change here MUST be mirrored there,
@@ -543,6 +617,13 @@ class Prediction(PredictionBatch):
         if save and self.pending_batch:
             self.flush_batch()
 
+        # pv10 simulates each target export stopping where this plan's nominal run ends - the target
+        # clipping sends the inverter - rather than at the trialled target. The kernel applies the floor
+        # itself from the window-end SoCs; the Python engine floors the limits (floor_export_limits).
+        export_floor_soc = None
+        if pv_scenario in EXPORT_FLOOR_SCENARIOS and export_floor and export_window:
+            export_floor_soc = self.nominal_export_end_socs(charge_limit, charge_window, export_window, export_limits, end_record, step)
+
         # The cache key is only wanted when the cache is actually in play - a saving run always
         # simulates - so it is not computed otherwise. Building it as one tuple hash keeps the
         # per-window hashing in C rather than looping in Python, which matters because this runs on
@@ -558,12 +639,30 @@ class Prediction(PredictionBatch):
         # Try the C++ prediction kernel first; unsupported scenarios fall through to the Python engine.
         # The kernel understands all three pv_scenario values (see PkScenario.pv_scenario, ABI 3).
         if kernel_supported(self, save, step):
-            kernel_result = run_prediction_kernel(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step, cache)
+            kernel_result = run_prediction_kernel(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step, cache, export_floor_soc=export_floor_soc, series=series)
             if kernel_result is not None:
                 if sim_hash is not None:
                     # Store in cache without the SoC/car data to save memory, mirroring the Python engine
                     self.prediction_cache[sim_hash] = kernel_result[:11] + ([], []) + kernel_result[13:]
                 return kernel_result
+
+        # The car slots this plan's target exports cancel, read from the limits as passed in: flooring never
+        # changes a window's mode. With no table or nothing cancelled the engine runs exactly as without one.
+        car_cancel = self.car_cancel
+        cancel_mask = 0
+        if car_cancel is not None:
+            cancel_mask = cancelled_mask(car_cancel.slots, export_window, export_limits)
+            if not cancel_mask:
+                car_cancel = None
+        cancel_n_steps = car_cancel.n_steps if car_cancel is not None else 0
+        cancel_slot_flat = car_cancel.slot_flat if car_cancel is not None else None
+        cancel_penalty_rate = car_cancel.penalty_rate if car_cancel is not None else 0
+        cancel_floor_kw = car_cancel.floor_kw if car_cancel is not None else None
+        # The energy each car would have bought in its cancelled slots so far, which the room left in it caps
+        car_cancelled_kwh = [0.0] * self.num_cars if car_cancel is not None else None
+
+        if export_floor_soc is not None:
+            export_limits = floor_export_limits(export_limits, export_floor_soc, self.soc_max)
 
         # Fetch data from globals, optimised away from class to avoid passing it between threads
         if pv_scenario == PV_SCENARIO_PV10:
@@ -579,6 +678,7 @@ class Prediction(PredictionBatch):
         rate_import = self.rate_import
         rate_export = self.rate_export
         io_adjusted = self.io_adjusted
+        io_confirmed_credit = self.io_confirmed_credit
 
         # Data structures creating during the prediction
         predict_soc = {}
@@ -685,14 +785,17 @@ class Prediction(PredictionBatch):
         inverter_hybrid = self.inverter_hybrid
         inverter_loss_recp = 1 / inverter_loss
 
-        enable_standing_charge = save and (save in ["best", "base", "base10", "best10", "test", "yesterday", "yesterday10"])
+        enable_standing_charge = save and (save in ["best", "base", "base10", "best10", "best90", "test", "yesterday", "yesterday10"])
         enable_save_stats = save and (save in ["best", "test", "compare", "yesterday"])
+        # The final plan's PV10 and PV90 runs keep only their per-minute SoC and metric, for the plan table's
+        # scenario tooltips (#5871) - car holds and the other per-minute stats stay the expected run's alone
+        enable_save_scenario = save and (save in ["best10", "best90"])
         car_enable = self.num_cars > 0
         car_energy_reported_load = self.car_energy_reported_load
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
         pv_ac_limit = self.pv_ac_limit * step
-        set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "test"])
+        set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
         carbon_enable = self.carbon_enable
         reserve = self.reserve
         soc_max = self.soc_max
@@ -706,6 +809,13 @@ class Prediction(PredictionBatch):
         best_soc_keep_orig = self.best_soc_keep
         debug_enable = self.debug_enable
         set_reserve_enable = self.set_reserve_enable
+        # A Powerwall runs a hold in the 81-96% band as a sawtooth: the battery covers the house, then the grid tops it
+        # back up (#6423). The model keeps the hold flat with the house on the grid, so the round-trip loss of serving
+        # the house from the battery and re-importing it is missed: per kWh the hold keeps off the battery, the
+        # device imports 1 / round trip, against the 1 kWh modelled. That extra is charged to metric_keep only.
+        band_hold_enable = self.inverter_reserve_full_only_above_80
+        band_hold_round_trip = inverter_loss * inverter_loss * battery_loss * battery_loss_discharge
+        band_hold_loss_factor = (1.0 / band_hold_round_trip - 1.0) if band_hold_round_trip > 0 else 0.0
         set_export_freeze = self.set_export_freeze
         set_export_freeze_only = self.set_export_freeze_only
         set_charge_window = self.set_charge_window
@@ -718,10 +828,9 @@ class Prediction(PredictionBatch):
         inverter_freeze_export_discharge_rate = self.inverter_freeze_export_discharge_rate
         carbon_intensity = self.carbon_intensity
         set_discharge_during_charge = self.set_discharge_during_charge
-        battery_charge_power_curve_tuple = charge_curve_to_tuple(self.battery_charge_power_curve)
-        battery_discharge_power_curve_tuple = charge_curve_to_tuple(self.battery_discharge_power_curve)
-        battery_temperature_charge_curve_tuple = charge_curve_to_tuple(self.battery_temperature_charge_curve)
-        battery_temperature_discharge_curve_tuple = charge_curve_to_tuple(self.battery_temperature_discharge_curve)
+        rate_curves = self.rate_curves
+        curve_temperature = None
+        charge_rate_curve = discharge_rate_curve = charge_rate_lookup = discharge_rate_lookup = None
         calculate_export_on_pv = self.calculate_export_on_pv
 
         # For the PV10 case we apply some de-rating to the battery charge rate to be more pessimistic.
@@ -764,9 +873,23 @@ class Prediction(PredictionBatch):
             minute_absolute = minute + self.minutes_now
             prev_soc = soc
             reserve_expected = reserve
+            band_hold = False
+            force_charging = False
             import_rate = rate_import.get(minute_absolute, 0)
             dispatch_rate = import_rate
             dispatch_gone = io_adjusted.get(minute_absolute, 0) and pv_scenario == PV_SCENARIO_PV10 and minute > 30
+            dispatch_risk = 0
+            if car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
+                # Every dispatch here is cancelled, so the half hour is billed at peak, and it is no longer a dispatch that can go away
+                import_rate = car_cancel.revert_rate[minute // PREDICT_STEP]
+                dispatch_rate = import_rate
+                dispatch_gone = False
+            if dispatch_gone and io_confirmed_credit.get(minute_absolute, 0):
+                # The car is charging in this run (io_confirmed_credit_update()), so a dispatch that goes away is seen
+                # within a Predbat cycle: the dispatch is kept, and the house and battery pay RUN_EVERY minutes of each
+                # half hour at the worst-case rate (dispatch_risk, added to their import below)
+                dispatch_gone = False
+                dispatch_risk = (max(self.rate_max, import_rate) - import_rate) * RUN_EVERY / 30
             if dispatch_gone:
                 # Worst case the slot goes away: the tariff's highest rate, or the slot's own if an event makes it dearer
                 import_rate = max(self.rate_max, import_rate)
@@ -778,6 +901,12 @@ class Prediction(PredictionBatch):
 
             # Project battery temperature
             battery_temperature = battery_temperature_prediction.get(minute, self.battery_temperature)
+            if battery_temperature != curve_temperature:
+                # A forecast holds one temperature for hours, so the curves are only looked up when it changes
+                charge_rate_curve, discharge_rate_curve = rate_curves(battery_temperature)
+                charge_rate_lookup = rate_curve_function(charge_rate_curve)
+                discharge_rate_lookup = rate_curve_function(discharge_rate_curve)
+                curve_temperature = battery_temperature
 
             # Once a force discharge is set the four hour rule is disabled
             if four_hour_rule:
@@ -831,6 +960,9 @@ class Prediction(PredictionBatch):
                 # minimum battery rate modelled as it can leak a little
                 if set_reserve_enable and (soc >= charge_limit_n):
                     reserve_expected = max(charge_limit_n, reserve)
+                    if band_hold_enable:
+                        hold_percent = calc_percent_limit(reserve_expected, soc_max)
+                        band_hold = BAND_HOLD_MIN_PERCENT < hold_percent < BAND_HOLD_ROUND_UP_PERCENT
 
             # Outside the recording window?
             if record and minute >= end_record:
@@ -854,9 +986,10 @@ class Prediction(PredictionBatch):
                     predict_car_soc_time[car_n][stamp] = round(car_soc[car_n] / self.car_charging_battery_size[car_n] * 100.0, 2)
                 predict_iboost[stamp] = iboost_today_kwh
                 record_time[stamp] = 0 if record else soc_max
-                if enable_save_stats:
+                if enable_save_stats or enable_save_scenario:
                     self.predict_soc_best[minute] = round(soc, 3)
                     self.predict_metric_best[minute] = round(metric, 3)
+                if enable_save_stats:
                     self.predict_iboost_best[minute] = round(iboost_today_kwh, 2)
                     self.predict_carbon_best[minute] = round(carbon_g, 0)
                     self.predict_clipped_best[minute] = round(clipped_today, 2)
@@ -955,6 +1088,17 @@ class Prediction(PredictionBatch):
                             # more than car_charging_solar_max_power, so the top-up only gets what the sun left
                             car_load_scale = min(car_load_scale, max(self.car_charging_solar_max_power[car_n] * step / 60.0 - car_solar_step[car_n], 0))
                         car_load_scale = car_load_scale * self.car_charging_loss
+                        if car_cancel is not None:
+                            cancel_j = cancel_slot_flat[car_n * cancel_n_steps + minute // PREDICT_STEP]
+                            if cancel_j >= 0 and (cancel_mask >> cancel_j) & 1:
+                                # Cancelled for an export: the car buys nothing here and keeps its room for later, but the
+                                # energy it would have bought - at least its full charge rate, capped by the room left - must be bought back at peak (score only).
+                                # A later uncancelled slot may refill that room, so the penalty can double-count: a deliberate conservative bias
+                                car_load_scale = max(car_load_scale, cancel_floor_kw[cancel_j] * step / 60.0 * self.car_charging_loss)
+                                car_load_scale = max(min(car_load_scale, self.car_charging_limit[car_n] - car_soc[car_n] - car_cancelled_kwh[car_n]), 0)
+                                car_cancelled_kwh[car_n] += car_load_scale
+                                metric_keep += car_load_scale / self.car_charging_loss * cancel_penalty_rate
+                                continue
                         car_load_scale = max(min(car_load_scale, self.car_charging_limit[car_n] - car_soc[car_n]), 0)
                         car_soc[car_n] = car_soc[car_n] + car_load_scale
 
@@ -1054,14 +1198,9 @@ class Prediction(PredictionBatch):
                     discharge_rate_now = battery_rate_min
 
             # Current real charge rate
-            charge_rate_now_curve = (
-                get_charge_rate_curve_cached(round(soc, 1), charge_rate_now, soc_max, battery_rate_max_charge, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_charge_curve_tuple) * battery_rate_max_scaling
-            )
+            charge_rate_now_curve = charge_rate_lookup(round(soc, 1), charge_rate_now, soc_max, battery_rate_max_charge, battery_rate_min) * battery_rate_max_scaling
             charge_rate_now_curve_step = charge_rate_now_curve * step
-            discharge_rate_now_curve = (
-                get_discharge_rate_curve_cached(round(soc, 1), discharge_rate_now, soc_max, battery_rate_max_discharge, battery_discharge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_discharge_curve_tuple)
-                * self.battery_rate_max_scaling_discharge
-            )
+            discharge_rate_now_curve = discharge_rate_lookup(round(soc, 1), discharge_rate_now, soc_max, battery_rate_max_discharge, battery_rate_min) * self.battery_rate_max_scaling_discharge
             discharge_rate_now_curve_step = discharge_rate_now_curve * step
 
             battery_to_min = max(soc - reserve_expected, 0) * battery_loss_discharge
@@ -1078,10 +1217,7 @@ class Prediction(PredictionBatch):
                 else:
                     export_rate_adjust = 1.0
                 discharge_rate_now = battery_rate_max_export * export_rate_adjust
-                discharge_rate_now_curve = (
-                    get_discharge_rate_curve_cached(round(soc, 1), discharge_rate_now, soc_max, battery_rate_max_export, battery_discharge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_discharge_curve_tuple)
-                    * self.battery_rate_max_scaling_discharge
-                )
+                discharge_rate_now_curve = discharge_rate_lookup(round(soc, 1), discharge_rate_now, soc_max, battery_rate_max_export, battery_rate_min) * self.battery_rate_max_scaling_discharge
                 discharge_rate_now_curve_step = discharge_rate_now_curve * step
 
                 battery_draw = min(discharge_rate_now_curve_step, battery_to_min)
@@ -1106,10 +1242,7 @@ class Prediction(PredictionBatch):
                             reduce_by = reduce_by - battery_draw * inverter_loss
 
                             if inverter_hybrid:
-                                charge_rate_now_curve_dc = (
-                                    get_charge_rate_curve_cached(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_charge_curve_tuple)
-                                    * battery_rate_max_scaling
-                                )
+                                charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                                 charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step
                                 # Hybrid charges from PV on the DC side (see pv_dc below), so the AC surplus maps
                                 # back to DC through the loss reciprocal. Clamp by battery_to_max (remaining charge
@@ -1143,10 +1276,7 @@ class Prediction(PredictionBatch):
                             reduce_by = reduce_by - battery_draw
                             battery_draw = 0
                             if self.inverter_can_charge_during_export:
-                                charge_rate_now_curve_dc = (
-                                    get_charge_rate_curve_cached(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_charge_curve_tuple)
-                                    * battery_rate_max_scaling
-                                )
+                                charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                                 charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step
                                 # reduce_by here is in the same DC-equivalent throughput units as total_inverted
                                 # (get_total_inverted counts the battery and the PV diverted to DC 1:1), so the
@@ -1202,15 +1332,13 @@ class Prediction(PredictionBatch):
                     charge_limit_n,
                     battery_rate_max_charge_combined,
                     soc_max,
-                    self.battery_charge_power_curve,
+                    charge_rate_curve,
                     set_charge_low_power,
                     self.charge_low_power_margin,
                     battery_rate_min,
                     battery_rate_max_scaling,
                     battery_loss,
                     None,
-                    battery_temperature,
-                    self.battery_temperature_charge_curve,
                     pv_window_kwh=pv_window_kwh,
                     low_power_pv_threshold_w=self.low_power_pv_threshold_w,
                     solar_full_rate=self.set_charge_low_power_solar_full_rate,
@@ -1219,6 +1347,7 @@ class Prediction(PredictionBatch):
 
                 battery_draw = -max(min(charge_rate_now_curve_step, max(charge_limit_n - soc, pv_now)), 0, -battery_to_max)
                 battery_state = "f+"
+                force_charging = True
                 first_charge = min(first_charge, minute)
 
                 if inverter_hybrid:
@@ -1262,6 +1391,13 @@ class Prediction(PredictionBatch):
 
                 if diff > 0:
                     battery_draw = min(diff, discharge_rate_now_curve_step, inverter_limit, battery_to_min)
+                    if band_hold:
+                        # What the hold kept the battery from supplying, as the AC energy the house then took from the grid.
+                        # The hold blocks it both through the reserve and by dropping the discharge rate during the charge
+                        # window, so the free battery is taken to run at its full rate.
+                        held_back = min(diff, battery_rate_max_discharge * step, inverter_limit) - battery_draw
+                        if held_back > 0:
+                            metric_keep += held_back * inverter_loss * band_hold_loss_factor * import_rate
                     battery_state = "e-"
                 else:
                     # Battery draw is only subject to inverter limit for the AC part.
@@ -1273,10 +1409,7 @@ class Prediction(PredictionBatch):
                     if inverter_hybrid:
                         charge_rate_now_dc = battery_rate_max_charge_dc
 
-                        charge_rate_now_curve_dc = (
-                            get_charge_rate_curve_cached(soc, charge_rate_now_dc, soc_max, battery_rate_max_charge_dc, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_charge_curve_tuple)
-                            * battery_rate_max_scaling
-                        )
+                        charge_rate_now_curve_dc = charge_rate_lookup(soc, charge_rate_now_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                         charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step * charge_rate_scale
 
                         virtual_inverter_limit = inverter_limit + pv_now
@@ -1308,10 +1441,7 @@ class Prediction(PredictionBatch):
                     if diff < 0 and abs(diff) > export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
                         over_limit = abs(diff) - export_limit
                         if inverter_hybrid:
-                            charge_rate_now_curve_dc = (
-                                get_charge_rate_curve_cached(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_charge_power_curve_tuple, battery_rate_min, battery_temperature, battery_temperature_charge_curve_tuple)
-                                * battery_rate_max_scaling
-                            )
+                            charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                             charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step
                             battery_draw = max(-over_limit * inverter_loss_recp, -battery_to_max, -charge_rate_now_curve_dc_step)
                         else:
@@ -1406,6 +1536,14 @@ class Prediction(PredictionBatch):
             if battery_draw > 0:
                 soc = max(soc - battery_draw / battery_loss_discharge, reserve_expected)
             else:
+                if force_charging and io_confirmed_credit:
+                    # Bird in hand: score only credit for what a charge window stores in a confirmed dispatch run
+                    credit = io_confirmed_credit.get(minute_absolute, 0)
+                    if credit and car_cancel is not None and step_reverted(car_cancel, minute // PREDICT_STEP, cancel_mask):
+                        # The dispatch is cancelled, so there is no confirmed run to bank
+                        credit = 0
+                    if credit:
+                        metric_keep -= min(-battery_draw * battery_loss, soc_max - soc) * credit
                 soc = min(soc - battery_draw * battery_loss, soc_max)
 
             # Iboost finally count
@@ -1447,11 +1585,14 @@ class Prediction(PredictionBatch):
 
             # Metric keep - pretend the battery is empty and you have to import instead of using the battery
             if best_soc_keep > 0 and soc <= best_soc_keep:
-                metric_keep += (best_soc_keep - soc) * import_rate * keep_minute_scaling * step / 60.0
+                # A manual or alert floor still costs something to miss at a free or negative rate (#5162)
+                keep_rate = max(import_rate, KEEP_TARGET_MIN_RATE) if alert_keep > 0 else import_rate
+                metric_keep += (best_soc_keep - soc) * keep_rate * keep_minute_scaling * step / 60.0
 
             # Metric keep max - pretend the excess above the ceiling should have been exported instead of held
             if best_soc_max >= 0 and soc >= best_soc_max:
-                metric_keep += (soc - best_soc_max) * export_rate * keep_minute_scaling * step / 60.0
+                # Likewise a ceiling still costs something to break at a free or negative export rate (#5162)
+                metric_keep += (soc - best_soc_max) * max(export_rate, KEEP_TARGET_MIN_RATE) * keep_minute_scaling * step / 60.0
 
             if diff > 0:
                 # Import
@@ -1472,6 +1613,9 @@ class Prediction(PredictionBatch):
                 # but it can't be more than we actually imported from the grid.
                 car_amount_premium = min(diff, car_amount_premium)
                 metric += import_rate * diff + car_rate_premium * car_amount_premium
+                if dispatch_risk:
+                    # Not on the car's share: the car stops with its dispatch
+                    metric += dispatch_risk * (diff - car_amount_premium)
                 if car_gone_kwh:
                     # The car's share of the import is paid at its own rate, not the worst-case rate
                     metric -= min(diff, car_gone_kwh) * (import_rate - car_gone_cost / car_gone_kwh)
@@ -1633,7 +1777,7 @@ class Prediction(PredictionBatch):
             round(final_metric_keep, 4),
             round(final_iboost_kwh, 4),
             round(final_carbon_g, 4),
-            predict_soc,
+            predict_soc if series else {},
             car_charging_soc_next,
             iboost_next,
             iboost_running,

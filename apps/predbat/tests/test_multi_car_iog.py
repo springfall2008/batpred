@@ -88,6 +88,7 @@ def run_multi_car_iog_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -216,6 +217,7 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -263,6 +265,17 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
         },
     )
 
+    # Both cars have read not charging since yesterday, so the past minutes use none of the daily cap (#6252): recorded
+    # and read once the dispatches are in, so this must come after them in fetch_sensor_data_cars()
+    saved_slot_max = my_predbat.args.get("octopus_slot_max")
+    saved_sensors = my_predbat.dynamic_load_car_sensors
+    my_predbat.args["octopus_slot_max"] = 12
+    my_predbat.dynamic_load_car_sensors = {0: "binary_sensor.car1_charging", 1: "binary_sensor.car2_charging"}
+    my_predbat.car_charging_now_reading = lambda car_n: False
+    now_ts = my_predbat.now_utc_real.timestamp()
+    my_predbat.octopus_cap_runs = [[now_ts - 24 * 60 * 60, now_ts]]
+    my_predbat.octopus_cap_last = (now_ts, True)
+
     # This is the real function that contained the bug - call it directly.
     # Before the fix, car_charging_soc was initialized AFTER the IOG loop, so
     # load_octopus_slots(car_n=1, ...) would raise IndexError: list index out of range.
@@ -271,6 +284,18 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     except IndexError as exc:
         print("ERROR: fetch_sensor_data_cars raised IndexError (regression of bug #3515): {}".format(exc))
         failed = True
+    finally:
+        idle_read = my_predbat.octopus_cap_idle
+        my_predbat.octopus_cap_idle = None
+        my_predbat.octopus_cap_idle_midnight = None
+        my_predbat.octopus_cap_runs = []
+        my_predbat.octopus_cap_last = None
+        my_predbat.__dict__.pop("car_charging_now_reading", None)
+        my_predbat.dynamic_load_car_sensors = saved_sensors
+        if saved_slot_max is None:
+            my_predbat.args.pop("octopus_slot_max", None)
+        else:
+            my_predbat.args["octopus_slot_max"] = saved_slot_max
 
     if not failed:
         # Both cars should have charging slots populated from their IOG dispatches
@@ -283,6 +308,9 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
         # car_charging_soc must be a 2-element list (not the old empty/wrong-length list)
         if len(my_predbat.car_charging_soc) != 2:
             print("ERROR: Expected car_charging_soc to have 2 entries, got {}".format(len(my_predbat.car_charging_soc)))
+            failed = True
+        if not idle_read or 0 not in idle_read:
+            print("ERROR: Expected the minutes no car charged in to be read once the dispatches are in, got {}".format(idle_read))
             failed = True
 
     restore_test_clock(my_predbat, saved_clock)
@@ -324,6 +352,7 @@ def run_multi_car_iog_unplugged_car_test(testname, my_predbat):
     my_predbat.car_charging_soc = [50.0, 40.0]
     my_predbat.car_charging_soc_next = [None, None]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_loss = 1.0
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = False
@@ -407,6 +436,7 @@ def run_multi_car_shared_charger_exclusive_test(testname, my_predbat):
     my_predbat.car_charging_now = [True, True]
     my_predbat.car_charging_planned = [True, True]
     my_predbat.car_charging_exclusive = [True, True]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_plan_smart = [False, False]
     my_predbat.car_charging_plan_max_price = [0, 0]
     my_predbat.car_charging_plan_time = ["23:59:00", "23:59:00"]
@@ -483,6 +513,7 @@ def run_multi_car_iog_adhoc_dispatch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # the setting that gates on car_charging_planned
@@ -553,6 +584,7 @@ def run_planned_slot_sensor_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_slots = [[]]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -654,6 +686,7 @@ def run_charger_schedule_plan_test(testname, my_predbat):
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_rate = [7.4]
     my_predbat.car_charging_exclusive = [False]
+    my_predbat.car_charging_plan_enable = [True]
     my_predbat.car_charging_manual_soc = [False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True
@@ -780,6 +813,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
     my_predbat.car_charging_rate = [7.4, 7.4]
     my_predbat.car_charging_slots = [[], []]
     my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
     my_predbat.car_charging_manual_soc = [False, False]
     my_predbat.octopus_intelligent_charging = True
     my_predbat.octopus_intelligent_ignore_unplugged = True  # car 1 is unplugged, so it must get no IOG slots
@@ -993,7 +1027,7 @@ def run_iog_consider_full_predict_test(testname, my_predbat):
         for scenario, model_limit in [("clamped", None), ("uncapped", [CAR_CHARGING_LIMIT_UNCAPPED])]:
             my_predbat.car_charging_limit_model = model_limit
             pred = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
-            (metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g, predict_soc, car_soc_next, iboost_next, ib_run, ib_solar, ib_full) = pred.run_prediction(
+            metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g, predict_soc, car_soc_next, iboost_next, ib_run, ib_solar, ib_full = pred.run_prediction(
                 [], [], [], [], False, end_record
             )
             results[scenario] = {"import": import_kwh_battery + import_kwh_house, "soc": final_soc}
@@ -1044,8 +1078,6 @@ def run_update_car_manual_soc_cap_test(testname, my_predbat):
     try:
         my_predbat.num_cars = 1
         my_predbat.car_charging_manual_soc = [True]
-        # The car_charging_manual_soc_kwh config item is enable-gated on the car_charging_manual_soc
-        # switch - turn it on so expose_config()/get_arg() actually store and return the value
         my_predbat.expose_config("car_charging_manual_soc", True)
         my_predbat.car_charging_soc = [4.0]
         my_predbat.car_charging_limit = [5.0]

@@ -57,7 +57,8 @@ def test_find_charge_window(my_predbat):
     old_combine_charge = my_predbat.combine_charge_slots
     old_combine_export = my_predbat.combine_export_slots
     old_combine_thresh = my_predbat.combine_rate_threshold
-    old_manual_all_times = my_predbat.manual_all_times
+    old_manual_charge_times = my_predbat.manual_charge_times
+    old_manual_export_times = my_predbat.manual_export_times
     old_charge_slot_split = my_predbat.charge_slot_split
     old_export_slot_split = my_predbat.export_slot_split
     old_plan_interval = my_predbat.plan_interval_minutes
@@ -182,12 +183,88 @@ def test_find_charge_window(my_predbat):
     print("Test find_charge_window: manual_all_times split at plan_interval_minutes (Path D)")
     my_predbat.plan_interval_minutes = 30
     my_predbat.charge_slot_split = 30
-    my_predbat.manual_all_times = [0]   # start minute is a manual time
+    my_predbat.manual_charge_times = [0]   # start minute is a manual time
     rates_d = {m: low_rate for m in range(0, 120, 5)}
 
     s, e, _ = my_predbat.find_charge_window(rates_d, 0, thresh_lo, find_high=False)
     failed |= _assert_window("path D manual split", s, e, _, 0, 30)
-    my_predbat.manual_all_times = []
+    my_predbat.manual_charge_times = []
+
+    # -----------------------------------------------------------------------
+    # Test: Path D — a rate step inside a manual slot does not cut the slot short (#6399)
+    # Manual charge at 16:30 and 17:00, combine_rate_threshold=0 (its default), threshold 8p.
+    # The 16:30 slot steps rate at 16:40 (e.g. an Intelligent dispatch cancelled mid-slot):
+    # the window must still run 16:30-17:00, priced at the slot's average rate.
+    # -----------------------------------------------------------------------
+    print("Test find_charge_window: rate step inside a manual slot keeps the whole slot (Path D, #6399)")
+    my_predbat.plan_interval_minutes = 30
+    my_predbat.combine_rate_threshold = 0.0
+    my_predbat.manual_charge_times = [990, 1020]
+    peak = 36.51
+    split_cases = [
+        ("uniform peak", peak, peak, peak),
+        ("cheap then peak from 16:40", 8.0, peak, round((8.0 * 2 + peak * 4) / 6, 2)),
+        ("peak then cheap from 16:40", peak, 8.0, round((peak * 2 + 8.0 * 4) / 6, 2)),
+    ]
+    for label, first_rate, second_rate, expected_average in split_cases:
+        rates_m = {m: high_rate for m in range(0, 990, 5)}
+        for m in range(990, 1000, 5):
+            rates_m[m] = first_rate
+        for m in range(1000, 1020, 5):
+            rates_m[m] = second_rate
+        for m in range(1020, scan_end, 5):
+            rates_m[m] = peak
+
+        s, e, avg = my_predbat.find_charge_window(rates_m, 990, 8.0, find_high=False)
+        failed |= _assert_window("manual slot {} (16:30)".format(label), s, e, avg, 990, 1020, expected_average)
+        s, e, avg = my_predbat.find_charge_window(rates_m, 1020, 8.0, find_high=False)
+        failed |= _assert_window("manual slot {} (17:00)".format(label), s, e, avg, 1020, 1050, peak)
+
+        # Once now is past the step the 16:30 slot must still be a live window, not dropped by rate_scan_window
+        my_predbat.minutes_now = 1005
+        found_m, _, _ = my_predbat.rate_scan_window(rates_m, 5, 8.0, find_high=False)
+        my_predbat.minutes_now = 12 * 60
+        found_spans = [(w["start"], w["end"]) for w in found_m]
+        if found_spans[:2] != [(990, 1020), (1020, 1050)]:
+            print("ERROR: manual slot {}: rate_scan_window expected [(990, 1020), (1020, 1050)] first, got {}".format(label, found_spans))
+            failed = 1
+
+    # Without a manual slot the same step still splits the window as before
+    my_predbat.manual_charge_times = []
+    rates_n = {m: high_rate for m in range(0, scan_end, 5)}
+    for m in range(990, 1000, 5):
+        rates_n[m] = 4.0
+    for m in range(1000, 1020, 5):
+        rates_n[m] = 6.0
+    s, e, avg = my_predbat.find_charge_window(rates_n, 990, 8.0, find_high=False)
+    failed |= _assert_window("rate step without a manual slot still splits", s, e, avg, 990, 1000, 4.0)
+
+    # The same rule applies to the export scan (find_high=True): a manual export slot at 16:30 whose export
+    # rate drops from 50p to 10p at 16:40 stays one 16:30-17:00 window at the slot average. Before #6399 it
+    # ended at 16:40, and once now passed 16:40 rate_scan_window dropped it, ending the forced export early.
+    print("Test find_charge_window: export rate step inside a manual export slot keeps the whole slot (Path D, #6399)")
+    my_predbat.manual_export_times = [990]
+    rates_x = {m: 1.0 for m in range(0, scan_end, 5)}
+    for m in range(990, 1000, 5):
+        rates_x[m] = 50.0
+    for m in range(1000, 1020, 5):
+        rates_x[m] = 10.0
+    s, e, avg = my_predbat.find_charge_window(rates_x, 990, 30.0, find_high=True)
+    failed |= _assert_window("manual export slot with a rate step", s, e, avg, 990, 1020, round((50.0 * 2 + 10.0 * 4) / 6, 2))
+    my_predbat.minutes_now = 1005
+    found_x, _, _ = my_predbat.rate_scan_window(rates_x, 5, 30.0, find_high=True)
+    my_predbat.minutes_now = 12 * 60
+    found_spans = [(w["start"], w["end"]) for w in found_x]
+    if found_spans[:1] != [(990, 1020)]:
+        print("ERROR: manual export slot with a rate step: rate_scan_window expected [(990, 1020)] first, got {}".format(found_spans))
+        failed = 1
+
+    # Without the manual export slot the export window still ends at the step
+    my_predbat.manual_export_times = []
+    s, e, avg = my_predbat.find_charge_window(rates_x, 990, 30.0, find_high=True)
+    failed |= _assert_window("export rate step without a manual slot still splits", s, e, avg, 990, 1000, 50.0)
+    my_predbat.manual_export_times = old_manual_export_times
+    my_predbat.combine_rate_threshold = old_combine_thresh
 
     # -----------------------------------------------------------------------
     # Test: Path E — alternate_rate_boundary splits export window
@@ -247,6 +324,22 @@ def test_find_charge_window(my_predbat):
     if e3 != scan_end:
         print("ERROR: path J no pv_light_dark: expected window to run uninterrupted to {}, got end={}".format(scan_end, e3))
         failed = 1
+
+    # Light -> dark is not dawn. calc_dawn latches each day light from dawn to midnight, then resets to
+    # dark, so an overnight cheap window (e.g. 23:30-05:30) sees a light -> dark step at 00:00. Splitting
+    # there cut the window in two in the dark, and an export slot covering the whole 23:30-00:00 piece
+    # was then allowed into the cheap period despite combine_charge_slots. Only the dark -> light step
+    # at dawn may split the window.
+    print("Test find_charge_window: light -> dark at the midnight latch reset does not split (Path J)")
+    pv_light_dark_mid = {}
+    for m in range(0, 60, 5):
+        pv_light_dark_mid[m] = 1  # previous day, latched light until midnight
+    for m in range(60, 120, 5):
+        pv_light_dark_mid[m] = 0  # after midnight, dark until dawn
+    for m in range(120, scan_end, 5):
+        pv_light_dark_mid[m] = 1  # dawn
+    s4, e4, _ = my_predbat.find_charge_window(rates_j, 0, thresh_lo, find_high=False, pv_light_dark=pv_light_dark_mid)
+    failed |= _assert_window("path J midnight reset (no split in the dark, split at dawn)", s4, e4, _, 0, 120)
 
     # -----------------------------------------------------------------------
     # Test: 24-hour export cap (Path E first condition)
@@ -348,7 +441,7 @@ def test_find_charge_window(my_predbat):
     my_predbat.combine_charge_slots = old_combine_charge
     my_predbat.combine_export_slots = old_combine_export
     my_predbat.combine_rate_threshold = old_combine_thresh
-    my_predbat.manual_all_times = old_manual_all_times
+    my_predbat.manual_charge_times = old_manual_charge_times
     my_predbat.charge_slot_split = old_charge_slot_split
     my_predbat.export_slot_split = old_export_slot_split
     my_predbat.plan_interval_minutes = old_plan_interval
@@ -547,8 +640,8 @@ def test_calc_pv_light_dark(my_predbat):
 def test_fetch_pv_forecast_and_dawn(my_predbat):
     """
     Regression test for #4699: calc_pv_light_dark() must see the freshly-fetched PV forecast, not
-    the empty dict fetch_sensor_data() resets pv_forecast_minute to at the top of each cycle. The
-    original bug was an ordering mistake between two separate lines in fetch_sensor_data() - the
+    whatever pv_forecast_minute held before it (an empty dict when #4699 was fixed; last cycle's
+    forecast since #4317 stopped fetch_sensor_data() resetting it). The original bug was an ordering mistake between two separate lines in fetch_sensor_data() - the
     forecast was fetched further down, after the dawn split had already run against the stale
     reset. fetch_pv_forecast_and_dawn() now does both as one call, so this test exercises that real
     method (mocking only fetch_pv_forecast, its one external dependency) rather than reimplementing
@@ -566,8 +659,8 @@ def test_fetch_pv_forecast_and_dawn(my_predbat):
     my_predbat.plan_interval_minutes = 30
     my_predbat.combine_charge_slots = True
     my_predbat.minutes_now = 30
-    # Simulate the state fetch_sensor_data() resets to at the top of each cycle, before this call
-    my_predbat.pv_forecast_minute = {}
+    # Last cycle's forecast, all dark, so a split computed from it instead of the fetch shows up
+    my_predbat.pv_forecast_minute = {m: 0.0 for m in range(0, 60, 5)}
 
     fetched_forecast = {}
     for m in range(0, 30, 5):

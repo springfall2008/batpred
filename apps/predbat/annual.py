@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 import pytz
 
 from annual_costs import build_costs, build_payback, resolve_costs
+from annual_store import DEFAULT_PANEL_WATTS
 from annual_interpolate import ANCHOR_MONTHS, FAST_MODE_MAX_RATE_CV, build_interpolated_rows, rate_variability
 from annual_load import build_load_forecast, OctopusConsumptionLoadProfile, SyntheticLoadProfile
 from annual_tariff import AnnualTariff
@@ -43,9 +44,6 @@ DEFAULT_HYBRID = True
 # domestic inverter, so an unset value behaves as "no extra restriction" rather
 # than silently clipping exports.
 DEFAULT_EXPORT_LIMIT_KW = 10.0
-
-# A typical domestic panel in 2026. Only used to turn a panel count into kWp.
-DEFAULT_PANEL_WATTS = 400.0
 
 # A kWp figure above this in the solar config is far more likely Watts typed by
 # mistake - "6000" meaning 6,000 Wp - than a real array; even a large domestic
@@ -633,26 +631,17 @@ def write_minimal_apps_yaml(work_dir, timezone):
 def create_headless_predbat(work_dir, timezone, log):
     """Construct a PredBat instance with no Home Assistant connection.
 
-    ``Hass.__init__`` is the only place that reads ``$PREDBAT_APPS_FILE``, and it does so
-    synchronously while ``PredBat()`` is constructed below, so the environment variable only
-    needs to be set for the duration of that one call. It is restored to whatever it held
-    before (unset if it was unset) in a ``finally`` block, so a later ``PredBat()`` in the
-    same process — including ``unit_test.py``'s own ``create_predbat()`` — never silently
-    picks up this work directory's apps.yaml. The predbat import is deliberately local to
-    this function so merely importing ``annual`` does not drag in the whole engine.
+    The work directory's apps.yaml is handed to ``PredBat(apps_file=...)`` directly rather
+    than through ``$PREDBAT_APPS_FILE``, so the process environment is never touched and a
+    later ``PredBat()`` in the same process (including ``unit_test.py``'s own
+    ``create_predbat()``) never picks up this work directory's apps.yaml. The predbat import
+    is deliberately local to this function so merely importing ``annual`` does not drag in
+    the whole engine.
     """
     path = write_minimal_apps_yaml(work_dir, timezone)
-    previous_apps_file = os.environ.get("PREDBAT_APPS_FILE")
-    os.environ["PREDBAT_APPS_FILE"] = path
-    try:
-        import predbat
+    import predbat
 
-        instance = predbat.PredBat()
-    finally:
-        if previous_apps_file is None:
-            os.environ.pop("PREDBAT_APPS_FILE", None)
-        else:
-            os.environ["PREDBAT_APPS_FILE"] = previous_apps_file
+    instance = predbat.PredBat(apps_file=path)
 
     instance.states = {}
     instance.log = log
@@ -762,7 +751,6 @@ def reset_sample_state(predbat):
     predbat.manual_freeze_charge_times = []
     predbat.manual_freeze_export_times = []
     predbat.manual_demand_times = []
-    predbat.manual_all_times = []
 
     predbat.charge_limit_best = []
     predbat.charge_window_best = []
@@ -779,12 +767,14 @@ def reset_sample_state(predbat):
     # leaving these downstream products in place would look handled while still leaking.
     predbat.low_rates = []
     predbat.high_export_rates = []
+    predbat.high_export_rates_tariff = []
     predbat.rate_import = {}
     predbat.rate_export = {}
     predbat.rate_import_replicated = {}
     predbat.rate_export_replicated = {}
     predbat.rate_import_cost_threshold = 99
     predbat.rate_export_cost_threshold = 99
+    predbat.rate_export_candidate_threshold = 99
     predbat.rate_min = 0
     predbat.rate_max = 0
     predbat.rate_average = 0
@@ -1214,11 +1204,10 @@ def _apply_rates(predbat, rate_import, rate_export):
     predbat.set_rate_thresholds()
 
     if predbat.rate_export:
-        predbat.high_export_rates, export_lowest, _ = predbat.rate_scan_window(predbat.rate_export, 5, predbat.rate_export_cost_threshold, True)
-        if predbat.rate_high_threshold == 0 and export_lowest <= predbat.rate_export_max:
-            predbat.rate_export_cost_threshold = export_lowest
+        predbat.scan_export_windows()
     else:
         predbat.high_export_rates = []
+        predbat.high_export_rates_tariff = []
 
     if predbat.rate_import:
         predbat.low_rates, _, highest = predbat.rate_scan_window(predbat.rate_import, 5, predbat.rate_import_cost_threshold, False)

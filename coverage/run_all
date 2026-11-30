@@ -1,3 +1,5 @@
 source setup.csh
 rm predbat.log
-python3 ../apps/predbat/unit_test.py $*
+# --jobs auto: the whole suite (or --quick) runs in parallel workers, while --test, -k and --shuffle runs stay in one
+# process with their full output; a --jobs N given after it wins, so ./run_all --quick --jobs 1 runs serially
+python3 ../apps/predbat/unit_test.py --jobs auto $*

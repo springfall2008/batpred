@@ -10,10 +10,13 @@
 # fmt on
 
 from gecloud import GECloudDirect, GECloudData, regname_to_ha
-from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
+from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
 from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
-from gecloud import DEVICE_REFRESH_SECONDS, SETTINGS_SLOW_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
+from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
+from gecloud import ems_load_balance, ems_today_counters
+from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
 from utils import dp4
+from control_monitor import CONFIRM_READINGS, GRACE_S, MODE_EXPORTING, ControlMonitor
 import asyncio
 import copy
 import json
@@ -34,10 +37,15 @@ class MockGECloudDirect(GECloudDirect):
         # Don't call parent __init__ to avoid ComponentBase
         self.api_key = "test_api_key"
         self.automatic = True
+        # ge_cloud_direct set, and ge_cloud_inverter_control on, the components.py default when apps.yaml does not mention it
+        self.inverter_monitor = True
+        self.inverter_control = True
         self.mock_api_responses = {}
         self.dashboard_items = {}
         self.log_messages = []
         self.config_args = {}
+        # ComponentBase shares base.args as self.args; get_arg reads config_args here, so they are one dict
+        self.args = self.config_args
         self.prefix = "predbat"  # Add prefix attribute for entity naming
 
         # Initialise instance variables that GECloudDirect expects
@@ -48,14 +56,19 @@ class MockGECloudDirect(GECloudDirect):
         self.register_list = {}
         self.settings = {}
         self.status = {}
+        self.live_display_samples = {}
         self.meter = {}
+        self.ems_device = None
+        self.ems_load_state = {}
         self.info = {}
         self.device_list = []
         self.evc_device_list = []
         self.evc_device = {}
         self.evc_data = {}
+        self.evc_data_fresh = {}
         self.evc_sessions = {}
         self.evc_status_unknown = set()
+        self.evc_start_skipped = set()
         self.automatic_evc = False
         # Off, the components.py default when apps.yaml does not mention it
         self.evc_control = False
@@ -63,8 +76,20 @@ class MockGECloudDirect(GECloudDirect):
         self.entity_states = {}
         self.entity_attributes = {}
         self.pending_writes = {}
+        self.unconfirmed_settings = {}
         self.register_entity_map = {}
         self.polling_mode = False
+        # ge_cloud_poll_settings off, the components.py default; register read state as initialize() leaves it
+        self.poll_settings = False
+        self.settings_read_stamps = {}
+        self.info_stamp = {}
+        self.settings_read_reason = ""
+        self.control_reread_reason = None
+        self.control_failures_seen = None
+        self.control_failure_reread_stamp = None
+        self.control_reread_left_read_only = False
+        self.control_failure_follow_up_at = None
+        self.read_only_seen = None
         self.last_success_timestamp = None
         self.devices_dict = {}
         self.evc_devices_dict = []
@@ -75,6 +100,7 @@ class MockGECloudDirect(GECloudDirect):
         self.model_rate_warned = set()
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
+        self.device_hold = {}
         self.settings_from_cache = False
         self.default_options_stamp = None
         self.pending_default_options = set()
@@ -107,6 +133,8 @@ class MockGECloudDirect(GECloudDirect):
             def __init__(self):
                 self.ha_interface = MockHAInterface()
                 self.num_cars = 0
+                # As reset() leaves it: no Axle VPP event is forcing read only
+                self.set_read_only_axle = False
                 # What the user actually wrote in apps.yaml, which set_arg_auto uses to decide
                 # whether auto-discovery may replace a setting
                 self.args_from_apps_yaml = {}
@@ -176,6 +204,7 @@ class MockGECloudData(GECloudData):
         self.log_messages = []
         self.config_args = {}
         self._now_utc_exact = datetime.now(timezone.utc)
+        self.device_hold = {}
 
     @property
     def config_root(self):
@@ -239,6 +268,7 @@ def test_ge_cloud(my_predbat=None):
         ("publish_status_auth_unavailable", _test_publish_status_auth_failure_marks_time_unavailable, "Auth failure marks time sensor unavailable"),
         ("run_auth_denied_scoped", _test_run_reports_auth_denied_scoped, "Auth-denied status scoped to inverter poll cycle"),
         ("non_auth_clears_auth_flag", _test_async_get_inverter_data_non_auth_clears_flag, "Non-401/403 response clears api_auth_failed"),
+        ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
@@ -308,20 +338,32 @@ def test_ge_cloud(my_predbat=None):
         ("api_locked", _test_async_get_inverter_data_inverter_locked, "Inverter locked body is a failure, not a success"),
         ("api_body_retryable", _test_async_get_inverter_data_retryable_body_failure, "Retryable body failure returns None"),
         ("write_locked", _test_async_write_inverter_setting_locked, "Write aborts on a terminal failure"),
+        ("device_hold_codes", _test_device_hold_on_device_level_codes, "Offline, no response and locked hold off the device's setting requests"),
+        ("device_hold_probe", _test_device_hold_probe_escalates_and_clears, "Device hold probe escalates to the cap and clears on success"),
+        ("device_timeout_capped", _test_device_timeout_retries_capped, "Device timeouts are retried a capped number of times"),
         ("api_bare_code", _test_async_get_inverter_data_terminal_code_without_success_flag, "Terminal code without a success flag is a failure"),
         ("api_negative_value", _test_async_get_inverter_data_negative_value_other_endpoint, "Negative value outside the setting endpoints is data"),
+        ("reread_restored_total", _test_control_reread_restored_total_is_not_a_failure, "Restored control failure total is not a new failure"),
+        ("reread_follow_up", _test_control_reread_follow_up, "Control failure still failing after 30 minutes is re-read once more"),
+        ("reread_follow_up_hold_off", _test_control_reread_follow_up_ignores_hold_off, "Follow-up re-read is not blocked by the 4 hour hold-off"),
+        ("reread_unrestored_total", _test_control_reread_unrestored_total_still_a_failure, "First failure on a fresh install is re-read though the publish marks the monitor restored"),
+        ("reread_follow_up_not_pushed_back", _test_control_reread_follow_up_not_pushed_back, "Failures counted while a follow-up is pending do not push it back"),
+        ("reread_reason_left_read_only", _test_control_reread_reason_kept_on_leaving_read_only, "Control failure reason kept when Predbat leaves read only in the same cycle"),
         ("switch_event", _test_switch_event, "Switch event handler"),
+        ("switch_event_writeonly_action", _test_switch_event_writeonly_action, "Write-only action register writes its exact value, nothing on turn_off"),
         ("number_event", _test_number_event, "Number event handler"),
         ("select_event", _test_select_event, "Select event handler"),
         ("select_event_bracketed_options", _test_select_event_bracketed_options, "Select event with bracketed or unparseable option validation"),
         ("parse_validation_options", _test_parse_validation_options, "Parse options from validation text"),
         ("publish_status", _test_publish_status, "Publish status"),
         ("publish_meter", _test_publish_meter, "Publish meter"),
+        ("ems_load_today", _test_ems_load_today, "EMS load_today by energy balance across the midnight reset"),
         ("publish_info", _test_publish_info, "Publish info"),
         ("publish_info_soh", _test_publish_info_soh, "Publish info SOH calculation"),
         ("publish_registers", _test_publish_registers, "Publish registers"),
         ("publish_registers_bracketed_options", _test_publish_registers_bracketed_options, "Publish registers with bracketed or unparseable option validation"),
         ("publish_evc_data", _test_publish_evc_data, "Publish EVC data"),
+        ("evc_data_stale", _test_evc_data_stale, "A charger with no fresh data point publishes no import power"),
         ("automatic_config", _test_async_automatic_config, "Automatic config"),
         ("grid_charge_only", _test_grid_charge_only, "Charge rate marked grid_charge_only on the 3-phase register set"),
         ("discovery_direct", _test_build_discovery_battery_only_direct, "build_discovery: single battery, direct composition"),
@@ -348,6 +390,9 @@ def test_ge_cloud(my_predbat=None):
         ("discovery_record_load_today_ignored", _test_discovery_record_load_today_ignored, "load_today stays in the record despite ge_cloud_load_today_ignore"),
         ("discovery_record_pv_only", _test_discovery_record_pv_only_carries_generation, "PV-only record carries pv_power and pv_today only"),
         ("discovery_write_and_poll_sleep", _test_discovery_write_and_poll_sleep, "GE Cloud write_and_poll_sleep is 10"),
+        ("discovery_evc", _test_build_discovery_evc, "build_discovery reports EV chargers with a stub car"),
+        ("discovery_evc_round_trip", _test_build_discovery_evc_round_trip, "EV charger records round-trip through the Coordinator and Redactor"),
+        ("discovery_evc_skips_unread", _test_build_discovery_evc_skips_unread_charger, "an EV charger with no serial yet is not reported"),
         ("publish_evc_device", _test_publish_evc_device, "Publish EVC device status"),
         ("automatic_config_evc", _test_async_automatic_config_evc, "Automatic config for EV chargers"),
         ("evc_control", _test_evc_control, "EV charger control from the car plan"),
@@ -357,6 +402,25 @@ def test_ge_cloud(my_predbat=None):
         ("force_charge_control", _test_force_charge_control, "Force charge is the scheduled charge control when both charge switches exist"),
         ("ac_charge_gate_on_force_charge", _test_ac_charge_gate_on_force_charge, "Force charge turn on re-enables a cleared AC charge gate"),
         ("ac_charge_gate_on_settings_refresh", _test_ac_charge_gate_on_settings_refresh, "Settings refresh re-enables a cleared AC charge gate while force charging"),
+        ("control_registers_include_ac_charge_gate", _test_control_registers_include_ac_charge_gate, "Control registers include the AC charge gate Predbat re-asserts"),
+        ("gateway_not_swept_every_cycle", _test_gateway_not_swept_every_cycle, "A Gateway follows the same register read rules as any device"),
+        ("automatic_config_full_power_discharge_eco", _test_automatic_config_full_power_discharge_eco, "A full power eco inverter gets no inverter_mode"),
+        ("default_options_restore_full_power_eco", _test_default_options_restore_full_power_eco, "Default options turn eco back on for a full power eco inverter"),
+        ("inverter_control_setting", _test_inverter_control_setting, "ge_cloud_inverter_control defaults to on"),
+        ("inverter_control_off_run", _test_inverter_control_off_run, "Inverter control off skips inverter config and default options"),
+        ("inverter_control_off_user_writes", _test_inverter_control_off_user_writes, "Inverter control off still sends the user's writes, but not Predbat's"),
+        ("read_keeps_write_made_during_read", _test_read_keeps_write_made_during_read, "A register read does not rewind a write made while it was running"),
+        ("pending_write_latest_wins", _test_pending_write_latest_wins, "A read answered from pending writes returns the newest write"),
+        ("failed_read_marks_unconfirmed", _test_failed_read_marks_unconfirmed, "A failed register read marks the setting unconfirmed, a good read or write clears it"),
+        ("rewrite_unconfirmed_settings", _test_rewrite_unconfirmed_settings, "An unconfirmed control register is rewritten once on the next cycle"),
+        ("rewrite_unconfirmed_concurrent_write", _test_rewrite_unconfirmed_concurrent_write, "A plan write that lands during the rewrite of an unconfirmed register is kept"),
+        ("rewrite_unconfirmed_respects_control", _test_rewrite_unconfirmed_respects_control, "Unconfirmed registers are not rewritten read only, without inverter control or while held"),
+        ("run_rewrites_unconfirmed", _test_run_rewrites_unconfirmed, "The settings cycle rewrites a control register whose read failed last cycle"),
+        ("evc_direct_setting", _test_evc_direct_setting, "ge_cloud_evc_direct starts GE Cloud Direct for the EV charger alone"),
+        ("inverter_roles", _test_inverter_roles_from_settings, "ge_cloud_direct monitors the inverter, ge_cloud_inverter_control controls it"),
+        ("evc_control_off_releases_held", _test_evc_control_off_releases_held, "EVC control turned off in config still releases a charger an earlier session stopped"),
+        ("evc_only_run", _test_evc_only_run, "EV charger only never reads, writes or reports an inverter"),
+        ("evc_only_not_inverter_source", _test_evc_only_not_inverter_source, "EV charger only is not an inverter source"),
         ("enable_defaults_read_only", _test_run_read_only_skips_reset, "Enable defaults skipped in read-only mode"),
         ("enable_defaults_after_read_only", _test_run_enables_reset_after_read_only, "Enable defaults on first non-read-only run"),
         ("enable_defaults_24h", _test_run_enables_reset_after_24h, "Enable defaults re-runs after 24 hours"),
@@ -581,6 +645,8 @@ def _test_run_reports_auth_denied_scoped(my_predbat):
         ge_cloud.async_get_evc_device_data = benign
         ge_cloud.async_get_evc_sessions = benign
         ge_cloud.publish_evc_data = benign
+        # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+        ge_cloud.async_get_account = benign
 
         denied = "access denied"
 
@@ -589,7 +655,7 @@ def _test_run_reports_auth_denied_scoped(my_predbat):
         ge_cloud.async_get_inverter_status = status_auth_fail
         ge_cloud.async_get_evc_device = evc_clears_flag
         status_messages.clear()
-        await ge_cloud.run(seconds=120, first=False)
+        await ge_cloud.run(seconds=300, first=False)
         if not any(denied in m for m in status_messages):
             print("ERROR: inverter auth failure on a poll cycle should report access-denied, got {}".format(status_messages))
             return 1
@@ -607,7 +673,7 @@ def _test_run_reports_auth_denied_scoped(my_predbat):
         ge_cloud.async_get_inverter_status = status_ok
         ge_cloud.async_get_evc_device = evc_sets_flag
         status_messages.clear()
-        await ge_cloud.run(seconds=120, first=False)
+        await ge_cloud.run(seconds=300, first=False)
         if any(denied in m for m in status_messages):
             print("ERROR: an EVC-only auth failure must not report inverter access-denied, got {}".format(status_messages))
             return 1
@@ -638,6 +704,43 @@ def _test_async_get_inverter_data_non_auth_clears_flag(my_predbat):
                     if ge_cloud.api_auth_failed:
                         print("ERROR: a {} response should clear api_auth_failed (not an auth failure)".format(status))
                         return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rejection_logs_name_device_and_setting(my_predbat):
+    """A settings read GivEnergy rejects must log the device serial and setting id it was for, not the
+    raw endpoint template with literal {inverter_serial_number}/{setting_id} placeholders (#5777) -
+    for the per-attempt retryable warning, the retries-exhausted warning and the terminal one."""
+
+    async def test():
+        expected = "inverter/inv001/settings/17/read"
+        cases = [
+            # (description, HTTP status, response body, expected log fragments)
+            ("retryable -1", 200, {"data": {"success": True, "value": -1}}, ["Request to {} was rejected: the device did not respond before the request timed out (code -1)".format(expected)]),
+            ("terminal -7", 200, {"data": {"success": False, "value": -7, "message": "Inverter Locked"}}, ["Request to {} was rejected: Inverter Locked (code -7), not retrying".format(expected)]),
+            ("retries exhausted", 500, {"error": "x"}, ["Failed to get data from {}, response code 500".format(expected), "Failed to get data from {}".format(expected)]),
+        ]
+        for description, status, body, fragments in cases:
+            ge_cloud = MockGECloudDirect()
+            mock_response = create_aiohttp_mock_response(status=status, json_data=body)
+            mock_session = create_aiohttp_mock_session(mock_response)
+
+            with patch("aiohttp.ClientSession") as mock_session_class:
+                with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                    mock_session_class.return_value = mock_session
+                    await ge_cloud.async_get_inverter_data_retry(GE_API_INVERTER_READ_SETTING, serial="inv001", setting_id=17, post=True)
+
+            templated = [message for message in ge_cloud.log_messages if "{inverter_serial_number}" in message or "{setting_id}" in message]
+            if templated:
+                print("ERROR: {}: log printed the unformatted endpoint template: {}".format(description, templated))
+                return 1
+            # Matched as line endings, so the retry wrapper's bare "Failed to get data from <path>" is told apart from the per-request one
+            for fragment in fragments:
+                if not any(message.endswith(fragment) for message in ge_cloud.log_messages):
+                    print("ERROR: {}: expected a log ending '{}', got {}".format(description, fragment, ge_cloud.log_messages))
+                    return 1
         return 0
 
     return run_async(test())
@@ -674,13 +777,17 @@ def _test_run_auth_status_reported_on_transition_only(my_predbat):
         ge_cloud.publish_meter = benign
         ge_cloud.async_get_device_info = benign
         ge_cloud.publish_info = benign
+        # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+        ge_cloud.async_get_account = benign
+        # The 600s tick is also a register read
+        ge_cloud.async_get_inverter_settings = benign
 
         denied = "access denied"
 
         # Two consecutive denied poll cycles -> reported only once.
         ge_cloud.async_get_inverter_status = status_auth_fail
-        await ge_cloud.run(seconds=120, first=False)
-        await ge_cloud.run(seconds=240, first=False)
+        await ge_cloud.run(seconds=300, first=False)
+        await ge_cloud.run(seconds=600, first=False)
         count = sum(1 for m in status_messages if denied in m)
         if count != 1:
             print("ERROR: a persistent auth denial should report once (transition), got {} reports".format(count))
@@ -688,10 +795,10 @@ def _test_run_auth_status_reported_on_transition_only(my_predbat):
 
         # Recover, then deny again -> reported again (new episode).
         ge_cloud.async_get_inverter_status = status_ok
-        await ge_cloud.run(seconds=360, first=False)
+        await ge_cloud.run(seconds=900, first=False)
         ge_cloud.async_get_inverter_status = status_auth_fail
         status_messages.clear()
-        await ge_cloud.run(seconds=480, first=False)
+        await ge_cloud.run(seconds=1200, first=False)
         if not any(denied in m for m in status_messages):
             print("ERROR: a new denial episode after recovery should report again")
             return 1
@@ -2072,6 +2179,13 @@ def _test_async_get_evc_device_data(my_predbat):
             if result.get(21) != 230:  # Voltage
                 print(f"ERROR: Expected Voltage 230, got {result.get(21)}")
                 return 1
+            # A fresh data point is remembered by its own timestamp (the latest point's), so the reading ages out
+            # 20 minutes after the charger last sent data, not after the poll that happened to see it
+            expected_fresh = datetime(2025, 12, 24, 12, 5, tzinfo=timezone.utc)
+            if ge_cloud.evc_data_fresh.get(test_uuid) != expected_fresh:
+                print(f"ERROR: Expected a fresh data point at {expected_fresh}, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
+                return 1
+            fresh_at = ge_cloud.evc_data_fresh[test_uuid]
 
         # Scenario 2: No data returned (network issue) - should return previous data
         previous_data = {1: 25.0, 13: 5750, 19: 70}
@@ -2087,6 +2201,10 @@ def _test_async_get_evc_device_data(my_predbat):
             # Should return previous data when API fails
             if result != previous_data:
                 print(f"ERROR: Expected previous data to be returned, got {result}")
+                return 1
+            # ...and it is not a fresh data point
+            if ge_cloud.evc_data_fresh.get(test_uuid) != fresh_at:
+                print(f"ERROR: A failed read should leave the last fresh time alone, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
                 return 1
 
         # Scenario 3: Empty data array - should return previous data (bug fix)
@@ -2582,6 +2700,12 @@ def _test_settings_saved_to_storage(my_predbat):
         ge_cloud.publish_registers = mock_publish_registers
         ge_cloud.enable_default_options = mock_enable_default_options
 
+        async def mock_get_account():
+            return {}
+
+        # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+        ge_cloud.async_get_account = mock_get_account
+
         result = await ge_cloud.run(seconds=0, first=True)
         if not result:
             print("ERROR: run() should return True")
@@ -2604,14 +2728,16 @@ def _test_settings_saved_to_storage(my_predbat):
 
 
 def _test_settings_restored_from_fresh_cache(my_predbat):
-    """Settings poll is skipped on first run when storage cache is < 10 minutes old."""
+    """The full settings read is skipped on first run when storage holds a full read under 7 days old."""
 
     async def test():
         storage = _make_async_storage_mock()
 
-        # Pre-populate in-memory storage with settings (age() will return 0 = fresh)
+        # Pre-populate storage with settings whose last full read is recent
         cached_settings = {"inv001": {"sid-1": {"name": "Battery Reserve", "value": 4, "validation_rules": ["between:0,100"], "validation": ""}}}
         await storage.save("gecloud", "settings", cached_settings)
+        stamp = datetime.now(timezone.utc).isoformat()
+        await storage.save("gecloud", "settings_read", {"inv001": {"full": stamp, "control": stamp}})
 
         ge_cloud = MockGECloudDirect()
         ge_cloud._mock_storage = storage
@@ -2664,6 +2790,12 @@ def _test_settings_restored_from_fresh_cache(my_predbat):
         ge_cloud.async_get_inverter_settings = mock_get_inverter_settings
         ge_cloud.publish_registers = mock_publish_registers
         ge_cloud.enable_default_options = mock_enable_default_options
+
+        async def mock_get_account():
+            return {}
+
+        # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+        ge_cloud.async_get_account = mock_get_account
 
         result = await ge_cloud.run(seconds=0, first=True)
         if not result:
@@ -2745,8 +2877,9 @@ def _test_run_method(my_predbat):
             call_order.append(f"async_get_evc_sessions:{uuid}")
             return []
 
-        async def mock_publish_evc_data(serial, data):
+        async def mock_publish_evc_data(serial, data, stale=False):
             call_order.append(f"publish_evc_data:{serial}")
+            stale_flags.append((serial, stale))
 
         async def mock_publish_evc_device(serial, device):
             call_order.append(f"publish_evc_device:{serial}")
@@ -2791,6 +2924,7 @@ def _test_run_method(my_predbat):
 
         # Test first run (first=True, seconds=0)
         call_order = []
+        stale_flags = []
         result = await ge_cloud.run(seconds=0, first=True)
 
         if not result:
@@ -2830,6 +2964,19 @@ def _test_run_method(my_predbat):
             print("Got:      {}".format(call_order))
             return 1
 
+        # The run loop tells publish_evc_data whether the charger's data is stale: with no fresh data point yet it is,
+        # so the import power (car_charging_now) is published unknown rather than as a reading nobody sent
+        if stale_flags != [("evc-serial-001", True)]:
+            print("ERROR: publish_evc_data should be told the data is stale with no fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh["evc-001"] = ge_cloud.now_utc_exact
+        stale_flags = []
+        await ge_cloud.run(seconds=300, first=False)
+        if stale_flags != [("evc-serial-001", False)]:
+            print("ERROR: publish_evc_data should be told the data is fresh after a fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh.pop("evc-001", None)
+
         # The EVC wiring is off unless asked for - it registers a car and moves num_cars,
         # so an existing ge_cloud_automatic user must not get it from an upgrade alone
         if "async_automatic_config_evc" in call_order:
@@ -2846,9 +2993,9 @@ def _test_run_method(my_predbat):
             return 1
         ge_cloud.automatic_evc = False
 
-        # Test subsequent run at seconds=120 (not first, but divisible by 120)
+        # Test subsequent run at seconds=300 (not first, on the 5 minute poll); device info is daily, so not read again
         call_order = []
-        result = await ge_cloud.run(seconds=120, first=False)
+        result = await ge_cloud.run(seconds=300, first=False)
 
         if not result:
             print("ERROR: run() should return True on success")
@@ -2860,7 +3007,6 @@ def _test_run_method(my_predbat):
             "publish_status:inv001",
             "async_get_inverter_meter:inv001",
             "publish_meter:inv001",
-            "async_get_device_info:inv001",
             "publish_info:inv001",
             "async_get_evc_device:evc-001",
             "async_get_evc_device_data:evc-001",
@@ -2870,12 +3016,12 @@ def _test_run_method(my_predbat):
         ]
 
         if call_order != expected_order_120:
-            print("ERROR: Call order mismatch at seconds=120")
+            print("ERROR: Call order mismatch at seconds=300")
             print("Expected: {}".format(expected_order_120))
             print("Got:      {}".format(call_order))
             return 1
 
-        # Test run at seconds=600 (10 minutes, should also fetch settings)
+        # Test run at seconds=600 (10 minutes): the registers were read in full at start-up, so none is read again
         call_order = []
         result = await ge_cloud.run(seconds=600, first=False)
 
@@ -2884,15 +3030,12 @@ def _test_run_method(my_predbat):
             "publish_status:inv001",
             "async_get_inverter_meter:inv001",
             "publish_meter:inv001",
-            "async_get_device_info:inv001",
             "publish_info:inv001",
             "async_get_evc_device:evc-001",
             "async_get_evc_device_data:evc-001",
             "async_get_evc_sessions:evc-001",
             "publish_evc_data:evc-serial-001",
             "publish_evc_device:evc-serial-001",
-            "async_get_inverter_settings:inv001",
-            "publish_registers:inv001",
         ]
 
         if call_order != expected_order_600:
@@ -2990,8 +3133,8 @@ def _test_ems_slot_overrides(my_predbat):
 
 
 def _test_run_ems_rereads_inverter_settings(my_predbat):
-    """Under EMS control the battery inverters' settings must be re-read on a slow cadence, and a
-    slot 1 window that would override the EMS must be reported once per episode (#5103).
+    """Under EMS control the battery inverters' watched slot 1 windows are read with the control registers
+    every 12 hours, and a slot 1 window that would override the EMS must be reported once per episode (#5103).
     """
 
     async def test():
@@ -3012,6 +3155,9 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
             "54": _ems_time_register("DC Discharge 1 End Time", "23:59"),
         }
         ge_cloud.settings = {"inv001": dict(inverter_registers), "ems001": {}}
+        now = ge_cloud.now_utc_exact
+        # Both devices were read in full and for control just now
+        ge_cloud.settings_read_stamps = {device: {"full": now, "control": now} for device in ge_cloud.device_list}
 
         settings_reads = []
         status_messages = []
@@ -3025,8 +3171,18 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
             return {}
 
         async def mock_get_inverter_settings(device, first, previous):
-            settings_reads.append(device)
+            settings_reads.append((device, "all"))
             return dict(inverter_registers) if device == "inv001" else {}
+
+        async def mock_read_inverter_settings(device, previous=None, keys=None, first=False):
+            settings_reads.append((device, sorted(keys)))
+            return dict(inverter_registers) if device == "inv001" else {}
+
+        async def control_cycle(seconds):
+            """Run a settings cycle once the control registers are 12 hours old."""
+            for device in ge_cloud.device_list:
+                ge_cloud.settings_read_stamps[device]["control"] = now - timedelta(seconds=CONTROL_SETTINGS_REFRESH_SECONDS)
+            await ge_cloud.run(seconds=seconds, first=False)
 
         async def mock_publish_registers(device, settings, select_key=None):
             return None
@@ -3041,6 +3197,7 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
         ge_cloud.publish_info = benign
         ge_cloud.publish_site_export_limit = benign
         ge_cloud.async_get_inverter_settings = mock_get_inverter_settings
+        ge_cloud.read_inverter_settings = mock_read_inverter_settings
         ge_cloud.publish_registers = mock_publish_registers
 
         # The hourly cadence is also when the device list is re-read (#5294); the plant is unchanged
@@ -3053,20 +3210,20 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
         ge_cloud.async_get_devices = mock_get_devices
         ge_cloud.async_get_evc_devices = mock_get_evc_devices
 
-        # A 10-minute settings cycle still only re-reads the EMS - the battery inverters are not the
-        # control device and re-reading them every cycle is what #4232 warns about
+        # A 10-minute settings cycle reads nothing: the EMS follows the same rules as any device
         settings_reads.clear()
         await ge_cloud.run(seconds=600, first=False)
-        if settings_reads != ["ems001"]:
-            print("ERROR: at seconds=600 only the EMS should be re-read, got {}".format(settings_reads))
+        if settings_reads:
+            print("ERROR: at seconds=600 nothing should be re-read, got {}".format(settings_reads))
             return 1
 
-        # ... but on the hourly cadence the battery inverter is re-read, so a slot changed behind
-        # Predbat's back becomes visible without a restart
+        # ... but on the 12 hour control cadence the battery inverter's slot 1 windows are read, so a slot
+        # changed behind Predbat's back becomes visible without a restart. Nothing names an EMS register in
+        # apps.yaml here, so the EMS has no control registers to read.
         settings_reads.clear()
-        await ge_cloud.run(seconds=SETTINGS_SLOW_REFRESH_SECONDS, first=False)
-        if settings_reads != ["inv001", "ems001"]:
-            print("ERROR: at the slow refresh cadence the battery inverter should be re-read, got {}".format(settings_reads))
+        await control_cycle(1200)
+        if settings_reads != [("inv001", ["17", "18", "53", "54"])]:
+            print("ERROR: the control read should cover the battery inverter's slot 1 windows, got {}".format(settings_reads))
             return 1
 
         # Nothing to warn about while slot 1 spans the whole day
@@ -3077,7 +3234,7 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
         # Now the reported failure arrives: slot 1 discharge ends at 19:00
         inverter_registers["54"] = _ems_time_register("DC Discharge 1 End Time", "19:00")
         ge_cloud.log_messages.clear()
-        await ge_cloud.run(seconds=SETTINGS_SLOW_REFRESH_SECONDS * 2, first=False)
+        await control_cycle(1800)
 
         if len(status_messages) != 1:
             print("ERROR: the slot override should raise exactly one status, got {}".format(status_messages))
@@ -3091,16 +3248,16 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
             return 1
 
         # A standing misconfiguration must not re-raise the status every hour
-        await ge_cloud.run(seconds=SETTINGS_SLOW_REFRESH_SECONDS * 3, first=False)
+        await control_cycle(2400)
         if len(status_messages) != 1:
             print("ERROR: a standing slot override should be reported once per episode, got {}".format(status_messages))
             return 1
 
         # Once it is put back the state is re-armed, so a later recurrence is reported again
         inverter_registers["54"] = _ems_time_register("DC Discharge 1 End Time", "23:59")
-        await ge_cloud.run(seconds=SETTINGS_SLOW_REFRESH_SECONDS * 4, first=False)
+        await control_cycle(3000)
         inverter_registers["54"] = _ems_time_register("DC Discharge 1 End Time", "19:00")
-        await ge_cloud.run(seconds=SETTINGS_SLOW_REFRESH_SECONDS * 5, first=False)
+        await control_cycle(4200)
         if len(status_messages) != 2:
             print("ERROR: a recurrence after a clean read should be reported again, got {}".format(status_messages))
             return 1
@@ -3140,7 +3297,7 @@ def _make_rediscovery_ge_cloud(devices, evc_devices=None):
     ge_cloud = MockGECloudDirect()
     ge_cloud.automatic = True
     api = {"devices": devices, "evc": evc_devices or []}
-    calls = {"get_devices": 0, "status": [], "settings": [], "evc_polled": [], "automatic": [], "automatic_evc": 0, "defaults": []}
+    calls = {"get_devices": 0, "status": [], "settings": [], "evc_polled": [], "automatic": [], "automatic_evc": 0, "defaults": [], "site": 0}
 
     async def benign(*args, **kwargs):
         return {}
@@ -3179,8 +3336,11 @@ def _make_rediscovery_ge_cloud(devices, evc_devices=None):
     async def enable_defaults(device, settings):
         calls["defaults"].append(device)
 
+    async def update_site(first):
+        calls["site"] += 1
+
     ge_cloud.update_account = benign
-    ge_cloud.update_site = benign
+    ge_cloud.update_site = update_site
     ge_cloud.async_get_devices = get_devices
     ge_cloud.async_get_evc_devices = get_evc_devices
     ge_cloud.async_get_inverter_status = get_status
@@ -3286,7 +3446,7 @@ def _test_run_rediscovers_removed_inverter(my_predbat):
             print("ERROR: the removed inverter should not be polled, got status {} settings {}".format(calls["status"], calls["settings"]))
             return 1
         # Anything kept for it would be republished or acted on as if it were live
-        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list"):
+        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list", "unconfirmed_settings"):
             if "inv002" in getattr(ge_cloud, name):
                 print("ERROR: {} should no longer hold the removed inverter, got {}".format(name, list(getattr(ge_cloud, name).keys())))
                 return 1
@@ -3359,8 +3519,9 @@ def _test_run_rediscovery_topology_change(my_predbat):
     async def test():
         ge_cloud, api, calls = _make_rediscovery_ge_cloud(_gec_devices(battery=["inv001"]))
         await ge_cloud.run(seconds=0, first=True)
-        if ge_cloud.device_list != ["inv001"] or ge_cloud.gateway_device or ge_cloud.ems_device or not ge_cloud.polling_mode:
-            print("ERROR: startup should poll inv001 directly, got {} gateway {} ems {} polling {}".format(ge_cloud.device_list, ge_cloud.gateway_device, ge_cloud.ems_device, ge_cloud.polling_mode))
+        # polling_mode (every register every 10 minutes) is now only on with ge_cloud_poll_settings
+        if ge_cloud.device_list != ["inv001"] or ge_cloud.gateway_device or ge_cloud.ems_device or ge_cloud.polling_mode:
+            print("ERROR: startup should poll inv001 directly without the 10-minute sweep, got {} gateway {} ems {} polling {}".format(ge_cloud.device_list, ge_cloud.gateway_device, ge_cloud.ems_device, ge_cloud.polling_mode))
             return 1
 
         # A second inverter behind a Gateway: the Gateway becomes the only polled device
@@ -3418,8 +3579,9 @@ def _test_run_rediscovery_reads_new_device_settings(my_predbat):
             _reset_rediscovery_calls(calls)
             await ge_cloud.run(seconds=1860, first=False)
 
-        if sorted(calls["settings"]) != ["ems001", "inv002"]:
-            print("ERROR: the new inverter and the EMS should be read, the existing inverter left to the slow refresh, got {}".format(calls["settings"]))
+        # The EMS follows the same register rules as any device now, so only the device just found is read in full
+        if sorted(calls["settings"]) != ["inv002"]:
+            print("ERROR: only the new inverter should be read in full, got {}".format(calls["settings"]))
             return 1
         if "inv002" not in ge_cloud.settings:
             print("ERROR: the new inverter's settings should be held, got {}".format(list(ge_cloud.settings.keys())))
@@ -3623,6 +3785,54 @@ def _test_settings_cache_drops_departed_devices(my_predbat):
             print("ERROR: the cache should keep only the devices found at startup, got {}".format(list(ge_cloud.settings)))
             return 1
         return 0
+
+    return run_async(test())
+
+
+def _test_automatic_config_full_power_discharge_eco(my_predbat):
+    """An inverter GE Cloud flags as exporting at full power in eco mode gets no inverter_mode, so Predbat never turns eco off to export"""
+
+    async def test():
+        devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+        ge = MockGECloudDirect()
+        eco = {"name": "Enable Eco Mode", "value": True, "validation_rules": ["boolean"]}
+        ge.settings = {"battery001": {"1": dict(eco)}, "battery002": {"1": dict(eco)}}
+        ge.info = {"battery001": {"flags": ["full-power-discharge-in-eco-mode"]}, "battery002": {"flags": []}}
+        await ge.async_automatic_config(devices)
+        if ge.config_args.get("inverter_mode") != [None, "switch.predbat_gecloud_battery002_enable_eco_mode"]:
+            print("ERROR: the flagged inverter should have no inverter_mode and the other its eco switch, got {}".format(ge.config_args.get("inverter_mode")))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_default_options_restore_full_power_eco(my_predbat):
+    """The default options pass turns eco back on for an inverter that exports at full power in eco mode, and leaves others alone"""
+
+    async def test():
+        failed = 0
+        for flags, expect_write in ((["full-power-discharge-in-eco-mode"], True), ([], False)):
+            ge = MockGECloudDirect()
+            registers = {"1": {"name": "Enable Eco Mode", "value": False, "validation_rules": ["boolean"]}}
+            ge.settings = {"inv001": registers}
+            ge.info = {"inv001": {"flags": flags}}
+            writes = []
+
+            async def mock_write(serial, setting_id, value):
+                writes.append((serial, setting_id, value))
+                return {"value": value}
+
+            async def mock_publish(*args, **kwargs):
+                pass
+
+            ge.async_write_inverter_setting = mock_write
+            ge.publish_registers = mock_publish
+            await ge.enable_default_options("inv001", registers)
+            if (writes == [("inv001", "1", True)]) != expect_write or (not expect_write and writes):
+                print("ERROR: flags {} should {}write eco on, got {}".format(flags, "" if expect_write else "not ", writes))
+                failed = 1
+        return failed
 
     return run_async(test())
 
@@ -4253,8 +4463,9 @@ def _test_async_write_inverter_setting_success(my_predbat):
                 print("ERROR: Expected None when value is error code, got {}".format(result2))
                 return 1
 
-            if call_count[0] != 10:
-                print("ERROR: Expected 10 retry attempts for error value code, got {}".format(call_count[0]))
+            # A device timeout keeps its retries, but only DEVICE_TIMEOUT_ATTEMPTS of them
+            if call_count[0] != DEVICE_TIMEOUT_ATTEMPTS:
+                print("ERROR: Expected {} attempts for a device timeout, got {}".format(DEVICE_TIMEOUT_ATTEMPTS, call_count[0]))
                 return 1
 
             return 0
@@ -4422,6 +4633,165 @@ def _test_async_write_inverter_setting_locked(my_predbat):
     return run_async(test())
 
 
+def _test_device_hold_on_device_level_codes(my_predbat):
+    """
+    Offline (-2), no response (-6) and locked (-7) hold off the device's setting reads and writes.
+
+    A retry seconds later almost never clears these, so each costs one call, not RETRIES of them; while
+    the hold lasts, reads and writes to that device fail without a call and other devices are unaffected.
+    """
+
+    async def test():
+        for code in [-2, -6, -7]:
+            for op in ["read", "write"]:
+                ge_cloud = MockGECloudDirect()
+                ge_cloud.pending_writes["inv1"] = []
+                ge_cloud.pending_writes["inv2"] = []
+                calls = []
+
+                async def mock_get_data(endpoint, serial, setting_id, *args, **kwargs):
+                    calls.append(serial)
+                    if serial == "inv2":
+                        return {"value": 50}
+                    if code == -7:
+                        raise GECloudTerminalError(-7, "Inverter Locked", "inverter_locked")
+                    return {"value": code, "success": False, "message": "device problem"}
+
+                ge_cloud.async_get_inverter_data = mock_get_data
+                action = ge_cloud.async_read_inverter_setting if op == "read" else (lambda serial, sid: ge_cloud.async_write_inverter_setting(serial, sid, "10"))
+
+                with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                    result = await action("inv1", 77)
+                    if result is not None:
+                        print("ERROR: code {} {}: expected None, got {}".format(code, op, result))
+                        return 1
+                    if len(calls) != 1:
+                        print("ERROR: code {} {}: expected 1 call, not a retry burst, got {}".format(code, op, len(calls)))
+                        return 1
+                    hold = ge_cloud.device_hold.get("inv1")
+                    if not hold or hold["seconds"] != DEVICE_HOLD_INITIAL_SECONDS or hold["code"] != code:
+                        print("ERROR: code {} {}: expected a {}s hold, got {}".format(code, op, DEVICE_HOLD_INITIAL_SECONDS, hold))
+                        return 1
+
+                    # Held: no calls for this device, whether read or write
+                    await ge_cloud.async_read_inverter_setting("inv1", 78)
+                    await ge_cloud.async_write_inverter_setting("inv1", 78, "1")
+                    if len(calls) != 1:
+                        print("ERROR: code {} {}: expected no calls while held, got {}".format(code, op, calls))
+                        return 1
+
+                    # Another device is not held
+                    result = await ge_cloud.async_read_inverter_setting("inv2", 77)
+                    if result != {"value": 50} or calls[-1] != "inv2":
+                        print("ERROR: code {} {}: expected another device to be read normally, got {}".format(code, op, result))
+                        return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_device_hold_probe_escalates_and_clears(my_predbat):
+    """The first request after a hold is the probe: a repeat failure doubles the hold up to the cap, a success clears it"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.pending_writes["inv1"] = []
+        responses = []
+        calls = [0]
+
+        async def mock_get_data(*args, **kwargs):
+            calls[0] += 1
+            return responses.pop(0)
+
+        ge_cloud.async_get_inverter_data = mock_get_data
+        start = ge_cloud._now_utc_exact
+
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            expected = DEVICE_HOLD_INITIAL_SECONDS
+            for attempt in range(6):
+                responses.append({"value": -2, "success": False})
+                await ge_cloud.async_write_inverter_setting("inv1", 72, "10")
+                hold = ge_cloud.device_hold["inv1"]
+                if hold["seconds"] != expected:
+                    print("ERROR: probe {}: expected a {}s hold, got {}".format(attempt, expected, hold["seconds"]))
+                    return 1
+                # Just after the hold expires the next write is sent as the probe
+                ge_cloud._now_utc_exact = hold["until"] + timedelta(seconds=1)
+                expected = min(expected * 2, DEVICE_HOLD_MAX_SECONDS)
+            if calls[0] != 6:
+                print("ERROR: expected one call per probe, got {}".format(calls[0]))
+                return 1
+
+            # A successful probe clears the hold, and the next write goes straight through
+            responses.append({"value": 10})
+            result = await ge_cloud.async_write_inverter_setting("inv1", 72, "10")
+            if result != {"value": 10} or "inv1" in ge_cloud.device_hold:
+                print("ERROR: expected a successful probe to clear the hold, got {} / {}".format(result, ge_cloud.device_hold))
+                return 1
+            if not any("hold off cleared" in message for message in ge_cloud.log_messages):
+                print("ERROR: expected the cleared hold to be logged")
+                return 1
+
+            # A failure long after the last hold ended starts from the initial hold again
+            ge_cloud.device_hold["inv1"] = {"until": start, "seconds": DEVICE_HOLD_MAX_SECONDS, "code": -2}
+            ge_cloud._now_utc_exact = start + timedelta(seconds=DEVICE_HOLD_MAX_SECONDS + 60)
+            responses.append({"value": -6, "success": False})
+            # Not 72, whose write above is answered from pending_writes without a call
+            await ge_cloud.async_read_inverter_setting("inv1", 73)
+            if ge_cloud.device_hold["inv1"]["seconds"] != DEVICE_HOLD_INITIAL_SECONDS:
+                print("ERROR: expected a stale hold to restart at {}s, got {}".format(DEVICE_HOLD_INITIAL_SECONDS, ge_cloud.device_hold["inv1"]))
+                return 1
+
+            # A second failure while already held (two reads run side by side) does not escalate it
+            ge_cloud.hold_device("inv1", -6)
+            if ge_cloud.device_hold["inv1"]["seconds"] != DEVICE_HOLD_INITIAL_SECONDS:
+                print("ERROR: expected a failure during a hold to leave it at {}s, got {}".format(DEVICE_HOLD_INITIAL_SECONDS, ge_cloud.device_hold["inv1"]))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_device_timeout_retries_capped(my_predbat):
+    """A device timeout (-1) clears on a retry, so it is retried - but only DEVICE_TIMEOUT_ATTEMPTS times - and never holds the device"""
+
+    async def test():
+        # Recovers on the second attempt
+        ge_cloud = MockGECloudDirect()
+        responses = [{"value": -1, "success": False}, {"value": 42}]
+
+        async def mock_recover(*args, **kwargs):
+            return responses.pop(0)
+
+        ge_cloud.async_get_inverter_data = mock_recover
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            result = await ge_cloud.async_read_inverter_setting("inv1", 77)
+        if result != {"value": 42}:
+            print("ERROR: expected the retry after a timeout to succeed, got {}".format(result))
+            return 1
+
+        # Times out every time: gives up after DEVICE_TIMEOUT_ATTEMPTS, no hold
+        ge_cloud = MockGECloudDirect()
+        calls = [0]
+
+        async def mock_timeout(*args, **kwargs):
+            calls[0] += 1
+            return {"value": -1, "success": False}
+
+        ge_cloud.async_get_inverter_data = mock_timeout
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            result = await ge_cloud.async_read_inverter_setting("inv1", 77)
+        if result is not None or calls[0] != DEVICE_TIMEOUT_ATTEMPTS:
+            print("ERROR: expected {} timed out attempts then None, got {} attempts / {}".format(DEVICE_TIMEOUT_ATTEMPTS, calls[0], result))
+            return 1
+        if ge_cloud.device_hold:
+            print("ERROR: expected a timeout not to hold the device, got {}".format(ge_cloud.device_hold))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
 def _test_async_get_inverter_data_terminal_code_without_success_flag(my_predbat):
     """A terminal result code is a failure even when the body omits the success flag
 
@@ -4494,6 +4864,181 @@ def _test_async_get_inverter_data_negative_value_other_endpoint(my_predbat):
 # =============================================================================
 
 
+def _reread_trigger_setup(start):
+    """A GE Cloud mock with a real control monitor, Predbat not in read only, its clock at start"""
+    ge_cloud = MockGECloudDirect()
+    monitor = ControlMonitor()
+    ge_cloud.base.control_monitor = monitor
+    ge_cloud.base.set_read_only = False
+    ge_cloud._now_utc_exact = start
+    return ge_cloud, monitor
+
+
+def _reread_check_at(ge_cloud, when, first=False):
+    """Run the re-read triggers at when and return the reason they set, clearing it as the control read does"""
+    ge_cloud._now_utc_exact = when
+    ge_cloud.check_control_reread_triggers(first)
+    reason = ge_cloud.control_reread_reason
+    ge_cloud.control_reread_reason = None
+    return reason
+
+
+def _confirm_export_failure(monitor, start):
+    """Fail an Exporting slot for inverter 0 from start (epoch seconds) and return when it was confirmed"""
+    monitor.set_expectation(0, MODE_EXPORTING, start, start + 3 * 60 * 60, 15.0, start)
+    confirmed = None
+    for reading in range(CONFIRM_READINGS):
+        confirmed = start + GRACE_S + reading * 60
+        monitor.observe(0, 0, 60.0, 0, 2525, confirmed)
+    return confirmed
+
+
+def _test_control_reread_restored_total_is_not_a_failure(my_predbat):
+    """
+    The lifetime failure total read back after a restart is not a new control failure.
+
+    GE Cloud takes its baseline on its first run, which comes before the plan cycle restores the
+    total. Counting the jump to the restored total as a failure started the 4 hour hold-off at
+    start-up, so a real failure 2.5 hours later was never re-read and a reverted reserve stayed wrong
+    for hours.
+    """
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    if _reread_check_at(ge_cloud, start, first=True) is not None:
+        print("ERROR: start-up asked for a control re-read")
+        return 1
+    monitor.restore([], 36)
+    reason = _reread_check_at(ge_cloud, start + timedelta(minutes=1))
+    if reason is not None or ge_cloud.control_failure_reread_stamp is not None:
+        print("ERROR: the restored total was taken as a control failure: reason {} stamp {}".format(reason, ge_cloud.control_failure_reread_stamp))
+        return 1
+    # A real failure that afternoon is re-read straight away
+    monitor.total += 1
+    reason = _reread_check_at(ge_cloud, start + timedelta(hours=2, minutes=33))
+    if reason != "control failure":
+        print("ERROR: a control failure after the restore was not re-read, reason {}".format(reason))
+        return 1
+    return 0
+
+
+def _test_control_reread_unrestored_total_still_a_failure(my_predbat):
+    """
+    A first failure on a fresh install is re-read, though the publish then marks the monitor restored.
+
+    publish_control_failures() sets restored when it first writes a total it never read back, so
+    restored flipping is not a sign of a restore; only what restore() added is.
+    """
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    # The total entity read unknown, so nothing was restored, and a real failure is counted
+    monitor.restore([], None)
+    monitor.total += 1
+    # As publish_control_failures() does once it writes a total above zero
+    monitor.restored = True
+    reason = _reread_check_at(ge_cloud, start + timedelta(minutes=10))
+    if reason != "control failure" or ge_cloud.control_failure_follow_up_at is None:
+        print("ERROR: a first failure on a fresh install was not re-read: reason {} follow-up {}".format(reason, ge_cloud.control_failure_follow_up_at))
+        return 1
+    return 0
+
+
+def _test_control_reread_follow_up_not_pushed_back(my_predbat):
+    """Failures counted while a follow-up is pending do not push it back - a stream of new slots must not postpone it forever."""
+    start = datetime(2026, 11, 27, 16, 20, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    confirmed = _confirm_export_failure(monitor, start.timestamp())
+    seen = datetime.fromtimestamp(confirmed, timezone.utc)
+    _reread_check_at(ge_cloud, seen)
+    # New failures every 10 minutes, as a mode flip between Exporting and Freeze exporting makes
+    for minutes in (10, 20):
+        monitor.total += 1
+        _reread_check_at(ge_cloud, seen + timedelta(minutes=minutes))
+    monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 25 * 60)
+    reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+    if reason != "control failure follow-up":
+        print("ERROR: later failures pushed the follow-up back: reason at 30 minutes {}".format(reason))
+        return 1
+    return 0
+
+
+def _test_control_reread_reason_kept_on_leaving_read_only(my_predbat):
+    """A control failure seen as Predbat leaves read only keeps its reason in the log, and the eco check still runs."""
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    ge_cloud.base.set_read_only = True
+    _reread_check_at(ge_cloud, start, first=True)
+    _reread_check_at(ge_cloud, start + timedelta(minutes=1))
+    monitor.total += 1
+    ge_cloud.base.set_read_only = False
+    ge_cloud._now_utc_exact = start + timedelta(minutes=2)
+    ge_cloud.check_control_reread_triggers(False)
+    if ge_cloud.control_reread_reason != "control failure, left read only" or not ge_cloud.control_reread_left_read_only:
+        print("ERROR: leaving read only replaced the control failure reason: reason {} left read only {}".format(ge_cloud.control_reread_reason, ge_cloud.control_reread_left_read_only))
+        return 1
+    return 0
+
+
+def _test_control_reread_follow_up(my_predbat):
+    """A control failure still failing 30 minutes after it was first seen is re-read once more; one that cleared is not."""
+    for cleared in (False, True):
+        start = datetime(2026, 11, 27, 16, 20, tzinfo=timezone.utc)
+        ge_cloud, monitor = _reread_trigger_setup(start)
+        _reread_check_at(ge_cloud, start, first=True)
+        confirmed = _confirm_export_failure(monitor, start.timestamp())
+        seen = datetime.fromtimestamp(confirmed, timezone.utc)
+        if _reread_check_at(ge_cloud, seen) != "control failure":
+            print("ERROR: the control failure was not re-read")
+            return 1
+        # Clears, or goes on failing, before the follow-up is due
+        monitor.observe(0, 2525 if cleared else 0, 60.0, 0, 2525, confirmed + 10 * 60)
+        if _reread_check_at(ge_cloud, seen + timedelta(minutes=29)) is not None:
+            print("ERROR: a follow-up re-read came before 30 minutes (cleared {})".format(cleared))
+            return 1
+        reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+        expected = None if cleared else "control failure follow-up"
+        if reason != expected:
+            print("ERROR: 30 minutes after a failure that {} the re-read reason was {}, expected {}".format("cleared" if cleared else "kept failing", reason, expected))
+            return 1
+        # Once only - the 12 hour cadence and later failures take it from there
+        monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 60 * 60)
+        reason = _reread_check_at(ge_cloud, seen + timedelta(hours=1, minutes=1))
+        if reason is not None:
+            print("ERROR: a second follow-up re-read, reason {} (cleared {})".format(reason, cleared))
+            return 1
+    return 0
+
+
+def _test_control_reread_follow_up_ignores_hold_off(my_predbat):
+    """A new failure inside the 4 hour hold-off is not re-read at once, but is followed up if still failing 30 minutes later."""
+    start = datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    # An earlier failure, long cleared, started the hold-off
+    monitor.total += 1
+    if _reread_check_at(ge_cloud, start + timedelta(minutes=1)) != "control failure":
+        print("ERROR: the first control failure was not re-read")
+        return 1
+    # Its follow-up falls due with nothing failing, so it reads nothing
+    if _reread_check_at(ge_cloud, start + timedelta(minutes=31)) is not None:
+        print("ERROR: a follow-up re-read with nothing failing")
+        return 1
+    # The real one, two hours later, inside the hold-off
+    later = start + timedelta(hours=2)
+    confirmed = _confirm_export_failure(monitor, later.timestamp())
+    seen = datetime.fromtimestamp(confirmed, timezone.utc)
+    if _reread_check_at(ge_cloud, seen) is not None:
+        print("ERROR: a failure inside the hold-off was re-read at once")
+        return 1
+    monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 20 * 60)
+    reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+    if reason != "control failure follow-up":
+        print("ERROR: a failure inside the hold-off still failing after 30 minutes was not followed up, reason {}".format(reason))
+        return 1
+    return 0
+
+
 def _test_switch_event(my_predbat):
     """Test switch event handler"""
 
@@ -4535,6 +5080,64 @@ def _test_switch_event(my_predbat):
                 return 1
             if write_calls[1]["value"] is not False:
                 print("ERROR: Expected value=False for turn_off, got {}".format(write_calls[1]["value"]))
+                return 1
+
+        return 0
+
+    return run_async(test())
+
+
+def _test_switch_event_writeonly_action(my_predbat):
+    """A write-only action register (Restart Inverter) writes its exact value on turn_on and nothing on turn_off"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+
+        # As GivEnergy lists it: {"id": 83, "name": "Restart Inverter", "validation": "Value can only be 100", "validation_rules": ["writeonly", "exact:100"]}
+        restart_entity = "switch.predbat_gecloud_test123_restart_inverter"
+        ge_cloud.register_entity_map[restart_entity] = {"key": 83, "device": "test123"}
+        # A write-only register without an exact value, to check it still writes True
+        action_entity = "switch.predbat_gecloud_test123_some_action"
+        ge_cloud.register_entity_map[action_entity] = {"key": 99, "device": "test123"}
+        ge_cloud.settings["test123"] = {
+            83: {"name": "Restart Inverter", "value": None, "validation": "Value can only be 100", "validation_rules": ["writeonly", "exact:100"]},
+            99: {"name": "Some Action", "value": None, "validation_rules": ["writeonly"]},
+        }
+
+        write_calls = []
+
+        async def mock_write(serial, setting_id, value):
+            write_calls.append({"serial": serial, "id": setting_id, "value": value})
+            # What the API answers for a successful write-only write
+            return {"value": "Set"}
+
+        async def mock_publish(*args, **kwargs):
+            pass
+
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            ge_cloud.async_write_inverter_setting = mock_write
+            ge_cloud.publish_registers = mock_publish
+
+            await ge_cloud.switch_event(restart_entity, "turn_on")
+            if write_calls != [{"serial": "test123", "id": 83, "value": "100"}]:
+                print("ERROR: Expected one write of '100' to setting 83 on turn_on, got {}".format(write_calls))
+                return 1
+
+            # A write-only register has no state to turn off, so nothing is written
+            await ge_cloud.switch_event(restart_entity, "turn_off")
+            if len(write_calls) != 1:
+                print("ERROR: Expected no write on turn_off of a write-only register, got {}".format(write_calls))
+                return 1
+
+            # Toggle fires the action again, however the last write left the stored value
+            await ge_cloud.switch_event(restart_entity, "toggle")
+            if len(write_calls) != 2 or write_calls[1]["value"] != "100":
+                print("ERROR: Expected toggle to write '100' to setting 83, got {}".format(write_calls))
+                return 1
+
+            await ge_cloud.switch_event(action_entity, "turn_on")
+            if len(write_calls) != 3 or write_calls[2]["value"] is not True:
+                print("ERROR: Expected a write-only register without an exact value to write True, got {}".format(write_calls))
                 return 1
 
         return 0
@@ -4811,6 +5414,133 @@ def _test_publish_meter(my_predbat):
     return 0
 
 
+def _ems_today(grid_import, grid_export, solar, discharge, charge):
+    """An EMS meter 'today' section with the given daily counters."""
+    return {"solar": solar, "grid": {"import": grid_import, "export": grid_export}, "battery": {"charge": charge, "discharge": discharge}, "consumption": 0}
+
+
+def _test_ems_load_today(my_predbat):
+    """
+    The EMS's load_today is the energy balance of its daily counters, held steady when GivEnergy resets those
+    counters at different moments around midnight.
+    """
+    entity = "sensor.predbat_gecloud_ems001_consumption_derived_today"
+    tz = pytz.timezone("Europe/London")
+
+    def at(day, hour, minute):
+        """A local time on November <day>."""
+        return tz.localize(datetime(2026, 11, day, hour, minute))
+
+    def fresh():
+        """A component whose EMS is ems001."""
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.ems_device = "ems001"
+        return ge_cloud
+
+    def load(ge_cloud):
+        """The published energy-balance load."""
+        return ge_cloud.dashboard_items[entity]["state"]
+
+    # The balance itself: import - export + solar + discharge - charge, never below 0
+    assert ems_load_balance(ems_today_counters(_ems_today(47.0, 30.1, 9.2, 32.8, 40.5))) == 47.0 - 30.1 + 9.2 + 32.8 - 40.5
+    assert ems_load_balance(ems_today_counters(_ems_today(0, 0, 0, 22.6, 23.4))) == 0.0, "a negative balance is clamped to 0"
+    assert ems_today_counters({"solar": 1.0}) is None, "no grid counters, nothing to balance"
+    assert ems_today_counters({"grid": {"import": "bad"}}) is None, "an unreadable counter gives no balance"
+    assert ems_today_counters({"grid": {"import": 2.0}}) == {"import": 2.0, "export": 0.0, "solar": 0.0, "discharge": 0.0, "charge": 0.0}, "a counter left out counts as 0"
+
+    # Published from publish_meter for the EMS only: a day that came to 18.4kWh, against 47kWh of grid import that was mostly battery charging
+    ge_cloud = fresh()
+    meter = {"today": _ems_today(47.0, 30.1, 9.2, 32.8, 40.5), "total": {"consumption": 21566.6}}
+    run_async(ge_cloud.publish_meter("ems001", meter))
+    assert load(ge_cloud) == 18.4, "expected 18.4 got {}".format(load(ge_cloud))
+    run_async(ge_cloud.publish_meter("battery001", meter))
+    assert "sensor.predbat_gecloud_battery001_consumption_derived_today" not in ge_cloud.dashboard_items, "only the EMS publishes the energy-balance load"
+    run_async(ge_cloud.publish_meter("ems001", {"today": {"solar": 1.0}}))
+    assert load(ge_cloud) == 18.4, "a section with no grid counters leaves the sensor alone"
+
+    # Grid and solar reset five minutes before the battery counters: the balance never runs away, and the new day starts from 0
+    ge_cloud = fresh()
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 22.3, 23.3), now=at(13, 23, 50)))
+    assert load(ge_cloud) == 82.8
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(0, 0, 0, 22.6, 23.4), now=at(13, 23, 55)))
+    assert load(ge_cloud) == 0.0, "partly reset: reads 0 until every counter has reset"
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(0.5, 0, 0, 0.2, 0.3), now=at(14, 0, 0)))
+    assert load(ge_cloud) == 0.4, "expected the new day's 0.4 got {}".format(load(ge_cloud))
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(3.3, 0, 0, 0.2, 1.7), now=at(14, 0, 20)))
+    assert load(ge_cloud) == 1.8
+
+    # The other way round: the battery counters reset first. A plain balance would jump to 83.8kWh here
+    ge_cloud = fresh()
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 22.3, 23.3), now=at(13, 23, 50)))
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 0.0, 0.1), now=at(13, 23, 55)))
+    assert load(ge_cloud) == 0.0, "battery counters reset first: must not jump to {}".format(ems_load_balance(ems_today_counters(_ems_today(68.5, 1.3, 16.6, 0.0, 0.1))))
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(0.4, 0, 0, 0.0, 0.2), now=at(14, 0, 0)))
+    assert load(ge_cloud) == 0.2
+
+    # A counter that falls during the day is a glitch, not a reset: each counter keeps its high point
+    ge_cloud = fresh()
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(30.0, 2.0, 5.0, 4.0, 20.0), now=at(14, 12, 0)))
+    assert load(ge_cloud) == 17.0
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(28.5, 2.0, 5.0, 4.0, 20.0), now=at(14, 12, 5)))
+    assert load(ge_cloud) == 17.0, "a midday fall in import must not lower the load"
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(31.0, 2.0, 5.0, 4.0, 20.0), now=at(14, 12, 10)))
+    assert load(ge_cloud) == 18.0
+
+    # A counter that never resets: after the window the new readings are taken as they are
+    ge_cloud = fresh()
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(40.0, 2.0, 5.0, 4.0, 20.0), now=at(13, 23, 50)))
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(0.1, 0.0, 0.0, 0.0, 20.0), now=at(14, 0, 0)))
+    assert load(ge_cloud) == 0.0
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(1.5, 0.0, 0.0, 0.0, 20.0), now=at(14, 0, 30)))
+    assert load(ge_cloud) == 0.0, "still inside the window"
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(3.0, 0.0, 0.0, 0.0, 20.5), now=at(14, 1, 0)))
+    assert load(ge_cloud) == 0.0, "a stuck counter gives a 0 balance until it moves, never a jump"
+    assert ge_cloud.ems_load_state["ems001"]["reset_from"] is None, "the reset ends once the window has passed"
+
+    # A restart part-way through a reset: the hold is kept in storage, so the new process carries on at 0 rather
+    # than publishing the partly reset counters' balance (83.7kWh here), which history would count as a second day's load
+    with tempfile.TemporaryDirectory() as tmpdir:
+        storage = StorageLocalFiles(tmpdir, print)
+        ge_cloud = fresh()
+        ge_cloud._mock_storage = storage
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 22.3, 23.3), now=at(13, 23, 50)))
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 0.0, 0.1), now=at(13, 23, 55)))
+        assert load(ge_cloud) == 0.0
+        assert "ems001" in run_async(storage.load("gecloud", "ems_load_reset")), "a reset in progress is kept in storage"
+        ge_cloud = fresh()
+        ge_cloud._mock_storage = storage
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(68.5, 1.3, 16.6, 0.0, 0.1), now=at(13, 23, 57)))
+        assert load(ge_cloud) == 0.0, "after a restart mid-reset the sensor must not rise to {}".format(ems_load_balance(ems_today_counters(_ems_today(68.5, 1.3, 16.6, 0.0, 0.1))))
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(0.4, 0, 0, 0.0, 0.2), now=at(14, 0, 0)))
+        assert load(ge_cloud) == 0.2, "the restored reset completes as it would have"
+        assert run_async(storage.load("gecloud", "ems_load_reset")) == {}, "a completed reset is cleared from storage"
+
+        # A reset kept from long ago has run its window: a restart takes the counters as they are
+        run_async(storage.save("gecloud", "ems_load_reset", {"ems001": {"reset_from": {"import": 68.5, "export": 1.3, "solar": 16.6, "discharge": 22.3, "charge": 23.3}, "reset_since": at(13, 23, 55).isoformat()}}, format="json"))
+        ge_cloud = fresh()
+        ge_cloud._mock_storage = storage
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(3.0, 0.0, 0.0, 1.0, 1.5), now=at(14, 9, 0)))
+        assert load(ge_cloud) == 2.5, "a stale reset in storage is ignored, got {}".format(load(ge_cloud))
+
+        # Nothing usable in storage: the counters are taken as they are
+        run_async(storage.save("gecloud", "ems_load_reset", {"ems001": {"reset_from": "bad", "reset_since": "bad"}}, format="json"))
+        ge_cloud = fresh()
+        ge_cloud._mock_storage = storage
+        run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(3.0, 0.0, 0.0, 1.0, 1.5), now=at(13, 23, 57)))
+        assert load(ge_cloud) == 2.5
+
+    # Polling stalled across midnight: the first reading of the new day is mid-morning, still taken as the reset
+    ge_cloud = fresh()
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(40.0, 2.0, 5.0, 4.0, 20.0), now=at(13, 22, 0)))
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(4.0, 0.0, 0.0, 1.0, 3.0), now=at(14, 9, 0)))
+    assert load(ge_cloud) == 2.0, "expected 2.0 got {}".format(load(ge_cloud))
+    # ...but a later fall that day is still a glitch
+    run_async(ge_cloud.publish_ems_load_today("ems001", _ems_today(2.5, 0.0, 0.0, 1.0, 3.0), now=at(14, 10, 0)))
+    assert load(ge_cloud) == 2.0
+
+    return 0
+
+
 def _test_publish_info(my_predbat):
     """Test publishing info entities"""
     ge_cloud = MockGECloudDirect()
@@ -4977,6 +5707,75 @@ def _test_publish_registers_bracketed_options(my_predbat):
         return 1
 
     return 0
+
+
+def _test_evc_data_stale(my_predbat):
+    """
+    A charger that stops returning data points (offline mid-charge) must not keep its last import power.
+
+    async_get_evc_device_data() returns the previous reading when GE Cloud has no data point, and the import power is
+    car_charging_now: left as it was, a charger that dropped off Wi-Fi at 7 kW held the house battery until it came back.
+    """
+
+    async def test():
+        ge = MockGECloudDirect()
+        uuid = "evc-001"
+        start = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+        ge._now_utc_exact = start
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A charger with no fresh data point yet should read as stale")
+            return 1
+
+        ge.evc_data_fresh[uuid] = start
+        ge._now_utc_exact = start + timedelta(minutes=19)
+        if ge.evc_data_stale(uuid):
+            print("ERROR: A data point 19 minutes old should not be stale")
+            return 1
+        ge._now_utc_exact = start + timedelta(minutes=21)
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A data point 21 minutes old should be stale")
+            return 1
+
+        # A data point stamped ahead of the clock (clock skew) is taken as now, never as fresh into the future
+        async def future_point(*args, **kwargs):
+            return {"data": [{"meter_id": 0, "timestamp": "2099-01-01T00:00:00Z", "measurements": [{"measurand": 13, "value": 7.2}]}]}
+
+        ge.async_get_inverter_data_retry = future_point
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge.async_get_evc_device_data(uuid, {})
+        if ge.evc_data_fresh.get(uuid) != ge.now_utc_exact:
+            print("ERROR: A future-stamped data point should be capped at now, got {}".format(ge.evc_data_fresh.get(uuid)))
+            return 1
+
+        # Stale: the import power is published unknown (no evidence - the charger has not said), the other readings are left as they were
+        await ge.publish_evc_data("EVC-001", {4: 150500, 13: 7.2}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale import power should be unknown, got {}".format(power))
+            return 1
+        energy = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_energy_active_import_register", {}).get("state")
+        if energy != 150.5:
+            print("ERROR: The energy register should still publish when stale, got {}".format(energy))
+            return 1
+
+        # Stale, and the last data point carried no import power at all: the entity is still cleared to unknown
+        ge.dashboard_items.pop("sensor.predbat_gecloud_evc-001_evc_power_active_import", None)
+        await ge.publish_evc_data("EVC-001", {4: 150500}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale with no import measurand, the import power should still be unknown, got {}".format(power))
+            return 1
+
+        # Fresh again: the reading is back
+        await ge.publish_evc_data("EVC-001", {13: 7.2}, stale=False)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != 7200:
+            print("ERROR: Fresh import power should be 7200, got {}".format(power))
+            return 1
+        return 0
+
+    return run_async(test())
 
 
 def _test_publish_evc_data(my_predbat):
@@ -5329,7 +6128,7 @@ def _test_async_automatic_config(my_predbat):
         assert ge.config_args.get("discharge_end_time") == ["select.predbat_gecloud_ems001_export_end_time_slot_1"]
 
         # EMS-specific sensors
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_ems001_consumption_total"]
+        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_ems001_consumption_derived_today"], "EMS load_today is the energy balance, not consumption_total which counts battery grid charging as load"
         assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_ems001_solar_total"]
         assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_ems001_grid_import_total"]
         assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_ems001_grid_export_total"]
@@ -6289,27 +7088,35 @@ def _test_publish_evc_device(my_predbat):
         await ge.publish_evc_device("EVC123456", {"serial_number": "EVC123456", "status": "charging"})
         status_entity = "sensor.predbat_gecloud_evc123456_evc_status"
         connected_entity = "binary_sensor.predbat_gecloud_evc123456_evc_car_connected"
+        plugged_entity = "binary_sensor.predbat_gecloud_evc123456_evc_car_plugged"
         assert ge.dashboard_items.get(status_entity, {}).get("state") == "charging", "EVC status should be published raw"
         assert ge.dashboard_items.get(connected_entity, {}).get("state") == "on", "A charging EVC should read as a car connected"
+        assert ge.dashboard_items.get(plugged_entity, {}).get("state") == "on", "A charging EVC should read as a car plugged in"
 
         # Test 2: idle means nothing is plugged in
         await ge.publish_evc_device("EVC123456", {"status": "idle"})
         assert ge.dashboard_items[connected_entity]["state"] == "off", "An idle EVC should read as no car connected"
+        assert ge.dashboard_items[plugged_entity]["state"] == "off", "An idle EVC should read as no car plugged in"
 
         # Test 3: the OCPP session stages count as connected, whatever their casing
         for status in ["Preparing", "SuspendedEV", "SuspendedEVSE", "Finishing", "Charging"]:
             await ge.publish_evc_device("EVC123456", {"status": status})
             assert ge.dashboard_items[connected_entity]["state"] == "on", "{} should read as a car connected".format(status)
+            assert ge.dashboard_items[plugged_entity]["state"] == "on", "{} should read as a car plugged in".format(status)
 
         # Test 4: the disconnected statuses, including a charger that has gone offline
         for status in ["Available", "offline", "Unavailable", "Faulted", "Reserved"]:
             await ge.publish_evc_device("EVC123456", {"status": status})
             assert ge.dashboard_items[connected_entity]["state"] == "off", "{} should read as no car connected".format(status)
+            # Only Available positively says nothing is plugged in - an offline or faulted charger is no reading, not an unplug
+            expected = "off" if status == "Available" else "unavailable"
+            assert ge.dashboard_items[plugged_entity]["state"] == expected, "{} should read {} for the plug, got {}".format(status, expected, ge.dashboard_items[plugged_entity]["state"])
 
         # Test 5: an unrecognised status is safe (no car) but says so once, not every poll
         ge.log_messages = []
         await ge.publish_evc_device("EVC123456", {"status": "not_a_real_status"})
         assert ge.dashboard_items[connected_entity]["state"] == "off", "An unknown status should read as no car connected"
+        assert ge.dashboard_items[plugged_entity]["state"] == "unavailable", "An unknown status is no reading for the plug"
         warnings = [message for message in ge.log_messages if "not_a_real_status" in message]
         assert len(warnings) == 1, "An unknown EVC status should be reported once, got {}".format(len(warnings))
         await ge.publish_evc_device("EVC123456", {"status": "not_a_real_status"})
@@ -6350,12 +7157,29 @@ def _test_async_automatic_config_evc(my_predbat):
             "binary_sensor.predbat_gecloud_evc100_evc_car_connected",
             "binary_sensor.predbat_gecloud_evc200_evc_car_connected",
         ], "car_charging_planned should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_planned"))
+        assert ge.config_args.get("car_charging_plugged") == [
+            "binary_sensor.predbat_gecloud_evc100_evc_car_plugged",
+            "binary_sensor.predbat_gecloud_evc200_evc_car_plugged",
+        ], "car_charging_plugged should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_plugged"))
         # Display-only live power, wired in the same serial order so it describes the same chargers
         assert ge.config_args.get("car_charging_power") == [
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
         ], "car_charging_power should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_power"))
+        # The charger's import power is the car_charging_now evidence, as for Ohme, Zappi, Wallbox and Hypervolt,
+        # so a car seen charging holds the battery even when Predbat does not plan or start the charger
+        assert ge.config_args.get("car_charging_now") == [
+            "sensor.predbat_gecloud_evc100_evc_power_active_import",
+            "sensor.predbat_gecloud_evc200_evc_power_active_import",
+        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.config_args.get("car_charging_now"))
         assert ge.config_args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
+
+        # Test 1b: a car_charging_now the user wrote in apps.yaml is kept
+        ge.config_args = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        ge.base.args_from_apps_yaml = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        await ge.async_automatic_config_evc()
+        assert ge.config_args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.config_args.get("car_charging_now"))
+        ge.base.args_from_apps_yaml = {}
 
         # Test 2: an existing larger num_cars is left alone - another component may own those cars
         ge.config_args = {"num_cars": 3}
@@ -6370,6 +7194,7 @@ def _test_async_automatic_config_evc(my_predbat):
         assert ge.config_args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
         assert ge.config_args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
         assert ge.config_args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
+        assert ge.config_args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
         assert ge.config_args.get("num_cars") is None, "num_cars should be left alone with no chargers"
 
         # Test 4: a charger whose serial has not been read yet is skipped rather than
@@ -6438,7 +7263,7 @@ def _test_evc_control(my_predbat):
         commands = []
         ge = _evc_control_component(commands)
         ge.evc_device_list = ["evc-001"]
-        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "charging"}}
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "preparing"}}
         ge.entity_attributes = plan
 
         await ge.charger_control_apply(inside)
@@ -6529,7 +7354,7 @@ def _test_evc_control(my_predbat):
         ge.evc_device_list = ["evc-second", "evc-first"]
         ge.evc_device = {
             "evc-first": {"serial_number": "EVC200", "status": "charging"},
-            "evc-second": {"serial_number": "EVC100", "status": "charging"},
+            "evc-second": {"serial_number": "EVC100", "status": "preparing"},
         }
         ge.entity_attributes = {EVC_PLAN_SENSOR: plan[EVC_PLAN_SENSOR], EVC_PLAN_SENSOR_CAR_1: {"planned": []}}
 
@@ -6543,7 +7368,7 @@ def _test_evc_control(my_predbat):
         ge = _evc_control_component(commands, num_cars=1)
         ge.evc_device_list = ["evc-first", "evc-second"]
         ge.evc_device = {
-            "evc-first": {"serial_number": "EVC100", "status": "charging"},
+            "evc-first": {"serial_number": "EVC100", "status": "preparing"},
             "evc-second": {"serial_number": "EVC200", "status": "charging"},
         }
         ge.entity_attributes = {EVC_PLAN_SENSOR: plan[EVC_PLAN_SENSOR]}
@@ -6551,7 +7376,7 @@ def _test_evc_control(my_predbat):
         await ge.charger_control_apply(inside)
         assert commands == [("evc-first", "start-charge")], "Only the charger with a car should be commanded, got {}".format(commands)
 
-        # Test 11: a command GE Cloud refuses is not recorded as sent, so it is tried again
+        # Test 11: a stop GE Cloud refuses is held as stopped (it may still have landed) but sent again until it confirms
         commands = []
         ge = _evc_control_component(commands)
         ge.evc_device_list = ["evc-001"]
@@ -6571,13 +7396,13 @@ def _test_evc_control(my_predbat):
             assert False, "A refused command should raise"
         except EVCCommandFailed:
             pass
-        assert ge.charger_control_state == {}, "A refused stop must not be recorded, got {}".format(ge.charger_control_state)
+        assert ge.charger_control_state == {"evc-001": False} and "evc-001" in ge.charger_control_unconfirmed, "A refused stop is held but unconfirmed, got {}".format(ge.charger_control_state)
 
         ge.async_send_evc_command = real_send
         await ge.charger_control_apply(outside)
         assert commands == [("evc-001", "stop-charge")], "The stop should be retried, got {}".format(commands)
 
-        # Test 12: a refused release is not latched as done, so the stopped charger is not stranded
+        # Test 12: a refused release leaves the charger held, so it is retried and the stopped charger is not stranded
         commands.clear()
         ge._read_only = True
         ge.async_send_evc_command = refuse
@@ -6586,13 +7411,74 @@ def _test_evc_control(my_predbat):
             assert False, "A refused release should raise"
         except EVCCommandFailed:
             pass
-        assert ge.charger_control_released is None, "A refused release must not be recorded as done"
         assert ge.charger_control_state == {"evc-001": False}, "Predbat still holds the stopped charger"
 
         ge.async_send_evc_command = real_send
         await ge.charger_control_tick(outside)
         assert commands == [("evc-001", "start-charge")], "The release should be retried, got {}".format(commands)
         assert ge.charger_control_released is not None
+
+        # Test 13: a charger that is already charging inside a window is not sent start-charge, which
+        # GE Cloud rejects, but is held as charging so the stop at the end of the window is still sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "Charging"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [], "An already charging charger needs no start-charge, got {}".format(commands)
+        assert ge.charger_control_state == {"evc-001": True}, "It should be held as charging, got {}".format(ge.charger_control_state)
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The end of the window should stop it, got {}".format(commands)
+
+        # Test 14: a charger Predbat stopped that starts itself (its own schedule, plug and go) is
+        # stopped again - before the window and after it - rather than left charging all night
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "Preparing"}}
+        ge.entity_attributes = plan
+        before = tz.localize(datetime(2026, 8, 22, 22, 0))
+        await ge.charger_control_apply(before)
+        assert commands == [("evc-001", "stop-charge")], "Before the window the charger is stopped, got {}".format(commands)
+
+        commands.clear()
+        ge.evc_device["evc-001"]["status"] = "Charging"
+        await ge.charger_control_apply(before)
+        assert commands == [("evc-001", "stop-charge")], "A charger that started itself should be stopped again, got {}".format(commands)
+        assert any("re-applying" in message for message in ge.log_messages), "The drift should be logged"
+
+        # The charger starts itself again before the window, and the window opens on a running charge
+        commands.clear()
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A running charge inside the window needs no command, got {}".format(commands)
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The stop at the end of the window must be sent, got {}".format(commands)
+
+        # Test 15: a car that stops drawing inside a window is not sent start-charge over and over
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "Preparing"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")]
+        commands.clear()
+        ge.evc_device["evc-001"]["status"] = "SuspendedEV"
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A full or paused car is not drift, got {}".format(commands)
+
+        # Test 16: a start skipped on a stale Charging status is retried once the charger reports Preparing
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "Charging"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [], "Already charging should get no start-charge, got {}".format(commands)
+        ge.evc_device["evc-001"]["status"] = "Preparing"
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charge that ended before the window should be started, got {}".format(commands)
 
         return 0
 
@@ -7516,13 +8402,66 @@ def _test_ac_charge_gate_on_force_charge(my_predbat):
     return run_async(test())
 
 
-def _test_ac_charge_gate_on_settings_refresh(my_predbat):
-    """GH#5269: the 10 minute settings refresh re-enables a cleared AC charge gate only while force charging"""
+def _test_gateway_not_swept_every_cycle(my_predbat):
+    """A Gateway follows the same register rules as any device: no read on a 10 minute cycle once it has been read"""
 
     async def test():
         ge_cloud = MockGECloudDirect()
         ge_cloud.automatic = False
-        ge_cloud.polling_mode = True
+        ge_cloud.gateway_device = "gw001"
+        ge_cloud.device_list = ["gw001"]
+        ge_cloud.devices_dict = {"battery": [], "ems": None, "gateway": "gw001", "pv": []}
+        ge_cloud.pending_writes = {"gw001": []}
+        ge_cloud.settings = {"gw001": {"1": {"name": "Battery Reserve % Limit", "value": 4, "validation_rules": ["between:0,100"]}}}
+        ge_cloud.default_options_stamp = ge_cloud.now_utc_exact
+        ge_cloud.settings_read_stamps = {"gw001": {"full": ge_cloud.now_utc_exact, "control": ge_cloud.now_utc_exact}}
+        reads = []
+
+        async def benign(*args, **kwargs):
+            """Stand in for the polling and publishing this test does not look at."""
+            return {}
+
+        async def mock_read(device, *args, **kwargs):
+            reads.append(device)
+            return {}
+
+        for name in ("update_account", "update_site", "async_get_inverter_status", "publish_status", "async_get_inverter_meter", "publish_meter", "async_get_device_info", "publish_info", "publish_site_export_limit", "publish_registers"):
+            setattr(ge_cloud, name, benign)
+        ge_cloud.async_get_inverter_settings = mock_read
+        ge_cloud.read_inverter_settings = mock_read
+        await ge_cloud.run(seconds=600, first=False)
+        if reads:
+            print("ERROR: a Gateway read in the last 12 hours should not be re-read on a 10 minute cycle, got {}".format(reads))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_control_registers_include_ac_charge_gate(my_predbat):
+    """The registers read on the 12 hour control cadence are the ones apps.yaml names plus the AC charge gate Predbat re-asserts (GH#5269)"""
+    ge_cloud = MockGECloudDirect()
+    force_entity = "switch.predbat_gecloud_inv001_enable_force_charge"
+    gate_entity = "switch.predbat_gecloud_inv001_enable_ac_charge"
+    ge_cloud.register_entity_map[force_entity] = {"key": 201, "device": "inv001"}
+    ge_cloud.register_entity_map[gate_entity] = {"key": 200, "device": "inv001"}
+    ge_cloud.register_entity_map["switch.predbat_gecloud_inv001_enable_ac_charge_upper_percent_limit"] = {"key": 202, "device": "inv001"}
+    ge_cloud.config_args["scheduled_charge_enable"] = [force_entity]
+    ge_cloud.settings = {"inv001": _ac_charge_gate_registers(force_charge=False, ac_charge=True)}
+    keys = ge_cloud.control_register_keys("inv001")
+    if keys != {200, 201}:
+        print("ERROR: control registers should be the bound force charge switch and the AC charge gate, got {}".format(keys))
+        return 1
+    return 0
+
+
+def _test_ac_charge_gate_on_settings_refresh(my_predbat):
+    """GH#5269: a settings refresh re-enables a cleared AC charge gate only while force charging (here the ge_cloud_poll_settings 10 minute sweep)"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        ge_cloud.poll_settings = True
         ge_cloud.config_args["scheduled_charge_enable"] = ["switch.predbat_gecloud_inv001_enable_force_charge"]
         enable_default_calls = []
         _make_run_mocks(ge_cloud, enable_default_calls)
@@ -8602,3 +9541,654 @@ def _test_site_export_limit(my_predbat):
         return await check() + await check_storage() + await check_auth()
 
     return run_async(run_all())
+
+
+def _test_inverter_control_setting(my_predbat):
+    """ge_cloud_inverter_control is a GE Cloud Direct arg that defaults to on, so existing installs keep their inverter control"""
+    import inspect
+    from components import COMPONENT_LIST
+
+    arg = COMPONENT_LIST["gecloud"]["args"].get("inverter_control")
+    if arg != {"required": False, "default": True, "config": "ge_cloud_inverter_control"}:
+        print("ERROR: gecloud should take inverter_control from ge_cloud_inverter_control, default True, got {}".format(arg))
+        return 1
+    default = inspect.signature(GECloudDirect.initialize).parameters.get("inverter_control")
+    if default is None or default.default is not True:
+        print("ERROR: GECloudDirect.initialize should default inverter_control to True, got {}".format(default))
+        return 1
+    from config import APPS_SCHEMA
+
+    if APPS_SCHEMA.get("ge_cloud_inverter_control") != {"type": "boolean"}:
+        print("ERROR: APPS_SCHEMA should validate ge_cloud_inverter_control as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_inverter_control")))
+        return 1
+    return 0
+
+
+def _test_evc_direct_setting(my_predbat):
+    """ge_cloud_evc_direct starts GE Cloud Direct for the EV charger alone, so ge_cloud_direct is no longer the only switch that does"""
+    import inspect
+    from components import COMPONENT_LIST
+    from config import APPS_SCHEMA
+
+    entry = COMPONENT_LIST["gecloud"]
+    if entry["args"].get("evc_direct") != {"required": False, "default": False, "config": "ge_cloud_evc_direct"}:
+        print("ERROR: gecloud should take evc_direct from ge_cloud_evc_direct, default False, got {}".format(entry["args"].get("evc_direct")))
+        return 1
+    if entry["args"].get("ge_cloud_direct") != {"required": False, "default": False, "config": "ge_cloud_direct"}:
+        print("ERROR: ge_cloud_direct should be optional now ge_cloud_evc_direct can start the component, got {}".format(entry["args"].get("ge_cloud_direct")))
+        return 1
+    if sorted(entry.get("required_or", [])) != ["evc_direct", "ge_cloud_direct"]:
+        print("ERROR: gecloud should need ge_cloud_direct or ge_cloud_evc_direct, got {}".format(entry.get("required_or")))
+        return 1
+    default = inspect.signature(GECloudDirect.initialize).parameters.get("evc_direct")
+    if default is None or default.default is not False:
+        print("ERROR: GECloudDirect.initialize should default evc_direct to False, got {}".format(default))
+        return 1
+    if APPS_SCHEMA.get("ge_cloud_evc_direct") != {"type": "boolean"}:
+        print("ERROR: APPS_SCHEMA should validate ge_cloud_evc_direct as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_evc_direct")))
+        return 1
+    return 0
+
+
+def _test_inverter_roles_from_settings(my_predbat):
+    """ge_cloud_direct decides whether the inverter is monitored, ge_cloud_inverter_control whether it is also controlled"""
+    cases = [
+        # (ge_cloud_direct, inverter_control, evc_direct) -> (monitored, controlled)
+        ((True, True, False), (True, True)),
+        ((True, False, False), (True, False)),
+        ((True, True, True), (True, True)),
+        ((False, True, True), (False, False)),
+        ((False, False, True), (False, False)),
+    ]
+    for (direct, control, evc_direct), (monitored, controlled) in cases:
+        ge_cloud = MockGECloudDirect()
+        GECloudDirect.initialize(ge_cloud, direct, "key", False, inverter_control=control, evc_direct=evc_direct)
+        got = (ge_cloud.inverter_monitor, ge_cloud.inverter_control, ge_cloud.inverter_source)
+        if got != (monitored, controlled, monitored):
+            print("ERROR: ge_cloud_direct={} ge_cloud_inverter_control={} ge_cloud_evc_direct={} should give monitor/control/source {}, got {}".format(direct, control, evc_direct, (monitored, controlled, monitored), got))
+            return 1
+    return 0
+
+
+def _test_evc_control_off_releases_held(my_predbat):
+    """#5788: with ge_cloud_evc_control turned off and a restart, an EV charger an earlier session stopped is started again"""
+
+    async def test():
+        ge_cloud, api, calls = _make_rediscovery_ge_cloud(_gec_devices(battery=["inv001"]), evc_devices=[{"uuid": "evc-1"}])
+        GECloudDirect.initialize(ge_cloud, False, "key", True, automatic_evc=True, evc_control=False, evc_direct=True)
+        ge_cloud.log_messages = []
+        saved = {("gecloud", "evc_control_state"): {"evc_control_enabled": True, "held": {"evc-1": False}}}
+
+        class _Storage:
+            """In-memory stand-in for the Storage component."""
+
+            async def save(self, module, key, value, **kwargs):
+                """Record a save."""
+                saved[(module, key)] = value
+
+            async def load(self, module, key):
+                """Return what was saved."""
+                return saved.get((module, key))
+
+        ge_cloud._mock_storage = _Storage()
+        commands = []
+
+        async def mock_send(uuid, command, params):
+            """Record each EV charger command."""
+            commands.append((uuid, command))
+            return {"success": True}
+
+        ge_cloud.async_send_evc_command = mock_send
+        await ge_cloud.run(seconds=0, first=True)
+        if ge_cloud.charger_control_active:
+            print("ERROR: control should be off with ge_cloud_evc_control false")
+            return 1
+        if commands != [("evc-1", "start-charge")]:
+            print("ERROR: the charger an earlier session stopped should be started again, got {}".format(commands))
+            return 1
+        if saved[("gecloud", "evc_control_state")]["held"] != {}:
+            print("ERROR: the release should be saved, got {}".format(saved))
+            return 1
+        await ge_cloud.run(seconds=60, first=False)
+        if commands != [("evc-1", "start-charge")]:
+            print("ERROR: a released charger should not be commanded again, got {}".format(commands))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _evc_discovery_ge(evc_devices, publish=True):
+    """A charger-only MockGECloudDirect holding these EV chargers (uuid -> evc_device entry).
+
+    With publish, every entity GE Cloud's EV charger automatic config binds is staged in the state
+    store under the lowercased serial, exactly as publish_evc_device()/publish_evc_data() name them.
+    """
+    ge = MockGECloudDirect()
+    ge.inverter_monitor = False
+    ge.inverter_control = False
+    ge.devices_dict = {}
+    ge.evc_device_list = list(evc_devices)
+    ge.evc_device = copy.deepcopy(evc_devices)
+    ge.evc_devices_dict = [{"uuid": uuid, "alias": entry.get("alias")} for uuid, entry in evc_devices.items()]
+    if publish:
+        for entry in evc_devices.values():
+            stem = "predbat_gecloud_{}".format(entry["serial_number"]).lower()
+            for entity_id in ("binary_sensor." + stem + "_evc_car_connected", "binary_sensor." + stem + "_evc_car_plugged", "sensor." + stem + "_evc_energy_active_import_register", "sensor." + stem + "_evc_power_active_import"):
+                ge.entity_states[entity_id] = "on"
+    return ge
+
+
+def _test_build_discovery_evc(my_predbat):
+    """An EV charger is a chargers record keyed by its hardware serial, with a stub car; its alias is never reported"""
+    ge = _evc_discovery_ge({"evc-1": {"uuid": "evc-1", "alias": "Garage", "serial_number": "EV2244G123"}})
+    report = ge.build_discovery()
+    assert report["inverters"] == []
+    charger, car = report["chargers"][0], report["cars"][0]
+    assert charger["device_id"] == "gecloud:EV2244G123", charger
+    assert charger["hardware_ids"] == {"serial": "EV2244G123"}, charger
+    assert charger["info"] == {"vendor": "GivEnergy"}, charger
+    assert set(charger["entities"]) == {"car_charging_planned", "car_charging_plugged", "car_charging_energy", "car_charging_power"}, charger["entities"]
+    assert charger["entities"]["car_charging_energy"]["entity_id"] == "sensor.predbat_gecloud_ev2244g123_evc_energy_active_import_register"
+    assert car == {"device_id": "gecloud:EV2244G123:car", "charged_by": "gecloud:EV2244G123", "flags": ["stub"]}, car
+    text = str(report)
+    assert "Garage" not in text and "evc-1" not in text, "neither the alias nor the cloud uuid may be reported: {}".format(text)
+    return 0
+
+
+def _test_build_discovery_evc_round_trip(my_predbat):
+    """An upper-case serial with lower-cased entity ids: all four entities survive validation and redaction, the serial stays readable"""
+    from coordinator import Coordinator
+    from mock_base import MockBase as SharedMockBase
+
+    ge = _evc_discovery_ge({"evc-1": {"uuid": "evc-1", "serial_number": "EV2244G123"}})
+    logs = []
+    coordinator = Coordinator(SharedMockBase())
+    coordinator.log = logs.append
+    coordinator.report("gecloud", ge.build_discovery())
+    cleaned = coordinator.reports["gecloud"]
+    assert len(cleaned["chargers"][0]["entities"]) == 4, cleaned
+    assert cleaned["cars"][0]["flags"] == ["stub"], cleaned
+    catalogue = coordinator.catalogue()
+    redacted = catalogue["chargers"][0]
+    assert len(redacted["entities"]) == 4, redacted
+    assert redacted["entities"]["car_charging_power"]["entity_id"] == "sensor.predbat_gecloud_ev2244g123_evc_power_active_import", redacted["entities"]
+    assert "EV2244G123" in str(catalogue), "the charger serial is hardware, and stays readable"
+    assert not [line for line in logs if line.startswith("Warn")], logs
+    return 0
+
+
+def _test_build_discovery_evc_skips_unread_charger(my_predbat):
+    """A charger that has not answered with a serial yet is not reported"""
+    ge = _evc_discovery_ge({"evc-1": {"uuid": "evc-1", "serial_number": "EV2244G123"}, "evc-2": {"uuid": "evc-2"}}, publish=False)
+    ge.evc_device["evc-2"] = {"uuid": "evc-2"}
+    report = ge.build_discovery()
+    assert [charger["device_id"] for charger in report["chargers"]] == ["gecloud:EV2244G123"], report["chargers"]
+    assert "chargers" in report and len(report["cars"]) == 1
+    return 0
+
+
+def _test_evc_only_run(my_predbat):
+    """With ge_cloud_evc_direct and no ge_cloud_direct, run() never reads, writes or reports an inverter, but still serves the EV charger"""
+
+    async def test():
+        ge_cloud, api, calls = _make_rediscovery_ge_cloud(_gec_devices(battery=["inv001"]), evc_devices=[{"uuid": "evc-1"}])
+        GECloudDirect.initialize(ge_cloud, False, "key", True, automatic_evc=True, evc_direct=True)
+        ge_cloud.log_messages = []
+
+        if not await ge_cloud.run(seconds=0, first=True):
+            print("ERROR: run() should succeed with an EV charger and no inverter monitoring, got {}".format(ge_cloud.log_messages[-5:]))
+            return 1
+        if calls["get_devices"] or ge_cloud.device_list or calls["status"] or calls["settings"]:
+            print("ERROR: the inverters must not be read, got get_devices {} device_list {} status {} settings {}".format(calls["get_devices"], ge_cloud.device_list, calls["status"], calls["settings"]))
+            return 1
+        if calls["defaults"] or calls["automatic"]:
+            print("ERROR: the inverters must not be configured, got defaults {} automatic {}".format(calls["defaults"], calls["automatic"]))
+            return 1
+        if calls["evc_polled"] != ["evc-1"] or calls["automatic_evc"] != 1:
+            print("ERROR: the EV charger should still be polled and configured, got polled {} automatic_evc {}".format(calls["evc_polled"], calls["automatic_evc"]))
+            return 1
+        report = ge_cloud.build_discovery()
+        if report["inverters"] or report["automatic"] is not False:
+            print("ERROR: no inverter should be reported, got {}".format(report))
+            return 1
+        if [charger["device_id"] for charger in report.get("chargers", [])] != ["gecloud:evc-1-sn"]:
+            print("ERROR: the EV charger should be reported, got {}".format(report.get("chargers")))
+            return 1
+        if calls["site"]:
+            print("ERROR: the inverter site should not be looked up, got {} update_site calls".format(calls["site"]))
+            return 1
+
+        # The periodic device check does not start reading the inverters either
+        _reset_rediscovery_calls(calls)
+        await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS, first=False)
+        if calls["get_devices"] or ge_cloud.device_list or calls["status"]:
+            print("ERROR: a later device check must not read the inverters, got get_devices {} device_list {} status {}".format(calls["get_devices"], ge_cloud.device_list, calls["status"]))
+            return 1
+
+        # No EV charger on the account is the fatal case here, and says so in charger terms
+        ge_cloud, api, calls = _make_rediscovery_ge_cloud(_gec_devices(battery=["inv001"]), evc_devices=[])
+        GECloudDirect.initialize(ge_cloud, False, "key", False, evc_direct=True)
+        ge_cloud.log_messages = []
+        if await ge_cloud.run(seconds=0, first=True) or not ge_cloud.api_fatal:
+            print("ERROR: no EV charger with only ge_cloud_evc_direct should be fatal")
+            return 1
+        if not any("No EV chargers found" in message for message in ge_cloud.log_messages):
+            print("ERROR: the fatal error should be about EV chargers, got {}".format(ge_cloud.log_messages))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_only_not_inverter_source(my_predbat):
+    """A GE Cloud Direct that only serves the EV charger cannot make the engine wait for inverter readings it will never supply"""
+    from components import Components
+
+    ge_cloud = MockGECloudDirect()
+    GECloudDirect.initialize(ge_cloud, False, "key", False, evc_direct=True)
+    comps = Components.__new__(Components)
+    comps.components = {"gecloud": ge_cloud}
+    comps.load_error = lambda name: None
+    comps.is_alive = lambda name: True
+    if comps.inverter_source_active() or comps.inverter_source_names() or comps.inverter_source_status():
+        print("ERROR: an EV charger only GE Cloud should not be an inverter source, got {} {} {}".format(comps.inverter_source_active(), comps.inverter_source_names(), comps.inverter_source_status()))
+        return 1
+    GECloudDirect.initialize(ge_cloud, True, "key", False)
+    if not comps.inverter_source_active() or comps.inverter_source_names() != ["GivEnergy Cloud Direct"]:
+        print("ERROR: GE Cloud with ge_cloud_direct should be an inverter source, got {} {}".format(comps.inverter_source_active(), comps.inverter_source_names()))
+        return 1
+    return 0
+
+
+def _test_inverter_control_off_run(my_predbat):
+    """With ge_cloud_inverter_control off, run() still reads the inverters and sets up the EV charger, but never configures or writes to an inverter"""
+
+    async def test():
+        ge_cloud, api, calls = _make_rediscovery_ge_cloud(_gec_devices(battery=["inv001"]))
+        ge_cloud.inverter_control = False
+        ge_cloud.automatic_evc = True
+
+        await ge_cloud.run(seconds=0, first=True)
+        if calls["status"] != ["inv001"] or calls["settings"] != ["inv001"]:
+            print("ERROR: the inverter should still be read, got status {} settings {}".format(calls["status"], calls["settings"]))
+            return 1
+        if calls["defaults"]:
+            print("ERROR: default options must not be written with inverter control off, got {}".format(calls["defaults"]))
+            return 1
+        if calls["automatic"]:
+            print("ERROR: inverter automatic config must not run with inverter control off, got {}".format(calls["automatic"]))
+            return 1
+        if calls["automatic_evc"] != 1:
+            print("ERROR: EV charger automatic config should still run, got {}".format(calls["automatic_evc"]))
+            return 1
+        if not any("ge_cloud_inverter_control" in message for message in ge_cloud.log_messages):
+            print("ERROR: ge_cloud_automatic being ignored should be logged, got {}".format(ge_cloud.log_messages[-10:]))
+            return 1
+        if ge_cloud.build_discovery()["automatic"] is not False:
+            print("ERROR: the discovery report should not claim automatic config with inverter control off")
+            return 1
+
+        # Nor does the 24 hour pass or a newly found inverter bring the writes back
+        api["devices"] = _gec_devices(battery=["inv001", "inv002"])
+        ge_cloud.default_options_stamp = None
+        _reset_rediscovery_calls(calls)
+        await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS, first=False)
+        if calls["defaults"] or calls["automatic"]:
+            print("ERROR: a later cycle must not configure the inverters either, got defaults {} automatic {}".format(calls["defaults"], calls["automatic"]))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_inverter_control_off_user_writes(my_predbat):
+    """With ge_cloud_inverter_control off, a change the user makes to a _gecloud_ entity still reaches the inverter, but Predbat adds no write of its own"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.inverter_control = False
+        written = []
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            written.append((serial, setting_id, datain.get("value") if datain else None))
+            return {"value": True}
+
+        async def mock_publish(*args, **kwargs):
+            pass
+
+        ge_cloud.async_get_inverter_data = mock_api
+        ge_cloud.publish_registers = mock_publish
+        ge_cloud.pending_writes = {"test123": []}
+        force_entity = "switch.predbat_gecloud_test123_enable_force_charge"
+        ge_cloud.register_entity_map[force_entity] = {"key": 201, "device": "test123"}
+        ge_cloud.config_args["scheduled_charge_enable"] = [force_entity]
+        # The AC charge gate is off, which with control on would be turned back on alongside the force charge
+        ge_cloud.settings = {"test123": _ac_charge_gate_registers(force_charge=False, ac_charge=False)}
+
+        await ge_cloud.switch_event(force_entity, "turn_on")
+        if written != [("test123", 201, "True")]:
+            print("ERROR: only the user's force charge write should be sent, got {}".format(written))
+            return 1
+        if any("enable_ac_charge is off" in message for message in ge_cloud.log_messages):
+            print("ERROR: the AC charge gate should not be re-asserted with inverter control off, got {}".format(ge_cloud.log_messages))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _stale_read_registers():
+    """A device's register list and cached settings for the stale read tests: eco mode (24) and the battery reserve (71)."""
+    register_list = [
+        {"id": 24, "name": "Enable Eco Mode", "validation_rules": ["boolean"], "validation": None},
+        {"id": 71, "name": "Battery Reserve % Limit", "validation_rules": ["between:4,100"], "validation": None},
+    ]
+    settings = {
+        24: {"name": "Enable Eco Mode", "value": False, "validation_rules": ["boolean"], "validation": None},
+        71: {"name": "Battery Reserve % Limit", "value": 5, "validation_rules": ["between:4,100"], "validation": None},
+    }
+    return register_list, settings
+
+
+def _test_read_keeps_write_made_during_read(my_predbat):
+    """A register read that was sent before a write and answered after it must not rewind the cache to the value from before the write"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": datain["value"] == "True"}
+            if setting_id == 24:
+                # The plan thread turns eco on while this read is in flight, as switch_event does...
+                result = await ge_cloud.async_write_inverter_setting("inv1", 24, True)
+                ge_cloud.settings["inv1"][24]["value"] = result["value"]
+                # ...and the read, sent before that write, still answers with the old value
+                return {"value": False}
+            return {"value": 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+        if results[24]["value"] is not True:
+            print("ERROR: a read sent before the eco write must not rewind it, got {}".format(results[24]))
+            return 1
+        if results[71]["value"] != 5:
+            print("ERROR: the reserve read should be kept, got {}".format(results[71]))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_pending_write_latest_wins(my_predbat):
+    """With two writes to one setting in a cycle, a read answered from pending writes returns the newer one"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.pending_writes = {"inv1": [{"setting_id": 71, "value": 60}, {"setting_id": 71, "value": 5}]}
+
+        async def mock_api(*args, **kwargs):
+            raise AssertionError("a setting with a pending write should not be read from the API")
+
+        ge_cloud.async_get_inverter_data = mock_api
+        result = await ge_cloud.async_read_inverter_setting("inv1", 71)
+        if not result or result.get("value") != 5:
+            print("ERROR: expected the newest pending write (5), got {}".format(result))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_failed_read_marks_unconfirmed(my_predbat):
+    """A failed read keeps the cached value but marks the setting unconfirmed; a good read or a good write confirms it again"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        fail = {71}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": int(datain["value"])}
+            if setting_id in fail:
+                return {"value": -1, "success": False}
+            return {"value": False if setting_id == 24 else 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            # A failed read: the cached 5 is kept, but no longer trusted
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if results[71]["value"] != 5:
+                print("ERROR: a failed read should keep the cached value, got {}".format(results[71]))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: only the failed setting should be unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # A good read confirms it
+            fail.clear()
+            ge_cloud.settings["inv1"] = results
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good read should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # So does a good write
+            ge_cloud.unconfirmed_settings["inv1"] = {71}
+            await ge_cloud.async_write_inverter_setting("inv1", 71, 5)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good write should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # The startup pass that skips the reads (first=True) is not a failure
+            ge_cloud.pending_writes = {"inv1": []}
+            await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71}, first=True)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a read that was never sent should not mark a setting unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_settings(my_predbat):
+    """An unconfirmed control register is written back once with its cached value; one Predbat does not drive is left alone"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        _, settings = _stale_read_registers()
+        settings[99] = {"name": "Some Other Setting", "value": 3, "validation_rules": [], "validation": None}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        ge_cloud.unconfirmed_settings = {"inv1": {71, 99}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+        published = []
+        response = {"value": 5}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            written.append((serial, setting_id, datain.get("value") if datain else None))
+            return dict(response)
+
+        async def mock_publish(device, registers, select_key=None):
+            published.append(device)
+
+        ge_cloud.async_get_inverter_data = mock_api
+        ge_cloud.publish_registers = mock_publish
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if written != [("inv1", 71, "5")]:
+            print("ERROR: only the unconfirmed control register should be rewritten, got {}".format(written))
+            return 1
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: nothing should be left unconfirmed after the rewrite, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if published != ["inv1"]:
+            print("ERROR: the rewritten registers should be published once, got {}".format(published))
+            return 1
+        if not any("Rewriting" in message and "71" in message for message in ge_cloud.log_messages):
+            print("ERROR: the rewrite should be logged, got {}".format(ge_cloud.log_messages))
+            return 1
+
+        # A rewrite that fails is tried once only: the next failed read marks it again
+        written.clear()
+        response["value"] = -1
+        ge_cloud.unconfirmed_settings = {"inv1": {71}}
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if not written or any(item[1] != 71 for item in written):
+            print("ERROR: the failed rewrite should have been sent for 71, got {}".format(written))
+            return 1
+        sent = len(written)
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: a failed rewrite should not be retried every cycle, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if sent > DEVICE_TIMEOUT_ATTEMPTS:
+            print("ERROR: the second call should not rewrite again, got {} calls".format(sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_concurrent_write(my_predbat):
+    """A plan write that lands during the rewrite wins: a register it wrote first is skipped, and one it wrote mid-request keeps the newer value and is marked again"""
+
+    async def test():
+        def plan_write(ge_cloud, key, value):
+            """What a successful number_event() leaves behind: a pending write, the mark cleared and the cache updated"""
+            ge_cloud.pending_writes["inv1"].append({"setting_id": key, "value": value})
+            ge_cloud.unconfirmed_settings["inv1"].discard(key)
+            ge_cloud.settings["inv1"][key]["value"] = value
+
+        for case in ("before", "in_flight"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {24, 71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                # "before": the plan writes 71 while 24 is being rewritten, before the rewrite reaches 71.
+                # "in_flight": the plan writes 71 while the rewrite's own request for 71 is in flight.
+                if (case == "before" and setting_id == 24) or (case == "in_flight" and setting_id == 71):
+                    plan_write(ge_cloud, 71, 81)
+                return {"value": False if setting_id == 24 else 5}
+
+            async def mock_publish(device, registers, select_key=None):
+                pass
+
+            ge_cloud.async_get_inverter_data = mock_api
+            ge_cloud.publish_registers = mock_publish
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                await ge_cloud.rewrite_unconfirmed_settings("inv1")
+
+            if settings[71]["value"] != 81:
+                print("ERROR: {}: the plan's newer write should be kept in the cache, got {}".format(case, settings[71]["value"]))
+                return 1
+            if case == "before":
+                if written != [24]:
+                    print("ERROR: before: a register the plan wrote should not be rewritten, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1"):
+                    print("ERROR: before: nothing should be left unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+            else:
+                if written != [24, 71]:
+                    print("ERROR: in_flight: both registers should have been sent, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                    print("ERROR: in_flight: the register written mid-rewrite should be marked again, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+                if not any("during its rewrite" in message for message in ge_cloud.log_messages):
+                    print("ERROR: in_flight: the clash should be logged, got {}".format(ge_cloud.log_messages))
+                    return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_respects_control(my_predbat):
+    """Nothing is rewritten while read only, with inverter control off or while the device is held; the setting stays unconfirmed for later"""
+
+    async def test():
+        for case in ("read_only", "no_control", "held"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            if case == "read_only":
+                ge_cloud._read_only = True
+            elif case == "no_control":
+                ge_cloud.inverter_control = False
+            else:
+                ge_cloud.device_hold["inv1"] = {"until": ge_cloud._now_utc_exact + timedelta(minutes=5), "seconds": 300, "code": -2}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                return {"value": 5}
+
+            ge_cloud.async_get_inverter_data = mock_api
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            if written:
+                print("ERROR: {}: nothing should be written, got {}".format(case, written))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: {}: the setting should stay unconfirmed, got {}".format(case, ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_rewrites_unconfirmed(my_predbat):
+    """The next settings cycle after a failed read writes the cached value back"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        _make_run_mocks(ge_cloud)
+        result = await ge_cloud.run(seconds=0, first=True)
+        if not result:
+            print("ERROR: run() should return True")
+            return 1
+
+        _, settings = _stale_read_registers()
+        ge_cloud.settings = {"inv001": settings}
+        ge_cloud.pending_writes = {"inv001": []}
+        ge_cloud.unconfirmed_settings = {"inv001": {71}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                written.append((serial, setting_id, datain.get("value")))
+                return {"value": 5}
+            return {}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.run(seconds=60, first=False)
+        if written != [("inv001", 71, "5")]:
+            print("ERROR: the next cycle should rewrite the unconfirmed reserve, got {}".format(written))
+            return 1
+        return 0
+
+    return run_async(test())
