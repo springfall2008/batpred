@@ -102,7 +102,7 @@ A row of day buttons under the view buttons lets you look back over the last wee
 
 If Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.ON Next), the 'History' view also shows what you were actually billed:
 
-- A **Billed** column shows what your supplier billed for each slot. Hover over it to see the rate buckets the bill was split into - on Intelligent Octopus Go, for example, Home Low/Standard Rate and EV Low/Standard Rate. The column is shown on every History day, including today's slots; a dash means the supplier hasn't published that half hour yet. Billing usually appears one to two days later, and the view updates as soon as Predbat reads it.
+- A **Billed** column shows what your supplier billed for each slot. Hover over it to see the rate buckets the bill was split into - on Intelligent Octopus Go, for example, Home Low/Standard Rate and EV Low/Standard Rate. The column is shown on every History day, including today's slots; a dash means the supplier hasn't published that half hour yet. Billing usually appears one to two days later, and the view updates as soon as Predbat reads it. A billed figure isn't final straight away: the supplier can re-price a half hour it has already published (Octopus first bills an Intelligent Octopus Go dispatch outside the off-peak hours at the standard rate, then re-prices it at the EV rate a day or so later), so Predbat reads each day again once a day until it is five days old, and the Billed and Diff columns and the day's summary follow any revision.
 - A **Diff** column shows the billed amount less Predbat's own Cost for the slot (left blank where Predbat recorded nothing for it, for example while it wasn't running): red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both and shown separately: the Cost column includes the whole day's standing charge in the midnight slot, as the other plan views do, while the bill spreads it over every half hour, so the two are compared once for the day in the summary instead.
 - A summary above the table gives the day's Predbat cost, billed cost and the difference, the import and export kWh Predbat recorded against the meter's, and both standing charges. It says how far the billing reaches and how many half hours before that are still missing (shown as a dash in the table), and only compares the slots that have been billed.
 - A slot with an Octopus saving session, free electricity session, Axle event or a rate you overrode (a manual rate, or a rate override in apps.yaml) is marked with it, and a day that had one gets a dot on its day button - the bill won't show it the way Predbat priced it, so a difference there is expected. These are read from the recorded history of the saving session, free electricity and Axle event entities and of `binary_sensor.predbat_rate_override_import` / `_export`, so every day in the picker is marked. Rate overrides on older days are only marked from when those two sensors started recording.
@@ -245,7 +245,17 @@ leaving the key box empty when you edit one keeps the key already in the file, s
 cannot wipe your credentials. See [AI Chat Agent](apps-yaml.md#ai-chat-agent) for the file format
 if you would rather edit it by hand.
 
-Below the providers are the agent's three permission toggles - **Confirm writes**, **Web search**
+Below the providers is a **System context** box. Describe your installation there - the solar
+array, battery, inverter, car charger and any sensor names worth knowing - and the model can use
+that description to interpret your setup instead of guessing from entity names alone. It is sent
+to the provider on every turn of a conversation that has it switched on, so do not put API keys or
+passwords in it. **Save to apps.yaml** writes it alongside the providers and restarts Predbat as
+usual. The **System context** checkbox in the footer decides whether the conversation you are
+reading includes it: new chats default to on, the choice is remembered per conversation, and
+changing it takes effect from your next message rather than restarting anything. See
+[System context](apps-yaml.md#system-context) for an example and what works well in the text.
+
+Below that are the agent's three permission toggles - **Confirm writes**, **Web search**
 and **HA state access**. They are the same switches as `switch.predbat_chat_confirm_writes`,
 `switch.predbat_chat_web_search` and `switch.predbat_ai_ha_state_enable` under
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
