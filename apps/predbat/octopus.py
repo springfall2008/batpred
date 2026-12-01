@@ -4057,6 +4057,13 @@ class Octopus:
     def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None):
         """
         Load octopus saving session slot into rate_dict (in place)
+
+        A Power Down (TURN_DOWN, or a slot with no event type) pays for importing less, so the session
+        rate is added to both import and export: import costs more and export earns more. A Power Up
+        (TURN_UP) pays for importing more, so the rate is subtracted from both: import costs less, and
+        exporting gives up reward, so it earns less (#6470). The import price can go below zero when the
+        reward is bigger than the tariff. load_scaling_saving assumes the household cuts its usage, so it
+        only applies to a Power Down.
         """
         if rate_replicate is None:
             rate_replicate = {}
@@ -4068,6 +4075,9 @@ class Octopus:
             end = octopus_saving_slot["end"]
             rate = octopus_saving_slot["rate"]
             state = octopus_saving_slot["state"]
+            turn_up = octopus_saving_slot.get("event_type", None) == "TURN_UP"
+            if turn_up:
+                rate = -rate
 
             if start and end:
                 try:
@@ -4086,12 +4096,12 @@ class Octopus:
                 end_minutes = min(minutes_to_time(end, self.midnight_utc), self.forecast_minutes + self.minutes_now)
 
             if start_minutes < (self.forecast_minutes + self.minutes_now):
-                self.log("Octopus: Setting Octopus saving session in range {} - {} export {} rate {}".format(self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
+                self.log("Octopus: Setting Octopus {} session in range {} - {} export {} rate {}".format("Power Up" if turn_up else "saving", self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
                 for minute in range(start_minutes, end_minutes):
                     if minute in rate_dict:
                         rate_dict[minute] += rate
                         rate_replicate[minute] = "saving"
-                        if not export:
+                        if not export and not turn_up:
                             self.load_scaling_dynamic[minute] = self.load_scaling_saving
 
     def decode_octopus_slot(self, car_n, slot, raw=False, boundaries_only=False):
@@ -6318,6 +6328,8 @@ class Octopus:
                                 octopus_saving_slot["end"] = end
                                 octopus_saving_slot["rate"] = saving_rate
                                 octopus_saving_slot["state"] = state
+                                # Kept so load_saving_slot() can price a TURN_UP (Power Up) the opposite way to a TURN_DOWN (#6470)
+                                octopus_saving_slot["event_type"] = event.get("event_type", None)
                                 octopus_saving_slots.append(octopus_saving_slot)
                         except (ValueError, TypeError):
                             self.log("Warn: Bad start time for joined Octopus saving session: {}-{} at rate {} p/kWh state {}".format(start_time.strftime("%a %d/%m %H:%M"), end_time.strftime("%H:%M"), saving_rate, state))
