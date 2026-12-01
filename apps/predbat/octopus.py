@@ -941,6 +941,128 @@ def _tou_windows_from_measurements(response_data, local_tz=None):
     return _tou_windows_from_samples(_tou_samples_from_measurements(response_data), local_tz=local_tz)
 
 
+def _rate_for_time(rates_list, timestamp, now=None):
+    """
+    Find the rate from rates_list that is valid at the given timestamp.
+
+    A rate is valid if valid_from <= timestamp < valid_to. A missing or null valid_from is treated
+    as the epoch (always started), a missing or null valid_to as far future (never expires). Among
+    all matching entries the one with the most recent valid_from wins. If now is given, entries
+    whose valid_from is after now are ignored, as they are future rate announcements not yet in
+    effect. Returns value_inc_vat, or None if no entry covers the timestamp.
+    """
+    _EPOCH = timestamp - timedelta(days=365 * 50)  # 50 years ago, effectively the epoch for our purposes
+    _FAR_FUTURE = timestamp + timedelta(days=365 * 50)  # 50 years in the future, effectively never expires for our purposes
+    best_rate = None
+    best_valid_from = None
+    for rate in rates_list:
+        valid_from_str = rate.get("valid_from") or ""
+        valid_to_str = rate.get("valid_to") or ""
+        try:
+            valid_from_stamp = strptime_aware(valid_from_str, DATE_TIME_STR_FORMAT) if valid_from_str else _EPOCH
+        except ValueError:
+            valid_from_stamp = _EPOCH
+        try:
+            valid_to_stamp = strptime_aware(valid_to_str, DATE_TIME_STR_FORMAT) if valid_to_str else _FAR_FUTURE
+        except ValueError:
+            valid_to_stamp = _FAR_FUTURE
+        if now is not None and valid_from_stamp > now:
+            continue  # Ignore rates that haven't become active yet as of now
+        if valid_from_stamp <= timestamp < valid_to_stamp:
+            if best_valid_from is None or valid_from_stamp > best_valid_from:
+                best_valid_from = valid_from_stamp
+                best_rate = rate.get("value_inc_vat", None)
+    return best_rate
+
+
+def _known_night_window(tariff_code):
+    """
+    Pick the hard-wired off-peak window for a recognised tariff code, or None when it is not recognised.
+
+    Intelligent GO (INTELLI-/IOG-) takes its guaranteed 23:30-05:30 local window, GO its 00:30-05:30
+    local one and a dual-register Economy 7 code (E-2R-) the fixed 00:30-07:30 UTC period.
+    """
+    if OctopusAPI.is_intelligent_go_tariff(tariff_code):
+        return OCTOPUS_NIGHT_RATE_WINDOWS["iog"]
+    if tariff_code and "GO-" in tariff_code:
+        return OCTOPUS_NIGHT_RATE_WINDOWS["go"]
+    if tariff_code and tariff_code.startswith("E-2R-"):
+        return OCTOPUS_NIGHT_RATE_WINDOWS["eco7"]
+    return None
+
+
+def _night_window_minutes(window):
+    """Turn an OCTOPUS_NIGHT_RATE_WINDOWS entry into a (start_minute, end_minute, is_utc) off-peak window."""
+    start_minute = window["start"][0] * 60 + window["start"][1]
+    end_minute = window["end"][0] * 60 + window["end"][1]
+    if window["cross_midnight"]:
+        end_minute += 24 * 60
+    return (start_minute, end_minute, window.get("utc", False))
+
+
+def _tariff_code_from_url(url):
+    """Read the tariff code out of an Octopus /electricity-tariffs/<code>/ rates URL, or "" when it has none."""
+    match = re.search(r"/electricity-tariffs/([^/?]+)", url or "")
+    return match.group(1) if match else ""
+
+
+def _day_night_schedule(windows, now, result_day, result_night):
+    """
+    Build a rate schedule from day and night unit rates and the off-peak windows they switch on.
+
+    windows is a list of (start_minute, end_minute, is_utc) offsets from midnight. now is an aware
+    datetime whose tzinfo is the local zone; local windows are laid out on its wall clock and UTC ones
+    on UTC midnights, over an 8-day schedule starting 2 days back. The night rate fills each window
+    and the day rate each gap between consecutive windows. Returns valid_from/valid_to/value_inc_vat
+    rows in the shape the standard-unit-rates endpoint returns.
+    """
+    mdata = []
+    # Anchor each window to whichever clock it is fixed to. Economy 7 is UTC, so anchoring it
+    # locally would run it an hour early through British Summer Time; GO and Intelligent GO
+    # are local wall-clock windows and must not move with the seasons. A TOU-derived schedule
+    # takes its tariff's clock, and a hand-configured one may mix the two.
+    utc_midnight = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    local_tz = now.tzinfo
+    local_midnight_naive = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+
+    # Build the off-peak intervals over the 8-day schedule, starting 2 days back. A ninth
+    # day is generated so the last day-rate gap has a following off-peak window to end at.
+    # Local windows are worked out in naive wall-clock time and only then localised, so each
+    # end takes the offset in force at that moment. Adding days or minutes to an aware
+    # datetime keeps the original offset, which across the autumn clock change put two nights
+    # on the same date and dropped the last day of the schedule.
+    night_intervals = []
+    for day in range(-2, 7):
+        utc_base = utc_midnight + timedelta(days=day)
+        local_base_naive = local_midnight_naive + timedelta(days=day)
+        for start_minute, end_minute, window_is_utc in windows:
+            if window_is_utc:
+                night_intervals.append((utc_base + timedelta(minutes=start_minute), utc_base + timedelta(minutes=end_minute)))
+            else:
+                night_start = _localise_wall_clock(local_tz, local_base_naive + timedelta(minutes=start_minute))
+                night_end = _localise_wall_clock(local_tz, local_base_naive + timedelta(minutes=end_minute))
+                # A window lying wholly in the skipped spring hour never happens that night
+                if night_end > night_start:
+                    night_intervals.append((night_start, night_end))
+    night_intervals.sort()
+
+    # The day rate fills each gap between consecutive off-peak windows, which generalises to
+    # a meter with several off-peak blocks a day rather than assuming a single one.
+    intervals = []
+    for index in range(len(night_intervals) - 1):
+        night_start, night_end = night_intervals[index]
+        next_start = night_intervals[index + 1][0]
+        intervals.append((night_start, night_end, result_night))
+        if night_end < next_start:
+            intervals.append((night_end, next_start, result_day))
+
+    for interval_start, interval_end, rates in intervals:
+        rate = _rate_for_time(rates, interval_start, now=now)
+        if rate is not None:
+            mdata.append({"valid_from": interval_start.strftime(DATE_TIME_STR_FORMAT), "valid_to": interval_end.strftime(DATE_TIME_STR_FORMAT), "value_inc_vat": rate})
+    return mdata
+
+
 class OctopusAPI(ComponentBase):
     """Octopus Energy integration component.
 
@@ -2405,28 +2527,7 @@ class OctopusAPI(ComponentBase):
         (they represent future rate announcements not yet in effect).
         Returns value_inc_vat or None if no entry covers the timestamp.
         """
-        _EPOCH = timestamp - timedelta(days=365 * 50)  # 50 years ago, effectively the epoch for our purposes
-        _FAR_FUTURE = timestamp + timedelta(days=365 * 50)  # 50 years in the future, effectively never expires for our purposes
-        best_rate = None
-        best_valid_from = None
-        for rate in rates_list:
-            valid_from_str = rate.get("valid_from") or ""
-            valid_to_str = rate.get("valid_to") or ""
-            try:
-                valid_from_stamp = strptime_aware(valid_from_str, DATE_TIME_STR_FORMAT) if valid_from_str else _EPOCH
-            except ValueError:
-                valid_from_stamp = _EPOCH
-            try:
-                valid_to_stamp = strptime_aware(valid_to_str, DATE_TIME_STR_FORMAT) if valid_to_str else _FAR_FUTURE
-            except ValueError:
-                valid_to_stamp = _FAR_FUTURE
-            if now is not None and valid_from_stamp > now:
-                continue  # Ignore rates that haven't become active yet as of now
-            if valid_from_stamp <= timestamp < valid_to_stamp:
-                if best_valid_from is None or valid_from_stamp > best_valid_from:
-                    best_valid_from = valid_from_stamp
-                    best_rate = rate.get("value_inc_vat", None)
-        return best_rate
+        return _rate_for_time(rates_list, timestamp, now=now)
 
     @staticmethod
     def is_intelligent_go_tariff(tariff_code):
@@ -2494,12 +2595,9 @@ class OctopusAPI(ComponentBase):
         times, so reading the anchor for a tariff we do not recognise does not warn about falling
         back to a window that is not actually being used.
         """
-        if self.is_intelligent_go_tariff(tariff_code):
-            return OCTOPUS_NIGHT_RATE_WINDOWS["iog"]
-        if tariff_code and "GO-" in tariff_code:
-            return OCTOPUS_NIGHT_RATE_WINDOWS["go"]
-        if tariff_code and tariff_code.startswith("E-2R-"):
-            return OCTOPUS_NIGHT_RATE_WINDOWS["eco7"]
+        window = _known_night_window(tariff_code)
+        if window:
+            return window
         if log_unknown:
             self.log("Warn: OctopusAPI: Unknown tariff code {}, defaulting to GO night rate window".format(tariff_code))
         return OCTOPUS_NIGHT_RATE_WINDOWS["go"]
@@ -2550,57 +2648,10 @@ class OctopusAPI(ComponentBase):
                     self.log("Info: OctopusAPI: Using off-peak windows {} ({} minutes from midnight) from measurement TOU labels, anchored to {} time".format(tou_windows, clock_name, clock_name))
             if not windows:
                 window = self._fallback_night_window(tariff_code)
-                start_minute = window["start"][0] * 60 + window["start"][1]
-                end_minute = window["end"][0] * 60 + window["end"][1]
-                if window["cross_midnight"]:
-                    end_minute += 24 * 60
-                windows = [(start_minute, end_minute, window.get("utc", False))]
+                windows = [_night_window_minutes(window)]
                 self.log("Info: OctopusAPI: Using hard-wired night rate window {} anchored to {} based on tariff code {}".format(window, "UTC" if window.get("utc", False) else "local time", tariff_code))
 
-            # Anchor each window to whichever clock it is fixed to. Economy 7 is UTC, so anchoring it
-            # locally would run it an hour early through British Summer Time; GO and Intelligent GO
-            # are local wall-clock windows and must not move with the seasons. A TOU-derived schedule
-            # takes its tariff's clock, and a hand-configured one may mix the two.
-            utc_midnight = self.now_utc_exact.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-            local_tz = self.now_utc_exact.tzinfo
-            local_midnight_naive = self.now_utc_exact.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-
-            # Build the off-peak intervals over the 8-day schedule, starting 2 days back. A ninth
-            # day is generated so the last day-rate gap has a following off-peak window to end at.
-            # Local windows are worked out in naive wall-clock time and only then localised, so each
-            # end takes the offset in force at that moment. Adding days or minutes to an aware
-            # datetime keeps the original offset, which across the autumn clock change put two nights
-            # on the same date and dropped the last day of the schedule.
-            night_intervals = []
-            for day in range(-2, 7):
-                utc_base = utc_midnight + timedelta(days=day)
-                local_base_naive = local_midnight_naive + timedelta(days=day)
-                for start_minute, end_minute, window_is_utc in windows:
-                    if window_is_utc:
-                        night_intervals.append((utc_base + timedelta(minutes=start_minute), utc_base + timedelta(minutes=end_minute)))
-                    else:
-                        night_start = _localise_wall_clock(local_tz, local_base_naive + timedelta(minutes=start_minute))
-                        night_end = _localise_wall_clock(local_tz, local_base_naive + timedelta(minutes=end_minute))
-                        # A window lying wholly in the skipped spring hour never happens that night
-                        if night_end > night_start:
-                            night_intervals.append((night_start, night_end))
-            night_intervals.sort()
-
-            # The day rate fills each gap between consecutive off-peak windows, which generalises to
-            # a meter with several off-peak blocks a day rather than assuming a single one.
-            intervals = []
-            for index in range(len(night_intervals) - 1):
-                night_start, night_end = night_intervals[index]
-                next_start = night_intervals[index + 1][0]
-                intervals.append((night_start, night_end, result_night))
-                if night_end < next_start:
-                    intervals.append((night_end, next_start, result_day))
-
-            current_time = self.now_utc_exact
-            for interval_start, interval_end, rates in intervals:
-                rate = self._get_rate_for_time(rates, interval_start, now=current_time)
-                if rate is not None:
-                    mdata.append({"valid_from": interval_start.strftime(DATE_TIME_STR_FORMAT), "valid_to": interval_end.strftime(DATE_TIME_STR_FORMAT), "value_inc_vat": rate})
+            mdata = _day_night_schedule(windows, self.now_utc_exact, result_day, result_night)
         return mdata
 
     async def async_download_octopus_url(self, url, json_only=False):
@@ -3949,7 +4000,48 @@ class Octopus:
 
     def download_octopus_rates_func(self, url):
         """
-        Download octopus rates directly from a URL
+        Download octopus rates directly from a URL.
+
+        A day/night product (every current Intelligent Octopus Go product, and Economy 7) answers its
+        standard-unit-rates URL with an empty result and publishes its prices only on day-unit-rates
+        and night-unit-rates, so an empty standard-unit-rates download falls back to those (GH#4921).
+        """
+        mdata = self.download_octopus_results(url)
+        if mdata is None:
+            return {}
+        mdata = filter_payment_method(mdata)
+        if not mdata and "standard-unit-rates" in url:
+            mdata = self.download_octopus_day_night_rates(url)
+        pdata, _ = minute_data(mdata, 3, self.midnight_utc, "value_inc_vat", "valid_from", backwards=False, to_key="valid_to")
+        return pdata
+
+    def download_octopus_day_night_rates(self, url):
+        """
+        Build a rate schedule for a day/night tariff from the day-unit-rates and night-unit-rates beside a standard-unit-rates URL.
+
+        The off-peak window comes from the tariff code in the URL, the same hard-wired windows OctopusAPI
+        falls back to: 23:30-05:30 local for Intelligent Go, 00:30-05:30 local for GO and 00:30-07:30 UTC
+        for Economy 7. Returns an empty list when either register has no rates.
+        """
+        result_day = self.download_octopus_results(url.replace("standard-unit-rates", "day-unit-rates"))
+        result_night = self.download_octopus_results(url.replace("standard-unit-rates", "night-unit-rates"))
+        result_day = filter_payment_method(result_day or [])
+        result_night = filter_payment_method(result_night or [])
+        if not result_day or not result_night:
+            return []
+        tariff_code = _tariff_code_from_url(url)
+        window = _known_night_window(tariff_code)
+        if not window:
+            window = OCTOPUS_NIGHT_RATE_WINDOWS["go"]
+            self.log("Warn: Octopus: Unknown tariff code {} in URL {}, defaulting to the GO night rate window".format(tariff_code, url))
+        self.log("Octopus: URL {} has no standard unit rates, using its day and night rates with night window {} ({})".format(url, window, "UTC" if window.get("utc", False) else "local time"))
+        return _day_night_schedule([_night_window_minutes(window)], self.now_utc, result_day, result_night)
+
+    def download_octopus_results(self, url):
+        """
+        Download every page of results from an Octopus REST URL.
+
+        Returns the list of result rows, or None when the download failed.
         """
         mdata = []
 
@@ -3964,31 +4056,29 @@ class Octopus:
                 # HttpError covers HttpTimeout as well as HttpConnectionError - a read timeout is not a connection error (#5743)
                 self.log("Warn: Octopus: Unable to download Octopus data from URL {} ({})".format(url, type(e).__name__))
                 self.record_status("Warn: Unable to download Octopus data from cloud", debug=url, had_errors=True)
-                return {}
+                return None
             if r.status_code not in [200, 201]:
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {}, code {}".format(url, r.status_code))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
-                return {}
+                return None
             try:
                 data = r.json()
             except HttpJSONDecodeError:
                 self.failures_total += 1
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {} (JSONDecodeError)".format(url))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
-                return {}
+                return None
             if "results" in data:
                 mdata += data["results"]
             else:
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {} (No Results)".format(url))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
-                return {}
+                return None
             # The new host still links further pages on the old one (GH#5786)
             url = migrate_octopus_url(data.get("next", None))
             pages += 1
 
-        mdata = filter_payment_method(mdata)
-        pdata, _ = minute_data(mdata, 3, self.midnight_utc, "value_inc_vat", "valid_from", backwards=False, to_key="valid_to")
-        return pdata
+        return mdata
 
     def octopus_slots_signature(self, octopus_slots):
         """

@@ -32,6 +32,9 @@ def test_octopus_download_rates(my_predbat):
     14. No current/future rates (#2726) - raises ValueError when no cache available
     15. download_octopus_rates_func - ReadTimeout (#5743)
     16. download_octopus_rates - ReadTimeout on every retry falls back to stale cache (#5743)
+    17. download_octopus_rates_func - empty standard-unit-rates on an IOG product uses day/night rates (#4921)
+    18. download_octopus_rates_func - empty standard-unit-rates on Economy 7 uses the UTC night window (#4921)
+    19. download_octopus_rates_func - empty standard-unit-rates and no day/night rates stays empty (#4921)
     """
     print("\n=== Test Octopus download_octopus_rates ===")
     failed = False
@@ -435,6 +438,75 @@ def test_octopus_download_rates(my_predbat):
     except HttpTimeout:
         print("✗ Test 16 failed - ReadTimeout escaped download_octopus_rates")
         failed = True
+
+    # Tests 17-19: a day/night product answers standard-unit-rates with HTTP 200 and no results,
+    # and publishes its prices only on day-unit-rates / night-unit-rates (#4921).
+    my_predbat.midnight_utc = datetime.strptime("2024-06-12T00:00:00+00:00", "%Y-%m-%dT%H:%M:%S%z")
+    my_predbat.now_utc = my_predbat.midnight_utc
+    my_predbat.debug_enable = False
+    day_rate = 34.75
+    night_rate = 8.0
+
+    def make_day_night_get(day_results, night_results, requested):
+        """Answer standard-unit-rates with no results and day/night-unit-rates with the given rows."""
+        def fake_get(url, **kwargs):
+            requested.append(url)
+            response = Mock()
+            response.status_code = 200
+            if "day-unit-rates" in url:
+                response.json.return_value = {"results": day_results, "next": None}
+            elif "night-unit-rates" in url:
+                response.json.return_value = {"results": night_results, "next": None}
+            else:
+                response.json.return_value = {"results": [], "next": None}
+            return response
+        return fake_get
+
+    day_rows = [{"value_exc_vat": 33.096, "value_inc_vat": day_rate, "valid_from": "2024-06-01T00:00:00Z", "valid_to": None, "payment_method": None}]
+    night_rows = [{"value_exc_vat": 7.619, "value_inc_vat": night_rate, "valid_from": "2024-06-01T00:00:00Z", "valid_to": None, "payment_method": None}]
+
+    # Test 17: Intelligent Octopus Go - night rate on the guaranteed 23:30-05:30 local window
+    print("\nTest 17: download_octopus_rates_func - IOG product with empty standard-unit-rates")
+    test_url = "https://api.octopus.energy/v1/products/IOG-SMB-FIX-12M-26-09-02/electricity-tariffs/E-1R-IOG-SMB-FIX-12M-26-09-02-G/standard-unit-rates/"
+    requested = []
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested)):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {0: night_rate, 5 * 60 + 29: night_rate, 5 * 60 + 30: day_rate, 12 * 60: day_rate, 23 * 60 + 29: day_rate, 23 * 60 + 30: night_rate, 24 * 60 + 5 * 60 + 29: night_rate, 24 * 60 + 5 * 60 + 30: day_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 17 failed - Expected {expected}, got {got}")
+        failed = True
+    elif not any("day-unit-rates" in url for url in requested) or not any("night-unit-rates" in url for url in requested):
+        print(f"✗ Test 17 failed - Expected day and night rate URLs to be fetched, got {requested}")
+        failed = True
+    else:
+        print("✓ Test 17 passed - IOG day/night rates used when standard-unit-rates is empty")
+
+    # Test 18: Economy 7 (E-2R-) - night rate on the fixed 00:30-07:30 UTC window
+    print("\nTest 18: download_octopus_rates_func - Economy 7 with empty standard-unit-rates")
+    test_url = "https://api.octopus.energy/v1/products/VAR-22-11-01/electricity-tariffs/E-2R-VAR-22-11-01-G/standard-unit-rates/"
+    requested = []
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, requested)):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {0: day_rate, 29: day_rate, 30: night_rate, 7 * 60 + 29: night_rate, 7 * 60 + 30: day_rate, 23 * 60 + 59: day_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 18 failed - Expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 18 passed - Economy 7 day/night rates used when standard-unit-rates is empty")
+
+    # Test 19: no rates on the day/night endpoints either - still empty, so download_octopus_rates retries and warns as before
+    print("\nTest 19: download_octopus_rates_func - empty standard-unit-rates and no day/night rates")
+    test_url = "https://api.octopus.energy/v1/products/IOG-SMB-FIX-12M-26-09-02/electricity-tariffs/E-1R-IOG-SMB-FIX-12M-26-09-02-G/standard-unit-rates/"
+    requested = []
+    with patch('octopus.http_get', side_effect=make_day_night_get([], night_rows, requested)):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    if result != {}:
+        print(f"✗ Test 19 failed - Expected empty dict, got {len(result)} minutes")
+        failed = True
+    else:
+        print("✓ Test 19 passed - No day/night rates leaves the download empty")
 
     if failed:
         print("\n=== Some download_octopus_rates tests FAILED ===")
