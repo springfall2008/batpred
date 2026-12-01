@@ -623,9 +623,9 @@ On Intelligent Octopus Go, when Predbat judges whether the car is charging from 
 inverter's CT clamp and has no `car_charging_now` sensor), it waits for a GE Cloud reading taken after each 5-minute load
 window began before treating low load as "not charging". Otherwise the reading from before a dispatch started would look
 like a car that is not charging, and Predbat would cancel the dispatch's cheap rate for a car that is charging. So a car
-that really is not charging has its dispatch cancelled at the second poll after it is first seen idle, which is up to 25
-minutes into the dispatch at the default 15-minute poll. It costs no extra API calls. A `car_charging_now` sensor avoids
-the wait.
+that really is not charging has its dispatch cancelled at the second poll that sees it idle, about 30 minutes into the
+dispatch at the default 15-minute poll. While GE Cloud is not delivering readings at all (an allowance hold, say), low
+load is not taken as evidence either way. It costs no extra API calls. A `car_charging_now` sensor avoids the wait.
 
 #### Register reads (gecloud)
 

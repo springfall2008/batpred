@@ -838,6 +838,8 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.last_charger_tick = None
         # {device: (status time string, when it was first seen)}, to carry the inverter clock forward between polls
         self.status_time_seen = {}
+        # {device: time} the latest complete load reading (a new status and a fresh meter) was taken, see note_load_reading()
+        self.load_read_at = {}
         # {uuid: time} of the last EV charger status poll and the last command sent, see evc_status_current()
         self.evc_status_polled_at = {}
         self.evc_command_at = {}
@@ -1558,7 +1560,6 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 seen = self.status_time_seen.get(device)
                 if seen is None or seen[0] != status[key]:
                     self.status_time_seen[device] = (status[key], self.now_utc_exact)
-                    self.note_load_reading()
                 # A poll during a hold hands back the previous status, so this may be an old reading carried forward
                 self.dashboard_item(entity_name + "_time", state=self.status_time_to_publish(device), attributes=attribute_table.get("time", {}), app="gecloud")
             elif key == "status":
@@ -2872,7 +2873,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
 
         # Every store rather than just the devices polled until now, so entries that never were polled
         # (settings restored from the storage cache for hardware that has since gone) are dropped too
-        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings, self.status_time_seen)
+        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings, self.status_time_seen, self.load_read_at)
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:
                 store.pop(device, None)
@@ -3023,20 +3024,27 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             self.last_status_poll = self.now_utc_exact
             inverter_auth_denied = False
             for device in self.device_list:
+                time_seen = self.status_time_seen.get(device)
+                previous_meter = self.meter.get(device, {})
                 self.status[device] = await self.async_get_inverter_status(device, self.status.get(device, {}))
                 # Capture auth state from the core inverter status call (before EVC/other endpoints
                 # below can toggle the shared flag), so the status we surface reflects the inverter
                 # data path that actually drives optimisation.
                 inverter_auth_denied = inverter_auth_denied or self.api_auth_failed
                 await self.publish_status(device, self.status[device])
-                self.meter[device] = await self.async_get_inverter_meter(device, self.meter.get(device, {}))
+                self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
                 await self.publish_meter(device, self.meter[device])
+                # A failed meter call hands back the previous meter, which is no newer than it was
+                if self.status_time_seen.get(device) != time_seen and self.meter[device] is not previous_meter:
+                    self.load_read_at[device] = self.load_reading_time(device)
                 if first or devices_changed or self.device_info_due(device):
                     self.info[device] = await self.async_get_device_info(device, self.info.get(device, {}))
                     if self.info[device]:
                         self.info_stamp[device] = self.now_utc_exact
                 await self.publish_info(device, self.info.get(device, {}))
                 await self.publish_site_export_limit(device)
+
+            self.note_load_reading()
 
             # Surface a clear, correct status when the GivEnergy cloud API denied access to the core
             # inverter data, rather than letting stale data be misdiagnosed downstream (e.g. as
@@ -4233,21 +4241,48 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             return time_string
         return (reading + (now - seen_at)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    def load_reading_time(self, device):
+        """
+        When device's latest reading was taken: the inverter's own status time, so a reading GivEnergy hands over late
+        does not count as newer than a load window it predates. Never later than when it arrived (an inverter clock
+        running fast), nor more than STATUS_TIME_CARRY_MARGIN_SECONDS earlier (one running slow).
+        """
+        time_string, seen_at = self.status_time_seen[device]
+        try:
+            reading = str2time(time_string)
+        except (ValueError, TypeError):
+            reading = None
+        if reading is None:
+            return seen_at
+        # An inverter clock running slow would date every reading before its window: trust it only so far
+        return min(seen_at, max(reading, seen_at - timedelta(seconds=STATUS_TIME_CARRY_MARGIN_SECONDS)))
+
+    def load_from_gecloud(self):
+        """Whether Predbat's house load (load_today) is taken from GE Cloud entities: set by ge_cloud_automatic, or by hand."""
+        entities = self.get_arg("load_today", indirect=False)
+        if not isinstance(entities, list):
+            entities = [entities]
+        return any(isinstance(entity, str) and "_gecloud_" in entity for entity in entities)
+
     def note_load_reading(self):
         """
         Tell Predbat when the house load from GE Cloud was last refreshed, for the Octopus Intelligent low-load test
-        (see dynamic_load_car_load_stale()): with status polled every 15 minutes, a load window with no newer reading
-        in it would read a car that has started charging as not charging (#6471).
+        (see dynamic_load_car_load_age()): with status polled every 15 minutes, a load window with no newer reading in
+        it would read a car that has started charging as not charging (#6471).
 
-        The time is when the oldest inverter's latest reading first arrived - a new status time, so a poll that hands
-        back the same reading (GivEnergy not yet updated, or a 429 hold) does not count. Not when the house load is
-        taken from elsewhere (ge_cloud_load_today_ignore) or the inverters are not monitored.
+        The time is the oldest of the devices' latest complete readings (a new status time and a fresh meter), leaving
+        out devices that have stopped reporting - a PV inverter asleep at night, an offline inverter - so one of them
+        cannot hold the time back for good. Past two poll intervals plus STATUS_TIME_CARRY_MARGIN_SECONDS Predbat
+        counts GE Cloud as stopped. Nothing is recorded when the house load is not taken from GE Cloud.
         """
-        if not self.inverter_monitor or self.get_arg("ge_cloud_load_today_ignore", default=False):
+        if not self.inverter_monitor or not self.load_from_gecloud():
+            self.base.load_reading_at.pop("gecloud", None)
             return
-        seen = [self.status_time_seen[device][1] for device in self.device_list if device in self.status_time_seen]
-        if seen:
-            self.base.load_reading_at["gecloud"] = min(seen)
+        max_age_seconds = 2 * self.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS
+        now = self.now_utc_exact
+        reporting = [self.load_read_at[device] for device in self.device_list if device in self.load_read_at and (now - self.load_read_at[device]).total_seconds() <= max_age_seconds]
+        if reporting:
+            self.base.load_reading_at["gecloud"] = (min(reporting), max_age_seconds)
 
     def publish_status_time_carried(self):
         """Republish each inverter's clock reading between polls - see status_time_to_publish(). Not while the API is denying access to the inverter, when publish_status() has marked the time unavailable."""

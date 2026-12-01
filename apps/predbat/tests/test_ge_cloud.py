@@ -91,6 +91,7 @@ class MockGECloudDirect(GECloudDirect):
         self.rate_limit_allowance = False
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
+        self.load_read_at = {}
         self.evc_status_polled_at = {}
         self.evc_command_at = {}
         self.rate_limit_until = None
@@ -1161,37 +1162,82 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
 
 
 def _test_note_load_reading(my_predbat):
-    """Each new status reading tells Predbat when the house load was last refreshed, for the Octopus Intelligent
-    low-load test (#6471): the oldest inverter's, only when the reading is new, and not when the load is taken elsewhere."""
+    """Each complete status poll tells Predbat when the house load was last read, for the Octopus Intelligent low-load
+    test (#6471): dated by the inverter's own clock within limits, only for a new status with a fresh meter, the oldest
+    device still reporting, and not when the house load is taken from elsewhere."""
 
     async def test():
         ge_cloud = MockGECloudDirect()
         ge_cloud.device_list = ["inv001", "inv002"]
+        ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
         hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
-        ge_cloud._now_utc_exact = hour + timedelta(minutes=14)
-        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
-        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=14):
-            print("ERROR: a new reading should be recorded, got {}".format(ge_cloud.base.load_reading_at))
+        times = {"inv001": "2026-12-01T10:13:40Z", "inv002": "2026-12-01T10:13:50Z"}
+        meter_fails = set()
+
+        async def get_status(device, previous):
+            return {"time": times[device]}
+
+        async def get_meter(device, previous):
+            return previous if device in meter_fails else {"today": {}}
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        ge_cloud.async_get_inverter_status = get_status
+        ge_cloud.async_get_inverter_meter = get_meter
+        for name in ("publish_meter", "publish_info", "publish_site_export_limit", "async_get_device_info", "async_get_account", "update_site", "async_get_inverter_settings", "charger_control_tick"):
+            setattr(ge_cloud, name, nothing)
+        ge_cloud.device_info_due = lambda device: False
+        ge_cloud.check_control_reread_triggers = lambda first: None
+
+        async def no_settings(device, previous=None, **kwargs):
+            return {}
+
+        ge_cloud.async_get_inverter_settings = no_settings
+
+        async def poll(minute):
+            ge_cloud._now_utc_exact = hour + timedelta(minutes=minute)
+            ge_cloud.last_status_poll = None
+            await ge_cloud.run(seconds=minute * 60, first=False)
+            return ge_cloud.base.load_reading_at.get("gecloud")
+
+        max_age = 2 * ge_cloud.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS
+        # Dated by the inverter's clock, the older of the two devices
+        got = await poll(14)
+        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+            print("ERROR: the poll should be dated by the oldest device's reading, got {}".format(got))
             return 1
-        # The same reading handed back later (GivEnergy not yet updated, or a 429 hold) is not a new one
-        ge_cloud._now_utc_exact = hour + timedelta(minutes=29)
-        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
-        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=14):
-            print("ERROR: an unchanged reading should not move the time, got {}".format(ge_cloud.base.load_reading_at))
+        # The same readings handed back (GivEnergy not yet updated, or a 429 hold) do not move the time
+        got = await poll(29)
+        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+            print("ERROR: unchanged readings should not move the time, got {}".format(got))
             return 1
-        # Two inverters: the oldest reading is the one that counts
-        await ge_cloud.publish_status("inv002", {"time": "2026-12-01T10:28:40Z"})
-        ge_cloud._now_utc_exact = hour + timedelta(minutes=30)
-        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:29:40Z"})
-        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=29):
-            print("ERROR: the oldest inverter's reading should count, got {}".format(ge_cloud.base.load_reading_at))
+        # A new status whose meter call failed is not a complete reading
+        times.update(inv001="2026-12-01T10:43:40Z", inv002="2026-12-01T10:43:50Z")
+        meter_fails.add("inv001")
+        got = await poll(44)
+        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+            print("ERROR: a reading without a fresh meter should not count, got {}".format(got))
             return 1
-        # The house load from elsewhere (ge_cloud_load_today_ignore): nothing recorded
-        ge_cloud.base.load_reading_at = {}
-        ge_cloud.config_args["ge_cloud_load_today_ignore"] = True
-        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:44:40Z"})
-        if ge_cloud.base.load_reading_at:
-            print("ERROR: nothing should be recorded with ge_cloud_load_today_ignore, got {}".format(ge_cloud.base.load_reading_at))
+        # Once inv001 has stopped reporting for longer than max_age it no longer holds the time back
+        got = await poll(14 + max_age // 60 + 1)
+        if got != (hour + timedelta(minutes=43, seconds=50), max_age):
+            print("ERROR: a device that has stopped reporting should be left out, got {}".format(got))
+            return 1
+        # A slow inverter clock is trusted only STATUS_TIME_CARRY_MARGIN_SECONDS back; a fast one not past arrival
+        meter_fails.clear()
+        times.update(inv001="2026-12-01T09:00:00Z", inv002="2026-12-01T12:00:00Z")
+        when = hour + timedelta(minutes=75)
+        got = await poll(75)
+        if got != (when - timedelta(seconds=STATUS_TIME_CARRY_MARGIN_SECONDS), max_age) or ge_cloud.load_read_at["inv002"] != when:
+            print("ERROR: inverter clocks should be clamped, got {} and {}".format(got, ge_cloud.load_read_at))
+            return 1
+        # The house load from elsewhere: nothing recorded, and an old entry is dropped
+        ge_cloud.config_args["load_today"] = "sensor.house_load_total"
+        times.update(inv001="2026-12-01T11:29:40Z", inv002="2026-12-01T11:29:50Z")
+        got = await poll(90)
+        if got is not None:
+            print("ERROR: nothing should be recorded when load_today is not from GE Cloud, got {}".format(got))
             return 1
         return 0
 

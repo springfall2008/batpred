@@ -1793,21 +1793,21 @@ def _run_stale_load(my_predbat):
         my_predbat.battery_rate_max_discharge = 8.0 / 60.0
         my_predbat.load_last_period = 0.6
         # The last poll was at 13:59, before the dispatch started at 14:00
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=839)}
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=839), 2100)}
         for minute in (845, 850, 855):
             changed = _cycle(my_predbat, minute, slots=dispatch)
             failed |= _check("t80 {} not cancelled".format(minute), (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
         failed |= _check("t80 no clock", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
 
         print("Test 81: a newer low reading starts the grace period, a stale window keeps it, the next newer low reading cancels")
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=854)}
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
         _cycle(my_predbat, 855, slots=dispatch)
         since = my_predbat.dynamic_load_car_since.get(0)
         failed |= _check("t81 clock started", since == midnight + timedelta(minutes=855), "since {}".format(since))
         for minute in (860, 865):
             changed = _cycle(my_predbat, minute, slots=dispatch)
             failed |= _check("t81 {} kept".format(minute), (not changed) and my_predbat.dynamic_load_car_since.get(0) == since, "changed {} since {}".format(changed, my_predbat.dynamic_load_car_since.get(0)))
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=869)}
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
         changed = _cycle(my_predbat, 870, slots=dispatch)
         failed |= _check("t81 cancelled", changed and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
 
@@ -1818,25 +1818,45 @@ def _run_stale_load(my_predbat):
         my_predbat.car_charging_threshold = 6.0 / 60.0
         my_predbat.battery_rate_max_discharge = 8.0 / 60.0
         my_predbat.load_last_period = 0.6
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=854)}
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
         _cycle(my_predbat, 855, slots=dispatch)
         _cycle(my_predbat, 860, slots=dispatch)
         my_predbat.load_last_period = 7.0
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=869)}
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
         changed = _cycle(my_predbat, 870, slots=dispatch)
         failed |= _check("t82 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
         failed |= _check("t82 clock cleared", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
 
-        print("Test 83: clock_skew is taken off the window start, which is on the skewed axis")
+        print("Test 83: the window is on the real clock - load_minutes is built from the skewed now against real history times")
         my_predbat.args["clock_skew"] = 2
-        my_predbat.minutes_now = 870
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=863, seconds=30)}
-        failed |= _check("t83 fresh", not my_predbat.dynamic_load_car_load_stale(), "window start {}".format(870 - 5 - 2))
-        my_predbat.load_reading_at = {"gecloud": midnight + timedelta(minutes=862, seconds=30)}
-        failed |= _check("t83 stale", my_predbat.dynamic_load_car_load_stale())
+        _at(my_predbat, 870)
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        failed |= _check("t83 fresh", my_predbat.dynamic_load_car_load_age() == "fresh", my_predbat.dynamic_load_car_load_age())
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=864, seconds=30), 2100)}
+        failed |= _check("t83 awaiting", my_predbat.dynamic_load_car_load_age() == "awaiting", my_predbat.dynamic_load_car_load_age())
         my_predbat.args.pop("clock_skew", None)
         my_predbat.load_reading_at = {}
-        failed |= _check("t83 no cloud source", not my_predbat.dynamic_load_car_load_stale())
+        failed |= _check("t83 no cloud source", my_predbat.dynamic_load_car_load_age() == "fresh")
+
+        print("Test 84: a source that has stopped reporting is no evidence, and restarts a running grace period")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t84 clock started", my_predbat.dynamic_load_car_since.get(0) is not None, str(my_predbat.dynamic_load_car_since))
+        # 35 minutes on with no newer reading (a 429 hold, say): down
+        changed = _cycle(my_predbat, 895, slots=dispatch)
+        failed |= _check("t84 down", my_predbat.dynamic_load_car_load_age() == "down", my_predbat.dynamic_load_car_load_age())
+        failed |= _check("t84 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t84 clock restarted", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+        # The first reading after it is low: a fresh grace period, not an instant cancellation
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=899), 2100)}
+        changed = _cycle(my_predbat, 900, slots=dispatch)
+        failed |= _check("t84 fresh start", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
     finally:
         my_predbat.load_reading_at = saved_reading_at
         my_predbat.args.pop("clock_skew", None)
