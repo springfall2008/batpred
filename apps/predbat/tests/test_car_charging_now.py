@@ -16,6 +16,7 @@ published car plan or an Octopus Intelligent dispatch. Those come only from the 
 or from Octopus. A slot added from car_charging_now drove binary_sensor.predbat_car_charging_slot,
 which an automation uses to start the charger, so the charge kept itself going into peak rates.
 """
+
 import copy
 
 from const import CAR_CHARGING_LIMIT_UNCAPPED, PREDICT_STEP
@@ -327,7 +328,8 @@ def _power(my_predbat, state, unit="kW"):
 def _run_power(my_predbat):
     """
     car_charging_now can be a charging power sensor (some chargers, e.g. Wallbox, have no "charging"
-    sensor): a number is a power, converted to watts from its unit, and 200W or more is charging.
+    sensor): a number is a power, converted to watts from its unit, and 500W or more is charging - above a
+    charger's standby draw (a GivEnergy charger reads 270W while suspended), below the smallest charge.
     """
     failed = False
     print("Test 19: the car_charging_now parser")
@@ -338,8 +340,9 @@ def _run_power(my_predbat):
         ("on", True),
         ("off", False),
         ("Charging", False),
-        (250.0, True),
-        (150.0, False),
+        (500.0, True),
+        (499.0, False),
+        ("270", False),
         ("7200", True),
         ("0", False),
         (None, None),
@@ -362,10 +365,10 @@ def _run_power(my_predbat):
     failed |= _check("t20 live 100W is not charging", my_predbat.car_charging_now_reading(0) is False, "")
 
     print("Test 21: a power sensor with no unit is taken as watts")
-    _power(my_predbat, "250", unit=None)
-    failed |= _check("t21 250W", my_predbat.car_charging_now_reading(0) is True, "")
-    _power(my_predbat, "150", unit=None)
-    failed |= _check("t21 150W", my_predbat.car_charging_now_reading(0) is False, "")
+    _power(my_predbat, "600", unit=None)
+    failed |= _check("t21 600W", my_predbat.car_charging_now_reading(0) is True, "")
+    _power(my_predbat, "450", unit=None)
+    failed |= _check("t21 450W", my_predbat.car_charging_now_reading(0) is False, "")
 
     print("Test 22: the poll replans when the power crosses the threshold, not when it just moves")
     _car(my_predbat, True)

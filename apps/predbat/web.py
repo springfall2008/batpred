@@ -20,12 +20,16 @@ endpoints. Includes 50+ HTTP routes for monitoring and control.
 
 from aiohttp import web
 import asyncio
+import base64
 import os
 import os.path
+import secrets
 import sys
 import re
 from datetime import datetime, timedelta, timezone
 import json
+import math
+from collections import Counter
 import shutil
 import html as html_module
 import urllib.parse
@@ -36,44 +40,29 @@ import io
 from io import StringIO
 import hashlib
 import copy
-from ruamel.yaml import YAML
-from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from web_helper import (
-    get_header_html,
-    get_plan_css,
-    get_plan_renderer_js,
-    get_editor_js,
-    get_editor_css,
-    get_log_css,
-    get_charts_css,
-    get_apps_css,
-    get_html_config_css,
-    get_apps_js,
-    get_apps_filter_js,
-    get_filter_css,
-    get_components_css,
-    get_discovery_css,
-    get_entity_modal_css,
-    get_component_edit_modal_css,
-    get_entity_modal_js,
-    get_component_edit_modal_js,
-    get_discovery_modal_js,
-    get_logfile_js,
-    get_entity_toggle_js,
-    get_entity_control_css,
-    get_entity_css,
-    get_entity_js,
-    get_refresh_inverter_js,
-    get_restart_button_js,
-    get_browse_css,
-    get_entity_detailed_row_js,
-    get_internals_css,
-    get_kraken_key_page_html,
-    get_internals_js,
-    get_dashboard_css,
-    get_dashboard_collapsible_js,
-)
+
+class LazyWebHelper:
+    """
+    Stands in for the web_helper module until a page first needs one of its HTML, CSS or JavaScript builders.
+
+    web_helper is almost all page text (hundreds of kilobytes of string literals), so importing it when the web
+    server starts holds that text in memory for a Predbat nobody has opened a page on. Looking an attribute up on
+    this object imports the module on the first call and returns the real function from then on.
+    """
+
+    def __getattr__(self, name):
+        """
+        Return the named builder from web_helper, importing the module the first time it is asked for
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        import web_helper as helper_module
+
+        return getattr(helper_module, name)
+
+
+web_helper = LazyWebHelper()
 
 from utils import (
     strptime_aware,
@@ -85,6 +74,8 @@ from utils import (
     format_time_ago,
     get_override_time_from_string,
     history_attribute,
+    is_entity_id,
+    minute_data,
     prune_today,
     mask_secret_args,
     mask_secret_yaml_text,
@@ -93,19 +84,121 @@ from utils import (
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
+    PackedRates,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
-from const import TIME_FORMAT, TIME_FORMAT_DAILY, TIME_FORMAT_HA, MANUAL_RATE_MAX_MINUTES, MANUAL_TIME_MAX_MINUTES
+from const import (
+    TIME_FORMAT,
+    TIME_FORMAT_DAILY,
+    TIME_FORMAT_HA,
+    MANUAL_RATE_MAX_MINUTES,
+    MANUAL_TIME_MAX_MINUTES,
+    BATTERY_RATE_GRID_HALF_LIFE_DAYS,
+    BATTERY_RATE_GRID_MAX,
+    PV_CALIBRATION_MIN_DAYS,
+    PV_CALIBRATION_HALF_LIFE_DAYS,
+    PV_CALIBRATION_HISTORY_DAYS,
+    PV_CALIBRATION_MIN_SLOT_POINTS,
+    BATTERY_RATE_GRID_MIN_CELLS,
+    BATTERY_RATE_GRID_MIN_DAYS,
+    BATTERY_RATE_GRID_RUN_MINUTES,
+    BATTERY_RATE_GRID_SEGMENT_MINUTES,
+    BATTERY_RATE_GRID_TEMP_MAX,
+    BATTERY_RATE_GRID_TEMP_MIN,
+    BATTERY_RATE_GRID_UNKNOWN_TEMP,
+)
+
+CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
+CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
+PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
 from predbat import THIS_VERSION_DISPLAY
 from component_base import ComponentBase
 from config import APPS_SCHEMA
+from battery_curve import charge_day
+from battery_rate_grid import rate_grid_curve, rate_grid_table
 from compare import check_compare_list
 import debug_history
-from web_annual import AnnualPage
-from web_chat import WebChat
 from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboard_body
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_TIME_OFFSETS
+
+
+def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every call site reads as before
+    """
+    Build a ruamel.yaml parser, importing ruamel only when the first one is needed.
+    Only the apps.yaml editor and the discovery download use it, so a Predbat that never serves those pages never loads ruamel.
+    """
+    from ruamel.yaml import YAML as RuamelYAML
+
+    return RuamelYAML(*args, **kwargs)
+
+
+class LazyPage:
+    """
+    Stands in for a web page object (the annual and chat pages) until a request first needs it.
+
+    The page's module, and everything that module imports, is loaded by the factory on first use rather than when the web
+    server starts, so a Predbat nobody opens those pages on never holds that code in memory.
+    """
+
+    def __init__(self, factory):
+        """
+        Keep the factory that builds the real page; nothing is imported or built yet
+        """
+        self._factory = factory
+        self._page = None
+
+    def loaded(self):
+        """
+        Return True once the real page has been built
+        """
+        return self._page is not None
+
+    def get(self):
+        """
+        Return the real page, building it (and importing its module) on the first call
+        """
+        if self._page is None:
+            self._page = self._factory()
+        return self._page
+
+    def __getattr__(self, name):
+        """
+        Route handlers (html_*) come back as coroutine functions that build the page on their first request,
+        so aiohttp can register them as routes without the page existing; any other attribute builds the page now
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name.startswith("html_"):
+
+            async def handler(request):
+                """
+                Hand the request to the real page's handler of the same name
+                """
+                return await getattr(self.get(), name)(request)
+
+            handler.__name__ = name
+            return handler
+        return getattr(self.get(), name)
+
+
+def make_annual_page(web_interface):
+    """
+    Build the annual page, importing web_annual (and the annual engine behind it) only now
+    """
+    from web_annual import AnnualPage
+
+    return AnnualPage(web_interface)
+
+
+def make_chat_page(web_interface):
+    """
+    Build the chat page, importing web_chat (and the chat agent and its tools behind it) only now
+    """
+    from web_chat import WebChat
+
+    return WebChat(web_interface)
+
 
 # How many of the newest debug-history snapshots the dashboard's one-click archive bundles.
 # debug_history_count reaches 500 since #5070 and the archive is built in memory, so this is the
@@ -457,6 +550,27 @@ def subtract_series(base, subtract, max_gap_seconds=300):
     return result
 
 
+# Pages that can change settings or expose configuration, which ask for the web login when web_username and
+# web_password are set (GH#6103): the WhatIf, Chat, Settings and Advanced menus plus their data/download endpoints.
+# Every write (POST etc.) is protected as well, whatever its path, so the data-viewing pages stay open.
+WEB_AUTH_PROTECTED_PREFIXES = (
+    "/annual",
+    "/chat",
+    "/apps",
+    "/config",
+    "/component",
+    "/discovery",
+    "/browse",
+    "/internals",
+    "/api/internals",
+    "/kraken_key",
+    "/download",
+    "/debug_",
+)
+# POST /api/login only hands a token to a reverse proxy as a cookie and checks nothing, so it needs no login
+WEB_AUTH_EXEMPT_PATHS = ("/api/login",)
+
+
 class WebInterface(ComponentBase):
     """Built-in web dashboard server using aiohttp.
 
@@ -465,16 +579,58 @@ class WebInterface(ComponentBase):
     endpoints. Supports plugin endpoint registration.
     """
 
-    def initialize(self, web_port):
+    def initialize(self, web_port, web_username=None, web_password=None, web_enable=True):
         self.default_page = "./dash"
         self.web_port = web_port
         self.default_log = "warnings"
 
+        # Optional HTTP Basic login for the pages that change settings (GH#6103). YAML can hand us an int
+        # for an all-digit password, so both are stringified; an empty value counts as not set.
+        self.web_username = str(web_username) if web_username not in (None, "") else ""
+        self.web_password = str(web_password) if web_password not in (None, "") else ""
+
         # Plugin registration system
         self.registered_endpoints = []
 
-        self.annual_page = AnnualPage(self)
-        self.chat_page = WebChat(self)
+        self.annual_page = LazyPage(lambda: make_annual_page(self))
+        self.chat_page = LazyPage(lambda: make_chat_page(self))
+
+    def web_auth_enabled(self):
+        """Return True when a web username or password is configured, so the login gate is active."""
+        return bool(self.web_username or self.web_password)
+
+    def web_auth_required(self, request):
+        """Return True if this request must carry the web login: any write, or a read of a settings/advanced page."""
+        if request.path in WEB_AUTH_EXEMPT_PATHS:
+            return False
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            return True
+        return request.path.startswith(WEB_AUTH_PROTECTED_PREFIXES)
+
+    def web_auth_valid(self, request):
+        """Check the request's HTTP Basic credentials against web_username and web_password in constant time."""
+        if not (self.web_username and self.web_password):
+            # Half configured: fail closed rather than quietly leaving the pages open
+            return False
+        header = request.headers.get("Authorization", "")
+        scheme, _, encoded = header.partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            username, _, password = base64.b64decode(encoded.strip(), validate=True).decode("utf-8").partition(":")
+        except (ValueError, UnicodeDecodeError):
+            return False
+        # Evaluate both comparisons so a wrong username takes as long to reject as a wrong password
+        username_ok = secrets.compare_digest(username.encode(), self.web_username.encode())
+        password_ok = secrets.compare_digest(password.encode(), self.web_password.encode())
+        return username_ok and password_ok
+
+    @web.middleware
+    async def auth_middleware(self, request, handler):
+        """Ask for the web login on protected requests, and pass everything else straight through."""
+        if self.web_auth_enabled() and self.web_auth_required(request) and not self.web_auth_valid(request):
+            return web.Response(status=401, text="Login required", headers={"WWW-Authenticate": 'Basic realm="Predbat", charset="UTF-8"'})
+        return await handler(request)
 
     def register_endpoint(self, path, handler, method="GET"):
         """
@@ -623,6 +779,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/chat/rename", self.chat_page.html_chat_rename)
         app.router.add_post("/chat/delete", self.chat_page.html_chat_delete)
         app.router.add_get("/chat/history", self.chat_page.html_chat_history)
+        app.router.add_post("/chat/system-context", self.chat_page.html_chat_system_context)
         app.router.add_post("/chat/send", self.chat_page.html_chat_send)
         app.router.add_get("/chat/stream", self.chat_page.html_chat_stream)
         app.router.add_post("/chat/confirm", self.chat_page.html_chat_confirm)
@@ -638,7 +795,12 @@ class WebInterface(ComponentBase):
 
     async def start(self):
         # Start the web server
-        app = web.Application()
+        if self.web_auth_enabled():
+            app = web.Application(middlewares=[self.auth_middleware])
+            if not (self.web_username and self.web_password):
+                self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
+        else:
+            app = web.Application()
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan)
         app.router.add_get("/log", self.html_log)
@@ -732,7 +894,9 @@ class WebInterface(ComponentBase):
         # orphaned - burning a CPU core for up to several minutes with nothing left
         # tracking it - while the fresh AnnualPage created on the next start() reports
         # idle and would happily let a second run be started alongside it.
-        await self.annual_page.job.cancel()
+        # A page nobody opened has no job to cancel, and must not be built just to find that out.
+        if self.annual_page.loaded():
+            await self.annual_page.job.cancel()
         await runner.cleanup()
 
         self.api_started = False
@@ -876,9 +1040,7 @@ class WebInterface(ComponentBase):
                     <!-- House to Grid path -->
                     <path id="house-grid-path" d="M342,228 L391,261" stroke="transparent" fill="none" />
                 </defs>
-        """.format(
-            battery_icon, dp0(house_power)
-        )
+        """.format(battery_icon, dp0(house_power))
 
         # Car charging arm - drawn top right, the corner left free by PV/battery/grid. It runs from
         # whichever node is actually feeding the charger: the House when the charger is behind the
@@ -910,9 +1072,7 @@ class WebInterface(ComponentBase):
                     <polygon points="0 0, 10 3.5, 0 7" fill="#E53935"/>
                     </marker>
                 </defs>
-            """.format(
-                source=car_source, source_id=car_source.lower(), path=car_path
-            )
+            """.format(source=car_source, source_id=car_source.lower(), path=car_path)
             if car_charging:
                 # Calculate animation speed based on power flow - faster for higher power
                 car_speed = max(0.5, min(3.0, 2.0 - (abs(car_power) / 3000)))
@@ -932,18 +1092,14 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#E53935" opacity="0.4">
                     <animateMotion dur="{speed}s" repeatCount="indefinite" begin="1.0s" path="{path}" />
                 </circle>
-                """.format(
-                    source=car_source, line=car_line, label=car_label, power=dp0(car_power), speed=car_speed, path=car_path
-                )
+                """.format(source=car_source, line=car_line, label=car_label, power=dp0(car_power), speed=car_speed, path=car_path)
             else:
                 html += """
                 <!-- {source} to Car Arrow (dashed) -->
                 <line {line} stroke="#E53935" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#car-arrow)" />
                 <text {label} text-anchor="middle" fill="#E53935">{power} W</text>
                 <!-- No moving dot when the car is not charging -->
-                """.format(
-                    source=car_source, line=car_line, label=car_label, power=dp0(car_power)
-                )
+                """.format(source=car_source, line=car_line, label=car_label, power=dp0(car_power))
 
         # Draw arrows and labels
         if pv_generating:
@@ -965,9 +1121,7 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#F9A825" opacity="0.4">
                     <animateMotion dur="{}s" repeatCount="indefinite" begin="1.0s" path="M192,128 L241,161" />
                 </circle>
-            """.format(
-                dp0(pv_power), pv_speed, pv_speed, pv_speed
-            )
+            """.format(dp0(pv_power), pv_speed, pv_speed, pv_speed)
         else:
             # Make the PV to House line dashed if not generating
             html += """
@@ -975,9 +1129,7 @@ class WebInterface(ComponentBase):
                 <line x1="192" y1="128" x2="241" y2="161" stroke="#F9A825" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#pv-arrow)" />
                 <text x="244" y="122" text-anchor="middle" fill="#F9A825">{} W</text>
                 <!-- No moving dot when PV is not generating -->
-            """.format(
-                dp0(pv_power)
-            )
+            """.format(dp0(pv_power))
         if battery_to_house:
             # Calculate animation speed based on power flow - faster for higher power
             battery_speed = max(0.5, min(3.0, 2.0 - (abs(battery_power) / 3000)))
@@ -997,9 +1149,7 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#43A047" opacity="0.4">
                     <animateMotion dur="{}s" repeatCount="indefinite" begin="1.0s" path="M192,272 L241,239" />
                 </circle>
-            """.format(
-                dp0(battery_power), battery_speed, battery_speed, battery_speed
-            )
+            """.format(dp0(battery_power), battery_speed, battery_speed, battery_speed)
         else:
             # Calculate animation speed based on power flow - faster for higher power
             battery_speed = max(0.5, min(3.0, 2.0 - (abs(battery_power) / 3000)))
@@ -1019,9 +1169,7 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#43A047" opacity="0.4">
                     <animateMotion dur="{}s" repeatCount="indefinite" begin="1.0s" path="M258,228 L209,261" />
                 </circle>
-            """.format(
-                dp0(battery_power), battery_speed, battery_speed, battery_speed
-            )
+            """.format(dp0(battery_power), battery_speed, battery_speed, battery_speed)
 
         if grid_importing:
             # Calculate animation speed based on power flow - faster for higher power
@@ -1042,9 +1190,7 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#757575" opacity="0.4">
                     <animateMotion dur="{}s" repeatCount="indefinite" begin="1.0s" path="M408,272 L359,239" />
                 </circle>
-            """.format(
-                dp0(grid_power), grid_speed, grid_speed, grid_speed
-            )
+            """.format(dp0(grid_power), grid_speed, grid_speed, grid_speed)
         else:
             # Calculate animation speed based on power flow - faster for higher power
             grid_speed = max(0.5, min(3.0, 2.0 - (abs(grid_power) / 3000)))
@@ -1064,9 +1210,7 @@ class WebInterface(ComponentBase):
                 <circle r="2" fill="#757575" opacity="0.4">
                     <animateMotion dur="{}s" repeatCount="indefinite" begin="1.0s" path="M342,228 L391,261" />
                 </circle>
-            """.format(
-                dp0(grid_power), grid_speed, grid_speed, grid_speed
-            )
+            """.format(dp0(grid_power), grid_speed, grid_speed, grid_speed)
         html += """
                 <!-- Arrowhead Marker -->
                 <defs>
@@ -1224,7 +1368,7 @@ class WebInterface(ComponentBase):
             <span id="inverterRefreshStatus" style="font-size: 13px; color: #666;"></span>
         </div>
         """
-        text += get_refresh_inverter_js()
+        text += web_helper.get_refresh_inverter_js()
         text += self.get_power_flow_diagram()
 
         # Text description of the plan
@@ -1491,9 +1635,7 @@ class WebInterface(ComponentBase):
             <button onclick="location.reload()" style="display: inline-block; margin-left: 10px; padding: 8px 15px; background-color: #2196F3; color: white; border: none; text-decoration: none; border-radius: 4px; font-weight: bold; cursor: pointer;">
                 <span class="mdi mdi-refresh" style="margin-right: 5px;"></span>Reload
             </button>
-        </div>""".format(
-            self.default_page
-        )
+        </div>""".format(self.default_page)
 
         # Collect available attributes for all selected entities
         entity_attributes_map = {}
@@ -1542,9 +1684,7 @@ class WebInterface(ComponentBase):
                 <input type="hidden" name="days" value="{}" />
                 <button type="submit" style="margin-top: 10px; padding: 8px 16px; background-color: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Update Chart</button>
             </form>
-        </div>""".format(
-            days
-        )
+        </div>""".format(days)
 
         # Add days selector
         text += """<div style="margin-bottom: 20px;">
@@ -1572,10 +1712,10 @@ class WebInterface(ComponentBase):
             </form>
         </div>"""
         # CSS
-        text += get_entity_css()
+        text += web_helper.get_entity_css()
 
         # Add JavaScript and CSS for entity list and search (with attribute selection support)
-        text += get_entity_js(selected_entities_json, entity_attributes_json)
+        text += web_helper.get_entity_js(selected_entities_json, entity_attributes_json)
 
         if entity_selections:
             # Group entities by unit of measurement
@@ -1724,7 +1864,7 @@ class WebInterface(ComponentBase):
 </script>"""
 
                 # Add JavaScript for toggling detail rows
-                text += get_entity_detailed_row_js()
+                text += web_helper.get_entity_detailed_row_js()
         else:
             text += "<h2>Select one or more entities</h2>\n"
 
@@ -1806,7 +1946,7 @@ class WebInterface(ComponentBase):
         html = '<div class="entity-edit-container" style="margin-top: 15px; padding: 15px; border: 1px solid var(--border-color, #ddd); border-radius: 5px; background-color: var(--background-secondary, #f9f9f9);">'
 
         # Add CSS for dark mode support
-        html += get_entity_control_css()
+        html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
         html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
@@ -1822,7 +1962,7 @@ class WebInterface(ComponentBase):
             html += f"</div>"
 
             # Add JavaScript for toggle functionality
-            html += get_entity_toggle_js()
+            html += web_helper.get_entity_toggle_js()
 
         elif control_type == "number":
             min_val = self.get_state_wrapper(entity_id=entity_id, attribute="min", default=None)
@@ -1873,11 +2013,13 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
 
-    def get_chart_series(self, name, results, chart_type, color):
+    def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
         Return HTML for a chart series
+
+        hidden: start the series switched off; clicking its legend entry shows it.
         """
         text = ""
         text += "   {\n"
@@ -1885,6 +2027,8 @@ class WebInterface(ComponentBase):
         text += "    type: '{}',\n".format(chart_type)
         if color:
             text += "    color: '{}',\n".format(color)
+        if hidden:
+            text += "    hidden: true,\n"
         text += "    data: [\n"
         first = True
         for key in results:
@@ -1983,12 +2127,13 @@ var options = {
             chart_type = series.get("chart_type", "line")
             color = series.get("color", "")
             unit_name = series.get("unit", yaxis_name) or ""
+            hidden = series.get("hidden", False)
 
             if results:
                 if not first:
                     text += ","
                 first = False
-                text += self.get_chart_series(name, results, chart_type, color)
+                text += self.get_chart_series(name, results, chart_type, color, hidden=hidden)
                 opacity.append(opacity_value)
                 stroke_width.append(stroke_width_value)
                 stroke_curve.append("'{}'".format(stroke_curve_value))
@@ -2059,6 +2204,10 @@ var options = {
                 axis_parts.append("      decimalsInFloat: {}".format(decimals))
                 if opposite:
                     axis_parts.append("      opposite: true")
+                if "min" in axis:
+                    axis_parts.append("      min: {}".format(axis["min"]))
+                if "max" in axis:
+                    axis_parts.append("      max: {}".format(axis["max"]))
                 if labels_formatter:
                     axis_parts.append("      labels: {{ formatter: function(val) {{ {} }} }}".format(labels_formatter))
 
@@ -2075,7 +2224,11 @@ var options = {
         text += "    formatter: function(seriesName, opts) {\n"
         text += "        var units = [{}];\n".format(units_array)
         text += "        var unit = units[opts.seriesIndex] !== undefined ? units[opts.seriesIndex] : '{}';\n".format(yaxis_name)
-        text += "        return [opts.w.globals.series[opts.seriesIndex].at(-1), ' ', unit, ' <br> ', seriesName]\n"
+        text += "        var last = opts.w.globals.series[opts.seriesIndex].at(-1);\n"
+        text += "        if (last === null || typeof last === 'undefined') {\n"
+        text += "            return seriesName;\n"
+        text += "        }\n"
+        text += "        return [last, ' ', unit, ' <br> ', seriesName]\n"
         text += "    }\n"
         text += "  },\n"
         text += "  annotations: {\n"
@@ -2754,7 +2907,7 @@ chart.render();
         text = self.get_header("Predbat Plan", refresh=5 * 60)  # Set a long refresh interval just in case, but JS will handle it
 
         # Add CSS
-        text += get_plan_css()
+        text += web_helper.get_plan_css()
 
         # Add warning/error divs
         text += '<div id="staleWarning" style="display:none; padding:10px; background:#fff3cd; color:#856404; border:1px solid #ffc107; margin-bottom:10px;">&#9888;&#65039; Plan data is stale</div>'
@@ -2831,7 +2984,7 @@ chart.render();
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
-        text += get_plan_renderer_js()
+        text += web_helper.get_plan_renderer_js()
 
         # Initialise newestDataTimestamp from the initial data loaded, and start automatic updates
         text += "<script>"
@@ -2878,7 +3031,7 @@ chart.render();
         # Remove refresh from header since we'll update dynamically
         text = self.get_header("Predbat Log", refresh=0)
         text += """<body>"""
-        text += get_log_css()
+        text += web_helper.get_log_css()
 
         if errors:
             active_all = ""
@@ -2931,7 +3084,7 @@ chart.render();
         text += "</table>"
 
         # Add JavaScript for dynamic updates
-        text += get_logfile_js(filter_type)
+        text += web_helper.get_logfile_js(filter_type)
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
@@ -3281,8 +3434,8 @@ chart.render();
 
         self.default_page = "./dash"
         text = self.get_header("Predbat Dashboard", refresh=0)
-        text += get_dashboard_css()
-        text += get_dashboard_collapsible_js()
+        text += web_helper.get_dashboard_css()
+        text += web_helper.get_dashboard_collapsible_js()
         text += """
 <script>
 (function() {
@@ -3354,10 +3507,70 @@ chart.render();
         # Redirect back to dashboard
         raise web.HTTPFound("./dash")
 
+    def get_inverter_soc_history(self):
+        """
+        Today's actual SoC of each inverter as a percentage of its own capacity, for the Battery chart,
+        as a list of (inverter id, {stamp: %}).
+
+        Each battery is on its own scale, so one can reach 100% while the fleet total is still short of full.
+        Empty for a single-inverter install, whose one line is already the chart's Actual.
+        Read from each inverter's own soc_percent sensor, or its soc_kw sensor converted to kWh and scaled
+        the way Inverter.update_status() scales it, and sampled on the same grid as the chart's Actual line.
+        There is no predicted SoC per inverter: the plan treats the batteries as one.
+        """
+        inverters = self.base.inverters
+        if len(inverters) <= 1:
+            return []
+        use_percent = "soc_percent" in self.base.args
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        results = []
+        for inverter in inverters:
+            sensor = self.base.get_arg("soc_percent" if use_percent else "soc_kw", indirect=False, index=inverter.id)
+            if not is_entity_id(sensor):
+                continue
+            if use_percent:
+                scale = 1.0
+            else:
+                if not inverter.soc_max:
+                    continue
+                scale = (inverter.battery_scaling or 1.0) * 100.0 / inverter.soc_max
+            history = self.get_history_wrapper(sensor, 1, required=False, tracked=False)
+            data = {}
+            if history:
+                # Keyed by minutes ago, like soc_kwh_history; required_unit converts a Wh sensor the way update_status() does
+                soc_history, _ = minute_data(
+                    history[0],
+                    1,
+                    self.now_utc,
+                    "state",
+                    "last_updated",
+                    backwards=True,
+                    clean_increment=False,
+                    smoothing=False,
+                    divide_by=1.0,
+                    scale=1.0,
+                    required_unit=None if use_percent else "kWh",
+                )
+                for minute in range(0, self.minutes_now, self.plan_interval_minutes):
+                    minutes_ago = self.minutes_now - minute
+                    if minutes_ago in soc_history:
+                        stamp = (self.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+                        data[stamp] = dp2(soc_history[minutes_ago] * scale)
+            if inverter.soc_percent is not None:
+                data[now_str] = inverter.soc_percent
+            results.append((inverter.id, data))
+        return results
+
     def get_chart(self, chart):
         """
         Return the HTML for a chart
         """
+        if chart == "Curves":
+            # Needs no plan or history, so it is shown before the first plan too
+            return self.get_curves_chart()
+        if chart in ("PVCalibration", "PVAccuracy"):
+            # PVAccuracy is the old name of this page, kept so saved links open it
+            return self.get_pv_calibration_chart()
         now_str = self.now_utc.strftime(TIME_FORMAT)
         soc_kw_h0 = {}
         if self.base.soc_kwh_history:
@@ -3424,7 +3637,31 @@ chart.render();
                 {"name": "Best Export Limit", "data": best_export_limit_kw, "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": "#15eb1c"},
                 {"name": "Record", "data": record, "opacity": "0.5", "stroke_width": "4", "stroke_curve": "stepline", "color": "#000000", "chart_type": "area"},
             ]
-            text += self.render_chart(series_data, "kWh", "Battery SoC Prediction", now_str)
+            # Multi-inverter installs: each battery's actual SoC in % of its own capacity, on a 0-100% axis
+            # of their own, off until picked in the legend
+            inverter_colors = ["#2ca02c", "#ff7f0e", "#17becf", "#8c564b", "#e377c2", "#bcbd22", "#7f7f7f", "#393b79"]
+            inverter_series_names = []
+            for inv_id, inv_soc in self.get_inverter_soc_history():
+                if not inv_soc:
+                    continue
+                name = "Actual Inverter {}".format(inv_id)
+                inverter_series_names.append(name)
+                series_data.append(
+                    {
+                        "name": name,
+                        "data": inv_soc,
+                        "opacity": "1.0",
+                        "stroke_width": "2",
+                        "stroke_curve": "smooth",
+                        "color": inverter_colors[inv_id % len(inverter_colors)],
+                        "unit": "%",
+                        "hidden": True,
+                    }
+                )
+            extra_yaxis = None
+            if inverter_series_names:
+                extra_yaxis = {"title": "Inverter SoC (%)", "series_names": inverter_series_names, "decimals": 0, "opposite": True, "min": 0, "max": 100}
+            text += self.render_chart(series_data, "kWh", "Battery SoC Prediction", now_str, extra_yaxis=extra_yaxis)
         elif chart == "Power":
             series_data = [
                 {"name": "battery", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
@@ -3511,25 +3748,6 @@ chart.render();
                 {"name": "Forecast CL", "data": pv_today_forecastCL, "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#e90a0a"},
             ]
             text += self.render_chart(series_data, "kW", "Solar Forecast", now_str)
-        elif chart == "PVAccuracy":
-            # Get pv_today history once and extract total and remaining attributes per timestamp
-            pv_today_hist = self.get_history_wrapper("sensor." + self.prefix + "_pv_today", 7, required=False)
-            pv_total_raw = history_attribute(pv_today_hist, attributes=True, state_key="totalCL")
-            pv_remaining_raw = history_attribute(pv_today_hist, attributes=True, state_key="remainingCL")
-            # Compute forecast so far = total - remaining per timestamp
-            pv_forecast_sofar_raw = {}
-            for ts, total_val in pv_total_raw.items():
-                remaining_val = pv_remaining_raw.get(ts, 0)
-                pv_forecast_sofar_raw[ts] = dp2(max(total_val - remaining_val, 0))
-            pv_forecast_sofar = prune_today(pv_forecast_sofar_raw, self.now_utc, self.midnight_utc, prune=False)
-            # Get actual PV energy over time
-            pv_actual_hist = history_attribute(self.get_history_wrapper(self.prefix + ".pv_energy_h0", 7, required=False))
-            pv_actual = prune_today(pv_actual_hist, self.now_utc, self.midnight_utc, prune=False)
-            series_data = [
-                {"name": "PV Forecast (so far)", "data": pv_forecast_sofar, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline", "color": "#a8a8a7"},
-                {"name": "PV Actual", "data": pv_actual, "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": "#f5c43d"},
-            ]
-            text += self.render_chart(series_data, "kWh", "PV Forecast vs Actual", now_str)
         elif chart == "LoadML":
             load_today_history = self.get_history_with_now_attrs("sensor." + self.prefix + "_load_ml_stats", 7)
             # Get historical load data for last 24 hours
@@ -3831,7 +4049,7 @@ chart.render();
         self.default_page = "./charts?chart={}".format(chart)
         text = self.get_header("Predbat Charts", refresh=60 * 5)
         text += "<body>\n"
-        text += get_charts_css()
+        text += web_helper.get_charts_css()
 
         text += '<div class="charts-menu">'
         text += "<h3>Charts</h3> "
@@ -3842,21 +4060,291 @@ chart.render();
         text += f'<a href="./charts?chart=InDay" class="{"active" if chart == "InDay" else ""}">InDay</a>'
         text += f'<a href="./charts?chart=PV" class="{"active" if chart == "PV" else ""}">PV</a>'
         text += f'<a href="./charts?chart=PV7" class="{"active" if chart == "PV7" else ""}">PV7</a>'
-        text += f'<a href="./charts?chart=PVAccuracy" class="{"active" if chart == "PVAccuracy" else ""}">PVAccuracy</a>'
+        text += f'<a href="./charts?chart=PVCalibration" class="{"active" if chart in ("PVCalibration", "PVAccuracy") else ""}">PVCalibration</a>'
         text += f'<a href="./charts?chart=Savings" class="{"active" if chart == "Savings" else ""}">Savings</a>'
         text += f'<a href="./charts?chart=BatteryDegradation" class="{"active" if chart == "BatteryDegradation" else ""}">BatteryDegradation</a>'
         text += f'<a href="./charts?chart=MarginalCosts" class="{"active" if chart == "MarginalCosts" else ""}">MarginalCosts</a>'
+        text += f'<a href="./charts?chart=Curves" class="{"active" if chart == "Curves" else ""}">Curves</a>'
         # Only show LoadML chart if ML is enabled
         if self.base.get_arg("load_ml_enable", False):
             text += f'<a href="./charts?chart=LoadML" class="{"active" if chart == "LoadML" else ""}">LoadML</a>'
             text += f'<a href="./charts?chart=LoadMLPower" class="{"active" if chart == "LoadMLPower" else ""}">LoadMLPower</a>'
         text += "</div>"
 
-        if chart != "MarginalCosts":
+        if chart not in ("MarginalCosts", "Curves", "PVCalibration", "PVAccuracy"):
             text += '<div id="chart"></div>'
         text += self.get_chart(chart=chart)
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    def get_curves_chart(self):
+        """
+        The Curves page: a status table for the charge and discharge rate grids, then each grid drawn in 3D (SoC x battery
+        temperature x rate as a fraction of the rated rate) with its recent evidence as dots, and a short table of it.
+        """
+        dashboard_values = getattr(self.base, "dashboard_values", {}) or {}
+        charge_grid, discharge_grid = self.base.rate_grids()
+        cell = "padding:6px 12px;border:1px solid #555;"
+        # The shared header sets p { white-space: nowrap }, a rule on the paragraphs themselves, so the page's container
+        # cannot override it by inheritance: a scoped rule for its paragraphs lets the captions wrap
+        text = "<style>.curves-page p { white-space: normal; }</style>\n"
+        text += "<div class='curves-page' style='max-width:960px;'>\n<br><h2>Battery rate grids</h2>\n"
+        text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n<tr>"
+        for heading in ("Grid", "Learned grid in use", "Source", "Cells", "Evidence days", "Temperatures", "Learned at", "Last scan"):
+            text += "<th style='{}text-align:left;'>{}</th>".format(cell, heading)
+        text += "</tr>\n"
+        for title, kind in (("Charge", "charge"), ("Discharge", "discharge")):
+            item = dashboard_values.get("binary_sensor.{}_battery_{}_rate_grid".format(self.prefix, kind), {})
+            attributes = item.get("attributes", {}) or {}
+            learned = item.get("state") == "on"
+            temperature_range = attributes.get("temperature_range")
+            cells = [
+                title,
+                "Yes" if learned else ("No" if item else "Not yet run"),
+                attributes.get("source", ""),
+                attributes.get("cells", ""),
+                attributes.get("days", ""),
+                "{} to {} C".format(temperature_range[0], temperature_range[1]) if isinstance(temperature_range, list) and len(temperature_range) == 2 else "",
+                attributes.get("updated") or "",
+                attributes.get("last_scan") or "",
+            ]
+            text += "<tr>"
+            for index, value in enumerate(cells):
+                style = cell + ("background:#00B050;color:#fff;" if index == 1 and learned else "")
+                text += "<td style='{}'>{}</td>".format(style, html_module.escape(str(value)))
+            text += "</tr>\n"
+        text += "</table>\n"
+        text += "<p>Each grid is the rate the battery reaches, as a fraction of its rated rate, at each SoC and battery temperature. It is learned from runs of {} minutes or more at the full rate (cut into {}-minute segments), and the plan uses it once it has {} cells from {} days; until then, and wherever the evidence does not reach, the curves set in <code>apps.yaml</code> are used. The rate never rises with SoC (charge) or as SoC falls (discharge), or as the temperature falls. Older evidence counts for less, half every {} days.</p>\n".format(
+            BATTERY_RATE_GRID_RUN_MINUTES, BATTERY_RATE_GRID_SEGMENT_MINUTES, BATTERY_RATE_GRID_MIN_CELLS, BATTERY_RATE_GRID_MIN_DAYS, BATTERY_RATE_GRID_HALF_LIFE_DAYS
+        )
+        text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
+        today = datetime.strptime(charge_day(self.now_utc, 0, getattr(self.base, "local_tz", None)), "%Y-%m-%d").date()
+        samples_by_kind = getattr(self.base, "battery_rate_grid_samples", {}) or {}
+        learned_by_kind = getattr(self.base, "battery_rate_grid_learned", {}) or {}
+        for title, kind, grid in (("Charge", "charge", charge_grid), ("Discharge", "discharge", discharge_grid)):
+            evidence = []
+            for day, entries in (samples_by_kind.get(kind) or {}).items():
+                try:
+                    age = (today - datetime.strptime(day, "%Y-%m-%d").date()).days
+                except (TypeError, ValueError):
+                    continue
+                if age <= CURVE_EVIDENCE_DAYS:
+                    evidence.extend(entries)
+            temperatures = [entry[1] for entry in evidence if entry[1] is not None]
+            learned = learned_by_kind.get(kind)
+            if learned and learned.get("temp_range"):
+                temperatures += learned["temp_range"]
+            if temperatures:
+                low = max(int(min(temperatures)) - CURVE_TEMPERATURE_MARGIN, BATTERY_RATE_GRID_TEMP_MIN)
+                high = min(int(max(temperatures)) + CURVE_TEMPERATURE_MARGIN, BATTERY_RATE_GRID_TEMP_MAX)
+            else:
+                low, high = -10, 30
+            degrees = list(range(low, high + 1))
+            # An exact 0 reading means a missing one, so the 0 row is drawn as a real reading just above freezing
+            data = {
+                "soc": list(range(101)),
+                "temperature": degrees,
+                "z": [[round(value, 3) for value in rate_grid_curve(grid, degree if degree != 0 else 0.5)[:101]] for degree in degrees],
+                "ex": [entry[0] for entry in evidence],
+                "ey": [entry[1] if entry[1] is not None else BATTERY_RATE_GRID_UNKNOWN_TEMP for entry in evidence],
+                "ez": [entry[2] for entry in evidence],
+            }
+            text += "<h3>{} rate grid</h3>\n".format(title)
+            text += "<div id='curve_grid_{}' style='width:100%;height:560px;'></div>\n".format(kind)
+            text += "<script>\nvar curve_grid_{}_data = {};\n".format(kind, json.dumps(data))
+            text += """(function() {{
+  var d = curve_grid_{kind}_data;
+  var fg = getComputedStyle(document.body).color || '#888';
+  var axis = function(t) {{ return {{title: {{text: t, font: {{color: fg}}}}, tickfont: {{color: fg}}, gridcolor: 'rgba(128,128,128,0.3)', backgroundcolor: 'rgba(0,0,0,0)'}}; }};
+  var traces = [{{type: 'surface', x: d.soc, y: d.temperature, z: d.z, cmin: 0, cmax: {cmax}, colorscale: 'Viridis', opacity: 0.85, name: '{title} grid', showlegend: true,
+    colorbar: {{title: {{text: 'rate', font: {{color: fg}}}}, tickfont: {{color: fg}}, thickness: 14, len: 0.6, x: 0.98}}, hovertemplate: 'SoC %{{x}}%<br>%{{y}} C<br>rate %{{z:.2f}}<extra></extra>'}}];
+  if (d.ex.length) {{
+    traces.push({{type: 'scatter3d', mode: 'markers', x: d.ex, y: d.ey, z: d.ez, name: 'evidence (last {days} days)', marker: {{size: 3, color: '#e4572e', opacity: 0.85}},
+      hovertemplate: 'SoC %{{x:.0f}}%<br>%{{y:.1f}} C<br>rate %{{z:.2f}}<extra>evidence</extra>'}});
+  }}
+  if (typeof Plotly === 'undefined') {{ document.getElementById('curve_grid_{kind}').innerText = 'The 3D chart library could not be loaded.'; return; }}
+  Plotly.newPlot('curve_grid_{kind}', traces, {{paper_bgcolor: 'rgba(0,0,0,0)', margin: {{l: 0, r: 0, t: 0, b: 0}}, legend: {{font: {{color: fg}}, orientation: 'h', x: 0, y: 0}},
+    scene: {{xaxis: axis('SoC %'), yaxis: axis('Battery temperature C'), zaxis: Object.assign(axis('Rate / rated'), {{range: [0, {cmax}]}}), aspectmode: 'manual', aspectratio: {{x: 1.3, y: 1.3, z: 0.8}}, camera: {{eye: {{x: 1.45, y: -1.45, z: 0.85}}}}}}}}, {{responsive: true}});
+}})();
+</script>
+""".format(kind=kind, title=title, cmax=BATTERY_RATE_GRID_MAX, days=CURVE_EVIDENCE_DAYS)
+            if not evidence:
+                text += "<p>No {} evidence yet: the grid shown is from the curves in <code>apps.yaml</code> (or the full rated rate where none is set).</p>\n".format(kind)
+            table = rate_grid_table(grid)
+            small = "padding:4px 8px;border:1px solid #555;"
+            text += "<table style='border-collapse:collapse;margin:8px 0 20px 0;font-size:0.9em;'>\n<tr><th style='{}'>C \\ SoC %</th>".format(small)
+            for soc in table["soc"]:
+                text += "<th style='{}'>{}</th>".format(small, soc)
+            text += "</tr>\n"
+            if table["temperature"] is None:
+                labels, rows = ["All"], table["rows"]
+            else:
+                labels, rows = [], []
+                for degree, row in zip(table["temperature"], table["rows"]):
+                    if low <= degree <= high:
+                        labels.append(degree)
+                        rows.append(row)
+            for label, row in zip(labels, rows):
+                text += "<tr><td style='{}'>{}</td>".format(small, label) + "".join("<td style='{}'>{:.2f}</td>".format(small, value) for value in row) + "</tr>\n"
+            text += "</table>\n"
+        text += "</div>\n"
+        return text
+
+    def get_pv_calibration_chart(self):
+        """
+        The PV Calibration page: a status table for PV calibration, then each half-hour slot's evidence (actual / forecast for
+        every stored day) against the unshrunk and applied slot factors, the same for whole days, and a short table in
+        two-hour bands.
+        """
+        text = "<style>.pv-calibration-page p { white-space: normal; }</style>\n"
+        text += "<div class='pv-calibration-page' style='max-width:960px;'>\n<br><h2>PV calibration</h2>\n"
+        components = getattr(self.base, "components", None)
+        solar = components.get_component("solar") if components else None
+        if solar is None:
+            text += "<p>Solar forecast component is not running, so there is no PV calibration to show.</p>\n</div>\n"
+            return text
+        # Always a solcast.SolarAPI, whose initialize() sets all of these; evidence and settings are None until it first runs
+        model = solar.pv_calibration_model
+        evidence = solar.pv_calibration_evidence or {}
+        settings = solar.pv_calibration_settings_used or {}
+        overridden = settings.get("overridden") or set()
+        switch_on = self.base.get_arg("metric_pv_calibration_enable", True)
+
+        def when(stamp):
+            """A datetime in local time as YYYY-MM-DD HH:MM, or blank."""
+            if not stamp:
+                return ""
+            return stamp.astimezone(self.local_tz).strftime("%Y-%m-%d %H:%M")
+
+        def setting(key, fmt):
+            """A setting formatted, marked when apps.yaml sets it."""
+            value = settings.get(key)
+            if value is None:
+                return ""
+            return fmt.format(value) + (" (apps.yaml)" if key in overridden else "")
+
+        # The daily scan, or the one just after local midnight that adds yesterday, whichever comes first
+        # (only while that midnight is still ahead: after a failed scan the last success can be days old, and the retry is next)
+        next_scan = solar.pv_calibration_next_scan
+        if next_scan and solar.pv_calibration_last_success:
+            last_local = solar.pv_calibration_last_success.astimezone(self.local_tz)
+            # localize() rather than replace() + normalize(): across a clock change normalize keeps the instant and lands on 23:00 or 01:00
+            next_midnight = self.local_tz.localize(datetime.combine(last_local.date() + timedelta(days=1), datetime.min.time()))
+            if next_midnight > self.now_utc:
+                next_scan = min(next_scan, next_midnight)
+
+        if not switch_on:
+            state, reason = "Off", "switch.{}_metric_pv_calibration_enable is off: the raw forecast is used".format(self.prefix)
+        elif model is None:
+            state, reason = "Waiting", "not enough evidence yet: calibration needs {} valid days".format(PV_CALIBRATION_MIN_DAYS)
+        else:
+            state, reason = "On", ""
+        days_used = (model or {}).get("days_used") or []
+        rows = [
+            ("Calibration", state),
+            ("Reason", reason),
+            ("Days stored", "{} ({} to {})".format(len(evidence), min(evidence), max(evidence)) if evidence else "0"),
+            ("Valid days used", "{} ({} down days skipped)".format(len(days_used), len((model or {}).get("down_days") or [])) if model else ""),
+            ("Day factor applied", "{:.2f}".format(model["total"]) if model else ""),
+            ("Day factor unshrunk", "{:.2f} (days typically within \u00b1{:.0f}% of it)".format(model["raw_total"], 100 * (math.exp(model["spread_day"]) - 1)) if model else ""),
+            ("Half-life", setting("half_life", "{} days")),
+            ("Shrink (day / half-hour)", "{} / {}".format(setting("shrink", "{:.2f}"), setting("shrink_slot", "{:.2f}")) if settings else ""),
+            ("Days kept / daily scan", "{} / {}".format(setting("history_days", "{}"), setting("scan_days", "{}")) if settings else ""),
+            ("Band (worst / best day)", "{:.2f} / {:.2f}".format(solar.pv_calibration_worst_scaling, solar.pv_calibration_best_scaling)),
+            (
+                "Last scan",
+                "{} - {}".format(when(solar.pv_calibration_last_scan), solar.pv_calibration_scan_status) if solar.pv_calibration_last_scan else solar.pv_calibration_scan_status,
+            ),
+            ("Next scan", when(next_scan)),
+        ]
+        ceiling = solar.pv_clipping_ceiling_kw()
+        if ceiling:
+            clipped = sum(record.get("clipped_minutes", 0) for record in evidence.values())
+            rows.append(("Clipping ceiling", "{:.2f} kW ({} minutes at the ceiling taken as the forecast)".format(ceiling, clipped)))
+        cell = "padding:6px 12px;border:1px solid #555;"
+        text += "<table style='border-collapse:collapse;margin-bottom:16px;font-size:0.95em;'>\n"
+        for label, value in rows:
+            style = cell + ("background:#00B050;color:#fff;" if label == "Calibration" and state == "On" else "")
+            text += "<tr><th style='{}text-align:left;'>{}</th><td style='{}'>{}</td></tr>\n".format(cell, label, style, html_module.escape(str(value)))
+        text += "</table>\n"
+        text += (
+            "<p>Predbat compares each half hour of your actual solar generation with the forecast your provider gave for it, over the last {} days, and calibrates the forecast "
+            "with a day factor and a half-hour shape. Recent days count for more (a day's weight halves every {} days). Each factor only moves as far as the evidence supports: "
+            "when the days scatter either side of the forecast with no consistent direction it stays close to 1, and a consistent difference is corrected. "
+            "The charts show every stored day as a dot - larger for more forecast energy, fainter for older days - against the factor worked out from them before (unshrunk) and after that limit (applied).</p>\n"
+        ).format(settings.get("history_days", PV_CALIBRATION_HISTORY_DAYS), settings.get("half_life", PV_CALIBRATION_HALF_LIFE_DAYS))
+        if model is None:
+            text += "<p>Not enough evidence to calibrate yet: the charts appear once there are {} valid days.</p>\n</div>\n".format(PV_CALIBRATION_MIN_DAYS)
+            return text
+
+        slot_data = {
+            "points": [[point["minute"], round(point["ratio"], 4), round(point["forecast_kwh"], 4), round(point["weight"], 4)] for point in model["slot_points"]],
+            "raw_adj": {str(minute): round(value, 4) for minute, value in model["raw_adj"].items()},
+            "adj": {str(minute): round(value, 4) for minute, value in model["adj"].items()},
+            # Slots with their own evidence: elsewhere the factor is just the day factor, so the lines are not drawn there
+            "evidence_minutes": sorted(minute for minute, count in Counter(point["minute"] for point in model["slot_points"]).items() if count >= PV_CALIBRATION_MIN_SLOT_POINTS),
+        }
+        day_data = {
+            "points": [[point["day"], round(point["ratio"], 4) if point["ratio"] is not None else None, round(point["forecast_kwh"], 3), bool(point["down"])] for point in model["day_points"]],
+            "raw_total": round(model["raw_total"], 4),
+            "total": round(model["total"], 4),
+        }
+        text += '<script src="{}"></script>\n'.format(PLOTLY_GL3D_URL)
+        text += "<h3>Half-hour slots</h3>\n<div id='pv_calibration_slots' style='width:100%;height:420px;'></div>\n"
+        text += "<h3>Days</h3>\n<div id='pv_calibration_days' style='width:100%;height:320px;'></div>\n"
+        text += "<script>\nvar pv_calibration_slot_data = {};\nvar pv_calibration_day_data = {};\n".format(json.dumps(slot_data), json.dumps(day_data))
+        text += """(function() {
+  var s = pv_calibration_slot_data, d = pv_calibration_day_data;
+  if (typeof Plotly === 'undefined') { document.getElementById('pv_calibration_slots').innerText = 'The chart library could not be loaded.'; return; }
+  var fg = getComputedStyle(document.body).color || '#888';
+  var axis = function(t, extra) { return Object.assign({title: {text: t, font: {color: fg}}, tickfont: {color: fg}, gridcolor: 'rgba(128,128,128,0.3)', zeroline: false}, extra || {}); };
+  var hhmm = function(m) { return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); };
+  var maxF = Math.max.apply(null, s.points.map(function(p) { return p[2]; }).concat([0.001]));
+  var minutes = Object.keys(s.adj).map(Number).sort(function(a, b) { return a - b; });
+  var shown = {}; s.evidence_minutes.forEach(function(m) { shown[m] = true; });
+  var layout = function(xt) { return {paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', margin: {l: 50, r: 10, t: 40, b: 40}, legend: {font: {color: fg}, orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom'},
+    xaxis: axis(xt), yaxis: axis('Actual / forecast', {range: [0, 3]})}; };
+  Plotly.newPlot('pv_calibration_slots', [
+    {type: 'scatter', mode: 'markers', name: 'stored days', x: s.points.map(function(p) { return p[0] / 60; }), text: s.points.map(function(p) { return hhmm(p[0]); }), y: s.points.map(function(p) { return Math.min(p[1], 3); }),
+      marker: {size: s.points.map(function(p) { return 6 + 10 * p[2] / maxF; }), color: '#f5c43d', opacity: s.points.map(function(p) { return Math.max(p[3], 0.15); })}},
+    {type: 'scatter', mode: 'lines', name: 'unshrunk', x: minutes.map(function(m) { return m / 60; }), y: minutes.map(function(m) { return shown[m] ? s.raw_adj[m] : null; }), line: {color: '#a8a8a7', dash: 'dot'}},
+    {type: 'scatter', mode: 'lines', name: 'applied', x: minutes.map(function(m) { return m / 60; }), y: minutes.map(function(m) { return shown[m] ? s.adj[m] : null; }), line: {color: '#e90a0a', width: 3}},
+    {type: 'scatter', mode: 'lines', name: 'no correction', x: [0, 24], y: [1, 1], line: {color: fg, dash: 'dash', width: 1}}
+  ], (function() { var l = layout('Time of day'); var ticks = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24];
+    l.xaxis = Object.assign(l.xaxis, {range: [0, 24], tickvals: ticks, ticktext: ticks.map(function(h) { return hhmm(h * 60); })}); return l; })(), {responsive: true});
+  var good = d.points.filter(function(p) { return !p[3] && p[1] !== null; }), down = d.points.filter(function(p) { return p[3] && p[1] !== null; });
+  var maxD = Math.max.apply(null, d.points.map(function(p) { return p[2]; }).concat([0.001]));
+  var days = d.points.map(function(p) { return p[0]; });
+  Plotly.newPlot('pv_calibration_days', [
+    {type: 'scatter', mode: 'markers', name: 'days', x: good.map(function(p) { return p[0]; }), y: good.map(function(p) { return Math.min(p[1], 3); }), marker: {size: good.map(function(p) { return 6 + 10 * p[2] / maxD; }), color: '#f5c43d'}},
+    {type: 'scatter', mode: 'markers', name: 'down days (skipped)', x: down.map(function(p) { return p[0]; }), y: down.map(function(p) { return Math.min(p[1], 3); }), marker: {size: 8, color: 'rgba(0,0,0,0)', line: {color: '#888', width: 1}}},
+    {type: 'scatter', mode: 'lines', name: 'unshrunk', x: [days[0], days[days.length - 1]], y: [d.raw_total, d.raw_total], line: {color: '#a8a8a7', dash: 'dot'}},
+    {type: 'scatter', mode: 'lines', name: 'applied', x: [days[0], days[days.length - 1]], y: [d.total, d.total], line: {color: '#e90a0a', width: 3}}
+  ], layout('Day'), {responsive: true});
+})();
+</script>
+"""
+        # Two-hour bands: mean forecast and actual kWh per valid day, the factors at the band's middle slot, and the number of points
+        used = set(days_used)
+        valid_days = max(len(used), 1)
+        small = "padding:4px 8px;border:1px solid #555;"
+        text += "<table style='border-collapse:collapse;margin:8px 0 20px 0;font-size:0.9em;'>\n<tr>"
+        for heading in ("Time", "Forecast kWh", "Actual kWh", "Unshrunk", "Applied", "Points"):
+            text += "<th style='{}'>{}</th>".format(small, heading)
+        text += "</tr>\n"
+        slot_minutes = min((b - a for a, b in zip(sorted(model["adj"]), sorted(model["adj"])[1:])), default=30)
+        for band_start in range(0, 24 * 60, 120):
+            band = [point for point in model["slot_points"] if band_start <= point["minute"] < band_start + 120]
+            forecast = sum(point["forecast_kwh"] for point in band) / valid_days
+            actual = sum(point["actual_kwh"] for point in band) / valid_days
+            if forecast < 0.01 and actual < 0.01:
+                continue
+            middle = band_start + 60 - (60 % slot_minutes)
+            text += "<tr><td style='{0}'>{1:02d}:00-{2:02d}:00</td><td style='{0}'>{3:.2f}</td><td style='{0}'>{4:.2f}</td><td style='{0}'>{5:.2f}</td><td style='{0}'>{6:.2f}</td><td style='{0}'>{7}</td></tr>\n".format(
+                small, band_start // 60, (band_start + 120) // 60, forecast, actual, model["raw_adj"].get(middle, model["raw_total"]), model["adj"].get(middle, model["total"]), len(band)
+            )
+        text += "</table>\n</div>\n"
+        return text
 
     def is_editable_value(self, value):
         """
@@ -3948,15 +4436,15 @@ chart.render();
             all_states_json = "{}"
 
         # Add CSS styles for edit functionality and for the filter box
-        text += get_apps_css()
-        text += get_filter_css()
+        text += web_helper.get_apps_css()
+        text += web_helper.get_filter_css()
         text += "<body>\n"
 
         # JavaScript for edit functionality
-        text += get_apps_js(all_states_json)
+        text += web_helper.get_apps_js(all_states_json)
 
         # JavaScript for the filter box
-        text += get_apps_filter_js()
+        text += web_helper.get_apps_filter_js()
 
         # Add message container
         text += '<div id="messageContainer" class="message-container"></div>\n'
@@ -4400,7 +4888,7 @@ chart.render();
         self.default_page = "./config"
         text = self.get_header("Predbat Config", refresh=60)
         text += "<body>\n"
-        text += get_html_config_css()
+        text += web_helper.get_html_config_css()
 
         text += """
         <div class="filter-container">
@@ -4716,7 +5204,7 @@ chart.render();
         # Calculate MD5 checksum of the content for external change detection
         file_checksum = hashlib.md5(apps_yaml_content.encode("utf-8")).hexdigest() if apps_yaml_content else ""
 
-        text += get_editor_css()
+        text += web_helper.get_editor_css()
         text += """
 
 <div class="editor-container">
@@ -4759,7 +5247,7 @@ chart.render();
         text += """
     </div>
 </div>"""
-        text += get_editor_js()
+        text += web_helper.get_editor_js()
         text += """
 </div>"""
 
@@ -5259,7 +5747,7 @@ chart.render();
         self.default_page = "./discovery"
         text = self.get_header("Predbat Discovery", refresh=60)
         text += "<body>\n"
-        text += get_discovery_css()
+        text += web_helper.get_discovery_css()
         text += "<h2>Discovery Catalogue</h2>\n"
 
         coordinator = self._coordinator()
@@ -5487,13 +5975,13 @@ chart.render();
         self.default_page = "./components"
         text = self.get_header("Predbat Components", refresh=60)
         text += "<body>\n"
-        text += get_components_css()
-        text += get_entity_modal_css()
-        text += get_component_edit_modal_css()
-        text += get_entity_modal_js()
-        text += get_component_edit_modal_js()
-        text += get_discovery_css()
-        text += get_discovery_modal_js()
+        text += web_helper.get_components_css()
+        text += web_helper.get_entity_modal_css()
+        text += web_helper.get_component_edit_modal_css()
+        text += web_helper.get_entity_modal_js()
+        text += web_helper.get_component_edit_modal_js()
+        text += web_helper.get_discovery_css()
+        text += web_helper.get_discovery_modal_js()
 
         # Discovery status per component: the ones listed here get an info button (see html_component_discovery)
         discovery_status = self._discovery_status_map()
@@ -5722,7 +6210,7 @@ chart.render();
 </div>
 """
 
-        text += get_restart_button_js()
+        text += web_helper.get_restart_button_js()
 
         # Add JavaScript for toggling disabled components
         text += """
@@ -5979,6 +6467,8 @@ document.addEventListener('DOMContentLoaded', function() {
                                 converted_value = yaml_parser.load(stream)
                     else:
                         # String type - always quote strings for safety
+                        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
                         converted_value = DoubleQuotedScalarString(str(new_value))
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
@@ -6038,7 +6528,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         text = self.get_header("Predbat File Browser", refresh=0)
         text += "<body>\n"
-        text += get_browse_css()
+        text += web_helper.get_browse_css()
 
         # Breadcrumb navigation
         text += '<div class="breadcrumb-container">\n'
@@ -6343,7 +6833,7 @@ document.addEventListener('DOMContentLoaded', function() {
         self.default_page = "./kraken_key"
         text = self.get_header("Predbat Kraken API Key", refresh=0)
         text += "<body>\n"
-        text += get_kraken_key_page_html()
+        text += web_helper.get_kraken_key_page_html()
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text, headers={"Cache-Control": "no-store"})
 
@@ -6397,8 +6887,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         text = self.get_header("Predbat Internals", refresh=0)
         text += "<body>\n"
-        text += get_internals_css()
-        text += get_internals_js()
+        text += web_helper.get_internals_css()
+        text += web_helper.get_internals_js()
 
         text += '<div class="internals-container">\n'
         text += '<div class="breadcrumb-container">\n'
@@ -6644,6 +7134,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         obj = getattr(obj, part)
                     else:
                         return web.Response(content_type="application/json", text=json.dumps({"success": False, "error": f"Path not found: {path}"}))
+                    # A packed rate series is browsed as the dict it stands for
+                    obj = PackedRates.unpack(obj)
 
             # Get members of the object
             members = self._get_object_members(obj, path)
@@ -6736,6 +7228,9 @@ document.addEventListener('DOMContentLoaded', function() {
         # Handle None
         if obj is None:
             return None
+
+        # A packed rate series is written as the dict it stands for
+        obj = PackedRates.unpack(obj)
 
         # Handle primitives (no circular reference check needed)
         if isinstance(obj, (str, int, float, bool)):
@@ -6871,6 +7366,8 @@ document.addEventListener('DOMContentLoaded', function() {
         """
         Analyze a value and return information about it
         """
+        # A packed rate series is shown as the dict it stands for
+        value = PackedRates.unpack(value)
         value_type = type(value).__name__
         expandable = False
         display_value = None

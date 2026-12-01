@@ -333,6 +333,12 @@ class TestHAInterface:
                 print("Warn: Service for entity {} not a switch".format(entity_id))
             elif entity_id in self.dummy_items:
                 self.dummy_items[entity_id] = "off"
+        elif service in ["input_boolean/turn_on", "input_boolean/turn_off"]:
+            entity_id = kwargs.get("entity_id", None)
+            if not entity_id.startswith("input_boolean."):
+                print("Warn: Service for entity {} not an input_boolean".format(entity_id))
+            elif entity_id in self.dummy_items:
+                self.dummy_items[entity_id] = "on" if service.endswith("turn_on") else "off"
         elif service == "select/select_option":
             entity_id = kwargs.get("entity_id", None)
             if not entity_id.startswith("select."):
@@ -416,6 +422,8 @@ class TestInverter:
     def __init__(self):
         self.id = 0
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
 
     def refresh_config(self, quiet=False):
         """
@@ -425,6 +433,10 @@ class TestInverter:
         this double carries no config, so there is nothing to re-read.
         """
         pass
+
+    def find_rate_grid_samples(self, discharge=False, days=None):
+        """No rate grid history (the grids gather evidence every cycle, auto mode or not)."""
+        return None
 
 
 class MockConfigProvider:
@@ -608,6 +620,18 @@ class MockConfigProvider:
         return self.config.get(key, default)
 
 
+def prime_flat_prediction(my_predbat):
+    """Give my_predbat zero PV and zero load for the whole forecast, and a Prediction built from them."""
+    step = 5
+    pv_step = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, step)}
+    load_step = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, step)}
+    my_predbat.load_minutes_step = load_step
+    my_predbat.load_minutes_step10 = load_step
+    my_predbat.pv_forecast_minute_step = pv_step
+    my_predbat.pv_forecast_minute10_step = pv_step
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+
+
 def reset_rates(my_predbat, ir, xr):
     my_predbat.combine_charge_slots = True
     for minute in range(my_predbat.forecast_minutes + my_predbat.minutes_now):
@@ -695,6 +719,8 @@ def reset_inverter(my_predbat):
     my_predbat.battery_loss_discharge = 1.0
     my_predbat.inverter_hybrid = False
     my_predbat.inverter_support_feedin_first = False
+    my_predbat.inverter_reserve_full_only_above_80 = False
+    my_predbat.min_export_minutes = 5
     my_predbat.battery_charge_power_curve = {}
     my_predbat.battery_discharge_power_curve = {}
     my_predbat.battery_rate_max_scaling = 1.0
