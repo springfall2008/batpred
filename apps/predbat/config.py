@@ -3082,6 +3082,7 @@ APPS_SCHEMA = {
     "metric_octopus_export": {"type": "sensor", "sensor_type": "float"},
     "octopus_api_key": {"type": "string", "empty": False},
     "octopus_api_account": {"type": "string", "empty": False},
+    "octopus_billing_enable": {"type": "boolean"},
     "rates_import": {"type": "dict_list"},
     "rates_export": {"type": "dict_list"},
     "alerts": {"type": "dict"},

@@ -412,6 +412,8 @@ pred_bat:
   #octopus_api_key: !secret octopus_api_key
   #octopus_api_account: !secret octopus_api_account
   #octopus_automatic: True
+  # Set to False to skip reading what Octopus billed (sensor.predbat_billing) and save its extra API requests
+  #octopus_billing_enable: True
 
   # Or if using bottle cap dave Home Assistant Octopus Energy plugin set the entities here
   # If you have Octopus intelligent, enable the intelligent slot information to add to pricing
