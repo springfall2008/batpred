@@ -128,11 +128,28 @@ def run_octopus_slot_max_default_tests(my_predbat):
             print("ERROR: Unset octopus_slot_max with no tariff attribute on metric_octopus_import should default to 48, got {}".format(result))
             failed = True
 
-        # A literal in place of an entity is not looked up, and stays uncapped
+        # A literal in place of an entity is not looked up, and stays uncapped. The state wrapper must not be
+        # consulted at all: PredBat.get_state_wrapper() would log a "fixed value, not an entity id" warning on
+        # every call, and octopus_cap_poll() reaches this every 15 seconds
         my_predbat.args["metric_octopus_import"] = 24.5
-        result = my_predbat.get_octopus_slot_max()
+        state_lookups = []
+        real_get_state_wrapper = my_predbat.get_state_wrapper
+
+        def spy_get_state_wrapper(entity_id=None, *args, **kwargs):
+            """Record every state lookup, then delegate to the real wrapper."""
+            state_lookups.append(entity_id)
+            return real_get_state_wrapper(entity_id, *args, **kwargs)
+
+        my_predbat.get_state_wrapper = spy_get_state_wrapper
+        try:
+            result = my_predbat.get_octopus_slot_max()
+        finally:
+            del my_predbat.get_state_wrapper
         if result != 48:
             print("ERROR: Unset octopus_slot_max with a literal metric_octopus_import should default to 48, got {}".format(result))
+            failed = True
+        if state_lookups:
+            print("ERROR: A literal metric_octopus_import should not be looked up as an entity, got state lookups {}".format(state_lookups))
             failed = True
     finally:
         if saved_args == "__unset__":
