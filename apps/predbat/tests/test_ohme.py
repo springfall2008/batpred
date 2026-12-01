@@ -323,6 +323,7 @@ def test_ohme(my_predbat=None):
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
         ("auto_config_keeps_now", _test_ohme_auto_config_keeps_user_car_charging_now, "auto config keeps the user's car_charging_now"),
+        ("auto_config_keeps_soc", _test_ohme_auto_config_keeps_user_car_charging_soc, "auto config keeps the user's car_charging_soc"),
         ("auto_config_power", _test_ohme_auto_config_wires_car_charging_power, "auto config wires car_charging_power"),
         ("publish_data", _test_ohme_publish_data, "OhmeAPI publish_data"),
         ("publish_disconnected", _test_ohme_publish_data_disconnected, "OhmeAPI publish_data disconnected"),
@@ -3109,6 +3110,49 @@ def _test_ohme_auto_config_wires_car_charging_energy(my_predbat=None):
     assert api.args.get("octopus_intelligent_slot") is None, f"Expected no slot wiring from car registration, got {api.args.get('octopus_intelligent_slot')}"
 
     print("PASS: auto config wired car_charging_energy")
+    return 0
+
+
+def _test_ohme_auto_config_keeps_user_car_charging_soc(my_predbat=None):
+    """Test auto config keeps a car_charging_soc sensor the user set in apps.yaml (#6475)"""
+    print("**** Running test_ohme_auto_config_keeps_user_car_charging_soc ****")
+    ohme_soc = ["sensor.predbat_ohme_battery_percent"]
+
+    # The car's own SoC sensor, for a car Ohme cannot read (Ohme then reports 0), is kept
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.my_car_soc"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.my_car_soc"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == "sensor.my_car_soc", f"Expected the user's sensor to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+
+    # A list of one, as the templates write it, is kept the same way
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["sensor.my_car_soc"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = ["sensor.my_car_soc"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ["sensor.my_car_soc"], f"Expected the user's list to be kept, got {api.args.get('car_charging_soc')}"
+
+    # A template's regex that matched nothing is not a choice: Ohme's sensor replaces it, with no override note
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["re:sensor.tsunami_battery"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = ["re:sensor.tsunami_battery"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the unmatched regex to be replaced, got {api.args.get('car_charging_soc')}"
+    assert not any("car_charging_soc" in msg for msg in api.log_messages), f"Expected no override note for an unmatched regex, got {api.log_messages}"
+
+    # Ohme's own sensor written into apps.yaml by hand stays Ohme's
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.predbat_ohme_battery_percent"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.predbat_ohme_battery_percent"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected Ohme's sensor, got {api.args.get('car_charging_soc')}"
+
+    print("PASS: auto config kept the user's car_charging_soc sensor")
     return 0
 
 

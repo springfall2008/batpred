@@ -64,6 +64,7 @@ ohme_attribute_table = {
 # Ohme's own energy figure cannot be used for this
 ENERGY_TODAY_ENTITY = "sensor.predbat_ohme_energy_today"
 POWER_WATTS_ENTITY = "sensor.predbat_ohme_power_watts"
+BATTERY_PERCENT_ENTITY = "sensor.predbat_ohme_battery_percent"
 # The charge session's slots, published in the shape of Octopus Intelligent dispatches
 SLOT_ACTIVE_ENTITY = "binary_sensor.predbat_ohme_slot_active"
 
@@ -97,7 +98,7 @@ CHARGER_DISCOVERY_ENTITY_SPEC = {
 # octopus_ready_time/octopus_charge_limit to, and are published unconditionally by publish_data()
 # regardless of whether Intelligent wiring is actually in use.
 CAR_DISCOVERY_ENTITY_SPEC = {
-    "car_charging_soc": {"entity_id": "sensor.predbat_ohme_battery_percent", "domain": "sensor", "access": "r"},
+    "car_charging_soc": {"entity_id": BATTERY_PERCENT_ENTITY, "domain": "sensor", "access": "r"},
     "octopus_intelligent_slot": {"entity_id": SLOT_ACTIVE_ENTITY, "domain": "binary_sensor", "access": "r"},
     "octopus_ready_time": {"entity_id": "select.predbat_ohme_target_time", "domain": "select", "access": "rw"},
     "octopus_charge_limit": {"entity_id": "number.predbat_ohme_target_percent", "domain": "number", "access": "rw"},
@@ -702,6 +703,21 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.charger_slots_blocked = None
         return True
 
+    def user_car_soc_configured(self):
+        """
+        Has the user set car_charging_soc to a sensor of their own, rather than leaving it to Ohme.
+
+        False when it is unset, is Ohme's own battery sensor (set here on a previous run, or written
+        into apps.yaml by hand), or is only a template's regex that matched nothing - still its
+        literal "re:" string, as auto_config(final=True) has not removed it yet.
+        """
+        existing = self.get_arg("car_charging_soc", default=None, indirect=False)
+        entries = existing if isinstance(existing, list) else [existing]
+        for entry in entries:
+            if entry and entry != BATTERY_PERCENT_ENTITY and not (isinstance(entry, str) and entry.startswith("re:")):
+                return True
+        return False
+
     async def automatic_config(self):
         """
         Register the Ohme charger with Predbat as a car.
@@ -715,7 +731,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.set_arg("car_charging_planned", ["binary_sensor.predbat_ohme_connected"])
         # The connected sensor above turns off once a charge finishes, so whether the cable is in is its own sensor
         self.set_arg("car_charging_plugged", ["binary_sensor.predbat_ohme_plugged"])
-        self.set_arg("car_charging_soc", ["sensor.predbat_ohme_battery_percent"])
+        # Ohme only knows the SoC of a car it has an API link to, and reads 0 otherwise, so a car
+        # SoC sensor the user set in apps.yaml (from the car's own integration) is kept (#6475).
+        # An apps.yaml template's regex that matched nothing is still its literal "re:" string at
+        # this point in startup, so it counts as unconfigured, as for car_charging_energy below
+        if self.user_car_soc_configured():
+            self.set_arg_auto("car_charging_soc", [BATTERY_PERCENT_ENTITY], overwrite=False)
+        else:
+            self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY])
         # Whether the car is drawing power, which Octopus Intelligent slot confirmation and the battery hold
         # for the car both read - a power sensor counts as charging from CAR_CHARGING_NOW_POWER_W. Bound
         # whoever owns car_charging_energy below, as it is the Ohme charger drawing the power either way.
