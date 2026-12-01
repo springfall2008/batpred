@@ -351,8 +351,11 @@ def _test_predbat_update(my_predbat):
                 expected = int(round(5.0 * 80 / 8))
                 failed |= _check(rewards and rewards[0]["expected_reward_pence"] == expected, "expected reward {}p, got {}".format(expected, rewards))
                 failed |= _check(rewards and rewards[0]["plan_assumed_pence"] == int(round(8.0 * 10)), "plan assumed value should be 80p, got {}".format(rewards))
-                item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_reward")
-                failed |= _check(item is not None and item.get("state") == expected, "reward sensor state should be {}, got {}".format(expected, item))
+                item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
+                attributes = item if isinstance(item, dict) else {}
+                failed |= _check(attributes.get("next_expected_reward_pence") == expected, "next_expected_reward_pence should be {}, got {}".format(expected, attributes.get("next_expected_reward_pence")))
+                failed |= _check(attributes.get("sessions") and attributes["sessions"][0].get("expected_reward_pence") == expected, "session should carry its expected reward: {}".format(attributes.get("sessions")))
+                failed |= _check(my_predbat.prefix + ".saving_session_reward" not in my_predbat.ha_interface.dummy_items, "there should be no separate reward sensor")
 
             # With no upcoming session the state must still not be null, or Home Assistant rejects the entity
             my_predbat.octopus_saving_joined_events = []

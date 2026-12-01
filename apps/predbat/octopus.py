@@ -6500,8 +6500,9 @@ class Octopus:
         For every session in saving_session_baselines, works out the plan's net import for each half hour,
         the reward Octopus would pay (only the kWh beyond the baseline, per half hour, rounded to whole
         pence) and what Predbat's plan currently credits it with (the session rate on every kWh of net
-        export, with no baseline). Publishes predbat.saving_session_reward; the difference is the
-        correction to the plan's cost. Informational only: it does not change the plan.
+        export, with no baseline); the difference is the
+        correction to the plan's cost. The results are added to each session in predbat.saving_session_baseline.
+        Informational only: it does not change the plan.
         """
         if "octopus_saving_session" not in self.args or self.saving_baseline is None:
             return
@@ -6548,24 +6549,29 @@ class Octopus:
                 }
             )
         self.saving_session_rewards = rewards
-        joined = [reward for reward in rewards if reward["joined"]]
-        state = "unknown"
-        if joined and joined[0]["expected_reward_pence"] is not None:
-            state = joined[0]["expected_reward_pence"]
-        self.dashboard_item(
-            self.prefix + ".saving_session_reward",
-            state=state,
-            attributes={
-                "friendly_name": "Predbat Octopus saving session expected reward",
-                "unit_of_measurement": "p",
-                "icon": "mdi:star-four-points-circle",
-                "sessions": rewards,
-            },
-        )
+        # One sensor for saving sessions: add the reward fields to each session's baseline entry and republish
+        by_start = {reward["start"]: reward for reward in rewards}
+        for session in self.saving_session_baselines or []:
+            reward = by_start.get(session["start"])
+            if reward:
+                for key in ("rate_pence", "predicted_net", "beats_baseline", "expected_reward_pence", "expected_octopoints", "plan_assumed_pence", "correction_pence"):
+                    session[key] = reward[key]
+        self.publish_saving_session_baseline()
 
     def publish_saving_session_baseline(self):
-        """Publish predbat.saving_session_baseline: the next session's total baseline, with every upcoming session as attributes."""
+        """
+        Publish predbat.saving_session_baseline, Predbat's one saving session sensor.
+
+        The state is the next session's total baseline (kWh net import). The sessions attribute lists every
+        upcoming session with its per-half-hour baseline and, once a plan has been made, the plan's predicted
+        net import and the expected reward; next_expected_reward_pence is the next joined session's reward.
+        """
         sessions = self.saving_session_baselines or []
+        next_reward = None
+        for session in sessions:
+            if session.get("joined"):
+                next_reward = session.get("expected_reward_pence")
+                break
         # Home Assistant rejects a null state (the entity is never created), so publish "unknown" until there is a baseline
         state = "unknown"
         if sessions and sessions[0]["baseline"] is not None:
@@ -6578,6 +6584,7 @@ class Octopus:
                 "unit_of_measurement": "kWh",
                 "icon": "mdi:transmission-tower-export",
                 "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
+                "next_expected_reward_pence": next_reward,
                 "sessions": sessions,
             },
         )
