@@ -901,6 +901,37 @@ async def test_octopus_saving_sessions_partial_errors(my_predbat):
     else:
         print("PASS: Flexibility API saving events are taken as joined")
 
+    # The flexibility API doesn't report the event type, so it is looked up by code in the legacy feed and published with the session,
+    # where fetch_octopus_sessions() reads it to price a Power Up the right way round (#6470)
+    print("\n*** Flexibility API saving events take their type from the legacy feed ***")
+    two_events = {
+        "customerFlexibilityCampaignEvents": {
+            "edges": [
+                {"node": {"code": "SAVE-1", "startAt": "2026-10-26T17:00:00+00:00", "endAt": "2026-10-26T18:00:00+00:00"}},
+                {"node": {"code": "UP-2", "startAt": "2026-10-27T13:00:00+00:00", "endAt": "2026-10-27T14:00:00+00:00"}},
+            ]
+        }
+    }
+    legacy_types = {"savingSessions": {"events": [{"id": 11, "code": "SAVE-1", "eventType": "TURN_DOWN"}, {"id": 12, "code": "UP-2", "eventType": "TURN_UP"}, {"id": 13, "code": "OTHER", "eventType": "TURN_UP"}, None]}}
+    for label, types_answer, expected_types in (("listed by the legacy feed", legacy_types, ["TURN_DOWN", "TURN_UP"]), ("with the legacy feed failing", None, [None, None])):
+        api = make_api()
+        api.mpan = "2200017612712"
+        api.dashboard_item = MagicMock()
+        api.expose_config = MagicMock()
+        answers = {"get-flexibility-saving-sessions": two_events, "get-saving-session-types": types_answer}
+        api.async_graphql_query = AsyncMock(side_effect=lambda query, context, answers=answers, **kwargs: answers.get(context))
+        api.saving_sessions = await api.async_get_flexibility_events("test-account")
+        joined = api.saving_sessions["account"]["joinedEvents"]
+        published = api.get_saving_session_data()[1]
+        if [event.get("eventType") for event in joined] != expected_types or [event.get("event_type") for event in published] != expected_types:
+            print(f"ERROR: Expected the flexibility events {label} with types {expected_types}, got {joined} published as {published}")
+            failed += 1
+        elif types_answer is None and any("eventType" in event for event in joined):
+            print(f"ERROR: Expected no eventType key when the legacy feed fails, got {joined}")
+            failed += 1
+        else:
+            print(f"PASS: Flexibility API saving events {label} carry types {expected_types}")
+
     # The flexibility API can't report awards, so its sessions are published without rewarded_octopoints, and the History view
     # doesn't wait for one; the legacy feed's null award is published as null, still to come
     print("\n*** Only a feed that reports awards publishes rewarded_octopoints ***")

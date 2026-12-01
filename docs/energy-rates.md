@@ -193,8 +193,17 @@ In the Predbat plan, for joined saving sessions the energy rates for import and 
 The assumed rate will be taken from the Octopus Energy integration and converted into pence
 using the **octopus_saving_session_octopoints_per_penny** configuration item in `apps.yaml` (default is 8).
 
+A Power Up session pays you for importing *more*, so Predbat takes the assumed saving rate off your normal import and export rates instead of adding it.
+Import during the session then looks cheaper (below zero if the reward is bigger than your normal rate, which shows in the plan as a negative import rate),
+and export looks less valuable, as exporting gives up reward. Predbat can only tell a Power Up from a Power Down when the session's event type reaches it:
+
+- With Octopus Direct (`octopus_api_key` set in Predbat) Predbat reads the type with the session and prices a joined Power Up this way.
+- The Octopus Energy integration lists joined Power Ups on its Power Up events sensor, together with free electricity sessions and Weekend Happy Hours, without their type or reward.
+  Predbat reads that sensor as **octopus_free_session**, so it plans a joined Power Up as free electricity (zero import rate) rather than at your normal rate less the reward.
+
 If you normally cut back your house usage during a saving session then you can change **input_number.predbat_load_scaling_saving** to allow Predbat to assume an energy
 reduction in this period. E.g. setting to a value of 0.8 would indicate you will use 80% of the normal consumption in that period (a 20% reduction).
+This is not applied to a Power Up session, where you are asked to use more, not less.
 
 As the saving session import and export rates are very high compared to normal Predbat will plan additional export during the saving session period.
 If necessary, a pre-charge may happen at some point during the day to maintain the battery right level for the session.

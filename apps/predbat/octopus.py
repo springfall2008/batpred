@@ -2343,17 +2343,31 @@ class OctopusAPI(ComponentBase):
         # New API doesn't distinguish available vs joined — treat all as joined
         # ... and doesn't report the Octopoints awarded, so rewardGivenInOctoPoints is left out rather than null: null says an award
         # is still to come, which this feed can never post
+        # ... and doesn't report the event type, which says whether a session is a Power Down (TURN_DOWN) or a Power Up (TURN_UP) and
+        # so which way Predbat prices it (#6470). The legacy feed lists the same events by code with their type, so it is looked up there;
+        # a code it doesn't list, or a failed lookup, leaves the type out and the session is priced as a Power Down, as before
+        event_types = await self.async_get_saving_event_types(account_id)
         result = {"events": [], "account": {"hasJoinedCampaign": len(saving_events) > 0, "joinedEvents": []}}  # No "available" events (no separate list in new API)
         for event in saving_events:
-            result["account"]["joinedEvents"].append(
-                {
-                    "eventId": event.get("code"),
-                    "startAt": event.get("startAt"),
-                    "endAt": event.get("endAt"),
-                }
-            )
+            joined_event = {
+                "eventId": event.get("code"),
+                "startAt": event.get("startAt"),
+                "endAt": event.get("endAt"),
+            }
+            if event_types.get(event.get("code")):
+                joined_event["eventType"] = event_types[event.get("code")]
+            result["account"]["joinedEvents"].append(joined_event)
 
         return result
+
+    async def async_get_saving_event_types(self, account_id):
+        """
+        The event type (eventType: TURN_DOWN, TURN_UP or WEEKEND_HAPPY_HOUR) of each saving session event, keyed by event code,
+        from the legacy savingSessions query; empty when the query fails or lists no events.
+        """
+        response_data = await self.async_graphql_query(octoplus_saving_session_query.format(account_id=account_id), "get-saving-session-types", ignore_errors=True, use_backend=True)
+        events = ((response_data or {}).get("savingSessions") or {}).get("events") or []
+        return {event.get("code"): event.get("eventType") for event in events if isinstance(event, dict) and event.get("code") and event.get("eventType")}
 
     async def _async_get_product_rate_link_types(self, product_code, tariff_code):
         """
