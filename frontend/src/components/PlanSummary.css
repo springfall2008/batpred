@@ -67,6 +67,23 @@
   color: var(--color-text-muted);
 }
 
+.metric-detail.export-rate {
+  color: var(--color-export);
+  font-weight: 600;
+  position: relative;
+  margin-top: 0.15rem;
+  padding-top: 0.4rem;
+}
+
+.metric-detail.export-rate::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 10%;
+  border-top: 1px solid var(--color-border-soft);
+}
+
 .state-reason {
   display: flex;
   align-items: center;

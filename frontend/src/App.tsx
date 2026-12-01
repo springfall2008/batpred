@@ -604,6 +604,7 @@ function App() {
             {currentPage === 'plan' ? (
               <PlanPage
                 plan={planData.plan}
+                mode={statusData.mode}
                 batterySoc={livePowerFlow?.soc_percent ?? null}
                 batteryStale={powerFreshness === 'stale'}
                 socBoundaries={themeSettings.draft.socBoundaries}
@@ -662,7 +663,7 @@ function App() {
                   onUpdate={installLatestUpdate}
                 />
 
-                <PlanSummary plan={planData.plan} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
+                <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
                 <PlanDescription description={planData.plan?.description} />
 

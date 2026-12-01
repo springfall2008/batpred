@@ -33,6 +33,13 @@ const PlanSummary = load('../src/components/PlanSummary.tsx').default
 const Navigation = load('../src/components/AppNavigation.tsx').default
 const plan = JSON.parse(fs.readFileSync(new URL('./fixtures/plan-data-split-actions.json', import.meta.url), 'utf8')).plan
 
+test('export rate is shown alongside import only when charge and discharge control is selected', () => {
+  const testPlan = { ...plan, rows: plan.rows.map(row => ({ ...row, import_rate: 23.45, export_rate: 12.34 })) }
+  const render = mode => renderToStaticMarkup(React.createElement(PlanSummary, { plan: testPlan, mode, batterySoc: 42, batteryStale: false, socBoundaries: { low: 20, medium: 50 } }))
+  assert.match(render('Control charge & discharge'), /Import Rate.*23\.45.*class="metric-detail export-rate">12\.34.*Export/)
+  for (const mode of ['Control charge', 'Control SOC only', 'Monitor']) assert.doesNotMatch(render(mode), /class="metric-detail export-rate"/)
+})
+
 test('plan reason is available through a named native disclosure', () => {
   const withReason = { ...plan, reason_templates: { test_reason: 'A readable explanation' }, rows: plan.rows.map(row => ({ ...row, reasons: [{ code: 'test_reason', params: {} }] })) }
   const html = renderToStaticMarkup(React.createElement(PlanSummary, { plan: withReason, batterySoc: 42, batteryStale: false, socBoundaries: { low: 20, medium: 50 } }))

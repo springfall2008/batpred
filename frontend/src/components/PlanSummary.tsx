@@ -29,6 +29,7 @@ import {
  */
 type PlanSummaryProps = {
   plan: Plan
+  mode?: string
   batterySoc: number | null
   batteryStale: boolean
   socBoundaries: { low: number; medium: number }
@@ -297,8 +298,9 @@ function formatReason(template: string, params: Record<string, unknown>) {
  * 3. What is the current import rate and when does it change?
  * 4. What will Predbat do next?
  */
-function PlanSummary({ plan, batterySoc, batteryStale, socBoundaries, showPlanLink = true }: PlanSummaryProps) {
+function PlanSummary({ plan, mode = plan.mode, batterySoc, batteryStale, socBoundaries, showPlanLink = true }: PlanSummaryProps) {
   const rows = plan.rows
+  const showExportRate = mode === 'Control charge & discharge'
   const reasonTemplates = plan.reason_templates
   const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
 
@@ -559,9 +561,7 @@ function PlanSummary({ plan, batterySoc, batteryStale, socBoundaries, showPlanLi
             />
           </div>}
 
-          <span className="metric-detail">
-            {batteryPercent === null ? 'Battery reading unavailable' : batteryStale ? 'Last known reading' : 'Current battery level'}
-          </span>
+          {batteryPercent === null && <span className="metric-detail">Battery reading unavailable</span>}
         </div>
 
         {/* --------------------------------------------------------
@@ -609,6 +609,8 @@ function PlanSummary({ plan, batterySoc, batteryStale, socBoundaries, showPlanLi
               </span>
             </span>
           )}
+
+          {showExportRate && <span className="metric-detail export-rate">{formatRate(current.export_rate, currencyMinor)} Export</span>}
         </div>
 
         {/* --------------------------------------------------------

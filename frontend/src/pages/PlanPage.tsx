@@ -12,6 +12,7 @@ import './PlanPage.css'
 
 type PlanPageProps = {
   plan: Plan
+  mode: string
   batterySoc: number | null
   batteryStale: boolean
   socBoundaries: { low: number; medium: number }
@@ -36,6 +37,7 @@ const EMPTY_OVERRIDES: PlanOverrides = {
 
 export default function PlanPage({
   plan,
+  mode,
   batterySoc,
   batteryStale,
   socBoundaries,
@@ -60,7 +62,7 @@ export default function PlanPage({
         </div>
       </header>
 
-      <PlanSummary plan={plan} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
+      <PlanSummary plan={plan} mode={mode} batterySoc={batterySoc} batteryStale={batteryStale} socBoundaries={socBoundaries} showPlanLink={false} />
 
       <div className="plan-view-tabs" aria-label="Plan view">
         {([
