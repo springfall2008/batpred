@@ -1006,14 +1006,16 @@ def _tariff_code_from_url(url):
     return match.group(1) if match else ""
 
 
-def _day_night_schedule(windows, now, result_day, result_night):
+def _day_night_schedule(windows, now, result_day, result_night, include_announced=False):
     """
     Build a rate schedule from day and night unit rates and the off-peak windows they switch on.
 
     windows is a list of (start_minute, end_minute, is_utc) offsets from midnight. now is an aware
     datetime whose tzinfo is the local zone; local windows are laid out on its wall clock and UTC ones
     on UTC midnights, over an 8-day schedule starting 2 days back. The night rate fills each window
-    and the day rate each gap between consecutive windows. Returns valid_from/valid_to/value_inc_vat
+    and the day rate each gap between consecutive windows. Rate rows whose valid_from is after now
+    are ignored unless include_announced is set, in which case an announced price change applies from
+    its own valid_from as it does on the standard-unit-rates path. Returns valid_from/valid_to/value_inc_vat
     rows in the shape the standard-unit-rates endpoint returns.
     """
     mdata = []
@@ -1057,7 +1059,7 @@ def _day_night_schedule(windows, now, result_day, result_night):
             intervals.append((night_end, next_start, result_day))
 
     for interval_start, interval_end, rates in intervals:
-        rate = _rate_for_time(rates, interval_start, now=now)
+        rate = _rate_for_time(rates, interval_start, now=None if include_announced else now)
         if rate is not None:
             mdata.append({"valid_from": interval_start.strftime(DATE_TIME_STR_FORMAT), "valid_to": interval_end.strftime(DATE_TIME_STR_FORMAT), "value_inc_vat": rate})
     return mdata
@@ -4021,7 +4023,8 @@ class Octopus:
 
         The off-peak window comes from the tariff code in the URL, the same hard-wired windows OctopusAPI
         falls back to: 23:30-05:30 local for Intelligent Go, 00:30-05:30 local for GO and 00:30-07:30 UTC
-        for Economy 7. Returns an empty list when either register has no rates.
+        for Economy 7. A price change Octopus has announced as a future-dated row applies from its
+        valid_from. Returns an empty list when either register has no rates.
         """
         result_day = self.download_octopus_results(url.replace("standard-unit-rates", "day-unit-rates"))
         result_night = self.download_octopus_results(url.replace("standard-unit-rates", "night-unit-rates"))
@@ -4035,7 +4038,8 @@ class Octopus:
             window = OCTOPUS_NIGHT_RATE_WINDOWS["go"]
             self.log("Warn: Octopus: Unknown tariff code {} in URL {}, defaulting to the GO night rate window".format(tariff_code, url))
         self.log("Octopus: URL {} has no standard unit rates, using its day and night rates with night window {} ({})".format(url, window, "UTC" if window.get("utc", False) else "local time"))
-        return _day_night_schedule([_night_window_minutes(window)], self.now_utc, result_day, result_night)
+        # Announced price changes apply from their own date, matching the standard-unit-rates rows minute_data consumes
+        return _day_night_schedule([_night_window_minutes(window)], self.now_utc, result_day, result_night, include_announced=True)
 
     def download_octopus_results(self, url):
         """

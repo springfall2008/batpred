@@ -550,6 +550,31 @@ def test_octopus_download_rates(my_predbat):
     my_predbat.now_utc = saved_now_utc
     my_predbat.midnight_utc = saved_midnight_utc
 
+    # Test 22: a price change announced for tomorrow applies from tomorrow, as it does on the
+    # standard-unit-rates path. Octopus publishes it as a future-dated row while the current row
+    # ends on the change date, so a lookup that ignored future rows would leave tomorrow unpriced.
+    print("\nTest 22: download_octopus_rates_func - announced day/night price change applies from its date")
+    test_url = "https://api.octopus.energy/v1/products/VAR-22-11-01/electricity-tariffs/E-2R-VAR-22-11-01-G/standard-unit-rates/"
+    new_day_rate = 30.25
+    new_night_rate = 9.5
+    announced_day_rows = [
+        {"value_inc_vat": new_day_rate, "valid_from": "2024-06-13T00:00:00Z", "valid_to": None, "payment_method": None},
+        {"value_inc_vat": day_rate, "valid_from": "2024-06-01T00:00:00Z", "valid_to": "2024-06-13T00:00:00Z", "payment_method": None},
+    ]
+    announced_night_rows = [
+        {"value_inc_vat": new_night_rate, "valid_from": "2024-06-13T00:00:00Z", "valid_to": None, "payment_method": None},
+        {"value_inc_vat": night_rate, "valid_from": "2024-06-01T00:00:00Z", "valid_to": "2024-06-13T00:00:00Z", "payment_method": None},
+    ]
+    with patch('octopus.http_get', side_effect=make_day_night_get(announced_day_rows, announced_night_rows, [])):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {60: night_rate, 12 * 60: day_rate, 24 * 60 + 60: new_night_rate, 24 * 60 + 12 * 60: new_day_rate, 2 * 24 * 60 + 60: new_night_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 22 failed - Expected the announced rates from 13 June, expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 22 passed - Announced day/night price change applies from its date")
+
     if failed:
         print("\n=== Some download_octopus_rates tests FAILED ===")
         return True
