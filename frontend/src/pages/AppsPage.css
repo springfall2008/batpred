@@ -41,9 +41,20 @@
   background: var(--color-surface);
 }
 
-@media (max-width: 700px) {
+@media (min-width: 1080px) {
+  .app-shell.navigation-horizontal .app-content > main:has(> .apps-page) {
+    height: calc(100dvh - 56px);
+  }
+}
+
+@media (width < 1080px) {
   .app-content > main:has(> .apps-page) {
     height: calc(100dvh - 52px);
+  }
+}
+
+@media (max-width: 700px) {
+  .app-content > main:has(> .apps-page) {
     padding: 1rem 0.75rem;
   }
 }

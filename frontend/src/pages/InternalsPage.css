@@ -158,8 +158,7 @@
 .internals-breadcrumb button { padding: 0.25rem 0.45rem; }
 
 .internals-table-wrap {
-  max-height: 52rem;
-  overflow: auto;
+  overflow-x: auto;
 }
 
 .internals-table {

@@ -525,12 +525,18 @@
     z-index: 850;
     display: flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: 1.625rem;
     min-height: 52px;
-    padding: 0.45rem max(0.75rem, env(safe-area-inset-right)) 0.45rem max(0.75rem, env(safe-area-inset-left));
+    padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(1rem, env(safe-area-inset-left));
     border-bottom: 1px solid var(--color-border);
     background: var(--color-surface);
     box-shadow: 0 1px 5px rgba(0, 0, 0, 0.05);
+  }
+
+  .mobile-app-header .mobile-menu-button {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
   }
 
   .mobile-app-header strong {

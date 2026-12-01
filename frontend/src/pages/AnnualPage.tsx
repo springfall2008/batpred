@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import './AnnualPage.css'
+import embeddedStyles from './AnnualEmbedded.css?inline'
 
 /** Host Predbat's complete What If tool inside the modern dashboard shell. */
 export default function AnnualPage() {
@@ -14,17 +15,22 @@ export default function AnnualPage() {
     document.documentElement.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
     document.body.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
 
+    const theme = getComputedStyle(window.document.documentElement)
+    for (const name of ['--color-bg', '--color-surface', '--color-text', '--color-text-muted', '--color-border', '--color-charge', '--color-danger', '--focus-ring']) {
+      document.documentElement.style.setProperty(name, theme.getPropertyValue(name))
+    }
+
     if (!document.getElementById('modern-annual-frame-style')) {
       const style = document.createElement('style')
       style.id = 'modern-annual-frame-style'
-      style.textContent = 'body { padding-top: 0 !important; margin: 0.75rem !important; }'
+      style.textContent = embeddedStyles
       document.head.append(style)
     }
   }
 
   useEffect(() => {
     const observer = new MutationObserver(styleEmbeddedPage)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'style'] })
     return () => observer.disconnect()
   }, [])
 
