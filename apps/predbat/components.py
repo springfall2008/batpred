@@ -205,6 +205,9 @@ COMPONENT_LIST = {
                 "default": False,
                 "config": "ge_cloud_poll_settings",
             },
+            "auth_method": {"required": False, "config": "ge_cloud_auth_method"},
+            "token_expires_at": {"required": False, "config": "ge_cloud_token_expires_at"},
+            "token_hash": {"required": False, "config": "ge_cloud_token_hash", "secret": True},
         },
         # ge_cloud_direct monitors the inverter (and EV charger), ge_cloud_evc_direct the EV charger alone
         "required_or": ["ge_cloud_direct", "evc_direct"],
@@ -227,6 +230,9 @@ COMPONENT_LIST = {
                 "config": "ge_cloud_serial",
                 "config_late_resolve": True,
             },
+            "auth_method": {"required": False, "config": "ge_cloud_auth_method"},
+            "token_expires_at": {"required": False, "config": "ge_cloud_token_expires_at"},
+            "token_hash": {"required": False, "config": "ge_cloud_token_hash", "secret": True},
             "days_previous": {
                 "required": False,
                 "default": [7],

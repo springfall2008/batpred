@@ -22,6 +22,7 @@ import copy
 import json
 import pytz
 from unittest.mock import MagicMock, patch, AsyncMock
+from types import SimpleNamespace
 import tempfile
 from datetime import datetime, timedelta, timezone
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
@@ -36,6 +37,7 @@ class MockGECloudDirect(GECloudDirect):
     def __init__(self):
         # Don't call parent __init__ to avoid ComponentBase
         self.api_key = "test_api_key"
+        self._init_oauth(None, self.api_key, None, "givenergy_cloud")
         self.automatic = True
         # ge_cloud_direct set, and ge_cloud_inverter_control on, the components.py default when apps.yaml does not mention it
         self.inverter_monitor = True
@@ -189,6 +191,7 @@ class MockGECloudData(GECloudData):
     def __init__(self, config_root="/tmp"):
         # Don't call parent initialise
         self.ge_cloud_key = "test_api_key"
+        self._init_oauth(None, self.ge_cloud_key, None, "givenergy_cloud")
         self.ge_cloud_serial_config_item = "ge_cloud_serial"
         self.ge_cloud_serial = "test123"
         self.days_previous = [7, 30]
@@ -262,6 +265,7 @@ def test_ge_cloud(my_predbat=None):
     # Sub-test registry - each entry is (key, function, description)
     sub_tests = [
         ("api_success", _test_async_get_inverter_data_success, "API call success"),
+        ("partner_token_refresh", _test_givenergy_oauth_refresh, "Partner tokens refresh for live and history reads"),
         ("api_auth_error", _test_async_get_inverter_data_auth_error, "API auth error handling"),
         ("api_auth_sets_flag", _test_async_get_inverter_data_auth_sets_flag, "API 403 sets api_auth_failed flag"),
         ("api_success_clears_auth_flag", _test_async_get_inverter_data_success_clears_auth_flag, "API success clears api_auth_failed flag"),
@@ -492,6 +496,37 @@ def _test_async_get_inverter_data_success(my_predbat):
                 if ge_cloud.failures_total != 0:
                     print("ERROR: Expected failures_total=0, got {}".format(ge_cloud.failures_total))
                     return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_givenergy_oauth_refresh(my_predbat):
+    """Live and history reads retry a rejected partner token once and keep the legacy key unused."""
+
+    async def test():
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        response = create_aiohttp_mock_response(status=200, json_data={"data": []})
+        denied = create_aiohttp_mock_response(status=401, json_data={})
+
+        for component in (MockGECloudDirect(), MockGECloudData()):
+            component._init_oauth("oauth", "old-token", expiry, "givenergy_cloud")
+            component.token_hash = "old-hash"
+            refresh = AsyncMock(return_value={"success": True, "access_token": "new-token", "expires_at": expiry, "token_hash": "new-hash"})
+            component.base = SimpleNamespace(args={"user_id": "test-site"}, oauth_refresh_provider=refresh)
+            session = create_aiohttp_mock_session([denied, response])
+            with patch("aiohttp.ClientSession", return_value=session):
+                if isinstance(component, GECloudDirect):
+                    assert await component.async_get_inverter_data(GE_API_DEVICES) == []
+                    assert not component.api_auth_failed
+                else:
+                    now = datetime.now(timezone.utc)
+                    assert await component.get_ge_url("https://api.givenergy.cloud/v1/inverter/TEST/data-points/2026-12-01", {}, now) == ([], None)
+                    assert await component.get_ge_url("https://other.example/test", {}, now) == ({}, None)
+
+            assert [request.kwargs["headers"]["Authorization"] for request in session.get.call_args_list] == ["Bearer old-token", "Bearer new-token"]
+            assert component.token_hash == "new-hash"
+            refresh.assert_awaited_once_with("test-site", "givenergy_cloud", "old-hash", force=True, reason="401")
         return 0
 
     return run_async(test())

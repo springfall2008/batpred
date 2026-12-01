@@ -23,9 +23,11 @@ import asyncio
 import math
 import json
 import random
+from urllib.parse import urlsplit
 from component_base import ComponentBase, writes
 from coordinator import charger_with_stub_car, inverter_record
 from mock_base import MockBase as SharedMockBase
+from oauth_mixin import OAuthMixin
 
 """
 GE Cloud data download
@@ -710,7 +712,7 @@ def merge_non_null(fresh, previous):
     return merged
 
 
-class GECloudDirect(ComponentBase, CarChargerControl):
+class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     """
     GivEnergy Cloud Direct API interface
     """
@@ -718,9 +720,11 @@ class GECloudDirect(ComponentBase, CarChargerControl):
     # GivEnergy's cloud applies a write some seconds after accepting it; the GEC and GEE rows wait 10
     WRITE_AND_POLL_SLEEP = 10
 
-    def initialize(self, ge_cloud_direct, api_key, automatic, automatic_evc=False, evc_control=False, inverter_control=True, evc_direct=False, poll_settings=False):
+    def initialize(self, ge_cloud_direct, api_key, automatic, automatic_evc=False, evc_control=False, inverter_control=True, evc_direct=False, poll_settings=False, auth_method=None, token_expires_at=None, token_hash=None):
         """Initialise the GE Cloud Direct component"""
         self.api_key = api_key
+        self._init_oauth(auth_method, api_key, token_expires_at, "givenergy_cloud")
+        self.token_hash = token_hash or ""
         # ge_cloud_poll_settings: read every register every 10 minutes, as before register reads were budgeted
         self.poll_settings = bool(poll_settings)
         self.automatic = automatic
@@ -3990,10 +3994,16 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             self.log("GECloud: Warn: Failed to get data from {}".format(path))
         return data
 
-    async def async_get_inverter_data(self, endpoint, serial="", setting_id="", post=False, datain=None, uuid="", meter_ids="", start_time="", end_time="", command="", measurands=""):
+    async def async_get_inverter_data(self, endpoint, serial="", setting_id="", post=False, datain=None, uuid="", meter_ids="", start_time="", end_time="", command="", measurands="", _retried_oauth=False):
         """
         Basic API call to GE Cloud
         """
+        oauth = self.auth_method == "oauth"
+        if oauth and (not await self.check_and_refresh_oauth_token() or not self.access_token):
+            self.api_auth_failed = True
+            return {}
+        key = self.access_token if oauth else self.api_key
+
         # Increment request counter
         self.requests_total += 1
 
@@ -4004,7 +4014,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         if measurands:
             url += f"&{measurands}"
         headers = {
-            "Authorization": "Bearer " + self.api_key,
+            "Authorization": "Bearer " + key,
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
@@ -4081,8 +4091,13 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             # covers accounts without an active GivEnergy Premium subscription, which (since
             # May 2026) is required for cloud API access.
             self.failures_total += 1
-            self.log("GECloud: Warn: API access denied from {}, response code {} — check your GivEnergy API key; a GivEnergy Premium subscription may now be required for API access".format(path, status))
             record_api_call("givenergy", False, "auth_error")
+            if oauth:
+                if status == 401 and not _retried_oauth and await self.handle_oauth_401():
+                    return await self.async_get_inverter_data(endpoint, serial, setting_id, post, datain, uuid, meter_ids, start_time, end_time, command, measurands, _retried_oauth=True)
+                self.log(f"GECloud: Warn: GivEnergy partner connection was denied for {path} (HTTP {status})")
+                return {}
+            self.log("GECloud: Warn: API access denied from {}, response code {} — check your GivEnergy API key; a GivEnergy Premium subscription may now be required for API access".format(path, status))
             return {}
         elif status in [404, 422]:
             self.failures_total += 1
@@ -4102,14 +4117,16 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         return None
 
 
-class GECloudData(ComponentBase):
+class GECloudData(ComponentBase, OAuthMixin):
     """
     GivEnergy Cloud Data download and caching
     """
 
-    def initialize(self, ge_cloud_data, ge_cloud_key, ge_cloud_serial, days_previous):
+    def initialize(self, ge_cloud_data, ge_cloud_key, ge_cloud_serial, days_previous, auth_method=None, token_expires_at=None, token_hash=None):
         """Initialise the GE Cloud Data component"""
         self.ge_cloud_key = ge_cloud_key
+        self._init_oauth(auth_method, ge_cloud_key, token_expires_at, "givenergy_cloud")
+        self.token_hash = token_hash or ""
         self.ge_cloud_serial_config_item = ge_cloud_serial
         self.days_previous = days_previous
         self.ge_cloud_serial = None
@@ -4162,7 +4179,7 @@ class GECloudData(ComponentBase):
                 if age.total_seconds() > (24 * 60 * 60):
                     del self.ge_url_cache[url]
 
-    async def get_ge_url(self, url, headers, now_utc, max_age_minutes=30):
+    async def get_ge_url(self, url, headers, now_utc, max_age_minutes=30, _retried_oauth=False):
         """
         Get data from GE Cloud
         """
@@ -4175,22 +4192,37 @@ class GECloudData(ComponentBase):
                 self.log("GECloud: Return cached GE data for {} age {} minutes".format(url, dp1(age.seconds / 60)))
                 return mdata, url_next
 
+        oauth = self.auth_method == "oauth"
+        if oauth:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or parsed.netloc != "api.givenergy.cloud":
+                self.log("GECloud: Warn: Refusing a history URL outside the GivEnergy API")
+                return {}, None
+            if not await self.check_and_refresh_oauth_token() or not self.access_token:
+                return {}, None
+            headers = {**headers, "Authorization": "Bearer " + self.access_token}
+
         self.log("Fetching {}".format(url))
         timeout = aiohttp.ClientTimeout(total=30)
         try:
             async with self.http_session(timeout=timeout) as session:
                 async with session.get(url, headers=headers) as response:
-                    if response.status not in [200, 201]:
-                        self.log("Warn: GeCloud: Warn: Failed to get data from {} status code {}".format(url, response.status))
-                        record_api_call("givenergy", False, "server_error")
-                        return {}, None
-                    try:
-                        data = await response.json()
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
-                        record_api_call("givenergy", False, "decode_error")
-                        return {}, None
+                    status = response.status
+                    if status in [200, 201]:
+                        try:
+                            data = await response.json()
+                        except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                            record_api_call("givenergy", False, "decode_error")
+                            return {}, None
         except (aiohttp.ClientError, asyncio.TimeoutError):
             record_api_call("givenergy", False, "connection_error")
+            return {}, None
+
+        if status not in [200, 201]:
+            self.log("Warn: GeCloud: Warn: Failed to get data from {} status code {}".format(url, status))
+            record_api_call("givenergy", False, "auth_error" if oauth and status in [401, 403] else "server_error")
+            if oauth and status == 401 and not _retried_oauth and await self.handle_oauth_401():
+                return await self.get_ge_url(url, headers, now_utc, max_age_minutes, _retried_oauth=True)
             return {}, None
 
         if not data or "data" not in data:
@@ -4253,7 +4285,7 @@ class GECloudData(ComponentBase):
         if not geserial:
             self.log("Error: GECloudDirect has been enabled in apps.yaml but ge_cloud_serial is not set to your serial number")
             return False
-        if not gekey:
+        if not gekey and self.auth_method != "oauth":
             self.log("Error: GECloudDirect has been enabled in apps.yaml but ge_cloud_key is not set to your API key")
             return False
 
@@ -4267,7 +4299,9 @@ class GECloudData(ComponentBase):
         # Clean old cache entries
         self.clean_ge_url_cache(now_utc)
 
-        headers = {"Authorization": "Bearer  " + gekey, "Content-Type": "application/json", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.auth_method != "oauth":
+            headers["Authorization"] = "Bearer  " + gekey
         mdata = []
         days_prev_count = 0
         while days_prev_count <= self.max_days_previous:
