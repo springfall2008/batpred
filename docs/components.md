@@ -619,6 +619,14 @@ its calls for a minute, doubling each time it is refused again up to an hour.
 Predbat reads the inverter's status one minute before each `ge_cloud_status_poll_minutes` boundary, so a fresh reading is
 in hand as each half-hour slot starts. EV charger control is still checked every 5 minutes.
 
+On Intelligent Octopus Go, when Predbat judges whether the car is charging from the house load (the car is inside the
+inverter's CT clamp and has no `car_charging_now` sensor), it waits for a GE Cloud reading taken after each 5-minute load
+window began before treating low load as "not charging". Otherwise the reading from before a dispatch started would look
+like a car that is not charging, and Predbat would cancel the dispatch's cheap rate for a car that is charging. So a car
+that really is not charging has its dispatch cancelled at the second poll after it is first seen idle, which is up to 25
+minutes into the dispatch at the default 15-minute poll. It costs no extra API calls. A `car_charging_now` sensor avoids
+the wait.
+
 #### Register reads (gecloud)
 
 GivEnergy limits how many API calls an account can make each day, and the GE Cloud API reads an inverter's settings one

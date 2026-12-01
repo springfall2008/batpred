@@ -1558,6 +1558,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
                 seen = self.status_time_seen.get(device)
                 if seen is None or seen[0] != status[key]:
                     self.status_time_seen[device] = (status[key], self.now_utc_exact)
+                    self.note_load_reading()
                 # A poll during a hold hands back the previous status, so this may be an old reading carried forward
                 self.dashboard_item(entity_name + "_time", state=self.status_time_to_publish(device), attributes=attribute_table.get("time", {}), app="gecloud")
             elif key == "status":
@@ -4231,6 +4232,22 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         if not self.rate_limit_active() and age > self.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS:
             return time_string
         return (reading + (now - seen_at)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def note_load_reading(self):
+        """
+        Tell Predbat when the house load from GE Cloud was last refreshed, for the Octopus Intelligent low-load test
+        (see dynamic_load_car_load_stale()): with status polled every 15 minutes, a load window with no newer reading
+        in it would read a car that has started charging as not charging (#6471).
+
+        The time is when the oldest inverter's latest reading first arrived - a new status time, so a poll that hands
+        back the same reading (GivEnergy not yet updated, or a 429 hold) does not count. Not when the house load is
+        taken from elsewhere (ge_cloud_load_today_ignore) or the inverters are not monitored.
+        """
+        if not self.inverter_monitor or self.get_arg("ge_cloud_load_today_ignore", default=False):
+            return
+        seen = [self.status_time_seen[device][1] for device in self.device_list if device in self.status_time_seen]
+        if seen:
+            self.base.load_reading_at["gecloud"] = min(seen)
 
     def publish_status_time_carried(self):
         """Republish each inverter's clock reading between polls - see status_time_to_publish(). Not while the API is denying access to the inverter, when publish_status() has marked the time unavailable."""

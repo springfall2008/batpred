@@ -155,6 +155,8 @@ class MockGECloudDirect(GECloudDirect):
                 # whether auto-discovery may replace a setting
                 self.args_from_apps_yaml = {}
                 self.apps_yaml_override_warned = set()
+                # As PredBat.reset() leaves it: no cloud load reading recorded yet
+                self.load_reading_at = {}
 
         self.base = MockBase()
 
@@ -298,6 +300,7 @@ def test_ge_cloud(my_predbat=None):
         ("api_rate_limit_concurrent", _test_rate_limit_concurrent, "In-flight 429s don't double the hold"),
         ("status_poll_due_drift", _test_status_poll_due_drift, "Clock-mark polls survive drift; none during a hold"),
         ("status_poll_due_midnight", _test_status_poll_due_drift_tail, "Clock mark across midnight"),
+        ("note_load_reading", _test_note_load_reading, "New status readings date the house load for the IOG load test"),
         ("poll_after_hold", _test_poll_after_hold, "Refused poll not counted; first run after a hold polls"),
         ("status_poll_minutes", _test_status_poll_minutes, "ge_cloud_status_poll_minutes parsing"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
@@ -1151,6 +1154,44 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
         await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
         if ge_cloud.dashboard_items[time_entity]["state"] == "2026-12-01T10:13:40Z":
             print("ERROR: publish_status should carry an unchanged reading forward during a hold")
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_note_load_reading(my_predbat):
+    """Each new status reading tells Predbat when the house load was last refreshed, for the Octopus Intelligent
+    low-load test (#6471): the oldest inverter's, only when the reading is new, and not when the load is taken elsewhere."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.device_list = ["inv001", "inv002"]
+        hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14)
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
+        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=14):
+            print("ERROR: a new reading should be recorded, got {}".format(ge_cloud.base.load_reading_at))
+            return 1
+        # The same reading handed back later (GivEnergy not yet updated, or a 429 hold) is not a new one
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=29)
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
+        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=14):
+            print("ERROR: an unchanged reading should not move the time, got {}".format(ge_cloud.base.load_reading_at))
+            return 1
+        # Two inverters: the oldest reading is the one that counts
+        await ge_cloud.publish_status("inv002", {"time": "2026-12-01T10:28:40Z"})
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=30)
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:29:40Z"})
+        if ge_cloud.base.load_reading_at.get("gecloud") != hour + timedelta(minutes=29):
+            print("ERROR: the oldest inverter's reading should count, got {}".format(ge_cloud.base.load_reading_at))
+            return 1
+        # The house load from elsewhere (ge_cloud_load_today_ignore): nothing recorded
+        ge_cloud.base.load_reading_at = {}
+        ge_cloud.config_args["ge_cloud_load_today_ignore"] = True
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:44:40Z"})
+        if ge_cloud.base.load_reading_at:
+            print("ERROR: nothing should be recorded with ge_cloud_load_today_ignore, got {}".format(ge_cloud.base.load_reading_at))
             return 1
         return 0
 
