@@ -20,6 +20,7 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from component_base import ComponentBase
+from fetch import Fetch
 from ohme import (
     CAR_DISCOVERY_ENTITY_SPEC,
     CHARGER_DISCOVERY_ENTITY_SPEC,
@@ -1639,6 +1640,13 @@ class MockOhmeBase:
         """Return whatever the test staged for this entity/attribute"""
         return self.api.previous_values.get((entity, attribute))
 
+    def get_arg(self, arg, default=None, indirect=True, **kwargs):
+        """Read the owning mock API's stub args, as the real base's raw (indirect=False) read does"""
+        return self.api.args.get(arg, default)
+
+    # The real per-car check, reading the stub args through get_arg above
+    car_arg_configured = Fetch.car_arg_configured
+
 
 class MockOhmeAPI(OhmeAPI):
     """Mock OhmeAPI for testing publish_data without ComponentBase dependencies"""
@@ -3134,15 +3142,34 @@ def _test_ohme_auto_config_keeps_user_car_charging_soc(my_predbat=None):
     api.args["car_charging_soc"] = ["sensor.my_car_soc"]
     run_async(api.automatic_config())
     assert api.args.get("car_charging_soc") == ["sensor.my_car_soc"], f"Expected the user's list to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
 
-    # A template's regex that matched nothing is not a choice: Ohme's sensor replaces it, with no override note
+    # A template's regex that matched nothing is not a choice: Ohme's sensor replaces it, with no override note.
+    # A list's unmatched entries are already None by the time Ohme starts; a single string is still its re: pattern
+    for apps_yaml, args in ((["re:sensor.tsunami_battery"], [None]), ("re:sensor.tsunami_battery", "re:sensor.tsunami_battery")):
+        api = MockOhmeAPI()
+        api.base.args_from_apps_yaml = {"car_charging_soc": apps_yaml}
+        api.base.apps_yaml_override_warned = set()
+        api.args["car_charging_soc"] = args
+        run_async(api.automatic_config())
+        assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the unmatched regex {args} to be replaced, got {api.args.get('car_charging_soc')}"
+        assert not any("car_charging_soc" in msg for msg in api.log_messages), f"Expected no override note for an unmatched regex, got {api.log_messages}"
+
+    # Ohme registers car 0 only: an unmatched car 0 entry gets Ohme's sensor and another car's own sensor is kept
     api = MockOhmeAPI()
-    api.base.args_from_apps_yaml = {"car_charging_soc": ["re:sensor.tsunami_battery"]}
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["re:sensor.unmatched", "sensor.car2_soc"]}
     api.base.apps_yaml_override_warned = set()
-    api.args["car_charging_soc"] = ["re:sensor.tsunami_battery"]
+    api.args["car_charging_soc"] = [None, "sensor.car2_soc"]
     run_async(api.automatic_config())
-    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the unmatched regex to be replaced, got {api.args.get('car_charging_soc')}"
-    assert not any("car_charging_soc" in msg for msg in api.log_messages), f"Expected no override note for an unmatched regex, got {api.log_messages}"
+    assert api.args.get("car_charging_soc") == ohme_soc + ["sensor.car2_soc"], f"Expected car 0 wired to Ohme and car 1 kept, got {api.args.get('car_charging_soc')}"
+
+    # A sensor left over from the Home Assistant Ohme integration is replaced by this component's own
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.ohme_home_pro_battery_state_of_charge"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.ohme_home_pro_battery_state_of_charge"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the HA Ohme integration's sensor to be replaced, got {api.args.get('car_charging_soc')}"
 
     # Ohme's own sensor written into apps.yaml by hand stays Ohme's
     api = MockOhmeAPI()

@@ -705,18 +705,18 @@ class OhmeAPI(ComponentBase, CarChargerControl):
 
     def user_car_soc_configured(self):
         """
-        Has the user set car_charging_soc to a sensor of their own, rather than leaving it to Ohme.
+        Has the user set car 0's car_charging_soc to a sensor of their own, rather than leaving it to Ohme.
 
-        False when it is unset, is Ohme's own battery sensor (set here on a previous run, or written
-        into apps.yaml by hand), or is only a template's regex that matched nothing - still its
-        literal "re:" string, as auto_config(final=True) has not removed it yet.
+        Ohme only ever registers car 0. Its entry does not count when it is unset, or is a template's
+        regex that matched nothing (fetch.car_arg_configured), or names an Ohme sensor - Predbat's own,
+        set here on a previous run or written into apps.yaml by hand, or one left over from the Home
+        Assistant Ohme integration, which this component replaces.
         """
-        existing = self.get_arg("car_charging_soc", default=None, indirect=False)
-        entries = existing if isinstance(existing, list) else [existing]
-        for entry in entries:
-            if entry and entry != BATTERY_PERCENT_ENTITY and not (isinstance(entry, str) and entry.startswith("re:")):
-                return True
-        return False
+        if not self.base.car_arg_configured("car_charging_soc", 0):
+            return False
+        value = self.get_arg("car_charging_soc", default=None, indirect=False)
+        entry = value[0] if isinstance(value, list) else value
+        return not (isinstance(entry, str) and entry.split(".")[-1].startswith(("predbat_ohme_", "ohme_")))
 
     async def automatic_config(self):
         """
@@ -732,13 +732,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # The connected sensor above turns off once a charge finishes, so whether the cable is in is its own sensor
         self.set_arg("car_charging_plugged", ["binary_sensor.predbat_ohme_plugged"])
         # Ohme only knows the SoC of a car it has an API link to, and reads 0 otherwise, so a car
-        # SoC sensor the user set in apps.yaml (from the car's own integration) is kept (#6475).
-        # An apps.yaml template's regex that matched nothing is still its literal "re:" string at
-        # this point in startup, so it counts as unconfigured, as for car_charging_energy below
+        # SoC sensor the user set in apps.yaml for car 0 (from the car's own integration) is kept (#6475).
+        # Otherwise Ohme's sensor goes in car 0's place, keeping any entries the user gave other cars
         if self.user_car_soc_configured():
             self.set_arg_auto("car_charging_soc", [BATTERY_PERCENT_ENTITY], overwrite=False)
         else:
-            self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY])
+            existing = self.get_arg("car_charging_soc", default=None, indirect=False)
+            others = existing[1:] if isinstance(existing, list) else []
+            self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY] + others)
         # Whether the car is drawing power, which Octopus Intelligent slot confirmation and the battery hold
         # for the car both read - a power sensor counts as charging from CAR_CHARGING_NOW_POWER_W. Bound
         # whoever owns car_charging_energy below, as it is the Ohme charger drawing the power either way.
