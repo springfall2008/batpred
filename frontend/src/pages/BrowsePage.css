@@ -48,11 +48,20 @@
 }
 
 .browse-file-manager .toolbar,
-.browse-file-manager .folders-preview,
+.browse-file-manager.file-explorer .files-container .folders-preview,
 .browse-file-manager .files.list .files-header,
-.browse-file-manager .navigation-pane {
+.browse-file-manager .navigation-pane,
+.browse-file-manager .toolbar .item-action,
+.browse-file-manager .toolbar .fm-toolbar .toggle-view,
+.browse-file-manager .fm-context-menu,
+.browse-file-manager .fm-context-menu .file-context-menu-list .sub-menu {
   border-color: var(--color-border);
   background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.browse-file-manager .toolbar button,
+.browse-file-manager .bread-crumb-container button {
   color: var(--color-text);
 }
 

@@ -78,6 +78,7 @@ def test_web_auth_middleware(my_predbat):
         "/api/discovery",
         "/api/browse",
         "/kraken_key",
+        "/ui/kraken_key",
         "/download",
         "/debug_yaml",
         "/debug_apps_live",

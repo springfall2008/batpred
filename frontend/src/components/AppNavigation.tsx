@@ -23,6 +23,7 @@ import {
   faGear,
   faGaugeHigh,
   faHouse,
+  faKey,
   faList,
   faMicrochip,
   faRightLeft,
@@ -185,6 +186,7 @@ const navigationGroups: NavigationGroup[] = [
         href: './internals',
         icon: faServer
       },
+      { label: 'Kraken API Key', href: './kraken_key', icon: faKey },
       {
         label: 'Docs',
         href: './docs',

@@ -1044,6 +1044,7 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/api/browse",
     "/api/internals",
     "/kraken_key",
+    "/ui/kraken_key",
     "/download",
     "/debug_",
 )
@@ -4214,7 +4215,7 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme"):
+        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
         app.router.add_get("/ui/{filename:predbat_ui[^/]*}", self.html_modern_ui_asset)
 

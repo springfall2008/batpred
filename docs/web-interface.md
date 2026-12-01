@@ -384,6 +384,8 @@ These are intended for debugging and developer activities, in normal use you can
 
 The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
+In the modern interface, open **System → Kraken API Key**.
+
 1. Sign in to your E.ON Next (or EDF) online account in a desktop browser, open the developer tools (**F12**) and choose the **Network** tab.
 2. Refresh the page, filter on `graphql`, click one of the requests and copy the value of the **Authorization** request header.
 3. Paste it into the page, choose your supplier and click **Check account**.

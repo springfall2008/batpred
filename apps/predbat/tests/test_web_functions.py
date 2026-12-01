@@ -61,6 +61,7 @@ def run_web_functions_tests(my_predbat):
             ("/apps", web.html_apps),
             ("/ui/plan", web.html_modern_ui),
             ("/ui/apps", web.html_modern_ui),
+            ("/ui/kraken_key", web.html_modern_ui),
         ):
             assert routes[("GET", path)] == handler, path
         assert routes[("GET", "/annual")].__name__ == "html_annual"
