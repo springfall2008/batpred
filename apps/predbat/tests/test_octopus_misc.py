@@ -914,7 +914,11 @@ async def test_octopus_saving_sessions_partial_errors(my_predbat):
             ]
         }
     }
-    legacy_types = {"savingSessions": {"events": [{"id": 11, "code": "SAVE-1", "eventType": "TURN_DOWN"}, {"id": 12, "code": "UP-2", "eventType": "TURN_UP"}, {"id": 14, "code": "HAPPY-3", "eventType": "WEEKEND_HAPPY_HOUR"}, {"id": 13, "code": "OTHER", "eventType": "TURN_UP"}, None]}}
+    legacy_types = {
+        "savingSessions": {
+            "events": [{"id": 11, "code": "SAVE-1", "eventType": "TURN_DOWN"}, {"id": 12, "code": "UP-2", "eventType": "TURN_UP"}, {"id": 14, "code": "HAPPY-3", "eventType": "WEEKEND_HAPPY_HOUR"}, {"id": 13, "code": "OTHER", "eventType": "TURN_UP"}, None]
+        }
+    }
     for label, types_answer, expected_types in (("listed by the legacy feed", legacy_types, ["TURN_DOWN", "TURN_UP", "WEEKEND_HAPPY_HOUR"]), ("with the legacy feed failing", None, [None, None, None])):
         api = make_api()
         api.mpan = "2200017612712"
