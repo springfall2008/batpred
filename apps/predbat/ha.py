@@ -315,6 +315,16 @@ class HAHistory(ComponentBase):
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
         self.history_lock = threading.Lock()
+        # Optional callable returning the current time, so an embedding host or a test can supply the clock
+        self.clock = None
+
+    def _now(self):
+        """
+        Current time used to stamp history_checked and to start refresh windows
+        """
+        if self.clock is not None:
+            return self.clock()
+        return datetime.now(self.local_tz)
 
     def add_entity(self, entity_id, days):
         """
@@ -353,7 +363,7 @@ class HAHistory(ComponentBase):
             if tracked:
                 self.add_entity(entity_id, days)
                 days = self.history_entities[entity_id]
-            now = datetime.now(self.local_tz)
+            now = self._now()
             history_data = ha_interface.get_history(entity_id, now, days=days)
             if history_data and len(history_data) > 0:
                 history_data = history_data[0]
@@ -478,7 +488,7 @@ class HAHistory(ComponentBase):
 
         if first or (seconds % (2 * 60) == 0):
             # Update history data every 2 minutes
-            now = datetime.now(self.local_tz)
+            now = self._now()
             for entity_id in list(self.history_entities.keys()):
                 # self.log("HAHistory: Updating history for {}".format(entity_id))
                 store = self.history_data.get(entity_id, None)
@@ -513,7 +523,7 @@ class HAHistory(ComponentBase):
         if first or (seconds % (60 * 60) == 0):
             # Prune history data every hour
             self.log("Info: HAHistory: Pruning history data started.")
-            self.prune_history(datetime.now(self.local_tz))
+            self.prune_history(self._now())
             self.log("Info: HAHistory: Pruning history data completed.")
         return True
 
