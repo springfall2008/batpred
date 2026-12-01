@@ -1158,6 +1158,11 @@ class HAInterface(ComponentBase):
         window of a power sensor is tens of megabytes of JSON, and holding all three
         representations of it at once dominated the peak memory of a plan cycle.
 
+        The exception is a chunked read that may have come back short (a chunk with data after an
+        empty one, #6240): the window is fetched again in one request, which pays the whole-window
+        peak that chunking avoids, alongside any history already gathered from the chunks before it.
+        It happens only on windows longer than chunk_days, such as a cold read after a restart.
+
         :param sensor: The sensor to get the history for.
         :param now: Current time, the end of the window.
         :param days: How many days of history to fetch.
