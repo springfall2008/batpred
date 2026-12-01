@@ -205,6 +205,11 @@ COMPONENT_LIST = {
                 "default": False,
                 "config": "ge_cloud_poll_settings",
             },
+            "status_poll_minutes": {
+                "required": False,
+                "default": None,
+                "config": "ge_cloud_status_poll_minutes",
+            },
         },
         # ge_cloud_direct monitors the inverter (and EV charger), ge_cloud_evc_direct the EV charger alone
         "required_or": ["ge_cloud_direct", "evc_direct"],

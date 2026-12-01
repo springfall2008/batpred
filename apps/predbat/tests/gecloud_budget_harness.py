@@ -11,7 +11,7 @@
 """
 GE Cloud API budget harness: one simulated day of a GE Cloud inverter, counting every API call.
 
-GivEnergy is introducing a monthly API call limit, so this measures what Predbat really spends. A real
+GivEnergy gives personal API keys a daily allowance (#6471), so this measures what Predbat really spends. A real
 PredBat and a real GECloudDirect run against FakeGECloud (tests/gecloud_fake_cloud.py) on a simulated
 clock. gecloud cold-starts and ge_cloud_automatic wires the inverter, a random scenario is planned once
 at midnight, and the plan is then advanced 5 minutes at a time - gecloud's own loop each minute, then
@@ -75,9 +75,9 @@ TEMPLATE_INVERTER_ARGS = [
     "soc_percent",
 ]
 
-# A GivEnergy month, and the monthly budgets the day is measured against
-MONTH_DAYS = 30
-BUDGETS = (10000, 20000)
+# GivEnergy's daily API allowances for personal keys since 1 December 2026 (#6471): paid Premium is
+# 10,000 calls a month applied as about 333 a day, Premium through a partner 1,440 a month applied as 48
+DAILY_ALLOWANCES = (("paid Premium", 333), ("partner Premium", 48))
 STEPS_PER_DAY = 288
 
 
@@ -314,7 +314,7 @@ class GECloudBudgetHarness:
         self.fake.soc_percent = battery["initial_soc_percent"]
         self.fake.read_timeouts = set(self.read_timeouts)
         # The apps.yaml settings components.py would pass to the component
-        self.gecloud = HarnessGECloud(my_predbat, ge_cloud_direct=True, api_key="harness-key", automatic=True, poll_settings=my_predbat.args.get("ge_cloud_poll_settings", False))
+        self.gecloud = HarnessGECloud(my_predbat, ge_cloud_direct=True, api_key="harness-key", automatic=True, poll_settings=my_predbat.args.get("ge_cloud_poll_settings", False), status_poll_minutes=my_predbat.args.get("ge_cloud_status_poll_minutes"))
         self.gecloud.sim_now = self.midnight
         self.gecloud.test_storage = self.test_storage
         ha_interface.gecloud = self.gecloud
@@ -352,10 +352,10 @@ def count_by(records, key):
     return sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))
 
 
-def budget_text(month_total):
-    """The month total set against each budget, e.g. '3600/month = 36.0% of 10000, 18.0% of 20000'."""
-    shares = ", ".join("{:.1f}% of {}".format(month_total * 100.0 / budget, budget) for budget in BUDGETS)
-    return "{}/month = {}".format(month_total, shares)
+def budget_text(day_total):
+    """The day's total set against each daily allowance, e.g. '120/day = 36.0% of 333 (paid Premium), 250.0% of 48 (partner Premium)'."""
+    shares = ", ".join("{:.1f}% of {} ({})".format(day_total * 100.0 / allowance, allowance, name) for name, allowance in DAILY_ALLOWANCES)
+    return "{}/day = {}".format(day_total, shares)
 
 
 def summarise(results):
@@ -366,7 +366,7 @@ def summarise(results):
         lines.append("")
         lines.append("Scenario {}: {} executes, plan optimised {} time(s), {} readable registers".format(result.scenario_id, result.steps, result.recomputes, result.register_count))
         lines.append("  Start-up (each restart): {} calls".format(len(result.startup_calls)))
-        lines.append("  Steady-state day: {} calls, {}".format(day_total, budget_text(day_total * MONTH_DAYS)))
+        lines.append("  Steady-state day: {} calls, {}".format(day_total, budget_text(day_total)))
         for category, count in count_by(result.day_calls, "category"):
             lines.append("    {:<16} {:>6}".format(category, count))
         writes = [record for record in result.day_calls if record.category == "register_write"]
@@ -376,7 +376,7 @@ def summarise(results):
     if results:
         worst = max(results, key=lambda result: len(result.day_calls))
         lines.append("")
-        lines.append("Worst case: scenario {} with {} calls/day, {}".format(worst.scenario_id, len(worst.day_calls), budget_text(len(worst.day_calls) * MONTH_DAYS)))
+        lines.append("Worst case: scenario {} with {} calls/day, {}".format(worst.scenario_id, len(worst.day_calls), budget_text(len(worst.day_calls))))
     lines.append("SOC follows the plan exactly (ideal mode): write counts are a floor.")
     lines.append("GECloudData history download: not simulated (not used).")
     return "\n".join(lines)

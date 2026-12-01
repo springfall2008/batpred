@@ -25,6 +25,8 @@ import pytz
 from datetime import datetime, timedelta
 from config import INVERTER_DEF, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
 from const import (
+    GE_CLOUD_STATUS_POLL_MINUTES,
+    GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED,
     MINUTE_WATT,
     TIME_FORMAT,
     TIME_FORMAT_OCTOPUS,
@@ -51,6 +53,10 @@ from control_ledger import generation_from_state, OWNED, UNOWNED
 from utils import services_send_power, calc_percent_limit, compute_window_minutes, dp0, dp1, dp2, dp3, is_entity_id, time_string_to_stamp, minute_data, window2minutes, pack_export_limit, strptime_aware
 
 TIME_FORMAT_HMS = "%H:%M:%S"
+
+# Inverter types whose readings arrive only every so many minutes, and the apps.yaml setting that says how many (a GE
+# Cloud inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
+READING_INTERVAL_MINUTES_ARG = {"GEC": "ge_cloud_status_poll_minutes", "GEE": "ge_cloud_status_poll_minutes"}
 
 # What a missing energy_control_switch stops Predbat enforcing on a Solis, for write_solis_energy_control() to warn about (#5857)
 SOLIS_MISSING_SWITCH_WARN_MINUTES = 60
@@ -604,6 +610,13 @@ class Inverter(BatteryCurve):
         # One value for every inverter (as documented) or a per-inverter list (#5369, single_value_ok)
         self.reserve_max = self.base.get_arg("inverter_reserve_max", 100, index=self.id)
         self.inv_has_mqtt_api = INVERTER_DEF[self.inverter_type]["has_mqtt_api"]
+        # How often a new reading arrives when that is slower than the 1-minute fetch, else None: a GE Cloud inverter is
+        # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it
+        self.inv_reading_interval_s = None
+        reading_interval_arg = READING_INTERVAL_MINUTES_ARG.get(self.inverter_type)
+        if reading_interval_arg:
+            minutes = self.base.get_arg(reading_interval_arg, GE_CLOUD_STATUS_POLL_MINUTES)
+            self.inv_reading_interval_s = (minutes if minutes in GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED else GE_CLOUD_STATUS_POLL_MINUTES) * 60
         self.inv_mqtt_topic = self.base.get_arg("mqtt_topic", "Sofar2mqtt")
         self.inv_output_charge_control = INVERTER_DEF[self.inverter_type]["output_charge_control"]
         self.inv_charge_control_immediate = INVERTER_DEF[self.inverter_type]["charge_control_immediate"]

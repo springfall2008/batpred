@@ -142,6 +142,9 @@ INVERTER_WRITE_DEGRADED_INTERVAL = 300
 # steady skew showed up only as expensive grid import at the edges of every window - see #4989/#4927.
 INVERTER_CLOCK_SKEW_RESTART_MINUTES = 30
 INVERTER_CLOCK_SKEW_WARN_MINUTES = 5
+# GE Cloud status poll interval, ge_cloud_status_poll_minutes (#6471): the default, and the values allowed (each divides a 30-minute slot)
+GE_CLOUD_STATUS_POLL_MINUTES = 15
+GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED = (5, 10, 15, 30)
 INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES = 60  # Minimum gap between repeats of the moderate-skew warning, per inverter, so it doesn't fire every 5-minute cycle
 BATTERY_SIZE_RETRY_MINUTES = 60  # Gap between retries of a battery size estimate that found nothing today, so an overnight charge is used the same morning
 

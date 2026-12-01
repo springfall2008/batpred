@@ -11,8 +11,8 @@
 """
 Tests for the GE Cloud API budget harness - the fake GE Cloud, the simulated day and its summary.
 
-The harness exists to count how many GivEnergy cloud API calls Predbat makes in a day (GivEnergy is
-introducing a monthly limit), so these tests pin that it counts every call, attributes each one to the
+The harness exists to count how many GivEnergy cloud API calls Predbat makes in a day (GivEnergy gives
+personal API keys a daily allowance), so these tests pin that it counts every call, attributes each one to the
 code that made it, and drives the real execute -> gecloud path rather than a shortcut.
 """
 
@@ -217,6 +217,8 @@ def test_config_defaults(harness):
 def test_inverter_reads_fake_soc(harness):
     """The inverter takes its SOC from what gecloud polled from the fake."""
     harness.fake.soc_percent = 37
+    # Polls are made by the clock, which this harness holds at start-up time, so let this run poll as a later minute would
+    harness.gecloud.last_status_poll = None
     with harness.patched():
         run_async(harness.gecloud.run(300, False))
         harness.my_predbat.fetch_inverter_data()
@@ -250,13 +252,14 @@ def _record(category, minute=0, setting_name="", scenario_id=0):
 
 
 def test_summary_maths():
-    """Per-day totals project to a 30-day month and are set against the 10k budget; the worst scenario is named."""
+    """Per-day totals are set against GivEnergy's daily allowances (333 and 48); the worst scenario is named."""
     failed = False
     first = DayResult(scenario_id=3, startup_calls=[_record("account")], day_calls=[_record("status")] * 100 + [_record("register_write", setting_name="Battery Reserve % Limit")] * 20, register_count=80, steps=288, recomputes=1)
     second = DayResult(scenario_id=7, startup_calls=[], day_calls=[_record("status")] * 300, register_count=80, steps=288, recomputes=1)
     text = summarise([first, second])
-    failed |= _expect("3600" in text, "first scenario's month projection (120 x 30 = 3600) missing from:\n{}".format(text))
-    failed |= _expect("36.0%" in text, "3600 / 10000 = 36.0% missing from:\n{}".format(text))
+    failed |= _expect("120/day" in text, "first scenario's day total (120) missing from:\n{}".format(text))
+    failed |= _expect("36.0% of 333" in text, "120 / 333 = 36.0% missing from:\n{}".format(text))
+    failed |= _expect("250.0% of 48" in text, "120 / 48 = 250.0% missing from:\n{}".format(text))
     failed |= _expect("Worst case: scenario 7" in text, "worst case is not scenario 7 in:\n{}".format(text))
     failed |= _expect("write counts are a floor" in text, "ideal-mode caveat missing")
     failed |= _expect("Battery Reserve % Limit" in text, "writes by setting missing")
@@ -264,14 +267,14 @@ def test_summary_maths():
 
 
 def test_short_day_cadence(day):
-    """Over the first hour gecloud polls on its real cadence: status and meter every 5 minutes, device info not again after start-up (it is daily), and no register is read again."""
+    """Over the first hour gecloud polls on its real cadence: status and meter every 15 minutes (at :14, :29, :44 and :59), device info not again after start-up (it is daily), and no register is read again."""
     failed = False
     counts = {}
     for call in day.day_calls:
         counts[call.category] = counts.get(call.category, 0) + 1
     failed |= _expect(day.steps == 13, "expected 13 executes (00:00..01:00), got {}".format(day.steps))
     for category in ("status", "meter"):
-        failed |= _expect(counts.get(category, 0) == 12, "expected 12 {} calls in an hour, got {}".format(category, counts.get(category, 0)))
+        failed |= _expect(counts.get(category, 0) == 4, "expected 4 {} calls in an hour, got {}".format(category, counts.get(category, 0)))
     failed |= _expect(counts.get("device_info", 0) == 0, "expected no device info call in the first hour, got {}".format(counts.get("device_info", 0)))
     failed |= _expect(counts.get("register_read", 0) == 0, "expected no register reads after start-up in the first hour, got {}".format(counts.get("register_read", 0)))
     return failed
@@ -348,11 +351,11 @@ def test_no_write_retry_loop(day):
 
 
 def test_day_tail_polls(tail_day):
-    """Polling continues for the 5 minutes after the last execute, so a full run covers a whole 24 hours of gecloud's loop."""
+    """Polling continues after the last execute, so a full run covers a whole 24 hours of gecloud's loop: to minute 75 that is the :14 poll of the next hour too."""
     counts = {}
     for call in tail_day.day_calls:
         counts[call.category] = counts.get(call.category, 0) + 1
-    return _expect(counts.get("status", 0) == 13 and tail_day.steps == 13, "expected 13 status polls to minute 65 with 13 executes, got {} and {}".format(counts.get("status", 0), tail_day.steps))
+    return _expect(counts.get("status", 0) == 5 and tail_day.steps == 13, "expected 5 status polls to minute 75 with 13 executes, got {} and {}".format(counts.get("status", 0), tail_day.steps))
 
 
 # The registers Predbat drives on the captured inverter - the ones ge_cloud_automatic wires into apps.yaml
@@ -417,15 +420,28 @@ def test_cold_start_reads_everything_once(scenario):
 
 
 def test_device_info_daily(scenario):
-    """Device info (battery size, rates, model) is fetched at start-up and then once a day; status and meter every 5 minutes."""
+    """Device info (battery size, rates, model) is fetched at start-up and then once a day; status and meter every 15 minutes."""
     failed = False
     harness = _started(scenario)
     failed |= _expect(sum(1 for call in harness.startup_calls if call.category == "device_info") == 1, "start-up should fetch device info once")
-    calls = _polled(harness, 1, 24 * 60)
+    calls = _polled(harness, 1, 24 * 60 + 15)
     info = [call.sim_time.strftime("%H:%M") for call in calls if call.category == "device_info"]
-    failed |= _expect(info == ["00:00"], "device info should be fetched once, at the 24 hour mark, got {}".format(info))
-    status = sum(1 for call in calls if call.category == "status")
-    failed |= _expect(status == 288, "expected 288 status polls in 24 hours, got {}".format(status))
+    failed |= _expect(info == ["00:14"], "device info should be fetched once, at the first poll after the 24 hour mark, got {}".format(info))
+    status = sum(1 for call in calls if call.category == "status" and call.sim_time < harness.midnight + timedelta(days=1))
+    failed |= _expect(status == 96, "expected 96 status polls in 24 hours, got {}".format(status))
+    return failed
+
+
+def test_status_poll_minutes(scenario):
+    """ge_cloud_status_poll_minutes: 30 polls status and meter at :29 and :59, 48 times a day each (#6471)."""
+    failed = False
+    harness = _started(scenario, args={"ge_cloud_status_poll_minutes": 30})
+    calls = _polled(harness, 1, 24 * 60)
+    for category in ("status", "meter"):
+        times = sorted({call.sim_time.strftime("%M") for call in calls if call.category == category})
+        count = sum(1 for call in calls if call.category == category)
+        failed |= _expect(count == 48, "expected 48 {} polls in 24 hours, got {}".format(category, count))
+        failed |= _expect(times == ["29", "59"], "expected {} polls at :29 and :59, got minutes {}".format(category, times))
     return failed
 
 
@@ -585,7 +601,7 @@ def run_gecloud_budget_harness_tests(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
 
-    tail_day = GECloudBudgetHarness(scenario).simulate_day(last_minute=60, poll_until=65)
+    tail_day = GECloudBudgetHarness(scenario).simulate_day(last_minute=60, poll_until=75)
     if test_day_tail_polls(tail_day):
         print("ERROR: test_day_tail_polls failed")
         failed = True
@@ -594,6 +610,7 @@ def run_gecloud_budget_harness_tests(my_predbat):
     for test in (
         test_cold_start_reads_everything_once,
         test_device_info_daily,
+        test_status_poll_minutes,
         test_control_registers_every_12_hours,
         test_warm_start_reads_controls_only,
         test_stale_cache_reads_everything,
