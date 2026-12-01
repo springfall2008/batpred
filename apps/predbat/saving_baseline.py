@@ -30,10 +30,10 @@ import history (60 days, about 30 KB) from the import_today/export_today history
 Validated against two households' meter data and awarded Octopoints on issue #2090.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 from const import TIME_FORMAT
-from utils import str2time
+from utils import str2time, strptime_aware
 
 SAVING_BASELINE_MODULE = "octopus"
 SAVING_BASELINE_NAME = "saving_session_baseline"
@@ -140,7 +140,7 @@ def running_total_at(series, when):
     best = None
     for stamp, value in (series or {}).items():
         try:
-            at = datetime.strptime(stamp, TIME_FORMAT)
+            at = strptime_aware(stamp, TIME_FORMAT)
         except (ValueError, TypeError):
             continue
         if at <= when and (best is None or at > best):
