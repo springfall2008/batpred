@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
+import pytz
+
 
 def test_octopus_download_rates_wrapper(my_predbat):
     """
@@ -35,6 +37,8 @@ def test_octopus_download_rates(my_predbat):
     17. download_octopus_rates_func - empty standard-unit-rates on an IOG product uses day/night rates (#4921)
     18. download_octopus_rates_func - empty standard-unit-rates on Economy 7 uses the UTC night window (#4921)
     19. download_octopus_rates_func - empty standard-unit-rates and no day/night rates stays empty (#4921)
+    20. download_octopus_rates_func - IOG day/night fallback keeps its window on local time during BST (#4921)
+    21. download_octopus_rates_func - Economy 7 day/night fallback keeps its window on UTC during BST (#4921)
     """
     print("\n=== Test Octopus download_octopus_rates ===")
     failed = False
@@ -507,6 +511,44 @@ def test_octopus_download_rates(my_predbat):
         failed = True
     else:
         print("✓ Test 19 passed - No day/night rates leaves the download empty")
+
+    # Tests 20-21: with a Europe/London clock in British Summer Time the IOG window must stay on
+    # local wall-clock time and the Economy 7 window on UTC. Tests 17-18 run on a UTC clock, where
+    # the two coincide, so they cannot tell which clock download_octopus_day_night_rates anchors to.
+    london = pytz.timezone("Europe/London")
+    saved_now_utc = my_predbat.now_utc
+    saved_midnight_utc = my_predbat.midnight_utc
+    my_predbat.now_utc = london.localize(datetime(2024, 6, 12, 12, 0, 0))
+    my_predbat.midnight_utc = london.localize(datetime(2024, 6, 12, 0, 0, 0))
+
+    # Test 20: IOG during BST - night rate from 23:30 to 05:30 local (22:30-04:30 UTC)
+    print("\nTest 20: download_octopus_rates_func - IOG day/night rates on a BST clock stay on local time")
+    test_url = "https://api.octopus.energy/v1/products/IOG-SMB-FIX-12M-26-09-02/electricity-tariffs/E-1R-IOG-SMB-FIX-12M-26-09-02-G/standard-unit-rates/"
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, [])):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {0: night_rate, 5 * 60 + 29: night_rate, 5 * 60 + 30: day_rate, 12 * 60: day_rate, 23 * 60 + 29: day_rate, 23 * 60 + 30: night_rate, 24 * 60 + 5 * 60 + 29: night_rate, 24 * 60 + 5 * 60 + 30: day_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 20 failed - Expected IOG night 23:30-05:30 local, expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 20 passed - IOG night window is 23:30-05:30 local during BST")
+
+    # Test 21: Economy 7 during BST - night rate from 00:30 to 07:30 UTC, which is 01:30-08:30 local
+    print("\nTest 21: download_octopus_rates_func - Economy 7 day/night rates on a BST clock stay on UTC")
+    test_url = "https://api.octopus.energy/v1/products/VAR-22-11-01/electricity-tariffs/E-2R-VAR-22-11-01-G/standard-unit-rates/"
+    with patch('octopus.http_get', side_effect=make_day_night_get(day_rows, night_rows, [])):
+        result = my_predbat.download_octopus_rates_func(test_url)
+    expected = {0: day_rate, 30: day_rate, 89: day_rate, 90: night_rate, 8 * 60 + 29: night_rate, 8 * 60 + 30: day_rate, 23 * 60 + 59: day_rate}
+    got = {minute: result.get(minute) for minute in expected}
+    if got != expected:
+        print(f"✗ Test 21 failed - Expected Economy 7 night 00:30-07:30 UTC (01:30-08:30 local), expected {expected}, got {got}")
+        failed = True
+    else:
+        print("✓ Test 21 passed - Economy 7 night window is 00:30-07:30 UTC during BST")
+
+    my_predbat.now_utc = saved_now_utc
+    my_predbat.midnight_utc = saved_midnight_utc
 
     if failed:
         print("\n=== Some download_octopus_rates tests FAILED ===")
