@@ -3096,6 +3096,7 @@ APPS_SCHEMA = {
     "days_previous_weight": {"type": "float_list"},
     "days_previous_auto": {"type": "boolean"},
     "forecast_hours": {"type": "integer"},
+    "marginal_forecast_hours": {"type": "integer", "zero": True},
     "notify_devices": {"type": "string_list"},
     "battery_scaling": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters", "modify": False},
     "battery_scaling_auto": {"type": "boolean"},

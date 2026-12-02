@@ -4009,8 +4009,7 @@ chart.render();
 
                 # Build forward-looking series from matrix — use actual datetime from offset, not just HH:MM
                 fwd_low, fwd_med, fwd_high, fwd_ev, fwd_import_fwd, fwd_export_fwd = {}, {}, {}, {}, {}, {}
-                for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
-                    t_label = time_labels[idx]
+                for offset, t_label in zip(getattr(self.base, "marginal_time_offsets", MARGINAL_TIME_OFFSETS), time_labels):
                     ts = (self.now_utc + timedelta(minutes=offset)).isoformat()
                     fwd_low[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[0], {}).get(t_label, 0)
                     fwd_med[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[1], {}).get(t_label, 0)
