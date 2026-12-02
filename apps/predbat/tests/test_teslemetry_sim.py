@@ -21,6 +21,13 @@ FREEZE_START = 3 * 60
 FREEZE_END = 5 * 60 + 30
 
 
+# The fake cloud returns a fresh percentage_charged on every poll, where Tesla's refreshes only about every 5 minutes.
+# The component's SoC estimate takes a changed reading as half a poll old and integrates the newest battery_power
+# from there, so against this always-fresh feed it reads up to one minute of the house load (0.05% here) low. A
+# top-up the estimate starts may therefore begin this far above the threshold on the simulated battery.
+ESTIMATE_TOLERANCE_PERCENT = 0.1
+
+
 def run_freeze(soc_percent, tbc_control=True, restart_at=None):
     """Freeze at soc_percent from 03:00 to 05:30, restarting teslemetry at restart_at if given; return the harness and the result over the freeze."""
     harness = TeslemetryHoldHarness(soc_percent=soc_percent, windows=[PlanWindow(FREEZE_START, FREEZE_END)], tbc_control=tbc_control, restart_at=restart_at)
@@ -71,7 +78,7 @@ def test_teslemetry_sim_freeze_in_the_band_tops_up_below_the_threshold():
     for when, reserve in writes:
         soc = soc_at(result, when)
         if reserve == 100:
-            assert soc < 83.0, "top-up started at {} with the SoC at {:.2f}%".format(when.strftime("%H:%M"), soc)
+            assert soc < 83.0 + ESTIMATE_TOLERANCE_PERCENT, "top-up started at {} with the SoC at {:.2f}%".format(when.strftime("%H:%M"), soc)
         elif writes.index((when, reserve)) > 0:
             assert soc >= 86.0, "top-up stopped at {} with the SoC at {:.2f}%".format(when.strftime("%H:%M"), soc)
 
@@ -83,7 +90,7 @@ def test_teslemetry_sim_freeze_in_the_band_survives_a_restart():
     assert result.soc_min >= 82.0, "after the restart the freeze fell to {:.1f}%\n{}".format(result.soc_min, describe(result))
     restart = harness.sim_time(FREEZE_START + 42)
     top_ups = [(when, soc_at(result, when)) for when, reserve in result.reserve_writes if reserve == 100 and when > restart]
-    assert top_ups and top_ups[0][1] < 83.0, "top-ups after the restart: {}\n{}".format(top_ups, describe(result))
+    assert top_ups and top_ups[0][1] < 83.0 + ESTIMATE_TOLERANCE_PERCENT, "top-ups after the restart: {}\n{}".format(top_ups, describe(result))
 
 
 def test_teslemetry_sim_freeze_near_full_tops_up_to_100():
