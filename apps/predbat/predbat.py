@@ -90,6 +90,7 @@ from const import (
     CONFIG_REFRESH_PERIOD,
     INVERTER_QUICK_UPDATE_SECONDS,
     DEBUG_ENABLE_MAX_HOURS,
+    SAVINGS_TOTAL_HOLD_MINUTES,
 )
 from config import APPS_SCHEMA, CONFIG_ITEMS
 import debug_history
@@ -746,6 +747,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.savings_today_pvbat = 0.0
         self.savings_today_actual = 0.0
         self.savings_last_updated = None
+        self.savings_new_install = False
+        self.savings_total_hold_start = None
         self.history_days_built_for = None
         self.history_days_billing_mark = None
         self.history_days_retry_at = None
@@ -1675,55 +1678,51 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Unrelated scheduled housekeeping is not run here.
         """
         if self.calculate_savings:
-            # Get current totals
-            savings_total_predbat = self.load_previous_value_from_ha(self.prefix + ".savings_total_predbat")
-            try:
-                savings_total_predbat = float(savings_total_predbat)
-            except (ValueError, TypeError):
-                savings_total_predbat = 0.0
+            # Get current totals, None where the previous value can't be read
+            savings_total_predbat = self.read_savings_total("savings_total_predbat")
             savings_total_last_updated = self.load_previous_value_from_ha(self.prefix + ".savings_total_predbat", attribute="last_updated")
             savings_total_start_date = self.load_previous_value_from_ha(self.prefix + ".savings_total_predbat", attribute="start_date")
+            savings_total_pvbat = self.read_savings_total("savings_total_pvbat")
+            savings_total_soc = self.read_savings_total("savings_total_soc")
+            savings_total_actual = self.read_savings_total("savings_total_actual")
             todays_date = self.now_utc_real.strftime("%Y-%m-%d")
 
-            # If there is no date its a new install so we will save tomorrow as the first point
+            # An unreadable total on an existing install is unknown, not zero: publishing 0 would overwrite
+            # the real total for good, and stamping last_updated with today would skip today's roll-over.
+            # Hold the totals back and retry next cycle; give up after a while so a total that really is
+            # gone (e.g. excluded from the recorder across an HA restart) still restarts from zero (#6487)
+            unreadable = [name for name, value in (("savings_total_predbat", savings_total_predbat), ("savings_total_pvbat", savings_total_pvbat), ("savings_total_soc", savings_total_soc), ("savings_total_actual", savings_total_actual)) if value is None]
+            if not savings_total_last_updated:
+                unreadable.append("savings_total_predbat last_updated")
+            if unreadable and not self.savings_new_install:
+                if self.savings_total_hold_start is None:
+                    self.savings_total_hold_start = self.now_utc_real
+                held_minutes = (self.now_utc_real - self.savings_total_hold_start).total_seconds() / 60.0
+                if held_minutes < SAVINGS_TOTAL_HOLD_MINUTES:
+                    self.log("Warn: {} unavailable - not publishing savings totals this cycle, will retry".format(", ".join(unreadable)))
+                    return
+                self.log("Warn: {} still unavailable after {} minutes - starting the savings totals again from zero".format(", ".join(unreadable), SAVINGS_TOTAL_HOLD_MINUTES))
+            self.savings_total_hold_start = None
+
+            savings_total_predbat = savings_total_predbat or 0.0
+            savings_total_pvbat = savings_total_pvbat or 0.0
+            savings_total_soc = savings_total_soc or 0.0
+            savings_total_actual = savings_total_actual or 0.0
+
+            # No date means a new install (or totals restarted above), so we will save tomorrow as the first point
             if not savings_total_last_updated:
                 savings_total_last_updated = todays_date
             if not savings_total_start_date:
                 savings_total_start_date = todays_date
 
-            savings_total_pvbat = self.load_previous_value_from_ha(self.prefix + ".savings_total_pvbat")
-            try:
-                savings_total_pvbat = float(savings_total_pvbat)
-            except (ValueError, TypeError):
-                savings_total_pvbat = 0.0
-
-            savings_total_soc = self.load_previous_value_from_ha(self.prefix + ".savings_total_soc")
-            try:
-                savings_total_soc = float(savings_total_soc)
-            except (ValueError, TypeError):
-                savings_total_soc = 0.0
-
-            savings_total_actual = self.load_previous_value_from_ha(self.prefix + ".savings_total_actual")
-            try:
-                savings_total_actual = float(savings_total_actual)
-            except (ValueError, TypeError):
-                savings_total_actual = 0.0
-
+            # Car and carbon totals can be switched on after install, so a missing one starts from zero
             if self.num_cars > 0:
-                cost_total_car = self.load_previous_value_from_ha(self.prefix + ".cost_total_car")
-                try:
-                    cost_total_car = float(cost_total_car)
-                except (ValueError, TypeError):
-                    cost_total_car = 0.0
+                cost_total_car = self.read_savings_total("cost_total_car") or 0.0
             else:
                 cost_total_car = 0
 
             if self.carbon_enable:
-                carbon_total = self.load_previous_value_from_ha(self.prefix + ".carbon_total")
-                try:
-                    carbon_total = float(carbon_total)
-                except (ValueError, TypeError):
-                    carbon_total = 0.0
+                carbon_total = self.read_savings_total("carbon_total") or 0.0
             else:
                 carbon_total = 0.0
 
@@ -1817,6 +1816,15 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                         "last_updated": savings_total_last_updated,
                     },
                 )
+            # The totals now exist, so a later unreadable read in this run is not a new install
+            self.savings_new_install = False
+
+    def read_savings_total(self, name):
+        """Return the previous value of a cumulative savings total as a float, or None if it can't be read."""
+        try:
+            return float(self.load_previous_value_from_ha(self.prefix + "." + name))
+        except (ValueError, TypeError):
+            return None
 
     def _post_run_bookkeeping(self, status, status_extra, scheduled, recompute):
         """

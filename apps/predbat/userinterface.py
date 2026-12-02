@@ -1694,6 +1694,10 @@ class UserInterface:
 
         # New install, used to set default of expert mode
         new_install = self.is_new_install()
+        if load_config:
+            # Startup verdict, taken before this run publishes predbat.status: later cycles can't tell
+            # a new install from an unreadable state, and the savings totals need to (#6487)
+            self.savings_new_install = new_install
 
         # Build config index
         car_families = self.car_list_families()
