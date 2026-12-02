@@ -662,6 +662,13 @@ It is refreshed every three hours (give or take up to 27 minutes with [plan_rand
 
 Note: predbat.savings_yesterday_predbat's own displayed state is the *adjusted* saving (it factors in the change in battery value across the day, via the `saving_adjusted` attribute), while predbat.savings_total_predbat accumulates the *real*, unadjusted `saving_real` attribute from that same sensor. This is deliberate - the running total is meant to track real money saved, not a figure that includes the battery-value adjustment - but it means the two numbers are not simply "yesterday's bar vs the running total plus that bar", and the daily figure can legitimately be negative on a day the total still rises. Both `saving_real` and `saving_adjusted` are published as attributes on predbat.savings_yesterday_predbat if you want to chart either one explicitly.
 
+Note: The running totals (predbat.savings_total_actual, predbat.savings_total_predbat, predbat.savings_total_pvbat, predbat.savings_total_soc, and predbat.cost_total_car / predbat.carbon_total when enabled)
+are read back from Home Assistant each time they are updated. If one of them can't be read, for example while Home Assistant's recorder is still starting after a restart, Predbat doesn't publish the totals that cycle
+and logs `Warn: ... unavailable - not publishing savings totals this cycle, will retry`, so a total that is only temporarily unreadable is not replaced by zero.
+If it still can't be read after 60 minutes, Predbat logs `... still unavailable after 60 minutes` naming the totals it starts again from zero, and carries on.
+This also happens once, for an hour, when you first turn on a car or **carbon_enable** on an existing install, as the new total has no previous value yet.
+Keep these sensors in Home Assistant's recorder (if you use a recorder `include` list, add them all), or the totals will restart from zero after a Home Assistant restart.
+
 Note: The savings using Predbat are calculated by default compared to having one fixed nightly charge slot set to charge at the lowest import rate with a target of 100%
 You can change the number of simulated charge slots in `apps.yaml` by setting **calculate_savings_max_charge_slots** to the number of slots to allow.
 If set to 0 then Demand (ECO) mode will be used as the baseline or if non-zero then the maximum number of slots can be set (e.g. 2).

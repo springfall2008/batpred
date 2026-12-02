@@ -1685,15 +1685,27 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             savings_total_pvbat = self.read_savings_total("savings_total_pvbat")
             savings_total_soc = self.read_savings_total("savings_total_soc")
             savings_total_actual = self.read_savings_total("savings_total_actual")
+            # Car and carbon totals are only kept while enabled
+            cost_total_car = self.read_savings_total("cost_total_car") if self.num_cars > 0 else 0
+            carbon_total = self.read_savings_total("carbon_total") if self.carbon_enable else 0.0
             todays_date = self.now_utc_real.strftime("%Y-%m-%d")
 
             # An unreadable total on an existing install is unknown, not zero: publishing 0 would overwrite
             # the real total for good, and stamping last_updated with today would skip today's roll-over.
             # Hold the totals back and retry next cycle; give up after a while so a total that really is
-            # gone (e.g. excluded from the recorder across an HA restart) still restarts from zero (#6487)
-            unreadable = [name for name, value in (("savings_total_predbat", savings_total_predbat), ("savings_total_pvbat", savings_total_pvbat), ("savings_total_soc", savings_total_soc), ("savings_total_actual", savings_total_actual)) if value is None]
-            if not savings_total_last_updated:
-                unreadable.append("savings_total_predbat last_updated")
+            # gone (e.g. excluded from the recorder across an HA restart) still restarts from zero (#6487).
+            # A car or carbon total switched on after install can't be told apart from an unreadable one,
+            # so it is held too and starts from zero once the hold runs out.
+            totals = (
+                ("savings_total_predbat", savings_total_predbat),
+                ("savings_total_pvbat", savings_total_pvbat),
+                ("savings_total_soc", savings_total_soc),
+                ("savings_total_actual", savings_total_actual),
+                ("cost_total_car", cost_total_car),
+                ("carbon_total", carbon_total),
+            )
+            missing_totals = [name for name, value in totals if value is None]
+            unreadable = missing_totals + ([] if savings_total_last_updated else ["savings_total_predbat last_updated"])
             if unreadable and not self.savings_new_install:
                 if self.savings_total_hold_start is None:
                     self.savings_total_hold_start = self.now_utc_real
@@ -1701,30 +1713,25 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 if held_minutes < SAVINGS_TOTAL_HOLD_MINUTES:
                     self.log("Warn: {} unavailable - not publishing savings totals this cycle, will retry".format(", ".join(unreadable)))
                     return
-                self.log("Warn: {} still unavailable after {} minutes - starting the savings totals again from zero".format(", ".join(unreadable), SAVINGS_TOTAL_HOLD_MINUTES))
+                if missing_totals:
+                    outcome = "starting {} again from zero".format(", ".join(missing_totals))
+                else:
+                    outcome = "publishing the savings totals again with their current values"
+                self.log("Warn: {} still unavailable after {} minutes - {}".format(", ".join(unreadable), SAVINGS_TOTAL_HOLD_MINUTES, outcome))
             self.savings_total_hold_start = None
 
             savings_total_predbat = savings_total_predbat or 0.0
             savings_total_pvbat = savings_total_pvbat or 0.0
             savings_total_soc = savings_total_soc or 0.0
             savings_total_actual = savings_total_actual or 0.0
+            cost_total_car = cost_total_car or 0.0
+            carbon_total = carbon_total or 0.0
 
             # No date means a new install (or totals restarted above), so we will save tomorrow as the first point
             if not savings_total_last_updated:
                 savings_total_last_updated = todays_date
             if not savings_total_start_date:
                 savings_total_start_date = todays_date
-
-            # Car and carbon totals can be switched on after install, so a missing one starts from zero
-            if self.num_cars > 0:
-                cost_total_car = self.read_savings_total("cost_total_car") or 0.0
-            else:
-                cost_total_car = 0
-
-            if self.carbon_enable:
-                carbon_total = self.read_savings_total("carbon_total") or 0.0
-            else:
-                carbon_total = 0.0
 
             # Increment total at 1am once we have today's data stable (cloud data can lag)
             if self.minutes_now > 60 and savings_total_last_updated and savings_total_last_updated != todays_date and scheduled and not self.set_read_only:

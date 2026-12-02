@@ -163,15 +163,45 @@ def _check_unreadable_totals(check):
     engine.update_savings_totals(scheduled=True)
     check(writes.get("predbat.savings_total_predbat", {}).get("state") == 0.0, "after the hold limit the totals restart from zero")
     check(writes.get("predbat.savings_total_predbat", {}).get("attributes", {}).get("last_updated") == "2026-11-09", "restarted totals do not add a prior day")
-    check(any("starting the savings totals again from zero" in line for line in engine.logs), "giving up is logged")
+    check(any("starting savings_total_predbat, savings_total_pvbat, savings_total_soc, savings_total_actual, cost_total_car, carbon_total again from zero" in line for line in engine.logs), "giving up names the totals restarted from zero")
 
-    # Car and carbon totals switched on after install start from zero without holding the rest
+    # Only last_updated unreadable past the hold limit: the readable totals are kept, and the log doesn't claim a reset
+    states = deepcopy(readable)
+    del states["predbat.savings_total_predbat"]["attributes"]["last_updated"]
+    engine, _, writes = _engine(states=states)
+    engine.update_savings_totals(scheduled=True)
+    engine.now_utc_real += timedelta(minutes=60)
+    engine.update_savings_totals(scheduled=True)
+    check(writes.get("predbat.savings_total_predbat", {}).get("state") == 1000.0, "a readable total survives the hold limit")
+    check(not any("from zero" in line for line in engine.logs), "giving up with every total readable does not log a reset")
+    check(any("with their current values" in line for line in engine.logs), "giving up with every total readable says the values are kept")
+
+    # A car or carbon total that can't be read while the core totals can is held, not zeroed (partial read)
+    for ledger in ("cost_total_car", "carbon_total"):
+        states = deepcopy(readable)
+        states["predbat." + ledger]["state"] = "unavailable"
+        engine, store, writes = _engine(states=states)
+        engine.update_savings_totals(scheduled=True)
+        check(not writes, "an unreadable {} holds the totals".format(ledger))
+        store["predbat." + ledger]["state"] = 1000.0
+        engine.update_savings_totals(scheduled=True)
+        check(writes.get("predbat." + ledger, {}).get("state") in (1115.5, 2350.25), "{} continues from the stored value once readable".format(ledger))
+
+    # Car and carbon totals switched on after install are held like any unreadable total, then start from zero
     states = {key: value for key, value in deepcopy(readable).items() if key not in ("predbat.cost_total_car", "predbat.carbon_total")}
     engine, _, writes = _engine(states=states)
     engine.update_savings_totals(scheduled=True)
-    check(writes.get("predbat.savings_total_predbat", {}).get("state") == 1329.99, "missing optional ledgers do not hold the core totals")
-    check(writes.get("predbat.cost_total_car", {}).get("state") == 115.5, "new car ledger starts from zero")
-    check(writes.get("predbat.carbon_total", {}).get("state") == 1350.25, "new carbon ledger starts from zero")
+    check(not writes, "a newly enabled car or carbon ledger is held at first")
+    engine.now_utc_real += timedelta(minutes=60)
+    engine.update_savings_totals(scheduled=True)
+    check(writes.get("predbat.savings_total_predbat", {}).get("state") == 1329.99, "the core totals keep their values when a new ledger starts")
+    check(writes.get("predbat.cost_total_car", {}).get("state") == 115.5, "new car ledger starts from zero after the hold")
+    check(writes.get("predbat.carbon_total", {}).get("state") == 1350.25, "new carbon ledger starts from zero after the hold")
+
+    # Car and carbon disabled: their absence never holds anything
+    engine, _, writes = _engine(optional=False, states={key: value for key, value in deepcopy(readable).items() if key not in ("predbat.cost_total_car", "predbat.carbon_total")})
+    engine.update_savings_totals(scheduled=True)
+    check(writes.get("predbat.savings_total_predbat", {}).get("state") == 1329.99, "disabled ledgers never hold the totals")
 
 
 def _check_new_install_captured_at_startup(engine):

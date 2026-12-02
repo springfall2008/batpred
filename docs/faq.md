@@ -317,6 +317,10 @@ recorder:
       - predbat.status
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
+      - predbat.savings_total_actual
+      - predbat.savings_total_soc
+      - predbat.cost_total_car
+      - predbat.carbon_total
       - predheat.external_temperature
       - predheat.heating_energy
       - predheat.internal_temperature
