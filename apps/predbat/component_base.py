@@ -446,6 +446,11 @@ class ComponentBase(ABC):
         return self.base.arg_errors
 
     @property
+    def marginal_time_offsets(self):
+        """Get the marginal cost window offsets (minutes from now) used for the published matrix"""
+        return self.base.marginal_time_offsets
+
+    @property
     def now_utc(self):
         """Get the current time in UTC"""
         return self.base.now_utc

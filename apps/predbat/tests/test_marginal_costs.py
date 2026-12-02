@@ -12,7 +12,7 @@
 from datetime import timedelta
 from tests.test_infra import reset_rates, reset_inverter
 from prediction import Prediction
-from marginal import MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_EXTRA_KWH_LEVEL_NAMES
+from marginal import MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_TIME_OFFSETS
 from utils import dp2
 from web import WebInterface
 
@@ -308,6 +308,15 @@ def marginal_costs_forecast_hours(my_predbat):
     """
     failed = False
     print("*** Running test: marginal_costs forecast hours")
+
+    # A fresh instance has the default 12-hour offsets before any plan runs, so the web chart can read them through ComponentBase
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    from unit_test import create_predbat
+
+    fresh_predbat = create_predbat()
+    if fresh_predbat.marginal_time_offsets != MARGINAL_TIME_OFFSETS:
+        print("ERROR: a fresh PredBat has marginal_time_offsets {} but expected the default {}".format(fresh_predbat.marginal_time_offsets, MARGINAL_TIME_OFFSETS))
+        failed = True
 
     reset_inverter(my_predbat)
     my_predbat.forecast_minutes = 24 * 60
