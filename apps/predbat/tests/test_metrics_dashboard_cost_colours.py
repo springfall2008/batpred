@@ -72,7 +72,7 @@ def test_metrics_dashboard_cost_colours(my_predbat):
         print("ERROR: node failed: {}".format(result.stderr))
         return True
     got = json.loads(result.stdout)
-    expected = ["-£17.75", "£1.26", "£—", "md-status-ok", "", "", "", "md-status-ok", "md-status-warn", "", "", "£0.00", "", "", "", "£—", "£0.03", "-£0.03", "-£0.01", "md-status-ok", "£—"]
+    expected = ["-£17.75", "£1.26", "£—", "md-status-ok", "", "", "", "md-status-ok", "", "", "", "£0.00", "", "", "", "£—", "£0.03", "-£0.03", "-£0.01", "md-status-ok", "£—"]
     if got != expected:
         print("ERROR: money helpers returned {} expected {}".format(got, expected))
         failed = True

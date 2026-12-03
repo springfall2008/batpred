@@ -207,12 +207,9 @@ function mdMoney(curr, pence) {
 }
 // A negative cost means the house earned money: show it green. A positive cost is normal, not an error.
 function mdCostClass(pence) { var p = mdPence(pence); return (p !== null && p < 0) ? 'md-status-ok' : ''; }
-// A positive saving is good (green); a negative one means the system cost money (amber).
-function mdSavingClass(pence) {
-  var p = mdPence(pence);
-  if (p === null || p === 0) return '';
-  return p > 0 ? 'md-status-ok' : 'md-status-warn';
-}
+// A positive saving is good (green). A negative one stays neutral: the PredBat saving is not adjusted for the
+// battery's change in charge, so a day that ends with a fuller battery can read negative without any loss.
+function mdSavingClass(pence) { var p = mdPence(pence); return (p !== null && p > 0) ? 'md-status-ok' : ''; }
 
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
