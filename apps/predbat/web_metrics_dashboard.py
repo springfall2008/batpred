@@ -195,13 +195,26 @@ function mdRenderHealth(d) {
   document.getElementById('mdHealthCards').innerHTML = h;
 }
 
+// Money in pence -> "-\u00A31.23" (sign before the currency symbol, not "\u00A3-1.23").
+function mdMoney(curr, pence) {
+  if (typeof pence !== 'number') return curr + mdFmt(pence, 2);
+  return (pence < 0 ? '-' : '') + curr + mdFmt(Math.abs(pence) / 100, 2);
+}
+// A negative cost means the house earned money: show it green. A positive cost is normal, not an error.
+function mdCostClass(pence) { return (typeof pence === 'number' && pence < 0) ? 'md-status-ok' : ''; }
+// A positive saving is good (green); a negative one means the system cost money (amber).
+function mdSavingClass(pence) {
+  if (typeof pence !== 'number' || pence === 0) return '';
+  return pence > 0 ? 'md-status-ok' : 'md-status-warn';
+}
+
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
   var cards = [
-    {label:'Cost Today',       value: curr + mdFmt(d.cost_today / 100, 2),           cls: 'md-status-err'},
-    {label:'Savings Yesterday (PV+Bat)', value: curr + mdFmt(d.savings_today_pvbat / 100, 2),  cls: 'md-status-ok'},
-    {label:'Savings Yesterday (PredBat)', value: curr + mdFmt(d.savings_today_predbat / 100, 2), cls: 'md-status-ok'},
-    {label:'Cost Yesterday (Actual)', value: curr + mdFmt(d.savings_today_actual / 100, 2), cls: 'md-status-ok'},
+    {label:'Cost Today',       value: mdMoney(curr, d.cost_today),           cls: mdCostClass(d.cost_today)},
+    {label:'Savings Yesterday (PV+Bat)', value: mdMoney(curr, d.savings_today_pvbat),  cls: mdSavingClass(d.savings_today_pvbat)},
+    {label:'Savings Yesterday (PredBat)', value: mdMoney(curr, d.savings_today_predbat), cls: mdSavingClass(d.savings_today_predbat)},
+    {label:'Cost Yesterday (Actual)', value: mdMoney(curr, d.savings_today_actual), cls: mdCostClass(d.savings_today_actual)},
   ];
   var h = '';
   cards.forEach(function (c) {
