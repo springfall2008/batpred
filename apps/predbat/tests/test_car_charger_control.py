@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tests.test_infra import run_async
 from component_base import ComponentBase
-from car_charger_control import CarChargerControl, ChargerControlDeferred, GUEST_CHARGING_MAX_HOURS, OCTOPUS_DISCOVERY_WAIT_MINUTES, parse_control_setting, parse_dispatch_time
+from car_charger_control import CarChargerControl, ChargerControlDeferred, GUEST_CHARGING_MAX_HOURS, OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES, OCTOPUS_DISCOVERY_WAIT_MINUTES, parse_control_setting, parse_dispatch_time
 from fetch import Fetch
 
 LONDON = pytz.timezone("Europe/London")
@@ -840,6 +840,45 @@ def test_octopus_rule_device_keeps_its_answer_while_it_drops_out():
     assert component.charger_control_octopus_drives_charger(0) is True
     component.sensors[TARGET] = {"state": "unavailable"}
     assert component.charger_control_octopus_drives_charger(0) is True
+
+
+def test_octopus_rule_device_answer_expires():
+    """A device that stops saying for longer than an HA restart (the integration removed, say) is cannot tell again,
+    so control: true drives the charger once more - the last answer does not stand until Predbat restarts."""
+    component = _integration_component("ELECTRIC_VEHICLE_CHARGERS")
+    assert component.charger_control_octopus_drives_charger(0) is True
+    component.sensors[TARGET] = {"state": "unavailable"}
+    assert component.charger_control_octopus_drives_charger(0) is True
+
+    # Still within the keep time - kept
+    slot, target, said, when = component.charger_control_device_said[0]
+    component.charger_control_device_said[0] = (slot, target, said, when - datetime.timedelta(minutes=OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES - 1))
+    assert component.charger_control_octopus_drives_charger(0) is True
+
+    # Past it - dropped, and control: true drives the charger
+    component.charger_control_device_said[0] = (slot, target, said, when - datetime.timedelta(minutes=OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES + 1))
+    assert component.charger_control_octopus_drives_charger(0) is None
+    assert 0 not in component.charger_control_device_said
+    run_async(component.charger_control_tick(_now()))
+    assert component.commands == [("a", "off", 0)], component.commands
+
+    # Saying again starts it afresh
+    component.sensors[TARGET] = {"state": 80, "device_type": "ELECTRIC_VEHICLE_CHARGERS"}
+    assert component.charger_control_octopus_drives_charger(0) is True
+
+
+def test_octopus_rule_device_answer_is_for_its_entities():
+    """Wiring the car to a different dispatch sensor or charge target drops the last answer at once - it was another device's."""
+    other_target = "number.octopus_energy_11111111_intelligent_charge_target"
+    other_dispatch = "binary_sensor.octopus_energy_11111111_intelligent_dispatching"
+    for arg, other in (("octopus_charge_limit", [other_target]), ("octopus_intelligent_slot", other_dispatch)):
+        component = _integration_component("ELECTRIC_VEHICLE_CHARGERS")
+        assert component.charger_control_octopus_drives_charger(0) is True
+        component.args[arg] = other
+        component.sensors[other_target] = {"state": "unavailable"}
+        component.sensors[other_dispatch] = {}
+        component.sensors[TARGET] = {"state": "unavailable"}
+        assert component.charger_control_octopus_drives_charger(0) is None, arg
 
 
 def test_octopus_rule_waits_for_octopus_discovery():
@@ -1915,6 +1954,8 @@ def run_car_charger_control_tests(my_predbat=None):
     test_octopus_rule_is_charger_wins_over_device_type()
     test_octopus_rule_charge_target_is_per_car_and_an_entity()
     test_octopus_rule_device_keeps_its_answer_while_it_drops_out()
+    test_octopus_rule_device_answer_expires()
+    test_octopus_rule_device_answer_is_for_its_entities()
     test_octopus_rule_waits_for_octopus_discovery()
     test_octopus_rule_does_not_wait_without_octopus_automatic()
     test_octopus_rule_waits_for_kraken()

@@ -45,6 +45,11 @@ GUEST_CHARGING_MAX_HOURS = 12
 # say) is treated as cannot tell - warned about once, and a charger Predbat holds is handed back
 OCTOPUS_DISCOVERY_WAIT_MINUTES = 15
 
+# How long an Intelligent device's last stated answer (charger or car) is kept once it stops saying. Long enough
+# to ride out an HA restart or an integration reload; past it, a device that has gone for good (the integration
+# removed, say) is cannot tell again, so the charger's control setting decides once more
+OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES = 30
+
 # A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is
 # stopped before whoever drives it (Octopus, say) starts the charge
 FORCE_HOLD_LEAD_MINUTES = 5
@@ -199,8 +204,9 @@ class CarChargerControl:
         # car_n -> when that car began waiting for Octopus or Kraken discovery. Kept per car, so one car whose
         # driver is known cannot keep restarting the clock of another still waiting
         self.charger_control_discovery_since = {}
-        # car_n -> what that car's Intelligent device last said it is, so an entity that drops out for a while
-        # (an HA restart, an integration reload) does not swing the charger between Octopus and Predbat
+        # car_n -> (dispatch sensor, charge target, what that car's Intelligent device last said it is, when it said it),
+        # so an entity that drops out for a while (an HA restart, an integration reload) does not swing the charger
+        # between Octopus and Predbat. Kept only for OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES and for the same entities
         self.charger_control_device_said = {}
         self.charger_control_switch_prefix = switch_prefix
         # Guest charging: deliberately not persisted, so a restart puts Predbat back in charge
@@ -289,19 +295,30 @@ class CarChargerControl:
         as "not the charger".
 
         A device that has said and then loses its value (unknown, unavailable, its attributes gone
-        while HA restarts) keeps its last answer until it says again, so the charger is not handed
-        between Octopus and Predbat each time. Not saved: after a Predbat restart it is cannot tell
-        until the device says again.
+        while HA restarts) keeps its last answer for up to OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES, so the
+        charger is not handed between Octopus and Predbat each time. The answer is dropped sooner if
+        the car's dispatch sensor or charge target is wired to a different entity, as it was another
+        device's. Past that it is cannot tell, so a device gone for good (the integration removed)
+        leaves the charger's control setting to decide again. Not saved: after a Predbat restart it
+        is cannot tell until the device says again.
         """
         target = self.charger_control_charge_target(car_n)
         target_attribute = None
         if target:
             target_attribute = lambda name: self.get_state_wrapper(target, attribute=name)
         said = intelligent_device_is_charger_explicit(lambda name: self.get_state_wrapper(slot, attribute=name), target_attribute)
-        if said is None:
-            return self.charger_control_device_said.get(car_n)
-        self.charger_control_device_said[car_n] = said
-        return said
+        now = datetime.now()
+        if said is not None:
+            self.charger_control_device_said[car_n] = (slot, target, said, now)
+            return said
+        last = self.charger_control_device_said.get(car_n)
+        if last is None:
+            return None
+        last_slot, last_target, last_said, last_when = last
+        if last_slot != slot or last_target != target or (now - last_when).total_seconds() >= OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES * 60:
+            self.charger_control_device_said.pop(car_n, None)
+            return None
+        return last_said
 
     def charger_control_charge_target(self, car_n):
         """The Intelligent charge target entity wired to this car as octopus_charge_limit, or None for a number or nothing."""
