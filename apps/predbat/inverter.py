@@ -26,7 +26,6 @@ from datetime import datetime, timedelta
 from config import INVERTER_DEF, SOLAX_SOLIS_MODES_NEW, SOLAX_SOLIS_MODES, SOLAX_SOLIS_MODES_FB00
 from const import (
     GE_CLOUD_STATUS_POLL_MINUTES,
-    GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED,
     MINUTE_WATT,
     TIME_FORMAT,
     TIME_FORMAT_OCTOPUS,
@@ -54,9 +53,9 @@ from utils import services_send_power, calc_percent_limit, compute_window_minute
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
-# Inverter types whose readings arrive only every so many minutes, and the apps.yaml setting that says how many (a GE
-# Cloud inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
-READING_INTERVAL_MINUTES_ARG = {"GEC": "ge_cloud_status_poll_minutes", "GEE": "ge_cloud_status_poll_minutes"}
+# Inverter types whose readings arrive only every so many minutes, and the component that polls them (a GE Cloud
+# inverter is polled every ge_cloud_status_poll_minutes, #6471). The rest are read every minute.
+READING_INTERVAL_COMPONENT = {"GEC": "gecloud", "GEE": "gecloud"}
 
 # What a missing energy_control_switch stops Predbat enforcing on a Solis, for write_solis_energy_control() to warn about (#5857)
 SOLIS_MISSING_SWITCH_WARN_MINUTES = 60
@@ -478,6 +477,8 @@ class Inverter(BatteryCurve):
         # them their standing defaults unconditionally before anything can read them, so a seed
         # would be dead code duplicating the same two constants (#5126 review).
         self.inverter_time = None
+        # Kept across refreshes so a GE Cloud component that is briefly not running (a restart) does not reset it
+        self.inv_reading_interval_s = None
         self.reserve_percent = None
         self.reserve_percent_current = None
         self.battery_scaling = None
@@ -611,12 +612,20 @@ class Inverter(BatteryCurve):
         self.reserve_max = self.base.get_arg("inverter_reserve_max", 100, index=self.id)
         self.inv_has_mqtt_api = INVERTER_DEF[self.inverter_type]["has_mqtt_api"]
         # How often a new reading arrives when that is slower than the 1-minute fetch, else None: a GE Cloud inverter is
-        # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it
-        self.inv_reading_interval_s = None
-        reading_interval_arg = READING_INTERVAL_MINUTES_ARG.get(self.inverter_type)
-        if reading_interval_arg:
-            minutes = self.base.get_arg(reading_interval_arg, GE_CLOUD_STATUS_POLL_MINUTES)
-            self.inv_reading_interval_s = (minutes if minutes in GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED else GE_CLOUD_STATUS_POLL_MINUTES) * 60
+        # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
+        # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
+        # (the component rejects some values that args would accept, and reads the setting only when it starts). While the
+        # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
+        reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
+        if reading_component:
+            components = getattr(self.base, "components", None)
+            component = components.get_component(reading_component) if components else None
+            if component:
+                self.inv_reading_interval_s = component.status_poll_seconds
+            elif not self.inv_reading_interval_s:
+                self.inv_reading_interval_s = GE_CLOUD_STATUS_POLL_MINUTES * 60
+        else:
+            self.inv_reading_interval_s = None
         self.inv_mqtt_topic = self.base.get_arg("mqtt_topic", "Sofar2mqtt")
         self.inv_output_charge_control = INVERTER_DEF[self.inverter_type]["output_charge_control"]
         self.inv_charge_control_immediate = INVERTER_DEF[self.inverter_type]["charge_control_immediate"]

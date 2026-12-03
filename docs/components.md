@@ -606,8 +606,10 @@ charger as well consider whether you need Predbat to read it through GE Cloud at
 
 The [control failure](output-data.md#control-failure-data) check waits one minute longer than `ge_cloud_status_poll_minutes`
 (at least 5 minutes) after a charge or export starts before judging it, so a reading from before the change is not taken as a
-failure. Predbat's GE Cloud
-control does not fit in the 48 calls a day of free Premium: even without any status reads its writes, register reads and
+failure. A charge or export that ends before that wait is over is not checked at all: at 30 minutes that is every one
+that lasts a single 30-minute slot, and at 15 minutes one that starts more than 14 minutes into its slot.
+
+Predbat's GE Cloud control does not fit in the 48 calls a day of free Premium: even without any status reads its writes, register reads and
 device checks need more. If your inverter allows local access, [GivTCP](inverter-setup.md) uses no GivEnergy API calls at all.
 
 When the allowance is used up GivEnergy refuses calls with HTTP 429 until midnight UK time. Predbat then stops calling
