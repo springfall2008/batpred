@@ -285,6 +285,7 @@ pred_bat:
   #       event.octopus_energy_electricity_xxxxxxxx_export_current_day_rates
   #       event.octopus_energy_electricity_xxxxxxxx_export_next_day_rates
   # Predbat will automatically find the event. entities from the link below to the sensors
+  # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: Predbat sets them itself
   metric_octopus_import: 're:(event.octopus_energy_electricity_[0-9a-z_]+(?<!export)_current_day_rates)'
   # Only uncomment once you actually have an Octopus export tariff (Outgoing, Export SEG, etc).
   # Predbat 8.40.9+ treats a no-match regex here as a hard validation error rather than a benign disable.
