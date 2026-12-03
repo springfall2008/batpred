@@ -24,9 +24,11 @@ import asyncio
 import math
 import json
 import random
+from urllib.parse import urlsplit
 from component_base import ComponentBase, writes
 from coordinator import charger_with_stub_car, inverter_record
 from mock_base import MockBase as SharedMockBase
+from oauth_mixin import OAuthMixin
 
 """
 GE Cloud data download
@@ -545,6 +547,19 @@ class GECloudRateLimited(GECloudTerminalError):
     """
 
 
+class GEHistoryAuthFailure:
+    """Explicit GECloudData.get_ge_url() result for a partner (OAuth) history read that cannot be authorised.
+
+    Returned in place of the page data, so download_ge_data() can tell it apart from both a valid
+    empty page ([]) and the "no data for today yet" result (None), abandon the batch and keep the last
+    good history. reason is the sanitised cause for logs and the health message; it never holds a token.
+    """
+
+    def __init__(self, reason):
+        """Record why the history read could not be authorised."""
+        self.reason = reason
+
+
 attribute_table = {
     "time": {"friendly_name": "Time", "icon": "mdi:clock", "unit_of_measurement": "Time", "state_class": "timestamp"},
     "status": {"friendly_name": "Status", "icon": "mdi:alert", "unit_of_measurement": "Status"},
@@ -816,7 +831,7 @@ def merge_non_null(fresh, previous):
     return merged
 
 
-class GECloudDirect(ComponentBase, CarChargerControl):
+class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     """
     GivEnergy Cloud Direct API interface
     """
@@ -827,9 +842,11 @@ class GECloudDirect(ComponentBase, CarChargerControl):
     # GivEnergy's cloud applies a write some seconds after accepting it; the GEC and GEE rows wait 10
     WRITE_AND_POLL_SLEEP = 10
 
-    def initialize(self, ge_cloud_direct, api_key, automatic, automatic_evc=False, evc_control=False, inverter_control=True, evc_direct=False, poll_settings=False, status_poll_minutes=None):
+    def initialize(self, ge_cloud_direct, api_key, automatic, automatic_evc=False, evc_control=False, inverter_control=True, evc_direct=False, poll_settings=False, status_poll_minutes=None, auth_method=None, token_expires_at=None, token_hash=None):
         """Initialise the GE Cloud Direct component"""
         self.api_key = api_key
+        self._init_oauth(auth_method, api_key, token_expires_at if api_key else None, "givenergy_cloud")
+        self.token_hash = token_hash or ""
         # ge_cloud_poll_settings: read every register every 10 minutes, as before register reads were budgeted
         self.poll_settings = bool(poll_settings)
         # ge_cloud_status_poll_minutes: how often status, meter and EV charger data are polled
@@ -3052,10 +3069,12 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             # once per episode (on transition into the denied state) to avoid inflating error_count.
             if inverter_auth_denied:
                 if not self.auth_denied_reported and getattr(self.base, "record_status", None):
-                    self.base.record_status(
-                        "Warn: GivEnergy cloud API access denied — check your GivEnergy API key. A GivEnergy Premium subscription is now required for API access (since May 2026). PredBat cannot read live inverter data.",
-                        had_errors=True,
-                    )
+                    if self.auth_method == "oauth":
+                        # A Predbat.com partner connection has no personal API key to check; the remedy is to reconnect
+                        message = "Warn: GivEnergy cloud API access denied for the Predbat.com GivEnergy connection — reconnect GivEnergy in Predbat.com. PredBat cannot read live inverter data."
+                    else:
+                        message = "Warn: GivEnergy cloud API access denied — check your GivEnergy API key. A GivEnergy Premium subscription is now required for API access (since May 2026). PredBat cannot read live inverter data."
+                    self.base.record_status(message, had_errors=True)
                 self.auth_denied_reported = True
             else:
                 self.auth_denied_reported = False
@@ -4387,7 +4406,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         self.rate_limit_reported = False
         self.rate_limit_allowance = False
 
-    async def async_get_inverter_data(self, endpoint, serial="", setting_id="", post=False, datain=None, uuid="", meter_ids="", start_time="", end_time="", command="", measurands=""):
+    async def async_get_inverter_data(self, endpoint, serial="", setting_id="", post=False, datain=None, uuid="", meter_ids="", start_time="", end_time="", command="", measurands="", _retried_oauth=False):
         """
         Basic API call to GE Cloud
         """
@@ -4398,6 +4417,12 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             self.rate_limit_refusals += 1
             raise GECloudRateLimited(429, "held off after HTTP 429 until {}".format(self.rate_limit_until.strftime("%H:%M:%S %Z")), "rate_limit", quiet=True)
 
+        oauth = self.auth_method == "oauth"
+        if oauth and (not await self.check_and_refresh_oauth_token() or not self.access_token):
+            self.api_auth_failed = True
+            return {}
+        key = self.access_token if oauth else self.api_key
+
         # Increment request counter
         self.requests_total += 1
         url = GE_API_URL + path
@@ -4406,7 +4431,7 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         if measurands:
             url += f"&{measurands}"
         headers = {
-            "Authorization": "Bearer " + self.api_key,
+            "Authorization": "Bearer " + key,
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
@@ -4493,8 +4518,13 @@ class GECloudDirect(ComponentBase, CarChargerControl):
             # covers accounts without an active GivEnergy Premium subscription, which (since
             # May 2026) is required for cloud API access.
             self.failures_total += 1
-            self.log("GECloud: Warn: API access denied from {}, response code {} — check your GivEnergy API key; a GivEnergy Premium subscription may now be required for API access".format(path, status))
             record_api_call("givenergy", False, "auth_error")
+            if oauth:
+                if status == 401 and not _retried_oauth and await self.handle_oauth_401():
+                    return await self.async_get_inverter_data(endpoint, serial, setting_id, post, datain, uuid, meter_ids, start_time, end_time, command, measurands, _retried_oauth=True)
+                self.log(f"GECloud: Warn: GivEnergy partner connection was denied for {path} (HTTP {status})")
+                return {}
+            self.log("GECloud: Warn: API access denied from {}, response code {} — check your GivEnergy API key; a GivEnergy Premium subscription may now be required for API access".format(path, status))
             return {}
         elif status in [404, 422]:
             self.failures_total += 1
@@ -4515,14 +4545,20 @@ class GECloudDirect(ComponentBase, CarChargerControl):
         return None
 
 
-class GECloudData(ComponentBase):
+class GECloudData(ComponentBase, OAuthMixin):
     """
     GivEnergy Cloud Data download and caching
     """
 
-    def initialize(self, ge_cloud_data, ge_cloud_key, ge_cloud_serial, days_previous):
+    # Why the last history download was abandoned on a partner (OAuth) authorisation failure, or None.
+    # Declared on the class so an instance built without initialize() (the test mocks) reads None.
+    history_auth_error = None
+
+    def initialize(self, ge_cloud_data, ge_cloud_key, ge_cloud_serial, days_previous, auth_method=None, token_expires_at=None, token_hash=None):
         """Initialise the GE Cloud Data component"""
         self.ge_cloud_key = ge_cloud_key
+        self._init_oauth(auth_method, ge_cloud_key, token_expires_at if ge_cloud_key else None, "givenergy_cloud")
+        self.token_hash = token_hash or ""
         self.ge_cloud_serial_config_item = ge_cloud_serial
         self.days_previous = days_previous
         self.ge_cloud_serial = None
@@ -4547,6 +4583,7 @@ class GECloudData(ComponentBase):
         # Component can be disabled if GECloud detects an EMS system (see async_automatic_config)
         ge_cloud_data = self.get_arg("ge_cloud_data", default=self.ge_cloud_data)
         if not ge_cloud_data:
+            self.history_auth_error = None
             self.update_success_timestamp()
             return True
 
@@ -4556,11 +4593,20 @@ class GECloudData(ComponentBase):
             self.ge_cloud_serial = self.get_arg(self.ge_cloud_serial_config_item, default="")
             self.log("GECloud: Starting up with max_days_previous {} and serial {}".format(self.max_days_previous, self.ge_cloud_serial))
 
-        if seconds % (10 * 60) == 0:
+        if first or seconds % (10 * 60) == 0:
             now_utc = self.now_utc_exact
             # Held off after GivEnergy refused the download with HTTP 429 (#6471)
             if self.rate_limit_until is None or now_utc >= self.rate_limit_until:
                 await self.download_ge_data(now_utc)
+            if self.history_auth_error:
+                # The partner connection could not authorise the download: fail the run so ComponentBase
+                # counts and logs it, and leave the success timestamp where the last good download put it
+                return False
+
+        if self.history_auth_error:
+            # Between downloads the last one's failure stands: the component must not read as healthy
+            # until a download succeeds again, so the timestamp is not advanced
+            return True
 
         self.update_success_timestamp()
         return True
@@ -4580,7 +4626,25 @@ class GECloudData(ComponentBase):
                 if age.total_seconds() > (24 * 60 * 60):
                     del self.ge_url_cache[url]
 
-    async def get_ge_url(self, url, headers, now_utc, max_age_minutes=30):
+    def history_auth_failure(self, reason):
+        """Log a partner (OAuth) history read that cannot be authorised and return get_ge_url()'s explicit failure result.
+
+        reason must be sanitised: it is logged and shown as the health message, so never a token or header.
+        """
+        self.log("GECloud: Warn: GivEnergy history read not authorised: {}".format(reason))
+        return GEHistoryAuthFailure(reason), None
+
+    def health_message(self):
+        """Say why GivEnergy history is not updating when the partner connection is failing, so the run status points at the reconnect."""
+        if self.history_auth_error:
+            return "GivEnergy history not updating: {} - reconnect GivEnergy in Predbat.com".format(self.history_auth_error)
+        return None
+
+    def is_alive(self):
+        """Report a failed partner download immediately while retaining the last good history timestamp."""
+        return not self.history_auth_error and super().is_alive()
+
+    async def get_ge_url(self, url, headers, now_utc, max_age_minutes=30, _retried_oauth=False):
         """
         Get data from GE Cloud
         """
@@ -4593,12 +4657,26 @@ class GECloudData(ComponentBase):
                 self.log("GECloud: Return cached GE data for {} age {} minutes".format(url, dp1(age.seconds / 60)))
                 return mdata, url_next
 
+        oauth = self.auth_method == "oauth"
+        if oauth:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or parsed.netloc != "api.givenergy.cloud":
+                self.log("GECloud: Warn: Refusing a history URL outside the GivEnergy API")
+                return {}, None
+            if not await self.check_and_refresh_oauth_token() or not self.access_token:
+                # No request is made without a usable token, but the failed read is still counted
+                record_api_call("givenergy", False, "auth_error")
+                reason = "the GivEnergy partner connection needs reconnecting" if self.oauth_failed else "no usable GivEnergy partner access token"
+                return self.history_auth_failure(reason)
+            headers = {**headers, "Authorization": "Bearer " + self.access_token}
+
         self.log("Fetching {}".format(url))
         timeout = aiohttp.ClientTimeout(total=30)
         try:
             async with self.http_session(timeout=timeout) as session:
                 async with session.get(url, headers=headers) as response:
-                    if response.status == 429:
+                    status = response.status
+                    if status == 429:
                         # Refused (#6471): stop this download rather than asking for every remaining day. When the
                         # message says the daily allowance is used up, don't download again until it resets;
                         # otherwise (a burst limit) the next 10-minute cycle tries again
@@ -4616,17 +4694,24 @@ class GECloudData(ComponentBase):
                         else:
                             self.log("Warn: GECloud: history download refused with HTTP 429 (too many requests){}, trying again in 10 minutes".format(': "{}"'.format(message.strip()) if isinstance(message, str) and message.strip() else ""))
                         return {}, None
-                    if response.status not in [200, 201]:
-                        self.log("Warn: GeCloud: Warn: Failed to get data from {} status code {}".format(url, response.status))
-                        record_api_call("givenergy", False, "server_error")
-                        return {}, None
-                    try:
-                        data = await response.json()
-                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
-                        record_api_call("givenergy", False, "decode_error")
-                        return {}, None
+                    if status in [200, 201]:
+                        try:
+                            data = await response.json()
+                        except (aiohttp.ContentTypeError, json.JSONDecodeError):
+                            record_api_call("givenergy", False, "decode_error")
+                            return {}, None
         except (aiohttp.ClientError, asyncio.TimeoutError):
             record_api_call("givenergy", False, "connection_error")
+            return {}, None
+
+        if status not in [200, 201]:
+            self.log("Warn: GeCloud: Warn: Failed to get data from {} status code {}".format(url, status))
+            record_api_call("givenergy", False, "auth_error" if oauth and status in [401, 403] else "server_error")
+            if oauth and status == 401 and not _retried_oauth and await self.handle_oauth_401():
+                return await self.get_ge_url(url, headers, now_utc, max_age_minutes, _retried_oauth=True)
+            if oauth and status in [401, 403]:
+                # Terminal for this batch: a 403, a 401 the token refresh could not answer, or the one retry also refused
+                return self.history_auth_failure("GivEnergy refused the partner access token (HTTP {}{})".format(status, ", after a token refresh" if _retried_oauth else ""))
             return {}, None
 
         if not data or "data" not in data:
@@ -4689,7 +4774,7 @@ class GECloudData(ComponentBase):
         if not geserial:
             self.log("Error: GECloudDirect has been enabled in apps.yaml but ge_cloud_serial is not set to your serial number")
             return False
-        if not gekey:
+        if not gekey and self.auth_method != "oauth":
             self.log("Error: GECloudDirect has been enabled in apps.yaml but ge_cloud_key is not set to your API key")
             return False
 
@@ -4703,11 +4788,16 @@ class GECloudData(ComponentBase):
         # Clean old cache entries
         self.clean_ge_url_cache(now_utc)
 
-        headers = {"Authorization": "Bearer  " + gekey, "Content-Type": "application/json", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.auth_method != "oauth":
+            headers["Authorization"] = "Bearer  " + gekey
         mdata = []
+        # Set when a partner (OAuth) read cannot be authorised; the whole batch is then abandoned
+        auth_failure = None
+        pages_read = False
         days_prev_count = 0
         self.rate_limited = False
-        while days_prev_count <= self.max_days_previous and not self.rate_limited:
+        while days_prev_count <= self.max_days_previous and auth_failure is None and not self.rate_limited:
             days_prev = self.max_days_previous - days_prev_count
             time_value = now_utc - timedelta(days=days_prev)
             datestr = time_value.strftime("%Y-%m-%d")
@@ -4720,6 +4810,11 @@ class GECloudData(ComponentBase):
                 darray, url = await self.get_ge_url(url, headers, now_utc, 30 if days_prev == 0 else 18 * 60)
                 if self.rate_limited:
                     break
+                if isinstance(darray, GEHistoryAuthFailure):
+                    # Checked before the "today" leniency below: no data for today yet is expected, an
+                    # unauthorised connection is not, on any day
+                    auth_failure = darray
+                    break
                 if darray is None:
                     # If we are less than 8 hours into today then ignore errors for today as data may not be available yet
                     if days_prev == 0:
@@ -4730,7 +4825,7 @@ class GECloudData(ComponentBase):
                         self.log("GECloud: Warn: Error downloading GE data from URL {}".format(url))
                         continue
                 else:
-                    self.update_success_timestamp()
+                    pages_read = True
                 mdata.extend(darray)
                 # self.log("Info: GECloud downloaded {} data points".format(len(darray)))
             days_prev_count += 1
@@ -4742,21 +4837,33 @@ class GECloudData(ComponentBase):
             self.ge_url_cache = {}
             return False
 
-        # Find how old the data is
-        last_updated_time = now_utc
-        if len(mdata) > 0:
-            item = mdata[0]
-            try:
-                last_updated_time = str2time(item["last_updated"])
-            except (ValueError, TypeError):
-                pass
-        self.oldest_data_time = last_updated_time
-        self.mdata = mdata
+        if auth_failure is None:
+            # Find how old the data is
+            last_updated_time = now_utc
+            if len(mdata) > 0:
+                item = mdata[0]
+                try:
+                    last_updated_time = str2time(item["last_updated"])
+                except (ValueError, TypeError):
+                    pass
+            self.oldest_data_time = last_updated_time
+            self.mdata = mdata
+            self.history_auth_error = None
+            if pages_read:
+                # Only once the whole batch is in, so a batch abandoned part way never reads as a success
+                self.update_success_timestamp()
+        else:
+            self.history_auth_error = auth_failure.reason
 
-        # Save GE URL cache to disk for next time
+        # Save GE URL cache to disk for next time - pages read before an authorisation failure are good data
         if self.storage:
             await self.storage.save("gecloud_data", "ge_url_cache", self.ge_url_cache, format="yaml", expiry=None)
         self.ge_url_cache = {}
+
+        if auth_failure is not None:
+            # A partial batch is not published: the last good history and its oldest timestamp stand
+            self.log("GECloud: Warn: GivEnergy history download abandoned ({}), keeping the last good history of {} data points".format(auth_failure.reason, len(self.mdata)))
+            return False
         return True
 
     def filter_data(self, mdata, measurement):

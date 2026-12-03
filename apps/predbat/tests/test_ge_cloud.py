@@ -24,6 +24,7 @@ import copy
 import json
 import pytz
 from unittest.mock import MagicMock, patch, AsyncMock
+from types import SimpleNamespace
 import tempfile
 from datetime import datetime, timedelta, timezone
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
@@ -38,6 +39,7 @@ class MockGECloudDirect(GECloudDirect):
     def __init__(self):
         # Don't call parent __init__ to avoid ComponentBase
         self.api_key = "test_api_key"
+        self._init_oauth(None, self.api_key, None, "givenergy_cloud")
         self.automatic = True
         # ge_cloud_direct set, and ge_cloud_inverter_control on, the components.py default when apps.yaml does not mention it
         self.inverter_monitor = True
@@ -208,6 +210,7 @@ class MockGECloudData(GECloudData):
     def __init__(self, config_root="/tmp"):
         # Don't call parent initialise
         self.ge_cloud_key = "test_api_key"
+        self._init_oauth(None, self.ge_cloud_key, None, "givenergy_cloud")
         self.ge_cloud_serial_config_item = "ge_cloud_serial"
         self.ge_cloud_serial = "test123"
         self.days_previous = [7, 30]
@@ -281,6 +284,7 @@ def test_ge_cloud(my_predbat=None):
     # Sub-test registry - each entry is (key, function, description)
     sub_tests = [
         ("api_success", _test_async_get_inverter_data_success, "API call success"),
+        ("partner_token_refresh", _test_givenergy_oauth_refresh, "Partner tokens refresh for live and history reads"),
         ("api_auth_error", _test_async_get_inverter_data_auth_error, "API auth error handling"),
         ("api_auth_sets_flag", _test_async_get_inverter_data_auth_sets_flag, "API 403 sets api_auth_failed flag"),
         ("api_success_clears_auth_flag", _test_async_get_inverter_data_success_clears_auth_flag, "API success clears api_auth_failed flag"),
@@ -289,6 +293,7 @@ def test_ge_cloud(my_predbat=None):
         ("non_auth_clears_auth_flag", _test_async_get_inverter_data_non_auth_clears_flag, "Non-401/403 response clears api_auth_failed"),
         ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
+        ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_rate_limit_one_request", _test_rate_limit_retry_makes_one_request, "A 429 is not retried"),
         ("api_rate_limit_backoff", _test_rate_limit_backoff_and_status, "429 hold doubles, honours Retry-After, reported once"),
@@ -460,6 +465,8 @@ def test_ge_cloud(my_predbat=None):
         ("download_single", _test_download_ge_data_single_day, "Download single day"),
         ("download_multi", _test_download_ge_data_multi_day, "Download multi-day"),
         ("download_pagination", _test_download_ge_data_pagination, "Download pagination"),
+        ("history_oauth_preflight_failure", _test_history_oauth_preflight_failure, "Partner history with no usable token fails visibly, without a request, keeping the last good history"),
+        ("history_oauth_terminal_after_good_pages", _test_history_oauth_terminal_after_good_pages, "Partner 401 after one retry abandons a batch with good pages, keeping the last good history"),
         ("cache_hit", _test_get_ge_url_cache_hit, "Cache hit"),
         ("cache_miss", _test_get_ge_url_cache_miss, "Cache miss"),
         ("cache_clean", _test_clean_ge_url_cache, "Cache cleanup"),
@@ -525,6 +532,37 @@ def _test_async_get_inverter_data_success(my_predbat):
                 if ge_cloud.failures_total != 0:
                     print("ERROR: Expected failures_total=0, got {}".format(ge_cloud.failures_total))
                     return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_givenergy_oauth_refresh(my_predbat):
+    """Live and history reads retry a rejected partner token once and keep the legacy key unused."""
+
+    async def test():
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        response = create_aiohttp_mock_response(status=200, json_data={"data": []})
+        denied = create_aiohttp_mock_response(status=401, json_data={})
+
+        for component in (MockGECloudDirect(), MockGECloudData()):
+            component._init_oauth("oauth", "old-token", expiry, "givenergy_cloud")
+            component.token_hash = "old-hash"
+            refresh = AsyncMock(return_value={"success": True, "access_token": "new-token", "expires_at": expiry, "token_hash": "new-hash"})
+            component.base = SimpleNamespace(args={"user_id": "test-site"}, oauth_refresh_provider=refresh)
+            session = create_aiohttp_mock_session([denied, response])
+            with patch("aiohttp.ClientSession", return_value=session):
+                if isinstance(component, GECloudDirect):
+                    assert await component.async_get_inverter_data(GE_API_DEVICES) == []
+                    assert not component.api_auth_failed
+                else:
+                    now = datetime.now(timezone.utc)
+                    assert await component.get_ge_url("https://api.givenergy.cloud/v1/inverter/TEST/data-points/2026-12-01", {}, now) == ([], None)
+                    assert await component.get_ge_url("https://other.example/test", {}, now) == ({}, None)
+
+            assert [request.kwargs["headers"]["Authorization"] for request in session.get.call_args_list] == ["Bearer old-token", "Bearer new-token"]
+            assert component.token_hash == "new-hash"
+            refresh.assert_awaited_once_with("test-site", "givenergy_cloud", "old-hash", force=True, reason="401")
         return 0
 
     return run_async(test())
@@ -856,6 +894,57 @@ def _rate_limit_session(responses):
         response.headers = headers
         built.append(response)
     return create_aiohttp_mock_session(built)
+
+
+def _test_run_auth_denied_status_mode_aware(my_predbat):
+    """The access-denied status names the remedy for the auth mode: a partner (OAuth) connection is reconnected in
+    Predbat.com, as it has no personal API key, while API key mode keeps its existing wording."""
+
+    async def test():
+        key_wording = "Warn: GivEnergy cloud API access denied — check your GivEnergy API key. A GivEnergy Premium subscription is now required for API access (since May 2026). PredBat cannot read live inverter data."
+        for oauth in (False, True):
+            ge_cloud = MockGECloudDirect()
+            if oauth:
+                ge_cloud._init_oauth("oauth", "partner-token", (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(), "givenergy_cloud")
+            ge_cloud.automatic = False
+            ge_cloud.device_list = ["inv001"]
+            ge_cloud.evc_device_list = []
+            ge_cloud.pending_writes = {"inv001": []}
+
+            status_messages = []
+            ge_cloud.base.record_status = lambda message, had_errors=False, **kwargs: status_messages.append((message, had_errors))
+
+            async def benign(*args, **kwargs):
+                return {}
+
+            async def status_auth_fail(device, previous, ge_cloud=ge_cloud):
+                ge_cloud.api_auth_failed = True
+                return {}
+
+            ge_cloud.publish_status = benign
+            ge_cloud.async_get_inverter_meter = benign
+            ge_cloud.publish_meter = benign
+            ge_cloud.async_get_device_info = benign
+            ge_cloud.publish_info = benign
+            # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+            ge_cloud.async_get_account = benign
+            ge_cloud.async_get_inverter_status = status_auth_fail
+
+            await ge_cloud.run(seconds=300, first=False)
+            if len(status_messages) != 1 or not status_messages[0][1]:
+                print("ERROR: oauth={} expected one access-denied status with had_errors, got {}".format(oauth, status_messages))
+                return 1
+            message = status_messages[0][0]
+            if oauth:
+                if "reconnect GivEnergy" not in message or "API key" in message or "access denied" not in message:
+                    print("ERROR: a partner connection should be told to reconnect GivEnergy, not to check an API key, got {}".format(message))
+                    return 1
+            elif message != key_wording:
+                print("ERROR: API key mode should keep its existing wording, got {}".format(message))
+                return 1
+        return 0
+
+    return run_async(test())
 
 
 def _test_async_get_inverter_data_rate_limit(my_predbat):
@@ -9439,6 +9528,118 @@ def _test_download_ge_data_pagination(my_predbat):
                     return 1
 
                 return 0
+
+    return run_async(test())
+
+
+_GOOD_HISTORY = [{"last_updated": "2024-12-14T10:00:00Z", "consumption": 1.0, "import": 0.5, "export": 0.0, "pv": 1.5}]
+_GOOD_OLDEST = datetime(2024, 12, 14, 10, 0, 0, tzinfo=timezone.utc)
+
+
+def _history_point(day, consumption):
+    """One GivEnergy data-points item for the given day of December 2024."""
+    return {"time": "2024-12-{:02d}T10:00:00Z".format(day), "total": {"consumption": consumption, "grid": {"import": 0.5, "export": 0.0}, "solar": 1.5}}
+
+
+def _partner_history_component(token, now):
+    """A GECloudData mock on a partner (OAuth) connection holding the last good history, recording success timestamps."""
+    ge_data = MockGECloudData()
+    ge_data._init_oauth("oauth", token, (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(), "givenergy_cloud")
+    ge_data.token_hash = "old-hash"
+    ge_data.mdata = list(_GOOD_HISTORY)
+    ge_data.oldest_data_time = _GOOD_OLDEST
+    ge_data._now_utc_exact = now
+    ge_data.success_stamps = []
+    ge_data.update_success_timestamp = lambda: ge_data.success_stamps.append(True)
+    return ge_data
+
+
+def _test_history_oauth_preflight_failure(my_predbat):
+    """A partner history download with no usable token fails visibly, makes no request and keeps the last good history.
+
+    Only today is downloaded, so the "no GECloud data for today yet" leniency must not swallow it, and run() must neither
+    report success on the download tick nor advance the health timestamp on the ticks between downloads.
+    """
+
+    async def test():
+        now = datetime(2024, 12, 17, 12, 0, 0)
+        ge_data = _partner_history_component(None, now)
+        ge_data.oauth_failed = True
+        ge_data.oauth_failed_reason = "needs_reauth"
+        ge_data.max_days_previous = 0
+        ge_data.api_started = True
+
+        with patch("aiohttp.ClientSession") as session_class, patch("gecloud.record_api_call") as record:
+            result = await ge_data.download_ge_data(now)
+            download_tick = await ge_data.run(600, False)
+            between_ticks = await ge_data.run(660, False)
+            ge_data.config_args["ge_cloud_serial"] = ge_data.ge_cloud_serial
+            startup_retry = await ge_data.run(120, True)
+
+        assert result is False, result
+        assert not session_class.called, "no HTTP request may be made without a usable token"
+        assert ge_data.mdata == _GOOD_HISTORY and ge_data.oldest_data_time == _GOOD_OLDEST, (ge_data.mdata, ge_data.oldest_data_time)
+        assert download_tick is False and between_ticks is True, (download_tick, between_ticks)
+        assert startup_retry is False, "startup retry must try a download even between scheduled ticks"
+        assert not ge_data.is_alive(), "a failed history authorisation must be visible before the last success timestamp goes stale"
+        assert ge_data.success_stamps == [], "an unauthorised download must not mark the component healthy"
+        assert "reconnect" in (ge_data.history_auth_error or ""), ge_data.history_auth_error
+        assert "reconnect GivEnergy" in (ge_data.health_message() or ""), ge_data.health_message()
+        record.assert_any_call("givenergy", False, "auth_error")
+        assert any("history read not authorised" in message for message in ge_data.log_messages), ge_data.log_messages
+        assert not any("No GECloud data available for today" in message for message in ge_data.log_messages), ge_data.log_messages
+        return 0
+
+    return run_async(test())
+
+
+def _test_history_oauth_terminal_after_good_pages(my_predbat):
+    """A partner 401 that one refresh-and-retry cannot clear abandons the batch after cached and fetched pages.
+
+    The good pages stay cached but the partial batch is not published: the last good history, its oldest
+    timestamp and the health timestamp all stand. A later clean download, including a valid empty page for
+    today, recovers as before.
+    """
+
+    async def test():
+        now = datetime(2024, 12, 17, 12, 0, 0)
+        ge_data = _partner_history_component("old-token", now)
+        ge_data.max_days_previous = 2
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        refresh = AsyncMock(return_value={"success": True, "access_token": "new-token", "expires_at": expiry, "token_hash": "new-hash"})
+        ge_data.base = SimpleNamespace(args={"user_id": "test-site"}, oauth_refresh_provider=refresh)
+        storage = _make_async_storage_mock()
+        ge_data._mock_storage = storage
+        url_base = "https://api.givenergy.cloud/v1/inverter/test123/data-points/2024-12-{}?pageSize=8000"
+        cached_point = {"last_updated": "2024-12-15T10:00:00Z", "consumption": 9.0, "import": 0.5, "export": 0.0, "pv": 1.5}
+        storage._data[("gecloud_data", "ge_url_cache")] = {url_base.format(15): {"stamp": now - timedelta(hours=1), "data": [cached_point], "next": None}}
+
+        ok = create_aiohttp_mock_response(status=200, json_data={"data": [_history_point(16, 2.0)]})
+        denied = create_aiohttp_mock_response(status=401, json_data={})
+        session = create_aiohttp_mock_session([ok, denied, denied])
+        with patch("aiohttp.ClientSession", return_value=session), patch("gecloud.record_api_call") as record:
+            result = await ge_data.download_ge_data(now)
+
+        assert result is False, result
+        assert [request.kwargs["headers"]["Authorization"] for request in session.get.call_args_list] == ["Bearer old-token", "Bearer old-token", "Bearer new-token"], "one refresh and a single retry"
+        refresh.assert_awaited_once()
+        assert ge_data.mdata == _GOOD_HISTORY and ge_data.oldest_data_time == _GOOD_OLDEST, "a partial batch must not replace the last good history"
+        assert ge_data.success_stamps == [], "pages read before the failure must not mark the component healthy"
+        assert "HTTP 401, after a token refresh" in (ge_data.history_auth_error or ""), ge_data.history_auth_error
+        record.assert_any_call("givenergy", False, "auth_error")
+        saved = storage._data[("gecloud_data", "ge_url_cache")]
+        assert url_base.format(15) in saved and url_base.format(16) in saved and url_base.format(17) not in saved, sorted(saved)
+        assert not any("new-token" in message or "old-token" in message for message in ge_data.log_messages), "tokens must never be logged"
+
+        # Recovery: today's page is a valid empty page, which is still a successful download
+        empty = create_aiohttp_mock_response(status=200, json_data={"data": []})
+        with patch("aiohttp.ClientSession", return_value=create_aiohttp_mock_session([empty])):
+            result = await ge_data.download_ge_data(now)
+        assert result is True, result
+        assert ge_data.history_auth_error is None and ge_data.health_message() is None, ge_data.history_auth_error
+        assert [item["consumption"] for item in ge_data.mdata] == [9.0, 2.0], ge_data.mdata
+        assert ge_data.success_stamps == [True], ge_data.success_stamps
+        return 0
 
     return run_async(test())
 
