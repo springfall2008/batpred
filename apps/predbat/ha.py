@@ -768,6 +768,7 @@ class HAInterface(ComponentBase):
 
                         self.log("Info: Web Socket active")
                         self.base.update_pending = True  # Force an update when web-socket reconnects
+                        self.base.republish_pending = True  # Home Assistant keeps none of our states when it restarts
                         self.api_started = True
 
                         # Timeout tracking
