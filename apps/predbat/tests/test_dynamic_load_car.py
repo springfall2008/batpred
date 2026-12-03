@@ -1838,6 +1838,25 @@ def _run_stale_load(my_predbat):
         my_predbat.load_reading_at = {}
         failed |= _check("t83 no cloud source", my_predbat.dynamic_load_car_load_age() == "fresh")
 
+        print("Test 83b: a component thread adding or removing its entry mid-check does not break the check")
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        expected = my_predbat.dynamic_load_car_load_age()
+        real_minutes_of = my_predbat.dynamic_load_car_minutes_of
+
+        def minutes_of_while_inserting(read_at):
+            """Stand in for the GE Cloud thread writing the dict while the plan thread is part way through it."""
+            my_predbat.load_reading_at["other"] = (read_at, 2100)
+            return real_minutes_of(read_at)
+
+        my_predbat.dynamic_load_car_minutes_of = minutes_of_while_inserting
+        try:
+            age = my_predbat.dynamic_load_car_load_age()
+            failed |= _check("t83b concurrent write", age == expected, "{} expected {}".format(age, expected))
+        except RuntimeError as e:
+            failed |= _check("t83b concurrent write", False, "raised {}".format(e))
+        finally:
+            del my_predbat.dynamic_load_car_minutes_of
+
         print("Test 84: a source that has stopped reporting is no evidence, and restarts a running grace period")
         _reset(my_predbat)
         _sensor(my_predbat, None)

@@ -122,6 +122,9 @@ DEVICE_INFO_REFRESH_SECONDS = 24 * 60 * 60
 # multiple of 60, as run() is only called once a minute; a cycle that finds a change polls and reads
 # settings whatever else is due.
 DEVICE_REFRESH_SECONDS = 6 * 60 * 60
+# A device refresh whose read failed for a reason other than HTTP 429 is tried again this much later - the hourly
+# cadence the refresh had before #6471 - rather than at the next DEVICE_REFRESH_SECONDS mark
+DEVICE_REFRESH_RETRY_SECONDS = 60 * 60
 
 # An inverter under EMS control is expected to leave its own slot 1 windows spanning the whole day so
 # that they never override a command from the EMS (see #3781). Anything else is reported.
@@ -869,8 +872,12 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.rate_limit_allowance = False
         # Calls refused or held off after an HTTP 429, so a pass of reads can tell whether any was lost
         self.rate_limit_refusals = 0
-        # A device refresh that fell due during a 429 hold, made once the hold is over
+        # Reads that gave up without data (refused, or failed after their retries), so a pass can tell whether one failed
+        self.failed_reads = 0
+        # A device refresh that fell due during a 429 hold, made once the hold is over; one whose read failed
+        # for another reason is tried again at device_refresh_retry_at
         self.device_refresh_pending = False
+        self.device_refresh_retry_at = None
         self.automatic = automatic
         # Each role has a monitor switch and a control switch, so neither has to know about the other.
         # Inverter: ge_cloud_direct monitors it, ge_cloud_inverter_control also lets Predbat control it -
@@ -3018,12 +3025,20 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         else:
             if seconds % DEVICE_REFRESH_SECONDS == 0:
                 self.device_refresh_pending = True
+                self.device_refresh_retry_at = None
             # Not while GivEnergy refuses calls (HTTP 429), when every device would look gone: made once it answers
-            if self.device_refresh_pending and not self.rate_limit_active():
+            retry_due = self.device_refresh_retry_at is None or self.now_utc_exact >= self.device_refresh_retry_at
+            if self.device_refresh_pending and retry_due and not self.rate_limit_active():
                 refresh_refusals = self.rate_limit_refusals
+                refresh_failures = self.failed_reads
                 refreshed = await self.refresh_devices()
-                # Kept pending when GivEnergy refused it, so it is made once calls are answered
-                self.device_refresh_pending = self.rate_limit_refusals != refresh_refusals
+                refused = self.rate_limit_refusals != refresh_refusals
+                failed = self.failed_reads != refresh_failures
+                # Kept pending when GivEnergy refused it, so it is made once calls are answered. refresh_devices() cannot
+                # tell a failed read from an unchanged list, so one that failed for another reason (a timeout, a 5xx) is
+                # tried again after DEVICE_REFRESH_RETRY_SECONDS rather than waiting for the next 6-hour mark
+                self.device_refresh_pending = refused or failed
+                self.device_refresh_retry_at = self.now_utc_exact + timedelta(seconds=DEVICE_REFRESH_RETRY_SECONDS) if failed and not refused else None
                 if refreshed is not None:
                     devices_changed = True
                     new_devices = refreshed
@@ -4225,12 +4240,14 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             except GECloudTerminalError as e:
                 if not e.quiet:
                     self.log("GECloud: Warn: Request to {} was rejected: {} (code {}), not retrying".format(path, e.message, e.code))
+                self.failed_reads += 1
                 return None
             if data is not None:
                 break
             await asyncio.sleep(RETRY_FACTOR * (retry + 1))
         if data is None:
             self.log("GECloud: Warn: Failed to get data from {}".format(path))
+            self.failed_reads += 1
         return data
 
     def status_time_to_publish(self, device):

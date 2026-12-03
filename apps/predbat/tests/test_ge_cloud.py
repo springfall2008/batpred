@@ -12,7 +12,7 @@
 from gecloud import GECloudDirect, GECloudData, regname_to_ha
 from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
 from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
-from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
+from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
 from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
@@ -90,6 +90,8 @@ class MockGECloudDirect(GECloudDirect):
         self.last_status_poll = None
         self.last_charger_tick = None
         self.device_refresh_pending = False
+        self.device_refresh_retry_at = None
+        self.failed_reads = 0
         self.rate_limit_allowance = False
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
@@ -219,6 +221,9 @@ class MockGECloudData(GECloudData):
         self.ge_url_cache = {}
         self.ge_cloud_data = True
         self.mdata = []
+        # As GECloudData.initialize() leaves them: no HTTP 429 hold on the history download
+        self.rate_limit_until = None
+        self.rate_limited = False
         self.requests_total = 0
         self.failures_total = 0
         self.oldest_data_time = None
@@ -306,6 +311,7 @@ def test_ge_cloud(my_predbat=None):
         ("api_rate_limit_concurrent", _test_rate_limit_concurrent, "In-flight 429s don't double the hold"),
         ("status_poll_due_drift", _test_status_poll_due_drift, "Clock-mark polls survive drift; none during a hold"),
         ("status_poll_due_midnight", _test_status_poll_due_drift_tail, "Clock mark across midnight"),
+        ("device_refresh_failed_read_retried", _test_device_refresh_failed_read_retried, "Failed device refresh retried an hour later"),
         ("note_load_reading", _test_note_load_reading, "New status readings date the house load for the IOG load test"),
         ("poll_after_hold", _test_poll_after_hold, "Refused poll not counted; first run after a hold polls"),
         ("status_poll_minutes", _test_status_poll_minutes, "ge_cloud_status_poll_minutes parsing"),
@@ -1521,6 +1527,73 @@ def _test_poll_after_hold(my_predbat):
         state = ge_cloud.dashboard_items.get("sensor.predbat_gecloud_inv001_time", {}).get("state")
         if state != ge_cloud._now_utc_exact.strftime("%Y-%m-%dT%H:%M:%SZ"):
             print("ERROR: the inverter clock should be the fresh reading after the hold, got {}".format(state))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_device_refresh_failed_read_retried(my_predbat):
+    """A device refresh whose read failed for a reason other than HTTP 429 (a timeout, a 5xx) stays pending and is tried
+    again DEVICE_REFRESH_RETRY_SECONDS later, rather than at the next 6-hour mark; a successful one is not repeated (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        reads = []
+        fail = [True]
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        async def empty(*args, **kwargs):
+            return {}
+
+        async def get_data(endpoint, *args, **kwargs):
+            if endpoint in (GE_API_DEVICES, GE_API_EVC_DEVICES):
+                reads.append(endpoint)
+                # A failed read hands back None, as async_get_inverter_data() does for a timeout or a 5xx
+                return None if fail[0] else []
+            return {}
+
+        ge_cloud.async_get_account = nothing
+        ge_cloud.update_site = nothing
+        ge_cloud.async_get_inverter_settings = empty
+        ge_cloud.async_get_inverter_status = empty
+        ge_cloud.async_get_inverter_meter = empty
+        ge_cloud.async_get_device_info = empty
+        ge_cloud.charger_control_tick = nothing
+        ge_cloud.check_control_reread_triggers = lambda first: None
+        ge_cloud.async_get_inverter_data = get_data
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.devices_dict = {"gateway": None, "ems": None, "battery": ["inv001"], "battery_meters": {}, "pv": [], "site_ids": {}}
+        mark = datetime(2026, 12, 1, 6, 0, 5, tzinfo=timezone.utc)
+
+        async def run_at(minutes):
+            ge_cloud._now_utc_exact = mark + timedelta(minutes=minutes)
+            with patch("gecloud.asyncio.sleep", new=AsyncMock()):
+                await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS + minutes * 60, first=False)
+
+        # The 6-hour refresh: every read fails after its retries
+        await run_at(0)
+        if not reads or not ge_cloud.device_refresh_pending:
+            print("ERROR: a refresh whose read failed should stay pending, reads {} pending {}".format(reads, ge_cloud.device_refresh_pending))
+            return 1
+        # Not tried again on every run (once a minute) - that would spend the daily allowance during an outage
+        reads.clear()
+        await run_at(30)
+        if reads:
+            print("ERROR: a failed refresh should not be retried before DEVICE_REFRESH_RETRY_SECONDS, got reads {}".format(reads))
+            return 1
+        # An hour on it is tried again, and once it succeeds it is no longer pending
+        fail[0] = False
+        await run_at(DEVICE_REFRESH_RETRY_SECONDS // 60)
+        if not reads or ge_cloud.device_refresh_pending:
+            print("ERROR: the failed refresh should be retried after an hour and then clear, reads {} pending {}".format(reads, ge_cloud.device_refresh_pending))
+            return 1
+        reads.clear()
+        await run_at(DEVICE_REFRESH_RETRY_SECONDS // 60 + 60)
+        if reads:
+            print("ERROR: a successful refresh should not be repeated before the next 6-hour mark, got reads {}".format(reads))
             return 1
         return 0
 

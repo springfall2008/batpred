@@ -541,7 +541,8 @@ class Plan:
         """
         age = "fresh"
         window_start = self.minutes_now - PREDICT_STEP
-        for read_at, max_age_seconds in self.load_reading_at.values():
+        # A copy: the GE Cloud component thread adds and removes its entry while the plan thread reads it
+        for read_at, max_age_seconds in list(self.load_reading_at.values()):
             # load_minutes is built back from now_utc, which carries clock_skew, against the real timestamps of the
             # history, so the window is midnight_utc + minutes_now on the real clock: no skew to take off
             if self.dynamic_load_car_minutes_of(read_at) >= window_start:
