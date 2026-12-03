@@ -3023,6 +3023,13 @@ def test_charge_target_100_keeps_charging(my_predbat, ha, inv, dummy_items):
             if result != expected:
                 print("ERROR: charge target {} expected {} got {}".format(name, expected, result))
                 failed = True
+            # Staying at 100% must not re-send the charge command every cycle
+            ha.service_store = []
+            inv.adjust_charge_immediate(target, freeze=freeze)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target {} repeated commands {}".format(name, result))
+                failed = True
     finally:
         my_predbat.args = original_args
         inv.soc_percent = original_soc
