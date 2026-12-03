@@ -13,7 +13,7 @@ from gecloud import GECloudDirect, GECloudData, regname_to_ha
 from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
 from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
-from gecloud import ems_load_balance, ems_today_counters
+from gecloud import ems_load_balance, ems_today_counters, GE_API_INVERTER_METER
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
 from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
 from gecloud import STATUS_TIME_CARRY_MARGIN_SECONDS, allowance_hold_until, last_clock_mark, next_allowance_reset, status_poll_seconds_from
@@ -96,6 +96,7 @@ class MockGECloudDirect(GECloudDirect):
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
         self.load_read_at = {}
+        self.meter_new = {}
         self.evc_status_polled_at = {}
         self.evc_command_at = {}
         self.rate_limit_until = None
@@ -313,6 +314,7 @@ def test_ge_cloud(my_predbat=None):
         ("status_poll_due_midnight", _test_status_poll_due_drift_tail, "Clock mark across midnight"),
         ("device_refresh_failed_read_retried", _test_device_refresh_failed_read_retried, "Failed device refresh retried an hour later"),
         ("note_load_reading", _test_note_load_reading, "New status readings date the house load for the IOG load test"),
+        ("meter_has_load_reading", _test_meter_has_load_reading, "A meter response is a new load reading only with what load_today reads"),
         ("poll_after_hold", _test_poll_after_hold, "Refused poll not counted; first run after a hold polls"),
         ("status_poll_minutes", _test_status_poll_minutes, "ge_cloud_status_poll_minutes parsing"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
@@ -1267,19 +1269,34 @@ def _test_note_load_reading(my_predbat):
         ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
         hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
         times = {"inv001": "2026-12-01T10:13:40Z", "inv002": "2026-12-01T10:13:50Z"}
-        meter_fails = set()
+        # {device: how its meter call answers}: a reading by default; "timeout" (no answer), "empty" (a 200 with no data
+        # or a 4xx, both {}), "nulls" (a Gateway's new time with every reading null) and "no_total" (today's counters
+        # but a null total, which consumption_total - load_today here - is published from) bring no new load reading
+        meter_mode = {}
 
         async def get_status(device, previous):
             return {"time": times[device]}
 
-        async def get_meter(device, previous):
-            return previous if device in meter_fails else {"today": {}}
+        async def get_data(endpoint, serial="", *args, **kwargs):
+            if endpoint != GE_API_INVERTER_METER:
+                return None
+            mode = meter_mode.get(serial)
+            if mode == "timeout":
+                return None
+            if mode == "empty":
+                return {}
+            today = {"consumption": 12.5, "grid": {"import": 3.0, "export": 1.0}}
+            if mode == "nulls":
+                return {"time": times[serial], "today": {"consumption": None, "grid": {"import": None, "export": None}}, "total": {"consumption": None}}
+            if mode == "no_total":
+                return {"time": times[serial], "today": today, "total": None}
+            return {"time": times[serial], "today": today, "total": {"consumption": 21566.6}}
 
         async def nothing(*args, **kwargs):
             return None
 
         ge_cloud.async_get_inverter_status = get_status
-        ge_cloud.async_get_inverter_meter = get_meter
+        ge_cloud.async_get_inverter_data_retry = get_data
         for name in ("publish_meter", "publish_info", "publish_site_export_limit", "async_get_device_info", "async_get_account", "update_site", "async_get_inverter_settings", "charger_control_tick"):
             setattr(ge_cloud, name, nothing)
         ge_cloud.device_info_due = lambda device: False
@@ -1307,20 +1324,22 @@ def _test_note_load_reading(my_predbat):
         if got != (hour + timedelta(minutes=13, seconds=40), max_age):
             print("ERROR: unchanged readings should not move the time, got {}".format(got))
             return 1
-        # A new status whose meter call failed is not a complete reading
-        times.update(inv001="2026-12-01T10:43:40Z", inv002="2026-12-01T10:43:50Z")
-        meter_fails.add("inv001")
-        got = await poll(44)
-        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
-            print("ERROR: a reading without a fresh meter should not count, got {}".format(got))
-            return 1
+        # A new status whose meter call brought no new house load reading is not a complete reading
+        times.update(inv002="2026-12-01T10:43:50Z")
+        for second, mode in ((40, "timeout"), (41, "empty"), (42, "nulls"), (43, "no_total")):
+            times["inv001"] = "2026-12-01T10:43:{}Z".format(second)
+            meter_mode["inv001"] = mode
+            got = await poll(44)
+            if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+                print("ERROR: a new status with a meter call answered '{}' should not count, got {}".format(mode, got))
+                return 1
         # Once inv001 has stopped reporting for longer than max_age it no longer holds the time back
         got = await poll(14 + max_age // 60 + 1)
         if got != (hour + timedelta(minutes=43, seconds=50), max_age):
             print("ERROR: a device that has stopped reporting should be left out, got {}".format(got))
             return 1
         # A slow inverter clock is trusted only STATUS_TIME_CARRY_MARGIN_SECONDS back; a fast one not past arrival
-        meter_fails.clear()
+        meter_mode.clear()
         times.update(inv001="2026-12-01T09:00:00Z", inv002="2026-12-01T12:00:00Z")
         when = hour + timedelta(minutes=75)
         got = await poll(75)
@@ -1337,6 +1356,42 @@ def _test_note_load_reading(my_predbat):
         return 0
 
     return run_async(test())
+
+
+def _test_meter_has_load_reading(my_predbat):
+    """A meter response is a new house load reading only if it carries what load_today reads from that device: total
+    consumption for an inverter, the daily balance counters for an EMS (#6471)."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.ems_device = "ems001"
+    today = {"solar": 1.7, "grid": {"import": 36.9, "export": 0.8}, "battery": {"charge": 10.2, "discharge": 5.4}, "consumption": 32.4}
+    seen = {"today": today}
+    no_pv_or_battery = {"today": {"solar": None, "grid": {"import": 1.0, "export": 0.0}, "battery": {"charge": None, "discharge": None}}}
+    cases = [
+        ("inverter reading", "inv001", {"today": today, "total": {"consumption": 21566.6}}, True),
+        ("inverter, today null but total good", "inv001", {"today": None, "total": {"consumption": 21566.6}}, True),
+        ("inverter, total null", "inv001", {"today": today, "total": None}, False),
+        ("inverter, total consumption null", "inv001", {"today": today, "total": {"consumption": None, "solar": 6539.5}}, False),
+        ("inverter, empty", "inv001", {}, False),
+        ("inverter, not a dict", "inv001", None, False),
+        ("EMS reading", "ems001", {"today": today, "total": None}, True),
+        ("EMS without battery or solar", "ems001", {"today": {"grid": {"import": 1.0, "export": 0.0}}}, True),
+        ("EMS, grid import null", "ems001", {"today": dict(today, grid={"import": None, "export": 0.8})}, False),
+        ("EMS, solar null after a value", "ems001", {"today": dict(today, solar=None)}, False),
+        ("EMS, battery charge null after a value", "ems001", {"today": dict(today, battery={"charge": None, "discharge": 5.4})}, False),
+        ("EMS, battery section null after a value", "ems001", {"today": dict(today, battery=None)}, False),
+        ("EMS, only total", "ems001", {"total": {"consumption": 21566.6}}, False),
+        ("EMS, no panels or battery: always null", "ems001", no_pv_or_battery, True),
+        ("EMS, battery section always null", "ems001", {"today": dict(no_pv_or_battery["today"], battery=None)}, True),
+    ]
+    failed = 0
+    for name, serial, meter, expected in cases:
+        # The previous meter held every counter, except at a site whose solar and battery have never had a value
+        previous = no_pv_or_battery if "always null" in name else seen
+        got = ge_cloud.meter_has_load_reading(serial, meter, previous)
+        if got != expected:
+            print("ERROR: {}: expected {}, got {}".format(name, expected, got))
+            failed = 1
+    return failed
 
 
 def _test_download_rate_limited(my_predbat):

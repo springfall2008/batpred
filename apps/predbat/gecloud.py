@@ -860,6 +860,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.status_time_seen = {}
         # {device: time} the latest complete load reading (a new status and a fresh meter) was taken, see note_load_reading()
         self.load_read_at = {}
+        # {device: whether its latest meter call brought a new house load reading}, see meter_has_load_reading()
+        self.meter_new = {}
         # {uuid: time} of the last EV charger status poll and the last command sent, see evc_status_current()
         self.evc_status_polled_at = {}
         self.evc_command_at = {}
@@ -3070,8 +3072,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 await self.publish_status(device, self.status[device])
                 self.meter[device] = await self.async_get_inverter_meter(device, previous_meter)
                 await self.publish_meter(device, self.meter[device])
-                # A failed meter call hands back the previous meter, which is no newer than it was
-                if self.status_time_seen.get(device) != time_seen and self.meter[device] is not previous_meter:
+                # A complete reading needs a new status time and a meter call that brought a new house load reading
+                if self.status_time_seen.get(device) != time_seen and self.meter_new.get(device):
                     self.load_read_at[device] = self.load_reading_time(device)
                 if first or devices_changed or self.device_info_due(device):
                     self.info[device] = await self.async_get_device_info(device, self.info.get(device, {}))
@@ -4219,9 +4221,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         if previous is None:
             previous = {}
+        self.meter_new[serial] = False
         meter = await self.async_get_inverter_data_retry(GE_API_INVERTER_METER, serial)
         if meter is None:
             return previous
+        # Judged on the response itself, not the merge: a 200 with no data, an error answered with {} and a Gateway's
+        # null leaves each merge into a new dict that is no newer than the previous one (#6471)
+        self.meter_new[serial] = self.meter_has_load_reading(serial, meter, previous)
         merged = merge_non_null(meter, previous)
         # today/total are objects rather than readings, so a null section with nothing cached to
         # fall back on cannot be kept as None the way a null leaf is - publish_meter would iterate
@@ -4231,6 +4237,37 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             if section in merged and not isinstance(merged[section], dict):
                 merged.pop(section)
         return merged
+
+    def meter_has_load_reading(self, serial, meter, previous=None):
+        """
+        Whether a meter response brought a new value for what load_today reads from this device: an EMS's daily
+        counters, balanced by publish_ems_load_today(), otherwise total consumption (consumption_total). A counter
+        the response leaves null would be published from its previous value, so it is no new reading (#6471).
+        An EMS's solar and battery counters are the exception while they have never had a value (a site without
+        panels or a battery): they count as 0 in the balance, so a null there leaves nothing stale.
+        """
+        if not isinstance(meter, dict):
+            return False
+        if serial != self.ems_device:
+            total = meter.get("total")
+            return isinstance(total, dict) and total.get("consumption") is not None
+        today = meter.get("today")
+        if not isinstance(today, dict) or not isinstance(today.get("grid"), dict):
+            return False
+        grid = today["grid"]
+        if grid.get("import") is None or grid.get("export") is None:
+            return False
+        previous_today = previous.get("today") if isinstance(previous, dict) else None
+        previous_today = previous_today if isinstance(previous_today, dict) else {}
+        previous_battery = previous_today.get("battery") if isinstance(previous_today.get("battery"), dict) else {}
+        battery = today.get("battery")
+        if "battery" in today and not isinstance(battery, dict):
+            # The whole battery section null: stale only if it has held a reading before
+            return not any(value is not None for value in previous_battery.values())
+        battery = battery or {}
+        return not any(
+            key in section and section[key] is None and previous_section.get(key) is not None for section, previous_section, key in ((today, previous_today, "solar"), (battery, previous_battery, "discharge"), (battery, previous_battery, "charge"))
+        )
 
     async def async_get_inverter_data_retry(self, endpoint, serial="", setting_id="", post=False, datain=None, uuid="", meter_ids="", start_time="", end_time="", command="", measurands=""):
         """
