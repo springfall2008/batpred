@@ -286,7 +286,17 @@ be cheaper - for example when the baseline is a large export that the battery ca
 - `plan_with_session` on **predbat.saving_session_baseline** shows which plan is in use, and `plan_comparison` shows the last comparison: the true cost and expected
   reward of each plan, in pence, and when it was made.
 
-Joining is unchanged: Octopus pays nothing for missing a baseline, so joining a session never costs anything, and this switch only changes how Predbat plans for it.
+With the switch On, Predbat handles a saving session in two stages:
+
+1. **Joining.** With **switch.predbat_octopus_saving_auto_join** On, Predbat joins a session if its headline rate is at least `octopus_saving_session_min_octopoints_per_kwh`,
+   exactly as without this switch. Saving sessions are usually announced on the day, often early afternoon for a late-afternoon session, before Predbat
+   can know much about how the session will go, and Octopus doesn't penalise you for missing the baseline. So joining generally costs nothing.
+2. **Planning.** Once a session is joined and has a baseline, Predbat decides every 30 minutes, using its latest load and solar forecasts, whether
+   chasing the session is worth changing the plan for, as above.
+
+So a session can be joined and then planned without it priced in, typically when the baseline is a large export that the battery can't beat. That is
+expected: Predbat has judged that changing the plan won't earn more than it costs. Normal running can still beat the baseline in some half hours, so the
+session may still earn a little. `plan_comparison` on **predbat.saving_session_baseline** shows the expected reward of each plan.
 
 Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
 or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.
