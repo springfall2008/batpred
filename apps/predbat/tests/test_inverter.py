@@ -2986,6 +2986,55 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
     return failed
 
 
+def test_charge_target_100_keeps_charging(my_predbat, ha, inv, dummy_items):
+    """
+    A 100% charge target must keep charging when the rounded SoC reads 100%, never freeze (#6501).
+    soc_percent rounds 99.5% up to 100, so a freeze there stops the BMS top-up and flip-flops with charging.
+    """
+    failed = False
+    original_args = dict(my_predbat.args)
+    original_soc = inv.soc_percent
+    original_native_target = inv.inv_has_target_soc
+    original_solis_control = inv.inv_has_solis_energy_control
+    original_rate = dummy_items["number.charge_rate"]
+    # name, native target SoC, soc_percent, target, explicit freeze, expected service
+    cases = [
+        ("native_100_at_100", True, 100, 100, False, "charge_start"),
+        ("software_100_at_100", False, 100, 100, False, "charge_start"),
+        ("explicit_freeze_at_100", False, 100, 100, True, "charge_freeze"),
+        ("native_99_at_99", True, 99, 99, False, "charge_freeze"),
+    ]
+    try:
+        my_predbat.args.update({"charge_start_service": "charge_start", "charge_stop_service": "charge_stop", "charge_freeze_service": "charge_freeze", "discharge_stop_service": "discharge_stop", "charge_rate": "number.charge_rate", "device_id": "DID0"})
+        my_predbat.args.pop("charge_rate_percent", None)
+        dummy_items["number.charge_rate"] = 1101
+        inv.inv_has_solis_energy_control = False
+        ha.service_store_enable = True
+        for name, native_target, soc_percent, target, freeze, expected_service in cases:
+            print("**** Running Test: charge_target_{} ****".format(name))
+            inv.inv_has_target_soc = native_target
+            inv.soc_percent = soc_percent
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            ha.service_store = []
+            inv.adjust_charge_immediate(target, freeze=freeze)
+            expected = [["discharge_stop", {"device_id": "DID0"}], [expected_service, {"device_id": "DID0", "target_soc": target, "power": 1101}]]
+            result = ha.get_service_store()
+            if result != expected:
+                print("ERROR: charge target {} expected {} got {}".format(name, expected, result))
+                failed = True
+    finally:
+        my_predbat.args = original_args
+        inv.soc_percent = original_soc
+        inv.inv_has_target_soc = original_native_target
+        inv.inv_has_solis_energy_control = original_solis_control
+        dummy_items["number.charge_rate"] = original_rate
+        ha.service_store_enable = False
+        my_predbat.last_service_hash.pop("charge", None)
+        my_predbat.last_service_hash.pop("discharge", None)
+    return failed
+
+
 def test_call_adjust_export_immediate(test_name, my_predbat, ha, inv, dummy_items, soc, repeat=False, freeze=False, clear=False, charge_stop=False, discharge_start_time="00:00:00", discharge_end_time="23:55:00", no_freeze=False):
     """
     Tests;
@@ -7150,6 +7199,7 @@ charge_start_service:
         return failed
 
     failed |= test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items)
+    failed |= test_charge_target_100_keeps_charging(my_predbat, ha, inv, dummy_items)
     if failed:
         return failed
 
