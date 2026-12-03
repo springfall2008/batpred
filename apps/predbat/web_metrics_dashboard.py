@@ -196,8 +196,9 @@ function mdRenderHealth(d) {
 }
 
 // Pence rounded to the whole penny shown on screen, so the sign and colour match the figure displayed
-// (-0.4p is "\u00A30.00", not a green "-\u00A30.00"). Non-numbers stay null.
-function mdPence(pence) { return (typeof pence === 'number' && isFinite(pence)) ? Math.round(pence) : null; }
+// (-0.4p is "\u00A30.00", not a green "-\u00A30.00"). Halves round away from zero for both signs.
+// Non-numbers stay null.
+function mdPence(pence) { return (typeof pence === 'number' && isFinite(pence)) ? Math.sign(pence) * Math.round(Math.abs(pence)) : null; }
 // Money in pence -> "-\u00A31.23" (sign before the currency symbol, not "\u00A3-1.23").
 function mdMoney(curr, pence) {
   var p = mdPence(pence);
