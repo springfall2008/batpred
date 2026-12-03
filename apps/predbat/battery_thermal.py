@@ -39,6 +39,17 @@ THERMAL_HEAT_RATE_MAX = 5.0
 THERMAL_PARAMETERS = 2
 # The fit needs at least a day of complete steps
 THERMAL_MIN_SAMPLES_MINUTES = 24 * 60
+# tau is fitted on idle steps: battery power under THERMAL_IDLE_POWER kW in the step and for THERMAL_IDLE_SETTLE_MINUTES before
+# it, so the heat of charging has spread through the battery; the heat rate is then fitted on the steps with power, tau held.
+# Fitted together, the steps around charging (when the sensor lags the heat) pull tau long and the heat rate down: on a week
+# of one install's history tau came out 9.8 hours together and 8.0 hours apart, and the separate fit forecast 4 to 8 hours
+# ahead with 35 to 40% less error (GH#5919). With less than THERMAL_MIN_IDLE_MINUTES of idle steps both are fitted together.
+# A 60 minute settle forecast best there; 30 was close, 0 and 120 worse
+THERMAL_IDLE_POWER = 0.1
+THERMAL_IDLE_SETTLE_MINUTES = 60
+THERMAL_MIN_IDLE_MINUTES = 6 * 60
+# The two groups of steps whose sums are kept apart from the totals for the two stage fit
+THERMAL_GROUPS = ("idle", "active")
 # The forecast is held within the range a battery temperature sensor can sensibly report
 # A step whose temperature moves faster than this (°C per minute, 2 °C in 5 minutes; charging warmed a battery 7.3 °C in an hour)
 # is a sensor glitch, not heat, and is left out of the fit
@@ -52,6 +63,11 @@ BATTERY_THERMAL_FIT_DAYS = 7
 BATTERY_THERMAL_RETRY_MINUTES = 60
 BATTERY_THERMAL_HALF_LIFE_DAYS = 30
 BATTERY_THERMAL_SAVE_MINUTES = 60
+# Each cycle only adds the steps that ended at least this long ago: the newest readings reach the in-memory histories late
+# (the history cache refreshes every few minutes and Predbat writes soc_kw_h0 once a cycle), so a step counted at once reads
+# flat at its end and its real change lands in the next step, which has already been counted. Over a week of one install
+# that lost most of the charging steps' power and drifted tau from 9 to 19 hours (GH#5919)
+BATTERY_THERMAL_SETTLE_MINUTES = 15
 # A store that never reads back is only treated as empty after this many cycles over this many minutes, as for the rate grids
 BATTERY_THERMAL_LOAD_ATTEMPTS = 3
 BATTERY_THERMAL_LOAD_WAIT_MINUTES = 10
@@ -88,7 +104,7 @@ def solve_linear(matrix, vector):
     return solution
 
 
-def battery_power_from_soc(soc_kwh, history_minutes, step):
+def battery_power_from_soc(soc_kwh, history_minutes, step, newest_minute=None):
     """
     Average battery power over each step, from the battery level history.
 
@@ -96,13 +112,14 @@ def battery_power_from_soc(soc_kwh, history_minutes, step):
         soc_kwh: battery level in kWh keyed by minutes ago
         history_minutes: how far back to go
         step: step length in minutes
+        newest_minute: the start of the newest step, in minutes ago (default one step ago); the steps are on its grid
 
     Returns:
         The magnitude of the battery power in kW over the step that starts at each minute ago, keyed by that minute.
         Steps where either end is missing are left out.
     """
     power = {}
-    for minute in range(step, history_minutes + 1, step):
+    for minute in range(newest_minute or step, history_minutes + 1, step):
         start = soc_kwh.get(minute)
         end = soc_kwh.get(minute - step)
         if start is None or end is None:
@@ -205,16 +222,63 @@ def plan_power_minutes(power_by_stamp, now_utc, forecast_minutes, step):
     return power
 
 
+def thermal_sums():
+    """Empty least squares sums of the thermal model: xtx (2x2), xty (2), yty and weight (the number of steps, decayed)."""
+    size = THERMAL_PARAMETERS
+    return {"xtx": [[0.0] * size for _ in range(size)], "xty": [0.0] * size, "yty": 0.0, "weight": 0.0}
+
+
+def thermal_sums_add(sums, x, y):
+    """Add one step's regressors x and change y to sums, in place."""
+    size = THERMAL_PARAMETERS
+    sums["weight"] += 1.0
+    sums["yty"] += y * y
+    for i in range(size):
+        sums["xty"][i] += x[i] * y
+        for j in range(size):
+            sums["xtx"][i][j] += x[i] * x[j]
+
+
+def thermal_sums_merge(stored, new, decay):
+    """New sums added to stored ones scaled by decay; both are left unchanged."""
+    size = THERMAL_PARAMETERS
+    return {
+        "xtx": [[stored["xtx"][i][j] * decay + new["xtx"][i][j] for j in range(size)] for i in range(size)],
+        "xty": [stored["xty"][i] * decay + new["xty"][i] for i in range(size)],
+        "yty": stored["yty"] * decay + new["yty"],
+        "weight": stored["weight"] * decay + new["weight"],
+    }
+
+
+def thermal_step_group(power, minute, step):
+    """
+    Which group of the two stage fit the step starting at minute ago belongs to.
+
+    Returns:
+        "active" with power, "idle" with none in the step or the THERMAL_IDLE_SETTLE_MINUTES before it, otherwise None
+        (just after power, or with part of that power history missing)
+    """
+    if power[minute] > THERMAL_IDLE_POWER:
+        return "active"
+    for earlier in range(minute + step, minute + THERMAL_IDLE_SETTLE_MINUTES + 1, step):
+        value = power.get(earlier)
+        if value is None or not math.isfinite(value) or value > THERMAL_IDLE_POWER:
+            return None
+    return "idle"
+
+
 def thermal_statistics(temperature, power, ambient, history_minutes, step, newest_minute=None, max_power=None):
     """
     Least squares statistics of the thermal model over history: what thermal_fit_statistics() solves.
 
     The model, stepped by dt hours, is T[n+1] - T[n] = k (A[n] - T[n]) + h |P[n]|, with k = dt / tau and h = heat_rate * dt. Keeping the sums rather than the samples lets evidence build up over months
-    in a few numbers (thermal_statistics_merge) without reading months of history.
+    in a few numbers (thermal_statistics_merge) without reading months of history. The sums over every step are kept with
+    those of the idle and active steps (thermal_step_group) for the two stage fit.
 
     Args:
         temperature: battery temperature in degrees C keyed by minutes ago
-        power: magnitude of the battery power in kW over the step starting at each minute ago (battery_power_from_soc)
+        power: magnitude of the battery power in kW over the step starting at each minute ago (battery_power_from_soc);
+            for the idle steps it is read back THERMAL_IDLE_SETTLE_MINUTES before history_minutes
         ambient: outdoor temperature in degrees C keyed by minutes ago
         history_minutes: the oldest step to use, in minutes ago
         step: step length in minutes
@@ -222,13 +286,10 @@ def thermal_statistics(temperature, power, ambient, history_minutes, step, newes
         max_power: the most power in kW the battery can move; a step showing more is a glitch and left out (None: no limit)
 
     Returns:
-        dict of xtx (2x2), xty (2), yty, weight (the number of steps, decayed once merged) and samples (steps added)
+        thermal_sums() of every step, with samples (steps added) and a thermal_sums() of each of THERMAL_GROUPS
     """
-    size = THERMAL_PARAMETERS
-    xtx = [[0.0] * size for _ in range(size)]
-    xty = [0.0] * size
-    yty = 0.0
-    samples = 0
+    stats = thermal_sums()
+    groups = {name: thermal_sums() for name in THERMAL_GROUPS}
     for minute in range(newest_minute or step, history_minutes + 1, step):
         temp_now = temperature.get(minute)
         temp_next = temperature.get(minute - step)
@@ -247,13 +308,13 @@ def thermal_statistics(temperature, power, ambient, history_minutes, step, newes
             continue
         x = (ambient_now - temp_now, power_now)
         y = temp_next - temp_now
-        samples += 1
-        yty += y * y
-        for i in range(size):
-            xty[i] += x[i] * y
-            for j in range(size):
-                xtx[i][j] += x[i] * x[j]
-    return {"xtx": xtx, "xty": xty, "yty": yty, "weight": float(samples), "samples": samples}
+        thermal_sums_add(stats, x, y)
+        group = thermal_step_group(power, minute, step)
+        if group:
+            thermal_sums_add(groups[group], x, y)
+    stats["samples"] = int(stats["weight"])
+    stats.update(groups)
+    return stats
 
 
 def thermal_statistics_merge(stored, new, decay):
@@ -269,27 +330,32 @@ def thermal_statistics_merge(stored, new, decay):
         The merged statistics; stored and new are left unchanged
     """
     if not valid_thermal_statistics(stored):
-        return {"xtx": [list(row) for row in new["xtx"]], "xty": list(new["xty"]), "yty": new["yty"], "weight": new["weight"], "samples": new["samples"]}
+        stored = thermal_statistics({}, {}, {}, 0, 1)
+    merged = thermal_sums_merge(stored, new, decay)
+    merged["samples"] = stored.get("samples", 0) + new["samples"]
+    for name in THERMAL_GROUPS:
+        merged[name] = thermal_sums_merge(stored[name], new[name], decay)
+    return merged
+
+
+def valid_thermal_sums(sums):
+    """True when sums has the shape thermal_sums() returns, with finite values."""
     size = THERMAL_PARAMETERS
-    return {
-        "xtx": [[stored["xtx"][i][j] * decay + new["xtx"][i][j] for j in range(size)] for i in range(size)],
-        "xty": [stored["xty"][i] * decay + new["xty"][i] for i in range(size)],
-        "yty": stored["yty"] * decay + new["yty"],
-        "weight": stored["weight"] * decay + new["weight"],
-        "samples": stored.get("samples", 0) + new["samples"],
-    }
+    try:
+        if not (len(sums["xtx"]) == size and all(len(row) == size for row in sums["xtx"]) and len(sums["xty"]) == size and float(sums["yty"]) >= 0 and float(sums["weight"]) >= 0):
+            return False
+        # A NaN would stay in the merged sums for good and stop every fit
+        values = [float(value) for row in sums["xtx"] for value in row] + [float(value) for value in sums["xty"]] + [float(sums["yty"]), float(sums["weight"])]
+        return all(math.isfinite(value) for value in values)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def valid_thermal_statistics(stats):
-    """True when stats has the shape thermal_statistics() returns (as read back from storage; an older shape is not valid)."""
-    size = THERMAL_PARAMETERS
+    """True when stats has the shape thermal_statistics() returns (as read back from storage; an older shape, without the idle and active sums, is not valid)."""
     try:
-        if not (len(stats["xtx"]) == size and all(len(row) == size for row in stats["xtx"]) and len(stats["xty"]) == size and float(stats["yty"]) >= 0 and float(stats["weight"]) >= 0):
-            return False
-        # A NaN would stay in the merged sums for good and stop every fit
-        values = [float(value) for row in stats["xtx"] for value in row] + [float(value) for value in stats["xty"]] + [float(stats["yty"]), float(stats["weight"])]
-        return all(math.isfinite(value) for value in values)
-    except (KeyError, TypeError, ValueError):
+        return valid_thermal_sums(stats) and all(valid_thermal_sums(stats[name]) for name in THERMAL_GROUPS)
+    except (KeyError, TypeError):
         return False
 
 
@@ -297,26 +363,35 @@ def thermal_fit_statistics(stats, step):
     """
     Solve thermal statistics for the model.
 
+    tau comes from the idle steps and the heat rate from the active ones with tau held (see THERMAL_IDLE_SETTLE_MINUTES);
+    with less than THERMAL_MIN_IDLE_MINUTES of idle evidence both are fitted on every step together.
+
     Args:
         stats: thermal_statistics() result (or a merge of them)
         step: step length in minutes the statistics were gathered at
 
     Returns:
-        dict with tau_hours, heat_rate, samples (decayed step count, rounded) and rmse (degrees C per step), or None
-        when there is less than THERMAL_MIN_SAMPLES_MINUTES of evidence or the fit lies outside the plausible bounds
+        dict with tau_hours, heat_rate, samples (decayed step count, rounded) and rmse (degrees C per step over every step),
+        or None when there is less than THERMAL_MIN_SAMPLES_MINUTES of evidence or the fit lies outside the plausible bounds
     """
     if not valid_thermal_statistics(stats) or stats["weight"] * step < THERMAL_MIN_SAMPLES_MINUTES:
         return None
     xtx, xty = stats["xtx"], stats["xty"]
-    solution = solve_linear(xtx, xty)
-    if solution is None:
-        return None
+    idle, active = stats["idle"], stats["active"]
+    if idle["weight"] * step >= THERMAL_MIN_IDLE_MINUTES and idle["xtx"][0][0] > 0:
+        k = idle["xty"][0] / idle["xtx"][0][0]
+        h = (active["xty"][1] - k * active["xtx"][0][1]) / active["xtx"][1][1] if active["xtx"][1][1] > 0 else 0.0
+        # Warming can't be negative: none was seen
+        solution = [k, max(h, 0.0)]
+    else:
+        solution = solve_linear(xtx, xty)
+        if solution is None:
+            return None
+        if solution[1] < 0 and xtx[0][0] > 0:
+            # A slightly negative heat term (charging that happened to coincide with cooling) means none was seen, so fit
+            # the time constant alone rather than dropping the model
+            solution = [xty[0] / xtx[0][0], 0.0]
     k, h = solution
-    if h < 0 and xtx[0][0] > 0:
-        # Warming can't be negative: a slightly negative heat term (charging that happened to coincide with cooling) means
-        # none was seen, so fit the time constant alone rather than dropping the model
-        k, h = xty[0] / xtx[0][0], 0.0
-        solution = [k, h]
     dt_hours = step / 60.0
     if k <= 0:
         return None
@@ -390,9 +465,9 @@ class BatteryThermal:
     the functions above.
     """
 
-    def battery_thermal_ambient(self, minutes_back, minutes_forward):
+    def battery_thermal_ambient(self, minutes_back, minutes_forward, step=PREDICT_STEP):
         """
-        The outdoor temperature from the temperature component's sensor, past and forecast.
+        The outdoor temperature from the temperature component's sensor, past and forecast, every step minutes.
 
         Returns:
             (past, future): degrees C keyed by minutes ago and by minutes ahead; both empty without the sensor
@@ -400,7 +475,7 @@ class BatteryThermal:
         results = self.get_state_wrapper("sensor." + self.prefix + "_temperature", attribute="results")
         if not isinstance(results, dict):
             return {}, {}
-        return ambient_from_results(results, self.now_utc, minutes_back, minutes_forward, PREDICT_STEP)
+        return ambient_from_results(results, self.now_utc, minutes_back, minutes_forward, step)
 
     def battery_thermal_history(self, entity_id, days, required_unit=None):
         """
@@ -519,9 +594,10 @@ class BatteryThermal:
         and its forecast can be judged before the plan uses them.
 
         The model's least squares sums (battery_thermal.thermal_statistics) are kept in storage, so the fit builds up over
-        months without reading months of history. Each cycle adds the steps since the last one from the in-memory battery
-        temperature and battery level (soc_kw_h0) histories, with the outdoor temperature from the temperature component,
-        and scales the older evidence to halve every BATTERY_THERMAL_HALF_LIFE_DAYS. With nothing stored yet the sums are
+        months without reading months of history. Each cycle adds the steps after the last one added that ended at least
+        BATTERY_THERMAL_SETTLE_MINUTES ago (so their readings are all in), from the in-memory battery temperature and battery
+        level (soc_kw_h0) histories, with the outdoor temperature from the temperature component, and scales the older
+        evidence to halve every BATTERY_THERMAL_HALF_LIFE_DAYS. battery_thermal_last is the end of the last step added. With nothing stored yet the sums are
         seeded from BATTERY_THERMAL_FIT_DAYS of history, retried hourly at first and then less often, up to daily, until
         that finds data.
 
@@ -556,30 +632,42 @@ class BatteryThermal:
                 temperature = average_temperature_minutes([self.battery_thermal_history(entity_id, BATTERY_THERMAL_FIT_DAYS) for entity_id in entity_ids])
                 soc_kwh = self.battery_thermal_history(self.prefix + ".soc_kw_h0", BATTERY_THERMAL_FIT_DAYS, required_unit="kWh")
                 ambient, _ = self.battery_thermal_ambient(history_minutes, 0)
-                stats = thermal_statistics(temperature, battery_power_from_soc(soc_kwh, history_minutes, step), ambient, history_minutes, step, max_power=self.battery_thermal_max_power())
+                # Up to the newest step whose readings are all in (BATTERY_THERMAL_SETTLE_MINUTES)
+                newest = BATTERY_THERMAL_SETTLE_MINUTES + step
+                power = battery_power_from_soc(soc_kwh, history_minutes, step, newest_minute=newest)
+                stats = thermal_statistics(temperature, power, ambient, history_minutes, step, newest_minute=newest, max_power=self.battery_thermal_max_power())
                 if stats["samples"]:
                     self.battery_thermal_stats = stats
-                    self.battery_thermal_last = self.now_utc
+                    # On a whole minute, as the histories are keyed by whole minutes ago, so later cycles' steps meet exactly
+                    self.battery_thermal_last = self.now_utc.replace(second=0, microsecond=0) - timedelta(minutes=BATTERY_THERMAL_SETTLE_MINUTES)
                     self.battery_thermal_dirty = True
                     self.battery_thermal_seed_attempts = 0
                 self.log("Battery thermal model seeded from {} steps of history ({} temperature, {} battery level and {} outdoor temperature minutes)".format(stats["samples"], len(temperature), len(soc_kwh), len(ambient) * step))
         elif soc_fresh and self.battery_thermal_last is not None:
-            elapsed_minutes = (self.now_utc - self.battery_thermal_last).total_seconds() / 60.0
-            # The steps that start at or after the last update, as far back as the in-memory histories reach
-            oldest = min(int(elapsed_minutes // step) * step, BATTERY_TEMPERATURE_HISTORY_DAYS * 24 * 60 - step)
-            if oldest >= step:
-                ambient, _ = self.battery_thermal_ambient(oldest, 0)
-                power = battery_power_from_soc(self.soc_kwh_history, oldest, step)
-                if self.battery_thermal_restored:
-                    # The battery level history is Predbat's own, so it reads flat while Predbat was down and would count any
-                    # charging then as idle: after a restart the gap since the last save is skipped (only decayed)
-                    new = thermal_statistics({}, {}, {}, 0, step)
-                    self.battery_thermal_restored = False
-                else:
-                    new = thermal_statistics(self.battery_temperature_history, power, ambient, oldest, step, max_power=self.battery_thermal_max_power())
-                decay = 0.5 ** (elapsed_minutes / (24 * 60) / BATTERY_THERMAL_HALF_LIFE_DAYS)
+            since = int((self.now_utc - self.battery_thermal_last).total_seconds() // 60)
+            new = thermal_statistics({}, {}, {}, 0, step)
+            if self.battery_thermal_restored:
+                # The battery level history is Predbat's own, so it reads flat while Predbat was down and would count any
+                # charging then as idle: after a restart every step up to now is skipped (only decayed)
+                count = max(-(-since // step), 0)
+                self.battery_thermal_restored = False
+            else:
+                # The steps that start where the last one added ended and end at least BATTERY_THERMAL_SETTLE_MINUTES ago,
+                # by their start in whole minutes ago
+                count = max(since - BATTERY_THERMAL_SETTLE_MINUTES, 0) // step
+                newest = since - (count - 1) * step
+                # No further back than the in-memory histories reach, with the power before the oldest step for the idle test
+                # (the battery level history's oldest minute is BATTERY_TEMPERATURE_HISTORY_DAYS days less one minute ago)
+                limit = BATTERY_TEMPERATURE_HISTORY_DAYS * 24 * 60 - 1 - THERMAL_IDLE_SETTLE_MINUTES - step
+                oldest = since if since <= limit else newest + (limit - newest) // step * step
+                if count and oldest >= newest:
+                    ambient, _ = self.battery_thermal_ambient(oldest, 0, step=1)
+                    power = battery_power_from_soc(self.soc_kwh_history, oldest + THERMAL_IDLE_SETTLE_MINUTES, step, newest_minute=newest)
+                    new = thermal_statistics(self.battery_temperature_history, power, ambient, oldest, step, newest_minute=newest, max_power=self.battery_thermal_max_power())
+            if count:
+                decay = 0.5 ** (count * step / (24 * 60) / BATTERY_THERMAL_HALF_LIFE_DAYS)
                 self.battery_thermal_stats = thermal_statistics_merge(self.battery_thermal_stats, new, decay)
-                self.battery_thermal_last = self.now_utc
+                self.battery_thermal_last += timedelta(minutes=count * step)
                 self.battery_thermal_dirty = True
 
         previous = self.battery_thermal_model

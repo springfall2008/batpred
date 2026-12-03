@@ -14,11 +14,14 @@ from datetime import datetime, timedelta, timezone
 
 import tempfile
 
+import battery_thermal
 from battery_thermal import (
     BATTERY_THERMAL_FIT_DAYS,
     BATTERY_THERMAL_HALF_LIFE_DAYS,
     BATTERY_THERMAL_RETRY_MINUTES,
+    BATTERY_THERMAL_SETTLE_MINUTES,
     BATTERY_THERMAL_STORE_KEY,
+    THERMAL_IDLE_SETTLE_MINUTES,
     ambient_from_results,
     battery_power_from_soc,
     plan_power_minutes,
@@ -28,6 +31,8 @@ from battery_thermal import (
     thermal_forecast,
     thermal_statistics,
     thermal_statistics_merge,
+    thermal_step_group,
+    thermal_sums,
     valid_thermal_statistics,
 )
 from const import BATTERY_TEMPERATURE_HISTORY_DAYS, PREDICT_STEP, TIME_FORMAT
@@ -81,7 +86,8 @@ def simulate_absolute(model, days):
         soc_kwh[minute_absolute] = soc
         power = power_at(minute_absolute)
         target = model.get("alpha", 1.0) * ambient_at(minute_absolute) + model.get("offset", 0.0)
-        temp += dt_hours * ((target - temp) / model["tau_hours"] + model["heat_rate"] * power)
+        # The heat of charging can reach the temperature sensor late (lag_minutes), as it spreads through the battery
+        temp += dt_hours * ((target - temp) / model["tau_hours"] + model["heat_rate"] * power_at(minute_absolute - model.get("lag_minutes", 0)))
         # Alternate the direction of the battery level change so the level stays in range; the fit uses |power|
         soc += power * dt_hours * (1 if (minute_absolute // (24 * 60)) % 2 == 0 else -1)
     return temperature, soc_kwh
@@ -158,9 +164,17 @@ def test_fit_and_forecast_edges():
         "yty": sum(y * y for y in ys),
         "weight": 400.0,
         "samples": 400,
+        "idle": thermal_sums(),
+        "active": thermal_sums(),
     }
     fit = thermal_fit_statistics(stats, step)
     failed = check(failed, fit is not None and fit["heat_rate"] == 0 and 5.0 < fit["tau_hours"] < 7.0, "a slightly negative heat term should fit tau alone, got {}".format(fit))
+
+    # The same in the two stage fit: idle steps give tau, and active steps that cooled a little give no heat rather than none at all
+    idle = {"xtx": [[stats["xtx"][0][0], 0.0], [0.0, 0.0]], "xty": [stats["xty"][0] + 0.001 * stats["xtx"][0][1], 0.0], "yty": stats["yty"], "weight": 400.0}
+    active = {"xtx": [[100.0, 10.0], [10.0, 50.0]], "xty": [k_true * 100.0 - 0.001 * 10.0, k_true * 10.0 - 0.001 * 50.0], "yty": 1.0, "weight": 100.0}
+    fit = thermal_fit_statistics(dict(stats, idle=idle, active=active), step)
+    failed = check(failed, fit is not None and fit["heat_rate"] == 0 and 5.0 < fit["tau_hours"] < 7.0, "a negative two stage heat term should fit no heat, got {}".format(fit))
 
     return failed
 
@@ -188,7 +202,11 @@ def test_fit_ignores_glitches():
         failed = check(failed, abs(glitched["tau_hours"] - clean["tau_hours"]) < 0.05 * clean["tau_hours"], "a glitch should not move tau, {} vs {}".format(glitched["tau_hours"], clean["tau_hours"]))
         failed = check(failed, abs(glitched["heat_rate"] - clean["heat_rate"]) < 0.05 * clean["heat_rate"], "a glitch should not move the heat rate, {} vs {}".format(glitched["heat_rate"], clean["heat_rate"]))
     unlimited = thermal_fit_statistics(thermal_statistics(temperature, power, ambient, history_minutes, STEP), STEP)
-    failed = check(failed, unlimited is None or abs(unlimited["tau_hours"] - clean["tau_hours"]) > 0.2 * clean["tau_hours"], "without a power limit the dropped reading should distort the fit (so the test means something), got {}".format(unlimited))
+    failed = check(
+        failed,
+        unlimited is None or abs(unlimited["tau_hours"] - clean["tau_hours"]) > 0.2 * clean["tau_hours"] or abs(unlimited["heat_rate"] - clean["heat_rate"]) > 0.2 * clean["heat_rate"],
+        "without a power limit the dropped reading should distort the fit (so the test means something), got {}".format(unlimited),
+    )
 
     # A NaN in stored sums is not valid, so it is reseeded rather than merged into every later fit
     nan_stats = dict(stats)
@@ -486,18 +504,22 @@ def test_fetch_integration(my_predbat):
         failed = check(failed, logged and "thermal [" in logged[-1], "the first forecast after a restart should use the stored fit, got {}".format(logged[-1:]))
         my_predbat.battery_thermal_update(soc_fresh=True)
         failed = check(failed, my_predbat.battery_thermal_loaded and all(read[1] != days for read in reads), "a restart should read the store, not the history, read {}".format(reads))
-        # Saved at +10 minutes, restarted at +30: the battery level history is Predbat's own and reads flat while it was down,
-        # so the 4 steps between are skipped and the stored evidence only decays by age
+        # Saved at +10 minutes with the steps to 5 minutes ago, restarted at +30: the battery level history is Predbat's own and
+        # reads flat while it was down, so the 7 steps up to now are skipped and the stored evidence only decays by age
         failed = check(
             failed, my_predbat.battery_thermal_stats["samples"] == seeded + 2 and my_predbat.battery_thermal_model is not None, "a restart should skip the steps since the save, got {}".format(my_predbat.battery_thermal_stats["samples"] - seeded)
         )
-        decay = 0.5 ** ((4 * STEP) / (24 * 60) / BATTERY_THERMAL_HALF_LIFE_DAYS)
+        failed = check(failed, my_predbat.battery_thermal_last == my_predbat.now_utc, "a restart should skip up to now, got {}".format(my_predbat.battery_thermal_last))
+        decay = 0.5 ** ((7 * STEP) / (24 * 60) / BATTERY_THERMAL_HALF_LIFE_DAYS)
         failed = check(failed, abs(my_predbat.battery_thermal_stats["weight"] - stored["stats"]["weight"] * decay) < 1e-6, "the stored evidence should decay by age")
         failed = check(failed, stored.get("sensors") == [TEMP_SENSOR], "the store should record the sensors it was fitted on, got {}".format(stored.get("sensors")))
-        # The cycle after adds its new steps again
+        # Steps start again from the restart, each added once its readings are in
         set_clock(days * 24 * 60 + 7 * STEP)
         my_predbat.battery_thermal_update(soc_fresh=True)
-        failed = check(failed, my_predbat.battery_thermal_stats["samples"] == seeded + 3, "the cycle after a restart should add its step, got {}".format(my_predbat.battery_thermal_stats["samples"] - seeded))
+        failed = check(failed, my_predbat.battery_thermal_stats["samples"] == seeded + 2, "a step since the restart should wait for its readings, got {}".format(my_predbat.battery_thermal_stats["samples"] - seeded))
+        set_clock(days * 24 * 60 + 6 * STEP + STEP + BATTERY_THERMAL_SETTLE_MINUTES)
+        my_predbat.battery_thermal_update(soc_fresh=True)
+        failed = check(failed, my_predbat.battery_thermal_stats["samples"] == seeded + 3, "the first step after a restart should be added once its readings are in, got {}".format(my_predbat.battery_thermal_stats["samples"] - seeded))
 
         # Changed sensors (now two, one per inverter): the stored evidence is for the old one, so the model is seeded again,
         # reading both sensors and averaging them as the live history does
@@ -595,6 +617,8 @@ def test_statistics_merge():
     merged = thermal_statistics_merge(older, newer, 1.0)
     failed = check(failed, merged["samples"] == whole["samples"] and abs(merged["weight"] - whole["weight"]) < 1e-9, "merged halves should count as the whole")
     failed = check(failed, all(abs(merged["xtx"][i][j] - whole["xtx"][i][j]) < 1e-6 for i in range(2) for j in range(2)), "merged xtx should equal the whole")
+    for name in ("idle", "active"):
+        failed = check(failed, abs(merged[name]["weight"] - whole[name]["weight"]) < 1e-9 and whole[name]["weight"] > 0, "merged {} steps should count as the whole".format(name))
     fit = thermal_fit_statistics(merged, STEP)
     failed = check(failed, fit is not None and abs(fit["tau_hours"] - MODEL["tau_hours"]) < 0.05 and fit["rmse"] < 0.001, "merged statistics should fit the model, got {}".format(fit))
     halved = thermal_statistics_merge(older, newer, 0.5)
@@ -602,9 +626,123 @@ def test_statistics_merge():
     fresh = thermal_statistics_merge({"xtx": "bad"}, newer, 0.5)
     failed = check(failed, fresh["weight"] == newer["weight"] and fresh["xtx"] == newer["xtx"] and fresh["xtx"] is not newer["xtx"], "invalid stored statistics should be replaced by a copy of the new")
     failed = check(failed, thermal_fit_statistics({"xtx": None}, STEP) is None, "invalid statistics should not fit")
-    for size in (3, 4):
+    for size in (2, 3, 4):
+        # Older shapes, including this model's sums before the idle and active steps were kept apart, are seeded again
         old_shape = {"xtx": [[1.0] * size for _ in range(size)], "xty": [0.0] * size, "yty": 0.0, "weight": 1000.0, "samples": 1000}
-        failed = check(failed, thermal_fit_statistics(old_shape, STEP) is None, "statistics of an older {} parameter shape should not fit".format(size))
+        failed = check(failed, thermal_fit_statistics(old_shape, STEP) is None and not valid_thermal_statistics(old_shape), "statistics of an older {} parameter shape should not fit".format(size))
+    return failed
+
+
+def test_step_group():
+    """A step with power is active; one is idle only after an hour with none, so the heat of charging has spread first."""
+    failed = False
+    # Charging until 30 minutes ago, keyed by the minutes ago each step starts
+    power = {minute: (0.0 if minute < 30 else 3.0) for minute in range(0, 200, STEP)}
+    failed = check(failed, thermal_step_group(power, 30, STEP) == "active", "a step with power should be active")
+    failed = check(failed, thermal_step_group(power, 10, STEP) is None, "a step soon after power should be in neither group")
+    quiet = {minute: 0.05 for minute in range(0, 200, STEP)}
+    failed = check(failed, thermal_step_group(quiet, 10, STEP) == "idle", "a step after an hour with almost no power should be idle")
+    gap = dict(quiet)
+    del gap[10 + THERMAL_IDLE_SETTLE_MINUTES]
+    failed = check(failed, thermal_step_group(gap, 10, STEP) is None, "a step whose hour before is not all known should not be idle")
+    return failed
+
+
+def test_two_stage_fit_lagged_heat():
+    """
+    When the heat of charging reaches the temperature sensor late, a fit of every step together mistakes the lag for the
+    battery following the outdoor temperature slowly; tau from the idle steps alone is still the battery's own (GH#5919).
+    """
+    failed = False
+    truth = dict(MODEL, lag_minutes=30)
+    history_minutes = 7 * 24 * 60
+    temperature, soc_kwh, ambient = simulate_history(truth, days=7)
+    power = battery_power_from_soc(soc_kwh, history_minutes, STEP)
+    stats = thermal_statistics(temperature, power, ambient, history_minutes, STEP)
+    fit = thermal_fit_statistics(stats, STEP)
+    joint = thermal_fit_statistics(dict(stats, idle=thermal_sums()), STEP)
+    failed = check(failed, fit is not None and abs(fit["tau_hours"] - truth["tau_hours"]) < 0.01 * truth["tau_hours"], "the two stage tau should be the battery's own, got {}".format(fit))
+    failed = check(failed, fit is not None and abs(fit["heat_rate"] - truth["heat_rate"]) < 0.25 * truth["heat_rate"], "the two stage heat rate should be near the truth, got {}".format(fit))
+    failed = check(failed, joint is not None and abs(joint["tau_hours"] - truth["tau_hours"]) > 0.05 * truth["tau_hours"], "the joint fit should be pulled off by the lag (so the test means something), got {}".format(joint))
+    return failed
+
+
+def test_incremental_late_readings(my_predbat):
+    """
+    The newest readings reach the in-memory histories a few minutes late, so each cycle only adds the steps that ended at
+    least BATTERY_THERMAL_SETTLE_MINUTES ago: a day of cycles grown that way fits the model that made the history. Added as
+    soon as they end, the same late readings read flat and the fit is lost (GH#5919).
+    """
+    failed = False
+    late = 4
+    days = 2
+    temperature_abs, soc_abs = simulate_absolute(MODEL, days + 1)
+    start_utc = NOW - timedelta(days=days)
+    results = {(start_utc + timedelta(hours=hour)).strftime(TIME_FORMAT): round(ambient_at(hour * 60), 3) for hour in range(0, (days + 1) * 24 + 1)}
+    fields = [
+        "battery_thermal_model",
+        "battery_thermal_stats",
+        "battery_thermal_last",
+        "battery_thermal_loaded",
+        "battery_thermal_restored",
+        "battery_thermal_dirty",
+        "battery_temperature_history",
+        "soc_kwh_history",
+        "battery_rate_max_charge",
+        "battery_rate_max_discharge",
+        "now_utc",
+        "components",
+        "get_state_wrapper",
+    ]
+    saved = {field: getattr(my_predbat, field) for field in fields}
+
+    def fake_state(entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+        """Serve the outdoor temperature results."""
+        if entity_id == "sensor." + my_predbat.prefix + "_temperature" and attribute == "results":
+            return results
+        return saved["get_state_wrapper"](entity_id, default=default, attribute=attribute, refresh=refresh, required_unit=required_unit, raw=raw)
+
+    def seen(series, minute_absolute):
+        """The last two hours of a 5-minute series step-held onto every minute ago, its newest minutes not yet in."""
+        data = {}
+        for minute in range(0, 2 * 60):
+            source = minute_absolute - max(minute, late)
+            data[minute] = series[source - source % STEP]
+        return data
+
+    def grow(settle):
+        """A day of 5-minute cycles from empty sums, half a minute after each whole minute; the fit they give."""
+        battery_thermal.BATTERY_THERMAL_SETTLE_MINUTES = settle
+        my_predbat.battery_thermal_stats = thermal_statistics({}, {}, {}, 0, STEP)
+        my_predbat.battery_thermal_last = start_utc + timedelta(hours=2)
+        my_predbat.battery_thermal_restored = False
+        for minute_absolute in range(2 * 60 + STEP, days * 24 * 60 + 1, STEP):
+            my_predbat.now_utc = start_utc + timedelta(minutes=minute_absolute, seconds=30)
+            my_predbat.battery_temperature_history = seen(temperature_abs, minute_absolute)
+            my_predbat.soc_kwh_history = seen(soc_abs, minute_absolute)
+            my_predbat.battery_thermal_refresh(soc_fresh=True)
+        return my_predbat.battery_thermal_model, my_predbat.battery_thermal_stats["samples"]
+
+    my_predbat.get_state_wrapper = fake_state
+    my_predbat.components = None
+    my_predbat.battery_thermal_loaded = True
+    my_predbat.battery_rate_max_charge = 6.0 / 60.0
+    my_predbat.battery_rate_max_discharge = 6.0 / 60.0
+    try:
+        model, samples = grow(BATTERY_THERMAL_SETTLE_MINUTES)
+        expected = (days * 24 * 60 - 2 * 60 - BATTERY_THERMAL_SETTLE_MINUTES) // STEP
+        failed = check(failed, samples == expected, "every step should be added once, {} vs {}".format(samples, expected))
+        failed = check(
+            failed,
+            model is not None and abs(model["tau_hours"] - MODEL["tau_hours"]) < 0.02 * MODEL["tau_hours"] and abs(model["heat_rate"] - MODEL["heat_rate"]) < 0.02 * MODEL["heat_rate"],
+            "steps added once their readings are in should fit the model, got {}".format(model),
+        )
+        unsettled, _ = grow(0)
+        failed = check(failed, unsettled is None or abs(unsettled["tau_hours"] - MODEL["tau_hours"]) > 0.2 * MODEL["tau_hours"], "steps added before their readings are in should lose the fit (so the test means something), got {}".format(unsettled))
+    finally:
+        battery_thermal.BATTERY_THERMAL_SETTLE_MINUTES = BATTERY_THERMAL_SETTLE_MINUTES
+        for field, value in saved.items():
+            setattr(my_predbat, field, value)
     return failed
 
 
@@ -675,7 +813,10 @@ def run_battery_thermal_tests(my_predbat=None):
     failed |= test_plan_power_minutes()
     failed |= test_battery_power_from_soc()
     failed |= test_statistics_merge()
+    failed |= test_step_group()
+    failed |= test_two_stage_fit_lagged_heat()
     if my_predbat is not None:
         failed |= test_fetch_integration(my_predbat)
+        failed |= test_incremental_late_readings(my_predbat)
         failed |= test_outdoor_config_warning(my_predbat)
     return failed

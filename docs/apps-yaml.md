@@ -3122,6 +3122,8 @@ to decide how fast the battery can charge or discharge at each step. Watch the `
 - Predbat learns the model from your battery temperature, battery level (`predbat.soc_kw_h0`) and the outdoor temperature.
   It starts from the last week of history, so your Home Assistant recorder must keep `predbat.soc_kw_h0`, and then keeps learning each cycle;
   the evidence is kept in Predbat's storage, with older evidence counting for half every 30 days. Changing **battery_temperature_history** starts the model again from the new sensor's history.
+  Each cycle it learns from the readings up to 15 minutes ago, once they have all arrived.
+- tau is learned from the times the battery has been idle for at least an hour, and the heat rate from the times it is charging or discharging.
 - The fit is published as attributes of `predbat.battery_temperature` and logged (`Battery thermal model fitted ...`):
     - **tau**: how quickly, in hours, the battery follows the outdoor temperature; several hours outdoors, and much longer for a battery the outdoor temperature barely reaches;
     - **heat rate**: how much it warms per kW of charging or discharging.
