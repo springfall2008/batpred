@@ -1630,8 +1630,8 @@ class OpenJournalPrTests(DaemonPathsTestCase):
             ]
             triage_daemon.open_journal_pr("2026-09-09")
             title_cmd = mock_run.call_args_list[2].args[0]
-        self.assertIn("bot/debug-journal-2026-09-09", title_cmd)
-        self.assertNotIn("origin/bot/debug-journal-2026-09-09", title_cmd)
+        self.assertIn("origin/main..bot/debug-journal-2026-09-09", title_cmd)
+        self.assertFalse(any("origin/bot/debug-journal-2026-09-09" in arg for arg in title_cmd))
 
     def _open_with_message(self, message):
         """Open the journal PR with the flush commit carrying this message; return (title, body)."""
@@ -1661,6 +1661,45 @@ class OpenJournalPrTests(DaemonPathsTestCase):
         title, body = self._open_with_message("docs(debug-journal): fold 15 findings\n\nSee #6301 and `fix #4756`.\n")
         self.assertEqual(title, "docs(debug-journal): fold 15 findings")
         self.assertNotIn("WARNING", body)
+
+    def test_a_closing_reference_in_an_earlier_commit_is_flagged(self):
+        """A flush that commits twice: a merge commit or rebase merge lands both messages on main, so a
+        closing reference in the first must be caught even though the tip's message is clean. Uses a
+        real repository, because only real git shows which commits the daemon's log command reads."""
+        clone = triage_daemon.CLONE_DIR
+        branch = "bot/debug-journal-2026-09-09"
+        real_run = subprocess.run
+
+        def git(*args):
+            """Run git in the test clone with a fixed identity."""
+            real_run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+
+        clone.mkdir(parents=True)
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "on main: fixes #1 long ago")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("checkout", "-q", "-b", branch)
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): fold 15 findings\n\nNotes #6301, with the fix #4756 unmerged.")
+        git("commit", "-q", "--allow-empty", "-m", "docs(debug-journal): re-sort the dictionary")
+
+        def fake_run(cmd, *args, **kwargs):
+            """Real git log; canned answers for ls-remote, the PR lookup and the create."""
+            if cmd[:4] == ["git", "-C", str(clone), "log"]:
+                return real_run(cmd, *args, **kwargs)
+            if "ls-remote" in cmd:
+                return MagicMock(returncode=0, stdout="", stderr="")
+            if "list" in cmd:
+                return MagicMock(returncode=0, stdout="[]", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated update.\n")
+        with patch("triage_daemon.subprocess.run", side_effect=fake_run) as mock_run:
+            triage_daemon.open_journal_pr("2026-09-09")
+            create = mock_run.call_args_list[-1].args[0]
+        self.assertIn("create", create)
+        self.assertEqual(create[create.index("--title") + 1], "docs(debug-journal): re-sort the dictionary")
+        self.assertTrue(Path(create[create.index("--body-file") + 1]).read_text().startswith(triage_daemon.JOURNAL_COMMIT_CLOSING_WARNING))
 
     def test_a_closing_keyword_in_the_title_is_defused(self):
         """The title is the flush commit's subject, which can carry a closing keyword too."""

@@ -248,7 +248,7 @@ CLOSING_KEYWORD_REF = re.compile(
 MARKDOWN_CODE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
 JOURNAL_COMMIT_CLOSING_WARNING = (
     "> [!WARNING]\n"
-    "> The commit message on this branch puts a closing keyword (fix, closes, resolves...) straight before an issue or PR "
+    "> A commit message on this branch puts a closing keyword (fix, closes, resolves...) straight before an issue or PR "
     "reference. **Squash-merge this PR**: a merge commit or rebase merge would land that message on main and close what it names."
 )
 JOURNAL_BODY_PLACEHOLDER = "<!-- Replace this line with the pull request body. -->\n"
@@ -1505,10 +1505,13 @@ def open_journal_pr(today):
     # The local branch, not origin/<branch>: both are present after either granted push form
     # (checked), but the local ref is the one the flush definitely created, so reading it needs
     # no assumption about what a push does to remote-tracking refs.
-    # The whole message, not just the subject: its first line is the title, and the rest is checked
-    # for closing references (below). The flush makes one commit, so the tip is its message.
+    # Every commit the branch adds, whole messages, newest first: the first line is the tip's subject,
+    # which is the title, and all of it is checked for closing references (below). The skill asks for
+    # one commit, but a flush that commits again after a failed hook leaves earlier messages that a
+    # merge commit or rebase merge would land on main too. origin/main is what sync_repo() reset to
+    # before the flush branched, so the range is exactly the flush's own commits.
     message = subprocess.run(
-        ["git", "-C", str(CLONE_DIR), "log", "-1", "--format=%B", branch],
+        ["git", "-C", str(CLONE_DIR), "log", "--format=%B", f"origin/main..{branch}"],
         capture_output=True,
         text=True,
         check=False,
@@ -1524,7 +1527,7 @@ def open_journal_pr(today):
     # main verbatim, where a closing reference in it closes that issue or PR. Say so at the top, so the
     # person merging squash-merges (a squash takes the defused title and body instead).
     if commit_has_closing_reference(message):
-        print(f"[triage] journal: the commit message on {branch} has a closing reference", flush=True)
+        print(f"[triage] journal: a commit message on {branch} has a closing reference", flush=True)
         body = f"{JOURNAL_COMMIT_CLOSING_WARNING}\n\n{body}"
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     body_path.write_text(f"{body}\n")
