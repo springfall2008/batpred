@@ -408,6 +408,7 @@ def _test_saving_plan_choice(my_predbat):
         "charge_window_best",
         "charge_limit_best",
         "now_utc",
+        "metric_min_improvement_plan",
     )
     saved = {name: getattr(my_predbat, name, None) for name in names}
     saved_args = dict(my_predbat.args)
@@ -461,12 +462,13 @@ def _test_saving_plan_choice(my_predbat):
         my_predbat.choose_saving_session_plan()
         failed |= _check(calls == [], "the second plan should not be made again within 30 minutes, got {}".format(calls))
 
-        # After 30 minutes it is checked again from the unpriced side; within the margin nothing changes
+        # After 30 minutes it is checked again from the unpriced side; within the margin (metric_min_improvement_plan) nothing changes
         my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=25)
+        my_predbat.metric_min_improvement_plan = 10.0
         costs.update({"now": 480.0, "alt": 475.0})
         my_predbat.choose_saving_session_plan()
         failed |= _check(calls == [("now", False), ("alt", False)], "the plan in force is unpriced, so the alternative should price the session in, got {}".format(calls))
-        failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "a 5p difference is inside the margin, so nothing should change")
+        failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "a 5p difference is inside a 10p metric_min_improvement_plan, so nothing should change")
 
         # Priced in clearly cheaper: switch back
         my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=31)
@@ -519,7 +521,7 @@ def _test_saving_plan_choice(my_predbat):
         failed |= _check(my_predbat.rate_import is priced_import and my_predbat.rate_import.get(session_minute) == 50.0 and my_predbat.rate_export.get(session_minute) == 45.0, "the plan's own rates should be put back")
         failed |= _check(my_predbat.charge_window_best == [{"start": 0, "end": 60}] and my_predbat.charge_limit_best == [5.0], "the plan in force should be put back, got {} {}".format(my_predbat.charge_window_best, my_predbat.charge_limit_best))
         failed |= _check(my_predbat.load_scaling_dynamic == {}, "working out the session's rates should not leave load scaling behind")
-        failed |= _check(octopus_module.SAVING_PLAN_HYSTERESIS_PENCE == 10 and octopus_module.SAVING_PLAN_REEVALUATE_MINUTES == 30, "the margin and re-check interval are documented as 10p and 30 minutes")
+        failed |= _check(octopus_module.SAVING_PLAN_REEVALUATE_MINUTES == 30, "the re-check interval is documented as 30 minutes")
     finally:
         for name in patched:
             if name in my_predbat.__dict__:

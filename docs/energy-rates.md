@@ -280,7 +280,7 @@ in the plan has a baseline, Predbat also makes the plan without those sessions p
 on their predicted net import. Pricing a session in credits every kWh the plan cuts, even those above the baseline that earn nothing, so the plan made without it can
 be cheaper - for example when the baseline is a large export that the battery can't beat. Predbat uses whichever plan is cheaper from its next cycle on:
 
-- A switch between the two needs to save at least 10p, so the plan doesn't flip back and forth.
+- A switch between the two needs to save at least **input_number.predbat_metric_min_improvement_plan** (default 2p), the same margin any new plan must beat the old one by, so the plan doesn't flip back and forth.
 - The second plan is made at most every 30 minutes, or when the joined sessions change, so the extra planning time is small.
 - If any joined session in the plan has no baseline yet, the plan prices the sessions in as usual.
 - `plan_with_session` on **predbat.saving_session_baseline** shows which plan is in use, and `plan_comparison` shows the last comparison: the true cost and expected

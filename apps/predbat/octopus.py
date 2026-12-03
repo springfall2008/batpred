@@ -89,11 +89,10 @@ _ATTRIBUTE_UNSET = object()
 # under OCTOPUS_URL_CACHE_LEGACY_NAME. That file is read only when there is no JSON cache, which is the first
 # start after upgrading, and is saved straight away as JSON. It stops loading 8 hours after the old version last
 # saved it, and the storage cleanup then removes it.
-# Planning saving sessions against their baselines (#2090): how often the second plan is made, the margin a switch
-# between planning with and without the sessions priced in needs, and the plan state that second plan changes
-# beyond what Compare already puts back
+# Planning saving sessions against their baselines (#2090): how often the second plan is made, and the plan state
+# that second plan changes beyond what Compare already puts back. A switch between planning with and without the
+# sessions priced in needs metric_min_improvement_plan in its favour, the margin any new plan must beat the old by
 SAVING_PLAN_REEVALUATE_MINUTES = 30
-SAVING_PLAN_HYSTERESIS_PENCE = 10
 SAVING_PLAN_EXTRA_STATE = (
     "rate_import",
     "rate_export",
@@ -6741,7 +6740,7 @@ class Octopus:
         those above the baseline that Octopus pays nothing for. So when every joined session in the plan has a
         baseline, the plan is also made without them priced in, and each plan is costed with the reward Octopus
         would actually pay on its predicted net import. The cheaper one is used from the next cycle on, by
-        changing which sessions fetch prices in; a switch needs SAVING_PLAN_HYSTERESIS_PENCE in its favour. The
+        changing which sessions fetch prices in; a switch needs metric_min_improvement_plan in its favour. The
         second plan is made at most every SAVING_PLAN_REEVALUATE_MINUTES, or when the sessions change.
         """
         enabled = self.get_arg("octopus_saving_session_baseline", False)
@@ -6783,9 +6782,10 @@ class Octopus:
         self.saving_plan_evaluated = self.now_utc
         cost_priced, cost_unpriced = (cost_now, cost_alt) if priced_now else (cost_alt, cost_now)
         values_priced, values_unpriced = (values_now, values_alt) if priced_now else (values_alt, values_now)
-        if priced_now and cost_unpriced < cost_priced - SAVING_PLAN_HYSTERESIS_PENCE:
+        margin = max(self.metric_min_improvement_plan, 0)
+        if priced_now and cost_unpriced < cost_priced - margin:
             self.set_saving_plan_unpriced(candidates, "planning without the session priced in is cheaper against the baseline ({}p v {}p), replanning without it".format(dp2(cost_unpriced), dp2(cost_priced)))
-        elif not priced_now and cost_priced < cost_unpriced - SAVING_PLAN_HYSTERESIS_PENCE:
+        elif not priced_now and cost_priced < cost_unpriced - margin:
             self.set_saving_plan_unpriced(set(), "planning with the session priced in is cheaper against the baseline ({}p v {}p), replanning with it".format(dp2(cost_priced), dp2(cost_unpriced)))
         else:
             self.log("Octopus: Saving session plan: keeping the plan {} the session priced in (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced)))
