@@ -160,6 +160,10 @@ class Inverter(BatteryCurve):
         the user to look at credentials for hardware they may not even own. Falls back to the
         active component names when the type has no display name.
 
+        The exception is when every active source is a local one such as GivTCP REST: the type's
+        name ("GivEnergy") then reads as its cloud, which that install is not using, so the
+        component is named instead (#6496).
+
         An unset type is not a statement about the hardware. With inverter_type absent from
         apps.yaml the type is "GE" only because nothing said otherwise, so naming GivEnergy told
         the Solis owner in #4990 to go and check credentials for hardware they do not own. The
@@ -174,7 +178,9 @@ class Inverter(BatteryCurve):
         """
         components = getattr(self.base, "components", None)
         names = components.inverter_source_names() if components else []
-        if self.inverter_type_is_assumed() and names:
+        if names and (self.inverter_type_is_assumed() or components.inverter_source_local_hint()):
+            # A local source (GivTCP REST) is named itself even when the type is set: "GivEnergy
+            # returned no data" reads as the cloud, which a GivTCP install is not using (#6496).
             return ", ".join(names)
         name = INVERTER_DEF.get(self.inverter_type, {}).get("name", None)
         if name:
@@ -214,6 +220,10 @@ class Inverter(BatteryCurve):
             return "no inverter_type is set in apps.yaml so {} ({}) is assumed - configured inverter components: {} - set inverter_type to match your inverter, and check any component reported above as in error".format(
                 self.inverter_type_assumed_name(), self.inverter_type, listed
             )
+        local_hint = components.inverter_source_local_hint() if components else None
+        if local_hint:
+            # A local source has no credentials or account to check, so it says what to check (#6496)
+            return local_hint
         return "check the {} credentials and that the account still has this inverter attached".format(self.inverter_source_name())
 
     def _poll_after_write(self, entity_id, matched, refresh=True, required_unit=None):
@@ -357,6 +367,26 @@ class Inverter(BatteryCurve):
             # key is genuinely unconfigured. A bare value there reads back as an entity id and is
             # then looked up as one.
             self.base.args[arg] = self.base.args[arg] + [None] * (self.id + 1 - len(self.base.args[arg]))
+
+    def window_arg_is_users(self, arg):
+        """
+        Whether a window setting in base.args is the user's to check, rather than a component's.
+
+        A component's automatic_config() binds charge_start_time and friends to entities it
+        publishes, so "in base.args" does not mean "in apps.yaml". When such an entity reports
+        nothing, telling the user to check apps.yaml sends them to a file that never named it
+        (#6496). Judged from args_from_apps_yaml, the snapshot taken before any component ran:
+        apps.yaml giving it a value makes it the user's. Presence, not equality - a re: pattern
+        there is resolved in base.args later, so the two legitimately differ. A user entry that a
+        component then overwrote still counts as the user's, which is how it was judged before.
+        A value apps.yaml did not give is the component's only when an inverter component is
+        active; with none, nothing but the user's own config can have put it there.
+        """
+        if arg not in self.base.args:
+            return False
+        if (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg) is not None:
+            return True
+        return not self.inverter_source_active()
 
     def user_configured_entity(self, arg):
         """
@@ -1641,11 +1671,12 @@ class Inverter(BatteryCurve):
                 # real cause is upstream: a cloud account with no devices attached, revoked or
                 # rotated API credentials, or a lapsed entitlement, none of which Predbat can tell
                 # apart from here beyond naming where the data should have come from.
-                if "charge_start_time" in self.base.args:
+                if self.window_arg_is_users("charge_start_time"):
                     # A configured apps.yaml entity that has stopped reporting is the user's own
                     # setup to fix, not a component outage - the same distinction the export
                     # window makes, so the component listing does not point past a broken entity
-                    # at hardware that is fine.
+                    # at hardware that is fine. An entity a component bound itself is that
+                    # component's to answer for, so it takes the branch below (#6496).
                     source = "charge_start_time"
                     hint = "check the charge_start_time/charge_end_time entities in apps.yaml are reporting"
                 else:
@@ -1765,9 +1796,11 @@ class Inverter(BatteryCurve):
         if discharge_start is None or discharge_end is None:
             # Name the source that came back empty, as the charge window does - "discharge_start is
             # None" sends users to apps.yaml, which is the one thing that is fine here.
-            if export_source == "discharge_start_time":
+            if export_source == "discharge_start_time" and self.window_arg_is_users("discharge_start_time"):
                 hint = "check the discharge_start_time/discharge_end_time entities in apps.yaml are reporting"
             else:
+                # An entity a component bound itself is that component's to answer for (#6496)
+                export_source = self.inverter_source_name()
                 hint = self.inverter_source_hint()
             self.log("Warn: Inverter {} unable to read Export window - {} returned no data, {}, will retry next update".format(self.id, export_source, hint))
             self.base.record_status("Warn: Inverter {} unable to read Export window - {} returned no data, {}".format(self.id, export_source, hint), had_errors=True)

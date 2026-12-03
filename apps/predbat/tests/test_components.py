@@ -443,6 +443,35 @@ def test_inverter_source_status_lists_components_and_errors(my_predbat):
     return False
 
 
+def test_inverter_source_local_hint(my_predbat):
+    """inverter_source_local_hint() gives a hint only when every active inverter source has one (#6496).
+
+    It decides whether the "returned no data" warning says what to check on a local source, or asks
+    for the cloud credentials, which a GivTCP REST install does not have.
+    """
+    base = LoggingMockBase()
+    comps = Components(base)
+    assert comps.inverter_source_local_hint() is None, "no active source must keep the usual wording"
+    comps.components["givtcp"] = FakeInverterComponent(api_started=True, updated_recently=True)
+    comps.component_tasks["givtcp"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "GivTCP REST alone is a local source"
+    # A non-inverter component alongside must not change the answer.
+    comps.components["storage"] = FakeInverterComponent()
+    comps.component_tasks["storage"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "a non-inverter component is not a source"
+    # GE Cloud used only for an EV charger is not an inverter source either
+    comps.components["gecloud"] = FakeInverterComponent(api_started=True, updated_recently=True)
+    comps.components["gecloud"].inverter_source = False
+    comps.component_tasks["gecloud"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "an EV-charger-only GE Cloud is not an inverter source"
+    comps.components["gecloud"].inverter_source = True
+    assert comps.inverter_source_local_hint() is None, "a cloud source alongside means not all local"
+    local = sorted(name for name, info in COMPONENT_LIST.items() if info.get("inverter_hint"))
+    assert local == ["givtcp"], "only components with no account or credentials carry their own hint: {}".format(local)
+    print("✓ Test passed: inverter_source_local_hint")
+    return False
+
+
 class _RecordingComponent:
     """Fake component that just records which events it received."""
 
@@ -541,6 +570,7 @@ def test_components_all(my_predbat):
         ("gecloud_credentials_gate", test_gecloud_credentials_gate, "GE Cloud Direct and Data start from a key or a partner token hash, still behind their enable switches"),
         ("event_dispatch_respects_configured_prefix", test_event_dispatch_respects_configured_prefix, "event dispatch matches the configured prefix, not the literal word 'predbat' (#4939)"),
         ("inverter_source_status_lists_components_and_errors", test_inverter_source_status_lists_components_and_errors, "configured inverter components are listed with whether each is in error (#4990)"),
+        ("inverter_source_local_hint", test_inverter_source_local_hint, "a local-only inverter source is not reported as a credentials problem (#6496)"),
         ("registry_bool_default_survives_an_empty_apps_yaml_value", test_registry_bool_default_survives_an_empty_apps_yaml_value, "a registry default applies to an absent or empty apps.yaml key, and an explicit False still opts out (#5186)"),
         ("registry_align_minute_reaches_the_component", test_registry_align_minute_reaches_the_component, "the registry's align_minute reaches the component, and only Teslemetry sets it"),
     ]
