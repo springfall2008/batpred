@@ -413,6 +413,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.dashboard_index = []
         self.dashboard_index_app = {}
         self.dashboard_values = {}
+        self.republish_pending = False
         self.prefix = self.args.get("prefix", "predbat")
         self.current_status = None
         # The status sensor's state (unclamped) and detail as last written, so a repeated warning can keep both
@@ -2754,6 +2755,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         self.check_entity_refresh()
         self.validate_config_check_retry()
+        if self.republish_pending:
+            self.republish_pending = False
+            self.republish_dashboard()
         if not self.prediction_started:
             # A car's charging slots cancelled or resumed by dynamic load - replan now, not in 5 minutes
             self.dynamic_load_car_poll()

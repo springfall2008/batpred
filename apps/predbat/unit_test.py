@@ -33,6 +33,7 @@ from tests.test_plot import run_plot_tests
 from tests.test_predict_pv_power import run_predict_pv_power_tests
 from tests.test_dashboard_device_class import test_dashboard_device_class, test_dashboard_attribute_keys
 from tests.test_inverter_config_sensor import test_inverter_config_sensor
+from tests.test_republish_dashboard import test_republish_dashboard
 from tests.test_solar_surplus import run_solar_surplus_tests
 from tests.test_kernel_parity import run_kernel_parity_tests, run_model_kernel_tests
 from tests.test_prediction_batch import run_prediction_batch_tests
@@ -738,6 +739,7 @@ def main():
         ("dashboard_device_class", test_dashboard_device_class, "Dashboard sensor device_class regression tests (#3352)", False),
         ("dashboard_attribute_keys", test_dashboard_attribute_keys, "Dashboard sensor HA attribute keys spelt correctly, soc_kw_best_h* in kWh (#6388)", False),
         ("inverter_config_sensor", test_inverter_config_sensor, "Aggregated static prediction inputs published as sensor.<prefix>_inverter_config", False),
+        ("republish_dashboard", test_republish_dashboard, "Dashboard items are posted again after the Home Assistant web socket reconnects", False),
         ("solar_surplus", run_solar_surplus_tests, "Solar surplus power and force export slot sensor tests", False),
         ("model_kernel", run_model_kernel_tests, "Model tests run with the C++ prediction kernel enabled", False),
         ("kernel_parity", run_kernel_parity_tests, "C++ prediction kernel vs Python engine parity tests", False),
