@@ -1595,6 +1595,18 @@ def _test_device_refresh_failed_read_retried(my_predbat):
         if reads:
             print("ERROR: a successful refresh should not be repeated before the next 6-hour mark, got reads {}".format(reads))
             return 1
+        # An endpoint that keeps failing is retried once per 6-hour mark, not every hour, so it cannot spend the allowance
+        fail[0] = True
+        await run_at(6 * 60)
+        await run_at(7 * 60)
+        if ge_cloud.device_refresh_retry_at is not None or ge_cloud.device_refresh_pending:
+            print("ERROR: a retry that also failed should wait for the next 6-hour mark, pending {} retry at {}".format(ge_cloud.device_refresh_pending, ge_cloud.device_refresh_retry_at))
+            return 1
+        reads.clear()
+        await run_at(8 * 60)
+        if reads:
+            print("ERROR: a failed retry should not be retried again before the next mark, got reads {}".format(reads))
+            return 1
         return 0
 
     return run_async(test())

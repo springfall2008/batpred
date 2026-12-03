@@ -3031,14 +3031,18 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             if self.device_refresh_pending and retry_due and not self.rate_limit_active():
                 refresh_refusals = self.rate_limit_refusals
                 refresh_failures = self.failed_reads
+                was_retry = self.device_refresh_retry_at is not None
                 refreshed = await self.refresh_devices()
                 refused = self.rate_limit_refusals != refresh_refusals
                 failed = self.failed_reads != refresh_failures
                 # Kept pending when GivEnergy refused it, so it is made once calls are answered. refresh_devices() cannot
                 # tell a failed read from an unchanged list, so one that failed for another reason (a timeout, a 5xx) is
-                # tried again after DEVICE_REFRESH_RETRY_SECONDS rather than waiting for the next 6-hour mark
-                self.device_refresh_pending = refused or failed
-                self.device_refresh_retry_at = self.now_utc_exact + timedelta(seconds=DEVICE_REFRESH_RETRY_SECONDS) if failed and not refused else None
+                # tried again once, DEVICE_REFRESH_RETRY_SECONDS later, rather than waiting for the next 6-hour mark. Only
+                # once: each attempt can cost up to 2 x RETRIES calls, so an endpoint that keeps failing retried every hour
+                # would spend the daily allowance on its own
+                retry = failed and not refused and not was_retry
+                self.device_refresh_pending = refused or retry
+                self.device_refresh_retry_at = self.now_utc_exact + timedelta(seconds=DEVICE_REFRESH_RETRY_SECONDS) if retry else None
                 if refreshed is not None:
                     devices_changed = True
                     new_devices = refreshed
