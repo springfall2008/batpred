@@ -24,7 +24,7 @@ from web_metrics_dashboard import get_metrics_dashboard_body
 
 def _cost_block(body):
     """Return the JS source from the money helpers up to the end of mdRenderCost."""
-    start = body.index("function mdMoney(")
+    start = body.index("function mdPence(")
     end = body.index("document.getElementById('mdCostCards')", start)
     return body[start:end]
 
@@ -56,15 +56,16 @@ def test_metrics_dashboard_cost_colours(my_predbat):
         + "\nconsole.log(JSON.stringify(["
         + "mdMoney('\\u00A3', -1775), mdMoney('\\u00A3', 126), mdMoney('\\u00A3', undefined),"
         + "mdCostClass(-1775), mdCostClass(126), mdCostClass(0), mdCostClass(undefined),"
-        + "mdSavingClass(220), mdSavingClass(-50), mdSavingClass(0), mdSavingClass(undefined)"
+        + "mdSavingClass(220), mdSavingClass(-50), mdSavingClass(0), mdSavingClass(undefined),"
+        + "mdMoney('\\u00A3', -0.4), mdCostClass(-0.4), mdSavingClass(-0.3), mdSavingClass(0.3), mdMoney('\\u00A3', NaN)"
         + "]));"
     )
-    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    result = subprocess.run([node, "-e", script], capture_output=True, encoding="utf-8", timeout=30, check=False)
     if result.returncode != 0:
         print("ERROR: node failed: {}".format(result.stderr))
         return True
     got = json.loads(result.stdout)
-    expected = ["-£17.75", "£1.26", "£—", "md-status-ok", "", "", "", "md-status-ok", "md-status-warn", "", ""]
+    expected = ["-£17.75", "£1.26", "£—", "md-status-ok", "", "", "", "md-status-ok", "md-status-warn", "", "", "£0.00", "", "", "", "£—"]
     if got != expected:
         print("ERROR: money helpers returned {} expected {}".format(got, expected))
         failed = True
