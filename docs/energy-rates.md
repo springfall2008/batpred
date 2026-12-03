@@ -273,7 +273,20 @@ Once a plan has been made, each session in `sessions` also shows how the plan wo
 (`predicted_net`), whether each half hour beats the baseline (`beats_baseline`), the `expected_reward_pence` and `expected_octopoints`, what Predbat's plan
 currently credits the session with (`plan_assumed_pence`: the session rate on every kWh exported, with no baseline) and the difference (`correction_pence`).
 `next_expected_reward_pence` is the expected reward for the next joined session. Octopus only pays for the energy beyond the baseline in each half hour, so
-the expected reward is usually well below what the plan assumes. These figures do not change the plan.
+the expected reward is usually well below what the plan assumes. Sessions from the Octopus Energy integration, which only lists Power Down sessions there, show `event_type` as `TURN_DOWN`.
+
+These figures do not change the plan unless you turn on **switch.predbat_octopus_saving_session_baseline** (default Off). With it On, whenever every joined session
+in the plan has a baseline, Predbat also makes the plan without those sessions priced into the rates, and costs both plans with the reward Octopus would really pay
+on their predicted net import. Pricing a session in credits every kWh the plan cuts, even those above the baseline that earn nothing, so the plan made without it can
+be cheaper - for example when the baseline is a large export that the battery can't beat. Predbat uses whichever plan is cheaper from its next cycle on:
+
+- A switch between the two needs to save at least 10p, so the plan doesn't flip back and forth.
+- The second plan is made at most every 30 minutes, or when the joined sessions change, so the extra planning time is small.
+- If any joined session in the plan has no baseline yet, the plan prices the sessions in as usual.
+- `plan_with_session` on **predbat.saving_session_baseline** shows which plan is in use, and `plan_comparison` shows the last comparison: the true cost and expected
+  reward of each plan, in pence, and when it was made.
+
+Joining is unchanged: Octopus pays nothing for missing a baseline, so joining a session never costs anything, and this switch only changes how Predbat plans for it.
 
 Note that Predbat's operational mode **select.predbat_mode** must be set to either 'Control charge'
 or 'Control charge & discharge' for Predbat to be able to manage the battery for the saving session.

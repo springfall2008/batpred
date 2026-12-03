@@ -380,6 +380,262 @@ def _test_predbat_update(my_predbat):
     return failed
 
 
+def _test_saving_plan_choice(my_predbat):
+    """
+    choose_saving_session_plan() plans joined sessions against their baselines (#2090): it compares the plan with
+    the sessions priced in against the plan without, switches only with a margin, re-checks at most every 30
+    minutes, and run_saving_plan_alternative() puts the plan in force and its rates back.
+    """
+    import octopus as octopus_module
+
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = (
+        "args",
+        "saving_baseline",
+        "saving_session_baselines",
+        "octopus_saving_slots",
+        "saving_plan_unpriced",
+        "saving_plan_key",
+        "saving_plan_evaluated",
+        "saving_plan_comparison",
+        "saving_plan_force_replan",
+        "rate_import",
+        "rate_export",
+        "rate_export_max",
+        "load_scaling_dynamic",
+        "charge_window_best",
+        "charge_limit_best",
+        "now_utc",
+    )
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    patched = ("saving_plan_true_cost", "run_saving_plan_alternative", "calculate_plan", "publish_saving_session_baseline", "get_arg")
+    real_get_arg = my_predbat.get_arg
+    try:
+        start = my_predbat.now_utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+        start_str = start.isoformat()
+        end_str = (start + timedelta(hours=1)).isoformat()
+        session = {"start": start_str, "end": end_str, "joined": True, "event_type": "TURN_DOWN", "octopoints_per_kwh": 240, "baseline": [-1.0, -1.0]}
+        slot = {"start": start_str, "end": end_str, "rate": 30.0, "state": True}
+        other_slot = {"start": (start + timedelta(days=1)).isoformat(), "end": (start + timedelta(days=1, hours=1)).isoformat(), "rate": 30.0, "state": True}
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        my_predbat.saving_baseline = SavingBaseline()
+        my_predbat.saving_session_baselines = [session]
+        my_predbat.octopus_saving_slots = [slot, other_slot]
+        my_predbat.saving_plan_unpriced = set()
+        my_predbat.saving_plan_key = None
+        my_predbat.saving_plan_evaluated = None
+        my_predbat.saving_plan_comparison = None
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.publish_saving_session_baseline = lambda: None
+        switch = {"on": True}
+        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+        costs = {"now": 500.0, "alt": 480.0}
+        calls = []
+
+        def fake_true_cost(priced, candidates):
+            calls.append(("now", priced))
+            return costs["now"], [{"start": start_str, "expected_reward_pence": 50}]
+
+        def fake_alternative(priced_now, candidates):
+            calls.append(("alt", priced_now))
+            return costs["alt"], [{"start": start_str, "expected_reward_pence": 70}]
+
+        my_predbat.saving_plan_true_cost = fake_true_cost
+        my_predbat.run_saving_plan_alternative = fake_alternative
+
+        # Cheaper without the session priced in by more than the margin: switch, and ask for a replan
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(my_predbat.saving_plan_unpriced == {start}, "a plan 20p cheaper without the session should leave it unpriced, got {}".format(my_predbat.saving_plan_unpriced))
+        failed |= _check(my_predbat.saving_plan_force_replan, "switching should force a replan")
+        failed |= _check(my_predbat.saving_session_unpriced(start_str) and my_predbat.saving_slots_priced() == [other_slot], "only the unpriced session's slot should be left out, got {}".format(my_predbat.saving_slots_priced()))
+        comparison = my_predbat.saving_plan_comparison or {}
+        failed |= _check(comparison.get("priced_cost_pence") == 500.0 and comparison.get("unpriced_cost_pence") == 480.0 and comparison.get("unpriced_reward_pence") == 70, "comparison should record both plans, got {}".format(comparison))
+
+        # Within 30 minutes and the same sessions: not made again
+        calls.clear()
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=10)
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [], "the second plan should not be made again within 30 minutes, got {}".format(calls))
+
+        # After 30 minutes it is checked again from the unpriced side; within the margin nothing changes
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=25)
+        costs.update({"now": 480.0, "alt": 475.0})
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [("now", False), ("alt", False)], "the plan in force is unpriced, so the alternative should price the session in, got {}".format(calls))
+        failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "a 5p difference is inside the margin, so nothing should change")
+
+        # Priced in clearly cheaper: switch back
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=31)
+        costs.update({"now": 480.0, "alt": 400.0})
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a priced plan 80p cheaper should switch back")
+
+        # A joined session in the plan with no baseline: plan as normal, no second plan
+        calls.clear()
+        my_predbat.saving_plan_unpriced = {start}
+        my_predbat.saving_plan_key = None
+        my_predbat.saving_session_baselines = [dict(session, baseline=None)]
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [] and my_predbat.saving_plan_unpriced == set(), "a session without a baseline should be priced in as normal, calls {}".format(calls))
+
+        # Switched off: always priced in
+        my_predbat.saving_session_baselines = [session]
+        my_predbat.saving_plan_unpriced = {start}
+        switch["on"] = False
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(calls == [] and my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_comparison is None, "switched off, sessions should be priced in")
+
+        # run_saving_plan_alternative(): the rates the second plan sees, and everything put back afterwards
+        del my_predbat.run_saving_plan_alternative
+        my_predbat.rate_import = {minute: 20.0 for minute in range(0, 48 * 60)}
+        my_predbat.rate_export = {minute: 15.0 for minute in range(0, 48 * 60)}
+        my_predbat.rate_export_max = 15.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.charge_window_best = [{"start": 0, "end": 60}]
+        my_predbat.charge_limit_best = [5.0]
+        session_minute = int((start - my_predbat.midnight_utc).total_seconds() // 60)
+        priced_import = dict(my_predbat.rate_import)
+        priced_export = dict(my_predbat.rate_export)
+        my_predbat.load_saving_slot([slot], priced_import, export=False, rate_replicate={})
+        my_predbat.load_saving_slot([slot], priced_export, export=True, rate_replicate={})
+        my_predbat.rate_import, my_predbat.rate_export, my_predbat.load_scaling_dynamic = priced_import, priced_export, {}
+        seen = {}
+
+        def fake_calculate_plan(recompute=True, debug_mode=False, publish=True):
+            seen["rates"] = (my_predbat.rate_import.get(session_minute), my_predbat.rate_export.get(session_minute), my_predbat.rate_import.get(0))
+            seen["publish"] = publish
+            my_predbat.charge_window_best.append({"start": 100, "end": 200})
+            my_predbat.charge_limit_best = [1.0, 2.0]
+
+        my_predbat.calculate_plan = fake_calculate_plan
+        my_predbat.saving_plan_true_cost = lambda priced, candidates: (123.0 if not priced else None, [])
+        result = my_predbat.run_saving_plan_alternative(True, {start})
+        failed |= _check(result[0] == 123.0, "the alternative should be costed unpriced, got {}".format(result))
+        failed |= _check(seen.get("rates") == (20.0, 15.0, 20.0) and seen.get("publish") is False, "the second plan should see the session taken off both rates and not publish, got {}".format(seen))
+        failed |= _check(my_predbat.rate_import is priced_import and my_predbat.rate_import.get(session_minute) == 50.0 and my_predbat.rate_export.get(session_minute) == 45.0, "the plan's own rates should be put back")
+        failed |= _check(my_predbat.charge_window_best == [{"start": 0, "end": 60}] and my_predbat.charge_limit_best == [5.0], "the plan in force should be put back, got {} {}".format(my_predbat.charge_window_best, my_predbat.charge_limit_best))
+        failed |= _check(my_predbat.load_scaling_dynamic == {}, "working out the session's rates should not leave load scaling behind")
+        failed |= _check(octopus_module.SAVING_PLAN_HYSTERESIS_PENCE == 10 and octopus_module.SAVING_PLAN_REEVALUATE_MINUTES == 30, "the margin and re-check interval are documented as 10p and 30 minutes")
+    finally:
+        for name in patched:
+            if name in my_predbat.__dict__:
+                del my_predbat.__dict__[name]
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+    return failed
+
+
+def _test_saving_plan_true_cost(my_predbat):
+    """saving_plan_true_cost(): the plan's metric, plus what pricing the session in credited it, less Octopus's reward."""
+    failed = False
+    if my_predbat is None:
+        return failed
+    start = "2026-12-04T17:00:00+00:00"
+    values = [{"start": start, "expected_reward_pence": 60, "plan_assumed_pence": 150}, {"start": "2026-12-05T17:00:00+00:00", "expected_reward_pence": 99, "plan_assumed_pence": 99}]
+    patched = {
+        "run_prediction_metric": lambda *args, **kwargs: (1000.0, 0, 0, 0, 0, 0, 0, 0),
+        "run_prediction": lambda *args, **kwargs: None,
+        "value_saving_sessions": lambda import_kwh_time, export_kwh_time: values,
+    }
+    try:
+        for name, func in patched.items():
+            setattr(my_predbat, name, func)
+        candidates = {datetime(2026, 12, 4, 17, tzinfo=timezone.utc)}
+        failed |= _check(my_predbat.saving_plan_true_cost(True, candidates)[0] == 1000.0 + 150 - 60, "priced: metric plus what the rates credited, less the reward")
+        failed |= _check(my_predbat.saving_plan_true_cost(False, candidates)[0] == 1000.0 - 60, "unpriced: metric less the reward")
+        values[0]["expected_reward_pence"] = None
+        failed |= _check(my_predbat.saving_plan_true_cost(True, candidates) == (None, None), "no reward, no cost")
+    finally:
+        for name in patched:
+            my_predbat.__dict__.pop(name, None)
+    return failed
+
+
+def _test_saving_plan_end_to_end(my_predbat):
+    """
+    choose_saving_session_plan() on a real plan (#2090): a 17:00-18:00 session priced at 100p on the committed template,
+    with a 10 kWh battery at 60%. Against a baseline of 3 kWh exported each half hour, which the battery can't beat, the
+    session earns nothing either way, so the plan made without it priced in is cheaper and is chosen. Against a baseline
+    of 0.2 kWh imported, exporting through the session earns a reward, so the priced plan is kept. Either way the plan
+    in force and its rates are put back. my_predbat is unused: a fresh instance is loaded, as test_plan_dark_freeze does.
+    """
+    import contextlib
+    import io
+
+    from tests.test_infra import reset_inverter
+    from tests.test_random_scenarios import RANDOM_TEMPLATE, apply_scenario_to_predbat
+    from unit_test import create_predbat
+
+    failed = False
+    session_start, minutes_now = 17 * 60, 15 * 60
+
+    def day(fn):
+        """A per-minute daily profile."""
+        return [fn(minute) for minute in range(1440)]
+
+    scenario = {
+        "id": 0,
+        "seed": 0,
+        "params": {
+            "battery": {"soc_max_kwh": 10.0, "initial_soc_percent": 60.0, "rate_max_charge_kw": 3.0, "rate_max_discharge_kw": 3.0},
+            "inverter": {"hybrid": True, "inverter_limit_kw": 5.0, "export_limit_kw": 5.0},
+            "clock": {"minutes_now": minutes_now},
+            "load_scaling": {"nominal": 1.0, "pv10": 1.0, "pv90": 1.0},
+        },
+        "data": {
+            "rate_import_day": day(lambda minute: 25.0),
+            "rate_export_day": day(lambda minute: 15.0),
+            "load_day_kwh": day(lambda minute: 0.5 / 60.0),
+            "pv_day_kw": day(lambda minute: 3.0 if 8 * 60 <= minute < 16 * 60 else 0.0),
+        },
+    }
+    for baseline, expect_unpriced in (([-3.0, -3.0], True), ([0.2, 0.2], False)):
+        predbat = create_predbat()
+        with contextlib.redirect_stdout(io.StringIO()):
+            reset_inverter(predbat)
+            predbat.read_debug_yaml(RANDOM_TEMPLATE)
+            predbat.config_root = "./"
+            predbat.save_restore_dir = "./"
+            predbat.load_user_config()
+            apply_scenario_to_predbat(predbat, scenario)
+            predbat.args["threads"] = 0
+            predbat.plan_valid = False
+            predbat.debug_enable = False
+            start = predbat.midnight_utc + timedelta(minutes=session_start)
+            slot = {"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "rate": 100.0, "state": True}
+            predbat.octopus_saving_slots = [slot]
+            rate_import, rate_export = dict(predbat.rate_import), dict(predbat.rate_export)
+            predbat.load_saving_slot([slot], rate_import, export=False, rate_replicate={})
+            predbat.load_saving_slot([slot], rate_export, export=True, rate_replicate={})
+            predbat.rate_import, predbat.rate_export = rate_import, rate_export
+            predbat.rate_export_max = max(rate_export.values())
+            predbat.calculate_plan(recompute=True)
+            predbat.args["octopus_saving_session"] = "event.test_saving_session"
+            predbat.saving_baseline = SavingBaseline()
+            predbat.import_today, predbat.export_today = {}, {}
+            predbat.saving_session_baselines = [{"start": slot["start"], "end": slot["end"], "joined": True, "event_type": "TURN_DOWN", "octopoints_per_kwh": 800, "baseline": baseline}]
+            real_get_arg = predbat.get_arg
+            predbat.get_arg = lambda name, *args, real_get_arg=real_get_arg, **kwargs: True if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+            before = (list(predbat.export_window_best), list(predbat.export_limits_best), predbat.rate_import[session_start], predbat.rate_export[session_start])
+            predbat.choose_saving_session_plan()
+        after = (list(predbat.export_window_best), list(predbat.export_limits_best), predbat.rate_import[session_start], predbat.rate_export[session_start])
+        comparison = predbat.saving_plan_comparison or {}
+        failed |= _check(bool(predbat.saving_plan_unpriced) == expect_unpriced, "baseline {}: expected unpriced {} from {}".format(baseline, expect_unpriced, comparison))
+        failed |= _check(predbat.saving_plan_force_replan == expect_unpriced, "baseline {}: a switch, and only a switch, should force a replan".format(baseline))
+        failed |= _check(before == after, "baseline {}: the plan in force and its rates should be put back, {} became {}".format(baseline, before, after))
+        if expect_unpriced:
+            failed |= _check(comparison.get("priced_reward_pence") == 0, "a baseline the battery can't beat should earn nothing, got {}".format(comparison))
+        else:
+            failed |= _check(comparison.get("priced_reward_pence", 0) > comparison.get("unpriced_reward_pence", 0), "the priced plan should earn more reward, got {}".format(comparison))
+    return failed
+
+
 def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
@@ -388,7 +644,8 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    if _test_predbat_update(my_predbat):
-        print("ERROR: _test_predbat_update failed")
-        failed = True
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end):
+        if test(my_predbat):
+            print("ERROR: {} failed".format(test.__name__))
+            failed = True
     return failed

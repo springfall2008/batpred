@@ -6341,6 +6341,10 @@ class Plan:
                 # The chosen plan's import/export running totals, to value saving sessions against their baseline (#2090)
                 self.import_kwh_time_best = import_kwh_time
                 self.export_kwh_time_best = export_kwh_time
+            elif save == "saving":
+                # A plan's running totals, to cost it against the saving session baselines (choose_saving_session_plan())
+                self.import_kwh_time_saving = import_kwh_time
+                self.export_kwh_time_saving = export_kwh_time
             if save == "best" or save == "compare" or save == "yesterday":
                 self.predict_soc_best = pred.predict_soc_best
                 self.predict_iboost_best = pred.predict_iboost_best
