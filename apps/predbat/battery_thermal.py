@@ -278,7 +278,7 @@ def thermal_statistics(temperature, power, ambient, history_minutes, step, newes
     Args:
         temperature: battery temperature in degrees C keyed by minutes ago
         power: magnitude of the battery power in kW over the step starting at each minute ago (battery_power_from_soc);
-            for the idle steps it is read back THERMAL_IDLE_SETTLE_MINUTES before history_minutes
+            a step is only idle when the power for THERMAL_IDLE_SETTLE_MINUTES before it is known too
         ambient: outdoor temperature in degrees C keyed by minutes ago
         history_minutes: the oldest step to use, in minutes ago
         step: step length in minutes
@@ -363,8 +363,9 @@ def thermal_fit_statistics(stats, step):
     """
     Solve thermal statistics for the model.
 
-    tau comes from the idle steps and the heat rate from the active ones with tau held (see THERMAL_IDLE_SETTLE_MINUTES);
-    with less than THERMAL_MIN_IDLE_MINUTES of idle evidence both are fitted on every step together.
+    tau comes from the idle steps and the heat rate from the active ones with tau held (see THERMAL_IDLE_SETTLE_MINUTES).
+    With less than THERMAL_MIN_IDLE_MINUTES of idle evidence, or when that fit lies outside the plausible bounds (too few
+    active steps to pin the heat rate, say), both are fitted on every step together instead.
 
     Args:
         stats: thermal_statistics() result (or a merge of them)
@@ -372,7 +373,7 @@ def thermal_fit_statistics(stats, step):
 
     Returns:
         dict with tau_hours, heat_rate, samples (decayed step count, rounded) and rmse (degrees C per step over every step),
-        or None when there is less than THERMAL_MIN_SAMPLES_MINUTES of evidence or the fit lies outside the plausible bounds
+        or None when there is less than THERMAL_MIN_SAMPLES_MINUTES of evidence or no fit lies inside the plausible bounds
     """
     if not valid_thermal_statistics(stats) or stats["weight"] * step < THERMAL_MIN_SAMPLES_MINUTES:
         return None
@@ -382,15 +383,26 @@ def thermal_fit_statistics(stats, step):
         k = idle["xty"][0] / idle["xtx"][0][0]
         h = (active["xty"][1] - k * active["xtx"][0][1]) / active["xtx"][1][1] if active["xtx"][1][1] > 0 else 0.0
         # Warming can't be negative: none was seen
-        solution = [k, max(h, 0.0)]
-    else:
-        solution = solve_linear(xtx, xty)
-        if solution is None:
-            return None
-        if solution[1] < 0 and xtx[0][0] > 0:
-            # A slightly negative heat term (charging that happened to coincide with cooling) means none was seen, so fit
-            # the time constant alone rather than dropping the model
-            solution = [xty[0] / xtx[0][0], 0.0]
+        model = thermal_model_from_solution(stats, [k, max(h, 0.0)], step)
+        if model:
+            return model
+    solution = solve_linear(xtx, xty)
+    if solution is None:
+        return None
+    if solution[1] < 0 and xtx[0][0] > 0:
+        # A slightly negative heat term (charging that happened to coincide with cooling) means none was seen, so fit
+        # the time constant alone rather than dropping the model
+        solution = [xty[0] / xtx[0][0], 0.0]
+    return thermal_model_from_solution(stats, solution, step)
+
+
+def thermal_model_from_solution(stats, solution, step):
+    """
+    The model for a solution [k, h] of the thermal statistics, or None when it lies outside the plausible bounds.
+
+    Returns:
+        dict with tau_hours, heat_rate, samples (decayed step count, rounded) and rmse (degrees C per step over every step)
+    """
     k, h = solution
     dt_hours = step / 60.0
     if k <= 0:
@@ -401,6 +413,7 @@ def thermal_fit_statistics(stats, step):
         return None
     # Residual sum of squares from the sums: y'y - 2 s'X'y + s'X'X s
     size = THERMAL_PARAMETERS
+    xtx, xty = stats["xtx"], stats["xty"]
     sum_squares = stats["yty"] - 2 * sum(solution[i] * xty[i] for i in range(size)) + sum(solution[i] * xtx[i][j] * solution[j] for i in range(size) for j in range(size))
     return {
         "tau_hours": round(tau_hours, 3),

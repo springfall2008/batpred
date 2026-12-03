@@ -176,6 +176,14 @@ def test_fit_and_forecast_edges():
     fit = thermal_fit_statistics(dict(stats, idle=idle, active=active), step)
     failed = check(failed, fit is not None and fit["heat_rate"] == 0 and 5.0 < fit["tau_hours"] < 7.0, "a negative two stage heat term should fit no heat, got {}".format(fit))
 
+    # A few noisy active steps that give an implausible heat rate: the joint fit of every step is used instead of no model
+    history_minutes = 7 * 24 * 60
+    temperature, soc_kwh, ambient = simulate_history(MODEL, days=7)
+    real = thermal_statistics(temperature, battery_power_from_soc(soc_kwh, history_minutes, STEP), ambient, history_minutes, STEP)
+    noisy = {"xtx": [[1.0, 0.0], [0.0, 0.01]], "xty": [0.0, 1.0], "yty": 1.0, "weight": 3.0}
+    fit = thermal_fit_statistics(dict(real, active=noisy), STEP)
+    failed = check(failed, fit is not None and abs(fit["tau_hours"] - MODEL["tau_hours"]) < 0.05, "an implausible two stage fit should fall back to the joint fit, got {}".format(fit))
+
     return failed
 
 
