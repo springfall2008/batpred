@@ -3,8 +3,10 @@
 
 Runs standalone, not through coverage/run_all: the daemon has no dependency on
 apps/predbat, so folding these into TEST_REGISTRY would be a layering violation.
-Run directly with `python3 tools/test_triage_daemon.py`. Every gh/git/claude call is
-mocked - nothing here touches a real repo, GitHub, or Claude Code session.
+Run directly with `python3 tools/test_triage_daemon.py`. Every gh/claude call is mocked, and
+so is every git call but one: test_a_closing_reference_in_an_earlier_commit_is_flagged builds a
+throwaway repository in the test's temporary clone directory and runs real git there, with the
+caller's GIT_* variables and git config kept out. Nothing touches GitHub or a Claude Code session.
 """
 
 import fnmatch
@@ -1669,10 +1671,14 @@ class OpenJournalPrTests(DaemonPathsTestCase):
         clone = triage_daemon.CLONE_DIR
         branch = "bot/debug-journal-2026-09-09"
         real_run = subprocess.run
+        # Hermetic git: none of the caller's GIT_* variables (git exports GIT_DIR and GIT_INDEX_FILE to hooks, which
+        # would point -C at their repository), and no global or system config (commit.gpgsign would sign, or block)
+        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
         def git(*args):
-            """Run git in the test clone with a fixed identity."""
-            real_run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+            """Run git in the test clone with a fixed identity and no signing."""
+            real_run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, env=git_env)
 
         clone.mkdir(parents=True)
         git("init", "-q", "-b", "main")
@@ -1685,7 +1691,7 @@ class OpenJournalPrTests(DaemonPathsTestCase):
         def fake_run(cmd, *args, **kwargs):
             """Real git log; canned answers for ls-remote, the PR lookup and the create."""
             if cmd[:4] == ["git", "-C", str(clone), "log"]:
-                return real_run(cmd, *args, **kwargs)
+                return real_run(cmd, *args, **dict(kwargs, env=git_env))
             if "ls-remote" in cmd:
                 return MagicMock(returncode=0, stdout="", stderr="")
             if "list" in cmd:
