@@ -176,8 +176,9 @@ class ActiveTestInverter:
         self.pause_charge = pause_charge
         self.pause_discharge = pause_discharge
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.current_charge_limit = soc
         self.isCharging = isCharging
         self.isExporting = isExporting

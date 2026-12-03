@@ -1643,7 +1643,7 @@ class Execute:
                     )
                 )
         if not check:
-            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting)
+            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting, isFreezeCharge=isFreezeCharge)
         return new_soc_percent
 
     def export_target_soc_percent(self):

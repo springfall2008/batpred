@@ -213,6 +213,12 @@ def test_solis_gs_current_hold(my_predbat, ha):
             ("an export-only reset releases only the export hold", lambda: (inv.release_current_holds(["discharge"]), rates()), 0.0, full_discharge, None),
             ("voltage unknown: a release keeps the hold, as the write after it can not happen", lambda: (setattr(inv, "battery_voltage", None), inv.release_current_holds(), setattr(inv, "battery_voltage", 50.0), rates()), 0.0, full_discharge, None),
             ("reset or calibration releases every hold before writing full rates", lambda: (inv.release_current_holds(), rates()), full_charge, full_discharge, None),
+            ("charge hold before a 100% target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            # soc_percent rounds 99.5% up to 100, so a hold at a 100% target would stop the top-up short of full (#6501)
+            ("a 100% target reading 100% keeps charging: the hold is released", lambda: at_soc(100, lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True))), full_charge, full_discharge, None),
+            ("and is not re-sent each cycle", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True)), full_charge, full_discharge, 0),
+            # A freeze charge's target is the current SoC, which also reads 100 from 99.5%: a freeze still holds there
+            ("a freeze charge reading 100% still holds at 0 A", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True, isFreezeCharge=True)), 0.0, full_discharge, None),
         ]
         for description, action, expect_charge, expect_discharge, expect_writes in steps:
             writes_before = inv.count_register_writes

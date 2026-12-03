@@ -4048,6 +4048,8 @@ The default options passed in are:
 
 If defined will be called for freeze charge, otherwise, charge_start_service is used for freeze charge also.
 
+Predbat also calls it to hold the battery once a charge reaches its target SoC, except at a 100% target. There it keeps calling charge_start_service and leaves the battery to stop accepting charge when full, because the SoC Predbat reads is rounded and would show 100% while the battery is still topping up.
+
 Note that **switch.predbat_set_charge_freeze** must be turned on for Predbat to plan Freeze Charge activity, and as this is an expert mode option, Predbat's [Expert Mode](customisation.md#expert-mode) must be turned on first.
 
 #### charge_stop_service

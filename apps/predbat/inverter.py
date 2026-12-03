@@ -1854,12 +1854,14 @@ class Inverter(BatteryCurve):
         if INVERTER_TEST:
             self.self_test(minutes_now)
 
-    def mimic_target_soc(self, current_charge_limit, discharge=False):
+    def mimic_target_soc(self, current_charge_limit, discharge=False, freeze=False):
         """
         Function to turn on/off charging based on the current SoC and the set charge limit
 
         Parameters:
             current_charge_limit (float): The target SoC (State of Charge) limit for charging.
+            discharge (bool): The target is for a forced export rather than a charge.
+            freeze (bool): A freeze charge, which holds at the target even at 100%.
 
         Returns:
             None
@@ -1901,6 +1903,12 @@ class Inverter(BatteryCurve):
                 if self.inv_output_charge_control == "current":
                     self.hold_current_at_zero("charge")  # Set charge current to zero (i.e hold SoC)
                 self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is greater than Target SoC {current_charge_limit}. Grid Charge disabled.")
+            elif not freeze and current_charge_limit >= 100 and self.soc_percent == float(current_charge_limit):
+                # At a 100% target keep charging and let the battery stop itself: soc_percent rounds 99.5% up to 100, so a
+                # hold here would stop the top-up and flip-flop as SoC drifts across 99.5%, as adjust_charge_immediate() does not (#6501)
+                self.alt_charge_discharge_enable("charge", True)
+                if self.inv_output_charge_control == "current":
+                    self.release_current_to("charge", charge_power)
             elif self.soc_percent == float(current_charge_limit):  # If SoC target is reached
                 self.alt_charge_discharge_enable("charge", True)  # Make sure charging is on
                 if self.inv_output_charge_control == "current":
@@ -2361,7 +2369,7 @@ class Inverter(BatteryCurve):
         if self.inv_output_charge_control == "current":
             self.set_current_from_power("discharge", new_rate)
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         """
         Adjust the battery charging target SoC % in GivTCP
 
@@ -2417,7 +2425,7 @@ class Inverter(BatteryCurve):
         # Inverters that need on/off controls rather than target SoC
         if not self.inv_has_target_soc:
             if isCharging:
-                self.mimic_target_soc(soc)
+                self.mimic_target_soc(soc, freeze=isFreezeCharge)
             elif isExporting:
                 self.mimic_target_soc(soc, discharge=True)
             else:
