@@ -363,6 +363,13 @@ class ComponentBase(ABC):
         """
         return self.base.car_rate_capped(car_n, rate)
 
+    def car_arg_configured(self, arg, car_n, entity=False):
+        """
+        Whether apps.yaml sets arg for car car_n, as Fetch.car_arg_configured() decides - with entity, only when it
+        names an entity rather than a fixed value.
+        """
+        return self.base.car_arg_configured(arg, car_n, entity=entity)
+
     def update_success_timestamp(self):
         """Update the last success timestamp to the current time"""
         self.last_success_timestamp = datetime.now(timezone.utc)

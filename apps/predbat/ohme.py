@@ -712,7 +712,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         set here on a previous run or written into apps.yaml by hand, or one left over from the Home
         Assistant Ohme integration, which this component replaces.
         """
-        if not self.base.car_arg_configured("car_charging_soc", 0):
+        if not self.car_arg_configured("car_charging_soc", 0):
             return False
         value = self.get_arg("car_charging_soc", default=None, indirect=False)
         entry = value[0] if isinstance(value, list) else value
