@@ -4759,6 +4759,118 @@ def test_force_export_stable_window_presses_button_once(test_name, ha, inv):
     return failed
 
 
+def test_force_export_no_time_window_skips_settle_sleep(test_name, ha, inv, my_predbat):
+    """
+    Regression test for #6490: the 30 second GivTCP settle sleep in adjust_inverter_mode must only run on an
+    inverter that has a time window of its own (has_time_window True).
+
+    A type such as SIG has has_time_window False: its window start/end entities are Predbat's own placeholders
+    and the export is started through the mode select, so a window rewrite leaves nothing on the inverter to
+    settle and the sleep only held back every export start by 30 seconds. GivEnergy (GE, and the GivTCP H M
+    types GS/GS_fb00) keep has_time_window True and still sleep - the workaround is needed there.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    # The INVERTER_DEF rows keep the discriminator the gate relies on
+    for inverter_type, expected in [("SIG", False), ("SE", False), ("FoxESS", False), ("GE", True), ("GS", True), ("GS_fb00", True)]:
+        if INVERTER_DEF[inverter_type].get("has_time_window", True) != expected:
+            print("ERROR: {}: INVERTER_DEF {} has_time_window should be {}".format(test_name, inverter_type, expected))
+            failed = True
+
+    # refresh_config reads it from the row, and a row that leaves it out keeps the sleep
+    unset = object()
+    saved_row_value = INVERTER_DEF["GE"].get("has_time_window", unset)
+    try:
+        for row_value, expected in [(False, False), (True, True), (unset, True)]:
+            if row_value is unset:
+                INVERTER_DEF["GE"].pop("has_time_window", None)
+            else:
+                INVERTER_DEF["GE"]["has_time_window"] = row_value
+            fresh = Inverter(my_predbat, 0, quiet=True)
+            got = vars(fresh).get("inv_has_time_window", unset)
+            if got is unset or got != expected:
+                print("ERROR: {}: has_time_window {} in INVERTER_DEF should give inv_has_time_window {}, got {}".format(test_name, "unset" if row_value is unset else row_value, expected, "unset" if got is unset else got))
+                failed = True
+    finally:
+        if saved_row_value is unset:
+            INVERTER_DEF["GE"].pop("has_time_window", None)
+        else:
+            INVERTER_DEF["GE"]["has_time_window"] = saved_row_value
+
+    saved_args = {key: inv.base.args.get(key, unset) for key in ("discharge_start_time", "discharge_end_time", "discharge_start_hour", "discharge_end_hour", "scheduled_discharge_enable", "inverter_mode")}
+    saved_items = {key: ha.dummy_items.get(key, unset) for key in ("select.discharge_start_time", "select.discharge_end_time", "switch.scheduled_discharge_enable", "number.discharge_target_soc", "select.inverter_mode")}
+    saved_attrs = {key: getattr(inv, key) for key in ("rest_data", "inv_charge_time_format", "inv_time_button_press", "inv_has_ge_eco_toggle", "sleep")}
+    saved_has_time_window = vars(inv).get("inv_has_time_window", unset)
+    saved_last_committed = dict(inv.last_committed)
+    saved_commit_pending = dict(inv.commit_pending)
+
+    sleep_calls = []
+    inv.rest_data = None
+    inv.inv_charge_time_format = "HH:MM:SS"
+    inv.inv_time_button_press = False
+    inv.inv_has_ge_eco_toggle = False
+    inv.sleep = lambda seconds, _c=sleep_calls: _c.append(seconds)
+
+    inv.base.args["discharge_start_time"] = "select.discharge_start_time"
+    inv.base.args["discharge_end_time"] = "select.discharge_end_time"
+    inv.base.args.pop("discharge_start_hour", None)
+    inv.base.args.pop("discharge_end_hour", None)
+    inv.base.args["scheduled_discharge_enable"] = "switch.scheduled_discharge_enable"
+    inv.base.args["inverter_mode"] = "select.inverter_mode"
+
+    ts = datetime.strptime("18:00:00", "%H:%M:%S")
+    te = datetime.strptime("19:00:00", "%H:%M:%S")
+
+    try:
+        for has_time_window in [False, True]:
+            # An export starting: the window moves and the inverter is still in Eco
+            ha.dummy_items["select.discharge_start_time"] = "17:00:00"
+            ha.dummy_items["select.discharge_end_time"] = "17:30:00"
+            ha.dummy_items["switch.scheduled_discharge_enable"] = "off"
+            ha.dummy_items["number.discharge_target_soc"] = inv.reserve_percent
+            ha.dummy_items["select.inverter_mode"] = "Eco"
+            inv.last_committed.pop("export_window", None)
+            inv.inv_has_time_window = has_time_window
+            sleep_calls.clear()
+
+            inv.adjust_force_export(True, ts, te)
+
+            if ha.dummy_items.get("select.discharge_start_time") != "18:00:00":
+                print("ERROR: {}: has_time_window {}: the export window should still be written, start is {}".format(test_name, has_time_window, ha.dummy_items.get("select.discharge_start_time")))
+                failed = True
+            if ha.dummy_items.get("select.inverter_mode") != "Timed Export":
+                print("ERROR: {}: has_time_window {}: the mode should still be set to Timed Export, got {}".format(test_name, has_time_window, ha.dummy_items.get("select.inverter_mode")))
+                failed = True
+            if has_time_window and 30 not in sleep_calls:
+                print("ERROR: {}: an inverter with a time window must still wait 30s for the moved window to settle, got sleep({})".format(test_name, sleep_calls))
+                failed = True
+            if not has_time_window and 30 in sleep_calls:
+                print("ERROR: {}: an inverter with no time window should not wait 30s before starting the export, got sleep({})".format(test_name, sleep_calls))
+                failed = True
+    finally:
+        for key, value in saved_attrs.items():
+            setattr(inv, key, value)
+        if saved_has_time_window is unset:
+            vars(inv).pop("inv_has_time_window", None)
+        else:
+            inv.inv_has_time_window = saved_has_time_window
+        inv.last_committed = saved_last_committed
+        inv.commit_pending = saved_commit_pending
+        for key, value in saved_args.items():
+            if value is unset:
+                inv.base.args.pop(key, None)
+            else:
+                inv.base.args[key] = value
+        for key, value in saved_items.items():
+            if value is unset:
+                ha.dummy_items.pop(key, None)
+            else:
+                ha.dummy_items[key] = value
+
+    return failed
+
+
 def test_force_export_enable_only_flip_skips_settle_sleep(test_name, ha, inv):
     """
     Regression test: turning scheduled export on/off with the window's start/end times unchanged
@@ -7367,6 +7479,9 @@ charge_start_service:
 
     # Regression test: an enable-only flip (times unchanged) must not trigger the GivTCP settle sleep
     failed |= test_force_export_enable_only_flip_skips_settle_sleep("force_export_enable_only_flip_skips_settle_sleep", ha, inv)
+
+    # Regression test for #6490: an inverter with no time window of its own must not wait out the GivTCP settle sleep
+    failed |= test_force_export_no_time_window_skips_settle_sleep("force_export_no_time_window_skips_settle_sleep", ha, inv, my_predbat)
 
     # Regression test for issue #2328: idle (non-export) cycles must not press the button every time
     failed |= test_force_export_off_does_not_press_every_cycle("force_export_off_no_repeat_press", ha, my_predbat)

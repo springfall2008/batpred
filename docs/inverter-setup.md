@@ -4168,8 +4168,13 @@ When True, the inverter has an idle time register which must be set to the start
 
 ### has_time_window
 
-Not currently used by Predbat: setting it to True or False makes no difference to which entities Predbat writes, and
-in particular it does not stop Predbat writing the charge and discharge start and end times.
+When True, the inverter holds a charge/discharge time window of its own, so after Predbat moves the start or end of an
+export window it waits 30 seconds for the change to settle before switching the inverter into export (a workaround for
+GivTCP). When False (as on most non-GivEnergy types, for example SIG, SolarEdge and FoxESS), the window entities are only Predbat's own bookkeeping
+and the export starts straight away. If it is left out of a custom `inverter:` definition it is treated as True.
+
+It makes no difference to which entities Predbat writes, and in particular it does not stop Predbat writing the charge
+and discharge start and end times.
 
 **set_charge_window** and **set_discharge_window** are not `apps.yaml` options either. If you add them to `apps.yaml`
 they are ignored, even when set to `false`. Whether Predbat writes the charge and discharge windows is decided by the

@@ -645,6 +645,9 @@ class Inverter(BatteryCurve):
         self.inv_write_max_retry = INVERTER_DEF[self.inverter_type].get("write_max_retry", INVERTER_MAX_RETRY)
         self.inv_write_backoff = INVERTER_DEF[self.inverter_type].get("write_backoff", False)
         self.inv_has_idle_time = INVERTER_DEF[self.inverter_type]["has_idle_time"]
+        # Whether the inverter holds a charge/discharge time window of its own that a write has to settle into.
+        # Only gates the GivTCP settle sleep in adjust_inverter_mode (#6490); a row that omits it keeps the sleep
+        self.inv_has_time_window = INVERTER_DEF[self.inverter_type].get("has_time_window", True)
         self.inv_can_span_midnight = INVERTER_DEF[self.inverter_type]["can_span_midnight"]
         # A device can restrict its own profile via a can_span_midnight attribute on its charge
         # start time entity, e.g. a same-day EMS behind a Hub whose other inverters can span
@@ -2927,8 +2930,11 @@ class Inverter(BatteryCurve):
                 return
             self.eco_toggle_warned = None
 
-        if changed_start_end:
-            # XXX: Workaround for GivTCP window state update time to take effort
+        if changed_start_end and self.inv_has_time_window:
+            # XXX: Workaround for GivTCP window state update time to take effort. An inverter with no time window
+            # of its own (has_time_window False, e.g. SIG driven through its mode select) only had Predbat's
+            # placeholder window entities rewritten, so there is nothing to settle and the export start would
+            # just be held back 30s (#6490)
             self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
             self.sleep(30)
         old_inverter_mode = self.base.get_arg("inverter_mode", index=self.id)
