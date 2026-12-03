@@ -509,6 +509,11 @@ class ComponentBase(ABC):
         return self.base.config_root
 
     @property
+    def config_root_p(self):
+        """Get the printable configuration root directory (the path the user sees, which can differ from the real one when sandboxed)"""
+        return getattr(self.base, "config_root_p", None) or self.config_root
+
+    @property
     def storage(self):
         """Get the storage component for save/load operations"""
         if hasattr(self, "base") and hasattr(self.base, "components") and self.base.components:
