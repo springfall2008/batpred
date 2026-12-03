@@ -737,8 +737,6 @@ class HAInterface(ComponentBase):
         minutes for a send that could not happen until it returned (#3460). The lock keeps handlers
         one at a time and in arrival order, as they were when awaited inline.
         """
-        if self.ws_callback_lock is None:
-            self.ws_callback_lock = asyncio.Lock()
         task = asyncio.create_task(self.run_service_callback(service_data))
         self.ws_callback_tasks.add(task)
         task.add_done_callback(self.ws_callback_tasks.discard)
@@ -1370,10 +1368,12 @@ class HAInterface(ComponentBase):
         """
         Run a write to a Predbat-published control on a thread, waiting up to HA_SERVICE_CALL_TIMEOUT for it.
 
-        This keeps what routing the write through Home Assistant gave: HA fires the call_service event
-        before it runs the service and sends the websocket result after, and the socket loop then ran the
-        Predbat handler inline on that event (it runs it as a task since #3460), so the caller waited for
-        the handler, capped by the websocket wait, and a handler exception never reached it. Returns the handler's result, or None
+        Routing the write through Home Assistant used to wait for the handler: HA fires the call_service
+        event before it runs the service and sends the websocket result after, and the socket loop ran the
+        Predbat handler inline on that event. Since #3460 the socket loop runs the handler as a task, so that
+        route returns once HA accepts the call, possibly before the handler has applied the value. Running
+        the handler here keeps the guarantee that the caller waits for it, capped by the same timeout, and
+        that a handler exception never reaches the caller. Returns the handler's result, or None
         (the websocket branch's failure value) if the handler raised or is still running at the timeout,
         in which case it is left to finish on its thread.
         """

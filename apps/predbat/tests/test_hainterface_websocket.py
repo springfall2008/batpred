@@ -1565,6 +1565,7 @@ def test_hainterface_service_callback_cancel_logged(my_predbat=None):
 
     async def scenario():
         """Dispatch a slow handler, then cancel it as shutdown would"""
+        ha_interface.ws_callback_lock = asyncio.Lock()  # socketLoop creates this; the test dispatches without one
         ha_interface.dispatch_service_callback({"domain": "select", "service": "select_option", "service_data": {"option": "save current"}})
         await asyncio.sleep(0.05)
         for task in list(ha_interface.ws_callback_tasks):
