@@ -125,7 +125,7 @@ def test_db_manager(my_predbat=None):
     - Persistence: data survival across restarts, state recovery
     - Commit throttling: 5-second interval enforcement
 
-    Total: 9 sub-tests
+    Total: 10 sub-tests
     """
 
     # Registry of all Database Manager tests
@@ -139,6 +139,7 @@ def test_db_manager(my_predbat=None):
         ("commit_throttle", _test_db_manager_commit_throttling, "Commit throttling (5 second interval)"),
         ("page_cache", _test_db_engine_page_cache, "SQLite page cache capped, results unchanged"),
         ("stop_race", _test_db_manager_stop_race, "Stop returns when the bridge thread exits before stop's signal"),
+        ("bridge_closed_loop", _test_db_manager_bridge_closed_loop, "The bridge thread's last wake is safe once start()'s loop is closed"),
     ]
 
     print("\n" + "=" * 70)
@@ -253,6 +254,32 @@ def _test_db_manager_stop_race(my_predbat=None):
 
     run_async(run_test())
     print("=== test_db_manager_stop_race PASSED ===\n")
+
+
+def _test_db_manager_bridge_closed_loop(my_predbat=None):
+    """
+    The bridge thread's final wake returns quietly when start() has already returned and asyncio.run() has closed its
+    loop - the other order from stop_race, where the bridge thread exits first.
+    """
+    print("\n=== Testing DatabaseManager bridge wake on a closed loop ===")
+    mock_base = MockBase()
+    db_mgr = MockDatabaseManager()
+    db_mgr.base = mock_base
+    db_mgr.log = mock_base.log
+    db_mgr.initialize(db_enable=True, db_days=30)
+    loop = asyncio.new_event_loop()
+    try:
+        # With api_stop already set the while loop is skipped, leaving only the final wake on the closed loop
+        db_mgr.api_stop = True
+        loop.close()
+        db_mgr.bridge_event(loop)
+        assert not db_mgr.async_event.is_set(), "A closed loop cannot have been woken"
+        print("✓ The final wake on a closed loop returned without raising")
+    finally:
+        if not loop.is_closed():
+            loop.close()
+        shutil.rmtree(mock_base.config_root, ignore_errors=True)
+    return False
 
 
 def _test_db_manager_set_get_state(my_predbat=None):
