@@ -4170,8 +4170,15 @@ When True, the inverter has an idle time register which must be set to the start
 
 When True, the inverter holds a charge/discharge time window of its own, so after Predbat moves the start or end of an
 export window it waits 30 seconds for the change to settle before switching the inverter into export (a workaround for
-GivTCP). When False (as on most non-GivEnergy types, for example SIG, SolarEdge and FoxESS), the window entities are only Predbat's own bookkeeping
-and the export starts straight away. If it is left out of a custom `inverter:` definition it is treated as True.
+GivTCP). When False (as on most non-GivEnergy types) Predbat does not wait, and the export starts straight away.
+
+For the False types whose **charge_time_format** is not `HH:MM:SS` (for example SIG, SolarEdge and FoxESS) the window
+entities are only Predbat's own bookkeeping, so there is nothing to settle. The other False types (Solar Assistant (SA),
+FoxCloud, TESLA, DUMMY and the cloud types such as SolisCloud or DeyeCloud) use `HH:MM:SS` and do write real window
+entities, and they also skip the wait. If your inverter needs time for a window change to reach it before the export
+starts, set `has_time_window: True` in an `inverter:` section in `apps.yaml` to keep the 30 second wait.
+
+If it is left out of a custom `inverter:` definition it is treated as True.
 
 It makes no difference to which entities Predbat writes, and in particular it does not stop Predbat writing the charge
 and discharge start and end times.
