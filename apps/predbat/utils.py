@@ -2012,7 +2012,10 @@ def minute_data(
                     mdata[minute] = state
             else:
                 if smoothing:
-                    near_midnight = (last_updated_time.time() < time(0, 6)) or (last_updated_time.time() > time(23, 58))
+                    # A daily counter resets at local midnight, so judge "near midnight" on the local clock (now's time
+                    # zone), not on the record's own, which Home Assistant stamps in UTC
+                    local_updated_time = last_updated_time.astimezone(now.tzinfo) if now.tzinfo else last_updated_time
+                    near_midnight = (local_updated_time.time() < time(0, 6)) or (local_updated_time.time() > time(23, 58))
                     if clean_increment and state < last_state and (near_midnight or (last_state - state >= 1)):
                         # If there is a large drop in the data or we are near midnight where the sensor resets to zero,
                         # then smooth out the drop.
