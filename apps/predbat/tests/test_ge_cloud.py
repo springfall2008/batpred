@@ -8124,7 +8124,9 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
             "GECloud: Automatic configuration complete",
         ],
-        "hybrid": True,
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
     },
     "load_today_ignore": {
         "captured": {
@@ -8282,7 +8284,9 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
             "GECloud: Automatic configuration complete",
         ],
-        "hybrid": True,
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
     },
     "site_export_limit": {
         "captured": {
@@ -9520,12 +9524,9 @@ def _test_hybrid_detection(my_predbat):
     assert records_for({"INV001": ""})[1] == {"gecloud:INV001": "absent"}
     # A PV-only record carries no hybrid, whatever its model
     assert records_for({"INV001": "GIV-HY3.6"}, pv={"PV001": "GIV-PV"})[1] == {"gecloud:INV001": True, "gecloud:PV001": "absent"}
-    # A gateway record: False when any fronted battery is not hybrid, True when every known one is, else left out
-    assert records_for({"INV001": "GIV-AIO", "INV002": "GIV-AIO"}, gateway="GW001")[1] == {"gecloud:GW001": False}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": "GIV-AC3.0"}, gateway="GW001")[1] == {"gecloud:GW001": False}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": "GIV-HY5.0"}, gateway="GW001")[1] == {"gecloud:GW001": True}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": ""}, gateway="GW001")[1] == {"gecloud:GW001": True}
-    assert records_for({"INV001": "", "INV002": ""}, gateway="GW001")[1] == {"gecloud:GW001": "absent"}
+    # A gateway record is never hybrid - a GivEnergy Gateway fronts All-in-Ones or AC3s - whatever the fronted models say
+    for models in ({"INV001": "GIV-AIO", "INV002": "GIV-AIO"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-AC3.0"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-HY5.0"}, {"INV001": "", "INV002": ""}):
+        assert records_for(models, gateway="GW001")[1] == {"gecloud:GW001": False}, models
 
     # async_automatic_config() writes no inverter_hybrid switch and logs no model detection: discovery owns the switch
     for model in ("GIV-HY3.6", "GIV-AC3.0", ""):
