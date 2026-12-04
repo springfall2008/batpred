@@ -1821,12 +1821,12 @@ def test_accept_user_invert_replaced_warns():
 
 
 def test_accept_givtcp_rest_manual():
-    """A manual GivTCP inverter with givtcp_rest: the old run deletes the key and takes over, the new run keeps slot 0 and clears only its own slot (a known difference)."""
+    """A manual GivTCP inverter with givtcp_rest: the old run deletes the key and takes over, the new run keeps slot 0 and never writes givtcp_rest (a known difference)."""
     rest = "http://192.168.1.10:6345"
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": [rest]}
     old, new, log = run_old_and_new(*_one_battery(), apps_yaml=apps_yaml)
     assert "givtcp_rest" not in old and old["inverter_type"] == ["GEC"] and old["num_inverters"] == 1, old
-    assert _normal(new.get("givtcp_rest")) == [rest], new.get("givtcp_rest")
+    assert new.get("givtcp_rest") == [rest], new.get("givtcp_rest")
     assert new["inverter_type"] == ["GE", "GEC"] and new["num_inverters"] == 2, new
     single, _ = run_new(*_one_battery())
     for setting in SLOT_SETTINGS:

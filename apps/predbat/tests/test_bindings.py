@@ -96,7 +96,7 @@ def test_binding_settings_leave_tuning_alone():
     """
     tuning = {"inverter_battery_rate_min", "inverter_limit_charge", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override", "battery_export_permitted", "soc_max_fallback", "inverter_reserve_max"}
     assert not tuning & BINDING_SETTINGS, sorted(tuning & BINDING_SETTINGS)
-    assert "givtcp_rest" in BINDING_SETTINGS and "inverter_mode" in BINDING_SETTINGS
+    assert "givtcp_rest" not in BINDING_SETTINGS and "inverter_mode" in BINDING_SETTINGS
     print("PASS: binding settings leave tuning alone")
     return 0
 
@@ -461,7 +461,7 @@ def test_build_manual_settings_shape():
     apps = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.a"], "reserve": [0], "givtcp_rest": ["http://h:6345"], "inverter_limit_charge": [3000]}
     b, w = build_bindings(apps, copy.deepcopy(apps), [], None)
     assert _layout(b) == [("manual", None, 0)], _layout(b)
-    assert b["inverters"][0]["settings"] == {"charge_rate": {"entity_id": "number.a"}, "reserve": {"value": 0}, "givtcp_rest": {"value": "http://h:6345"}}, b["inverters"][0]["settings"]
+    assert b["inverters"][0]["settings"] == {"charge_rate": {"entity_id": "number.a"}, "reserve": {"value": 0}}, b["inverters"][0]["settings"]
     assert w == [], w
     print("PASS: manual settings shape")
     return 0
@@ -715,7 +715,7 @@ def test_replay_discovered_only():
 
 
 def test_replay_clears_unbound():
-    """A binding setting the record does not bind, set in args at the discovered slot, is cleared; givtcp_rest too."""
+    """A binding setting the record does not bind, set in args at the discovered slot, is cleared; givtcp_rest is never touched."""
     apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
     args = copy.deepcopy(apps)
     args["battery_voltage"] = [None, "sensor.stale_voltage"]
@@ -723,8 +723,8 @@ def test_replay_clears_unbound():
     b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args)
     written = _apply(b, apps, args)
     # Every entry left is None, so each key goes in one whole-value delete
-    assert written == [("battery_power_invert", 1), ("battery_voltage", None), ("charge_rate", 1), ("givtcp_rest", None), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
-    assert "battery_voltage" not in args and "givtcp_rest" not in args, args
+    assert written == [("battery_power_invert", 1), ("battery_voltage", None), ("charge_rate", 1), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
+    assert "battery_voltage" not in args and args["givtcp_rest"] == [None, "http://old:6345"], args
     assert args["charge_rate"] == ["number.givtcp_sa9999s999_charge_rate", "number.a_rate"], args
     print("PASS: replay clears what the record does not bind")
     return 0
@@ -740,8 +740,8 @@ def test_replay_clear_entry_whole_value():
     args["givtcp_rest"] = ["http://m:6345", "http://old:6345"]
     b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args)
     written = _apply(b, apps, args)
-    assert written == [("battery_power", None), ("battery_power_invert", 1), ("charge_rate", 1), ("givtcp_rest", None), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
-    assert args["battery_power"] == ["sensor.m_battery_power", None] and args["givtcp_rest"] == ["http://m:6345", None], args
+    assert written == [("battery_power", None), ("battery_power_invert", 1), ("charge_rate", 1), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
+    assert args["battery_power"] == ["sensor.m_battery_power", None] and args["givtcp_rest"] == ["http://m:6345", "http://old:6345"], args
     print("PASS: one entry cleared by a whole-value write")
     return 0
 
@@ -1262,6 +1262,20 @@ def test_invert_not_scanned_for_serials():
     return 0
 
 
+def test_replay_never_writes_givtcp_rest():
+    """A discovered record taking over a givtcp_rest slot leaves givtcp_rest exactly as args hold it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_rate": ["number.ab123456_charge_rate"]}
+    args = copy.deepcopy(apps_yaml)
+    record = {"device_id": "gecloud:AB123456", "inverter_type": "GEC", "connection": "cloud", "hardware_ids": {"serial": "AB123456"}, "entities": {"charge_rate": {"entity_id": "number.x"}}}
+    bindings, _ = build_bindings(apps_yaml, args, [{"name": "gecloud", "records": [record]}], None)
+    assert bindings["inverters"][0]["origin"] == "discovered", bindings["inverters"]
+    written = _apply(bindings, apps_yaml, args)
+    assert "givtcp_rest" not in [setting for setting, _ in written], written
+    assert args["givtcp_rest"] == ["http://h:6345"], args
+    print("PASS: replay never writes givtcp_rest")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1270,6 +1284,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_slot_control_only()
     failures += test_manual_slot_scalar_type()
     failures += test_manual_slot_givtcp_rest()
+    failures += test_replay_never_writes_givtcp_rest()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()

@@ -38,7 +38,10 @@ INVERT_SETTINGS = {"battery_power_invert": "battery_power", "grid_power_invert":
 CONTROL_SERVICE_SETTINGS = ("charge_start_service", "charge_stop_service", "discharge_start_service", "discharge_stop_service", "charge_freeze_service", "discharge_freeze_service")
 
 # The settings the coordinator owns. Membership rule: a per-inverter setting that a reporter's record binds,
-# that is one the component's automatic configuration sets today, plus givtcp_rest. APPS_SCHEMA membership
+# that is one the component's automatic configuration sets today. Not givtcp_rest: it is configuration, not a binding -
+# component startup and components.restart() read it from the live args to start GivTCP and number its endpoints, so
+# clearing it at a discovered slot would stop or renumber GivTCP on the next restart. A givtcp_rest entry still gives a
+# manual slot a control method (_has_control_method()). APPS_SCHEMA membership
 # is not the test - several settings inverter.py reads by name (schedule_write_button, battery_min_soc) have
 # no schema entry. Nor is it "every APPS_SCHEMA key with entries: num_inverters": user tuning such as
 # inverter_limit_charge or soc_max_fallback is never cleared here (tests/discovery_contract.py REPORTED_TUNING).
@@ -92,8 +95,6 @@ BINDING_SETTINGS = frozenset(
         "battery_voltage",
         "schedule_write_button",
         "soc_kw",
-        # GE's REST control, bound per slot although no record's entities carry it
-        "givtcp_rest",
     }
     # The sign of each power sensor, from its descriptor's invert: slot-indexed bools no record binds by name
     | set(INVERT_SETTINGS)

@@ -365,7 +365,7 @@ GE_CLOUD_KNOWN_DIFFERENCES = {
     "pause_start_time": GE_CLOUD_FLEET_GATED,
     "pause_end_time": GE_CLOUD_FLEET_GATED,
     "discharge_target_soc": GE_CLOUD_FLEET_GATED,
-    "givtcp_rest": "the previous automatic configuration deletes the whole key, discovery clears only its own inverter slots",
+    "givtcp_rest": "the previous automatic configuration deletes the whole key, discovery never writes it (component startup and restart read it)",
 }
 
 # Why the review expects an invert setting the previous automatic configuration left unset to be all-False now. Not a
