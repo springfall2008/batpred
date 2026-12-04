@@ -7859,7 +7859,7 @@ def test_fox_build_discovery_round_trips_through_validate_report(my_predbat):
 
     by_id = {record["device_id"]: record for record in cleaned["inverters"]}
     battery = by_id["fox:BATT001"]
-    # Fox's sample meters a third-party generator beside its own PV, so the generator rides in extra_entities
+    # The fixture sets thirdPartyGen beside the device's own PV, so the generator rides in extra_entities
     assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "connection", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities", "extra_entities"}, set(battery)
     assert battery["hybrid"] is True, "a KH is a hybrid"
     assert set(battery["info"]) == {"model", "product_type", "firmware"}, battery["info"]
@@ -8435,6 +8435,104 @@ def test_fox_detail_arrives_after_first_run(my_predbat):
     print("PASS: Fox is configured once its detail arrives")
     return 0
 
+
+def _fox_configured_site(my_predbat, **detail):
+    """A real FoxAPI configured through a real Coordinator from BATT001 (own PV and a metered generator unless detail says otherwise): (base, harness, fox)."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = [device_list[0]]
+    fox.device_detail = {"BATT001": dict(device_detail["BATT001"], **dict({"thirdPartyGen": True}, **detail))}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    run_async(fox.automatic_config())
+    assert base.args.get("inverter_type") == ["FoxCloud"], base.args.get("inverter_type")
+    return base, harness, fox
+
+
+def _fox_checker_warns(harness):
+    """The Warn lines Fox's checker logged."""
+    return [line for line in harness.log_lines if line.startswith("Warn: Fox API: discovery")]
+
+
+def test_fox_checker_quiet_on_a_matching_site(my_predbat):
+    """A site configured through discovery matches the previous automatic configuration: no Warn, one matches line."""
+    print("**** test_fox_checker_quiet_on_a_matching_site ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    assert "sensor.predbat_fox_batt001_feedin2" in base.args["pv_today"], base.args["pv_today"]
+    assert fox.check_automatic_config([]) == []
+    assert _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    matches = [line for line in harness.log_lines if line.startswith("Fox API: discovery configuration matches the previous automatic configuration")]
+    assert len(matches) == 1, harness.log_lines
+    print("PASS: Fox checker quiet on a matching site")
+    return 0
+
+
+def test_fox_checker_warns_on_a_changed_slot_setting(my_predbat):
+    """A per-inverter setting that differs at the inverter's slot is a Warn naming the slot and both values."""
+    print("**** test_fox_checker_warns_on_a_changed_slot_setting ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["soc_percent"] = ["sensor.other"]
+    warnings = fox.check_automatic_config([])
+    assert warnings == ["Warn: Fox API: discovery set soc_percent[0] to sensor.other, the previous automatic configuration would set sensor.predbat_fox_batt001_soc"], warnings
+    print("PASS: Fox checker warns on a changed slot setting")
+    return 0
+
+
+def test_fox_checker_warns_on_missing_generation(my_predbat):
+    """A summed entity the previous configuration counted and discovery does not is a Warn naming the setting and the entity."""
+    print("**** test_fox_checker_warns_on_missing_generation ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["pv_today"] = [entity for entity in base.args["pv_today"] if entity != "sensor.predbat_fox_batt001_feedin2"]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and "pv_today" in warnings[0] and "sensor.predbat_fox_batt001_feedin2" in warnings[0], warnings
+    print("PASS: Fox checker warns on missing generation")
+    return 0
+
+
+def test_fox_checker_warns_on_double_counting(my_predbat):
+    """A summed entity discovery lists twice is a Warn: it is counted twice."""
+    print("**** test_fox_checker_warns_on_double_counting ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["pv_today"] = list(base.args["pv_today"]) + ["sensor.predbat_fox_batt001_pvenergytotal_today"]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and "counted twice" in warnings[0] and "sensor.predbat_fox_batt001_pvenergytotal_today" in warnings[0], warnings
+    print("PASS: Fox checker warns on double counting")
+    return 0
+
+
+def test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat):
+    """PV-only devices the previous rule left out, and zero stand-ins, are not differences."""
+    print("**** test_fox_checker_ignores_extra_pv_and_zero_stand_ins ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = list(device_list[:2])
+    fox.device_detail = dict(device_detail)
+    fox.device_settings = dict(device_settings)
+    run_async(fox.automatic_config())
+    assert any("pvonly1" in entity for entity in base.args["pv_today"]), base.args["pv_today"]
+    assert not any("pvonly1" in entity for entity in fox._legacy_bindings()["pv_today"]), "every battery has PV: the previous rule leaves the PV-only device out"
+    assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    base, harness, fox = _fox_configured_site(my_predbat, hasPV=False, thirdPartyGen=False)
+    assert fox._legacy_bindings()["pv_today"] == [0], fox._legacy_bindings()["pv_today"]
+    assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    print("PASS: Fox checker ignores extra PV and zero stand-ins")
+    return 0
+
+
+def test_fox_checker_never_raises(my_predbat):
+    """A failure inside the comparison is one Info line and no Warn."""
+    print("**** test_fox_checker_never_raises ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+
+    def broken():
+        """Stand in for a _legacy_bindings() that fails."""
+        raise RuntimeError("boom")
+
+    fox._legacy_bindings = broken
+    assert fox.check_automatic_config([]) == []
+    assert "Info: Fox API: could not compare the discovery configuration with the previous automatic configuration: boom" in harness.log_lines, harness.log_lines
+    print("PASS: Fox checker never raises")
+    return 0
+
 def run_fox_api_tests(my_predbat):
     """
     Run all Fox API tests
@@ -8724,6 +8822,12 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_automatic_config_without_coordinator(my_predbat)
         failed |= test_fox_run_opts_in_before_first_report(my_predbat)
         failed |= test_fox_detail_arrives_after_first_run(my_predbat)
+        failed |= test_fox_checker_quiet_on_a_matching_site(my_predbat)
+        failed |= test_fox_checker_warns_on_a_changed_slot_setting(my_predbat)
+        failed |= test_fox_checker_warns_on_missing_generation(my_predbat)
+        failed |= test_fox_checker_warns_on_double_counting(my_predbat)
+        failed |= test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat)
+        failed |= test_fox_checker_never_raises(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

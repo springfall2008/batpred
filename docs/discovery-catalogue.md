@@ -408,6 +408,13 @@ configuration would have configured but discovery gave no slot is a `Warn: GEClo
 inverter N (<serial>) no slot ...` line. Anything else is a `Warn: GECloud: discovery set ...`
 line, and worth a bug report.
 
+Fox Cloud does the same, logging `Fox API: discovery configuration matches the previous automatic
+configuration` when they agree and a `Warn: Fox API: discovery ...` line for each difference. It
+compares `pv_today`, `pv_power` and the energy totals by what they count rather than their order:
+everything the old configuration counted must still be there, and an entity listed twice is a
+warning because it would be counted twice. Entries discovery adds beyond the old configuration's
+are not differences: a PV-only Fox device is now always counted.
+
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component

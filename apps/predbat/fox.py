@@ -27,6 +27,7 @@ import json
 import argparse
 import random
 import re
+from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase
@@ -2555,6 +2556,85 @@ class FoxAPI(ComponentBase, OAuthMixin):
         if len(batteries):
             bound["battery_temperature_history"] = f"sensor.{self.prefix}_fox_{batteries[0]}_battemperature"
         return bound
+
+    def check_automatic_config(self, slots):
+        """
+        Compare _legacy_bindings() with live args for the slots discovery gave Fox's inverters; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        device _driven_serials()[i], found in discovery_slot_map() by its device_id (slots, the coordinator's per-record
+        list, is accepted for the interface and not needed). A device with no slot that is not on standby is one Warn line.
+        Per-inverter settings are compared at that slot; SITE_SETTINGS and scalars directly; num_inverters not at all, nor
+        pv_today and pv_power when fox_automatic_ignore_pv leaves them to apps.yaml. A summed setting is compared by content,
+        since order does not change a sum: each entity the legacy list counts must be in the live list, zero stand-ins
+        ignored, and one the live list holds twice is counted twice. Further live entries - the user's extras, another
+        source's inverters, PV-only devices the previous rule left out - are not differences. With no Warn it logs once
+        that the two match.
+
+        Threading contract, as GE Cloud's and GivTCP's: synchronous, no I/O, takes no lock of its own, never calls
+        refresh_discovery() or allow_automatic_config(), changes no configuration and no health, and never raises - a
+        failure is one Info line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Fox API: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged.add(line)
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        skipped = {"num_inverters"} | ({"pv_today", "pv_power"} if self.automatic_ignore_pv else set())
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, serial in enumerate(self._driven_serials()):
+            device_id = "fox:{}".format(serial)
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: Fox API: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(serial))
+
+        for setting, value in legacy.items():
+            if setting in skipped:
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in (value if isinstance(value, list) else [value]) if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Fox API: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Fox API: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+            elif setting in SITE_SETTINGS or not isinstance(value, list):
+                if live != value:
+                    self._warn_check(warnings, "Warn: Fox API: discovery set {} to {}, the previous automatic configuration would set {}".format(setting, live, value))
+            else:
+                for index, slot in sorted(slots.items()):
+                    expected = slot_value(value, index)
+                    actual = slot_value(live, slot)
+                    if actual != expected:
+                        self._warn_check(warnings, "Warn: Fox API: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Fox API: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     @staticmethod
     def _device_setting(settings, name):
