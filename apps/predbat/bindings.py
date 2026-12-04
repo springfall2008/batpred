@@ -223,10 +223,37 @@ def _record_serials(record):
     return sorted({serial.casefold() for serial in found if isinstance(serial, str) and serial})
 
 
+def _normalise_url(value):
+    """A givtcp_rest URL as compared for a manual-slot match: whitespace and one trailing slash removed; None for a non-string or empty value."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.endswith("/"):
+        value = value[:-1]
+    return value or None
+
+
+def _record_rest_url(record):
+    """The normalised REST endpoint a record reports in hardware_ids.rest_url (GivTCP's givtcp_rest URL), None when it gives none."""
+    hardware = record.get("hardware_ids") if isinstance(record.get("hardware_ids"), dict) else {}
+    return _normalise_url(hardware.get("rest_url"))
+
+
+def _matches(slot, entry):
+    """Whether a manual slot names the device of a discovered entry: a shared serial, or the same givtcp_rest URL."""
+    return bool(set(slot["serials"]) & set(entry["serials"])) or (slot.get("rest_url") is not None and slot.get("rest_url") == entry.get("rest_url"))
+
+
+def _match_text(slot, entry):
+    """How a manual slot names an entry's device, for a log line: "inverter <serial>" for a shared serial, else "inverter at <url>"."""
+    shared = sorted(set(slot["serials"]) & set(entry["serials"]))
+    return "inverter {}".format(shared[0]) if shared else "inverter at {}".format(entry.get("rest_url"))
+
+
 def _discovered_entry(source, record):
     """A discovered slot's entry for a fresh record (slot filled in on placement); site settings are left out of its settings."""
     settings = {name: copy.deepcopy(descriptor) for name, descriptor in _record_entities(record).items() if name not in SITE_SETTINGS}
-    return {
+    entry = {
         "slot": None,
         "origin": "discovered",
         "source": source["name"],
@@ -239,6 +266,10 @@ def _discovered_entry(source, record):
         "skip_settings": sorted(source.get("skip_settings") or ()),
         "keep_user_settings": sorted(source.get("keep_user_settings") or ()),
     }
+    rest_url = _record_rest_url(record)
+    if rest_url is not None:
+        entry["rest_url"] = rest_url
+    return entry
 
 
 def _item_fields(item):
@@ -332,32 +363,37 @@ def _manual_entries(apps_yaml, args, scan_args, candidate_serials):
             if value is not None:
                 settings[setting] = _manual_descriptor(value)
         serials = sorted(slot_serials(index, apps_yaml, scan_args, candidate_serials))
-        entries.append({"slot": index, "origin": "manual", "source": None, "device_id": None, "inverter_type": slot["inverter_type"], "serials": serials, "settings": settings})
+        entry = {"slot": index, "origin": "manual", "source": None, "device_id": None, "inverter_type": slot["inverter_type"], "serials": serials, "settings": settings}
+        # A GivTCP template slot names no serial on a REST-only install (geserial never resolves): its URL names the endpoint
+        rest_url = _normalise_url(slot_value(apps_yaml.get("givtcp_rest"), index))
+        if rest_url is not None:
+            entry["rest_url"] = rest_url
+        entries.append(entry)
     return entries
 
 
 def _place(slots, target, entry, matched, warnings):
     """Put entry in slot target, warning on a manual slot taken over and clearing every other manual slot that names the record.
 
-    target is only ever a manual slot that matches the entry by serial, so the takeover warning always has a shared serial to name.
+    target is only ever a manual slot that matches the entry (_matches(): a shared serial or the same givtcp_rest URL), so the
+    takeover warning always has a serial or a URL to name.
     """
     entry["slot"] = target
     current = slots[target]
     if current["origin"] == "manual":
-        serial = sorted(set(current["serials"]) & set(entry["serials"]))[0]
-        warnings.append("Inverter slot {}: {} inverter {} is also configured manually in apps.yaml - discovery is taking over this slot".format(target, entry["source"], serial))
+        warnings.append("Inverter slot {}: {} {} is also configured manually in apps.yaml - discovery is taking over this slot".format(target, entry["source"], _match_text(current, entry)))
     slots[target] = entry
     for other in matched:
         if other["slot"] != target and slots[other["slot"]] is other:
-            serial = sorted(set(other["serials"]) & set(entry["serials"]))[0]
-            warnings.append("Inverter slot {}: also names {}, already configured in slot {} - clearing this slot".format(other["slot"], serial, target))
+            named = _match_text(other, entry).replace("inverter ", "", 1)
+            warnings.append("Inverter slot {}: also names {}, already configured in slot {} - clearing this slot".format(other["slot"], named, target))
             slots[other["slot"]] = _free_entry(other["slot"])
 
 
 def _allocate(slots, placements, warnings):
     """Step 3: place each (entry, sticky slot) in order - a sticky slot first, then the lowest matching manual slot, then the lowest free slot.
 
-    A sticky slot is honoured only when it is free, or manual and matching the entry by serial: a manual inverter
+    A sticky slot is honoured only when it is free, or manual and matching the entry by serial or URL (_matches()): a manual inverter
     that shares no serial with a discovered one is never changed. Otherwise the entry - fresh or retained - takes
     the normal path, and with no slot left it is dropped with the no-room warning.
 
@@ -366,13 +402,13 @@ def _allocate(slots, placements, warnings):
     """
     deferred = []
     for entry, sticky in placements:
-        matched = [slot for slot in slots if slot["origin"] == "manual" and set(slot["serials"]) & set(entry["serials"])]
+        matched = [slot for slot in slots if slot["origin"] == "manual" and _matches(slot, entry)]
         if sticky is not None and sticky < len(slots) and (slots[sticky]["origin"] == "free" or any(slot is slots[sticky] for slot in matched)):
             _place(slots, sticky, entry, matched, warnings)
         else:
             deferred.append(entry)
     for entry in deferred:
-        matched = [slot for slot in slots if slot["origin"] == "manual" and set(slot["serials"]) & set(entry["serials"])]
+        matched = [slot for slot in slots if slot["origin"] == "manual" and _matches(slot, entry)]
         if matched:
             target = matched[0]["slot"]
         else:

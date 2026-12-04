@@ -1376,6 +1376,29 @@ def test_group_serial_arrives_joins_group():
     return 0
 
 
+def test_manual_slot_taken_over_by_url():
+    """A template slot naming no serial is taken over by the GivTCP record at its givtcp_rest URL; num_inverters stays 1."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345/ "], "charge_rate": ["number.givtcp_{geserial}_charge_rate"]}
+    record = _grec("local", "givtcp:AB123456", "AB123456")
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    bindings, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_gsrc("givtcp", record)], None)
+    assert [(e["slot"], e["origin"], e["source"]) for e in bindings["inverters"]] == [(0, "discovered", "givtcp")], bindings["inverters"]
+    assert "Inverter slot 0: givtcp inverter at http://h:6345 is also configured manually in apps.yaml - discovery is taking over this slot" in warnings, warnings
+    print("PASS: manual slot taken over by URL")
+    return 0
+
+
+def test_manual_slot_other_url_untouched():
+    """A manual slot with a different URL and no shared serial is never changed."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://other:6345"], "charge_rate": ["number.x_charge_rate"]}
+    record = _grec("local", "givtcp:AB123456", "AB123456")
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    bindings, _ = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_gsrc("givtcp", record)], None)
+    assert [(e["slot"], e["origin"]) for e in bindings["inverters"]] == [(0, "manual"), (1, "discovered")], bindings["inverters"]
+    print("PASS: manual slot with another URL untouched")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1393,6 +1416,8 @@ def test_bindings_all(my_predbat=None):
     failures += test_group_late_local_keeps_slot()
     failures += test_group_retained_entry_still_groups()
     failures += test_group_serial_arrives_joins_group()
+    failures += test_manual_slot_taken_over_by_url()
+    failures += test_manual_slot_other_url_untouched()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()
