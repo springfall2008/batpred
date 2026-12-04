@@ -851,23 +851,36 @@ class SolisAPI(ComponentBase, OAuthMixin):
         current = float(register_current) if register_current else 0.0
         return max(0.0, current - self.parallel_slot_current(inverter_sn, slot, direction, 0))
 
+    def _detail_battery_state(self, inverter_sn):
+        """What the inverter's current detail says about its battery: False when Solis Cloud reports none, True when batteryHealthSoh parses as a number (0 is a valid reading), None when it says neither."""
+        detail = self.inverter_details.get(inverter_sn, {}) or {}
+        if self._reports_no_battery(detail):
+            return False
+        try:
+            float(detail.get("batteryHealthSoh"))
+        except (ValueError, TypeError):
+            return None
+        return True
+
+    def note_battery_state(self, inverter_sn):
+        """Remember what a freshly read detail says about the inverter's battery, for drives_battery(): called by the detail poll only, so reading never changes it."""
+        state = self._detail_battery_state(inverter_sn)
+        if state is True:
+            self.battery_seen.add(inverter_sn)
+        elif state is False:
+            self.battery_seen.discard(inverter_sn)
+
     def drives_battery(self, inverter_sn):
         """Whether inverter_sn is a battery inverter Predbat drives: Solis Cloud does not say "no battery", and batteryHealthSoh parses as a number (0 is a valid reading) - now, or on an earlier poll.
 
         Sticky once seen: a poll that leaves batteryHealthSoh out (or a failed detail read) does not make a battery
         inverter PV-only for a cycle, which would release its discovery slot and move the inverters above it. Only Solis
-        Cloud positively reporting no battery drops it.
+        Cloud positively reporting no battery drops it. Read-only: the detail poll records what it saw (note_battery_state()).
         """
-        detail = self.inverter_details.get(inverter_sn, {}) or {}
-        if self._reports_no_battery(detail):
-            self.battery_seen.discard(inverter_sn)
-            return False
-        try:
-            float(detail.get("batteryHealthSoh"))
-        except (ValueError, TypeError):
+        state = self._detail_battery_state(inverter_sn)
+        if state is None:
             return inverter_sn in self.battery_seen
-        self.battery_seen.add(inverter_sn)
-        return True
+        return state
 
     def waiting_for_parallel_master(self, inverter_sn):
         """Whether inverter_sn is a configured parallel slave whose master is one of the inverters but has no detail read yet: the master's detail decides whether it folds."""
@@ -3216,27 +3229,24 @@ class SolisAPI(ComponentBase, OAuthMixin):
         """
         Describe the discovered Solis inverters for the discovery catalogue.
 
-        Reads only what the component already holds - self.inverter_sn, self.inverter_details,
-        self.cached_values, self.parallel_battery_count and the parallel fold - so this adds no API calls and cannot
-        change what Solis does. Reporting is independent of self.automatic, but for a folded parallel master's
+        Reads only what the component already holds - self.inverter_sn, self.inverter_details, self.battery_seen,
+        self.cached_values, self.parallel_battery_count and the parallel fold - so this adds no API calls and changes no
+        state. Reporting is independent of self.automatic, but for a folded parallel master's
         inverter_limit, which follows the inverter_size sensor it publishes.
 
-        inverter_type "SolisCloud" is set with automatic_config()'s own test for a battery inverter
-        it configures, duplicated here rather than shared so the control path is untouched:
-        _reports_no_battery() must be false AND batteryHealthSoh must parse as a number (0 is a
-        valid reading). "battery" in functions is the hardware fact alone - details read and
-        Solis Cloud not saying "no battery" - so a battery inverter automatic_config() declines is
-        still described. Every inverter reports "solar": automatic_config() puts every inverter in
-        pv_devices, battery or not. An inverter whose detail has not been read yet (empty, or a
-        failed fetch) reports no functions at all rather than a misleading solar-only guess - the
-        same "not read yet" state automatic_config() retries rather than treats as PV-only.
+        inverter_type "SolisCloud" is set for an inverter Predbat drives: drives_battery(), the test the control
+        path shares (Solis Cloud not saying "no battery", and batteryHealthSoh parsing as a number now or on an
+        earlier poll), and neither a folded parallel slave nor a slave whose master's detail is unread. "battery" in
+        functions is the hardware fact alone - details read and Solis Cloud not saying "no battery" - so a battery
+        inverter that is not driven is still described. Every inverter reports "solar": discovery counts every
+        inverter's PV, battery or not (include_pv_only). An inverter whose detail has not been read yet (empty, or a
+        failed fetch) reports no functions at all rather than a misleading solar-only guess.
 
-        Only an inverter automatic_config() configures carries capabilities (SOLIS_CLOUD_CAPABILITIES),
-        the full entity map (_discovery_entities()) and the reports_soh flag. Any other inverter whose
-        detail has been read - PV-only, or a battery automatic_config() declines - carries just its
-        pv_today and pv_power (_discovery_pv_entities(), spec D12), because automatic_config() puts it in
-        pv_devices. One whose detail has not been read yet claims nothing at all. A solis_parallel_slaves slave that
-        automatic_config() folds into its master (folded_parallel_slaves()) is one such declined battery inverter.
+        Only a driven inverter carries capabilities (SOLIS_CLOUD_CAPABILITIES), the full entity map
+        (_discovery_entities()) and the reports_soh flag. Any other inverter whose detail has been read - PV-only, or a
+        battery inverter that is not driven - carries just its pv_today and pv_power (_discovery_pv_entities(), spec D12).
+        One whose detail has not been read yet claims nothing at all. A solis_parallel_slaves slave folded into its
+        master (folded_parallel_slaves()) is one such undriven battery inverter.
 
         Ratings are keyed by Predbat setting name where one exists. inverter_limit is inverterDetail's
         power in powerStr's unit - defaulted to "kW" exactly as publish_entities() does - reported only
@@ -5204,6 +5214,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         try:
             detail = await self.get_inverter_detail(sn)
             self.inverter_details[sn] = detail
+            self.note_battery_state(sn)
 
             # Extract parallel battery count (format: "2.0" means 3 batteries total)
             parallel_battery = detail.get("parallelBattery", "0")

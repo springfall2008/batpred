@@ -2483,6 +2483,8 @@ def _solis_site(details, apps_yaml=None, pv_load_ignore=False, parallel_slaves=N
     harness.register("solis", api)
     api.inverter_sn = list(details)
     api.inverter_details = {sn: dict(detail) for sn, detail in details.items() if detail is not None}
+    for sn in api.inverter_details:
+        api.note_battery_state(sn)
     api.cached_values = {}
     run_async(api.automatic_config())
     api.refresh_discovery()
@@ -2675,6 +2677,28 @@ def test_accept_solis_soh_missing_from_one_poll_keeps_the_slots():
     print("PASS: accept Solis SoH missing from one poll keeps the slots")
     return 0
 
+def test_accept_solis_no_battery_report_releases_the_slot():
+    """[Solis] An inverter Solis Cloud later reports battery-less loses its slot, and stays released through polls that carry neither reading."""
+    apps_yaml = {"soc_max": [7.5, 10.0]}
+    base, api, lines = _solis_site({"BAT001": _solis_detail(), "BAT002": _solis_detail()}, apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["SolisCloud", "SolisCloud"], base.args.get("inverter_type")
+    # The poll that brings the news: Solis Cloud now says BAT001 has no battery
+    api.inverter_details["BAT001"] = _solis_detail_no_battery()
+    api.note_battery_state("BAT001")
+    api.refresh_discovery()
+    record = next(record for record in api.build_discovery()["inverters"] if record["device_id"] == "solis:BAT001")
+    assert not record.get("inverter_type"), record
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args.get("inverter_type")
+    # A later poll carrying neither the battery's health nor "no battery" does not bring it back
+    api.inverter_details["BAT001"] = {"pac": 1.0}
+    api.note_battery_state("BAT001")
+    api.refresh_discovery()
+    assert not api.drives_battery("BAT001")
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args.get("inverter_type")
+    print("PASS: accept Solis no battery report releases the slot")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2797,4 +2821,5 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_solis_parallel_slave_read_after_master()
     failures += test_accept_solis_parallel_slave_waits_for_its_master()
     failures += test_accept_solis_soh_missing_from_one_poll_keeps_the_slots()
+    failures += test_accept_solis_no_battery_report_releases_the_slot()
     return failures

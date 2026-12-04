@@ -1679,16 +1679,15 @@ def test_solis_catalogue_export_limit_is_the_configured_register():
 async def test_solis_catalogue_filed_even_when_automatic_config_configures_nothing():
     """run() files the report on a cycle where the real automatic_config() finds no battery inverter.
 
-    Solis's automatic_config() returns False rather than raising, and is gated on
-    automatic_config_done; the report must not depend on either. Built on _make_run_api() and
-    test_run_first_success(): the discovered inverter has the captured no-battery detail.
+    automatic_config() writes no arg itself: it opts in to the discovery coordinator, which configures from the report.
+    So "configures nothing" means the report asks for nothing - no record carries an inverter_type - and the report
+    is filed all the same. Built on _make_run_api() and test_run_first_success(): the discovered inverter has the
+    captured no-battery detail.
     """
     sn = "INV001"
     api = _make_run_api(configured_sns=[sn], automatic=True)
     # _make_run_api() stubs automatic_config(); put the real one back so it genuinely runs.
     api.automatic_config = SolisAPI.automatic_config.__get__(api)
-    configured = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: configured.__setitem__(key, value)
 
     async def mock_get_inverter_list():
         """Discover the one inverter."""
@@ -1701,11 +1700,10 @@ async def test_solis_catalogue_filed_even_when_automatic_config_configures_nothi
     api.report_discovery = reports.append
     with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
         await api.run(0, True)
-    # automatic_config() found no battery inverter. It returns details_read (True here), so
-    # automatic_config_done DOES become True - "done, nothing to configure" - which is why this
-    # asserts on what it configured, not on that flag.
-    assert "inverter_type" not in configured, "automatic_config() found no battery inverter, so it must configure nothing: {}".format(configured)
+    # The coordinator configures an inverter only from a record with an inverter_type, so the report asking for
+    # none is what "configures nothing" means now - not a flag, and not a setter the component no longer calls
     assert len(reports) == 1 and reports[0]["inverters"][0]["device_id"] == "solis:" + sn, reports
+    assert not [record for record in reports[0]["inverters"] if record.get("inverter_type")], "no battery inverter, so no record may ask to be configured: {}".format(reports[0]["inverters"])
     return False
 
 
@@ -2458,6 +2456,7 @@ def run_solis_tests(my_predbat):
         failed |= test_parallel_folded_slave_discovery_record()
         failed |= test_parallel_pv_only_slave_not_folded()
         failed |= asyncio.run(test_parallel_fold_latched_when_ready())
+        failed |= asyncio.run(test_battery_seen_only_updated_by_the_detail_poll())
         failed |= test_solis_automatic_config_opts_in()
         failed |= test_solis_automatic_config_pv_load_ignore_skips()
         failed |= test_solis_fallback_user_settings_cover_what_the_record_does_not_bind()
@@ -4347,6 +4346,36 @@ async def test_solis_run_cycle_opts_in_before_first_report():
     return False
 
 
+async def test_battery_seen_only_updated_by_the_detail_poll():
+    """drives_battery() and build_discovery() only read: the detail poll remembers a battery inverter, and forgets one Solis Cloud reports battery-less."""
+    print("\n=== Test: battery_seen only updated by the detail poll ===")
+    api = MockSolisAPI()
+    sn = "INV001"
+    api.inverter_sn = [sn]
+    api.inverter_details = {sn: dict(_DETAIL_WITH_BATTERY)}
+    api.battery_seen = set()
+    assert api.drives_battery(sn)
+    api.build_discovery()
+    assert api.battery_seen == set(), "a read changed which inverters count as battery inverters: {}".format(api.battery_seen)
+
+    async def poll_with_battery(_sn):
+        """Solis Cloud answers with the battery's health."""
+        return dict(_DETAIL_WITH_BATTERY)
+
+    async def poll_without_battery(_sn):
+        """Solis Cloud reports the battery gone."""
+        return dict(_DETAIL_NO_BATTERY)
+
+    api.get_inverter_detail = poll_with_battery
+    assert await api.fetch_inverter_details(sn)
+    assert api.battery_seen == {sn}, api.battery_seen
+    api.get_inverter_detail = poll_without_battery
+    assert await api.fetch_inverter_details(sn)
+    assert api.battery_seen == set(), api.battery_seen
+    print("PASSED: battery_seen only updated by the detail poll")
+    return False
+
+
 async def test_parallel_fold_latched_when_ready():
     """The fold latches once the master's detail is read, and then holds: a later detail poll that drops the master's battery fields does not un-fold the group."""
     print("\n=== Test: parallel fold latched when ready ===")
@@ -4360,6 +4389,7 @@ async def test_parallel_fold_latched_when_ready():
     await api.latch_fold_when_ready()
     assert api.parallel_folded is None, api.parallel_folded
     api.inverter_details[master] = master_detail
+    api.note_battery_state(master)
     voltage = api.get_nominal_voltage(master)
     await api.latch_fold_when_ready()
     assert api.parallel_folded == {slave: master}, api.parallel_folded
