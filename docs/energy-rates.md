@@ -193,8 +193,23 @@ In the Predbat plan, for joined saving sessions the energy rates for import and 
 The assumed rate will be taken from the Octopus Energy integration and converted into pence
 using the **octopus_saving_session_octopoints_per_penny** configuration item in `apps.yaml` (default is 8).
 
+Octopus uses the name "Power Up" for two different kinds of event, which Predbat prices differently:
+
+- A **paid Power Up** (Octopus event type `TURN_UP`) is a saving session that rewards you in Octopoints for importing *more* than usual. You still pay your normal rate for the import.
+- A **free Power Up** is a free electricity session: import during it costs nothing. These are covered in [Octopus free (Power Up) events](#octopus-free-power-up-events) below,
+  along with **input_number.predbat_load_scaling_free**.
+
+For a joined paid Power Up, Predbat takes the assumed saving rate off your normal import and export rates instead of adding it.
+Import during the session then looks cheaper (below zero if the reward is bigger than your normal rate, which shows in the plan as a negative import rate),
+and export looks less valuable, as exporting gives up reward. Predbat can only tell a paid Power Up from a Power Down when the session's event type reaches it:
+
+- With Octopus Direct (`octopus_api_key` set in Predbat) Predbat reads the type with the session and prices a joined paid Power Up this way.
+- The Octopus Energy integration lists joined paid Power Ups on its Power Up events sensor, together with free Power Ups and Weekend Happy Hours, without their type or reward.
+  Predbat reads that sensor as **octopus_free_session**, so it plans a joined paid Power Up as a free Power Up (zero import rate) rather than at your normal rate less the reward.
+
 If you normally cut back your house usage during a saving session then you can change **input_number.predbat_load_scaling_saving** to allow Predbat to assume an energy
 reduction in this period. E.g. setting to a value of 0.8 would indicate you will use 80% of the normal consumption in that period (a 20% reduction).
+This is not applied to a paid Power Up, where you are asked to use more, not less.
 
 As the saving session import and export rates are very high compared to normal Predbat will plan additional export during the saving session period.
 If necessary, a pre-charge may happen at some point during the day to maintain the battery right level for the session.
@@ -237,7 +252,7 @@ Octopus bills a half hour of a dispatch at the cheap rate only when the car char
 
 ### Octopus free (Power Up) events
 
-Predbat can automatically detect Octopus free events - now called Power Up events - and adjust your battery plan accordingly. Note that this is derived from external sources, which do not verify your eligibility for free sessions.
+Predbat can automatically detect Octopus free events - now called Power Up events - and adjust your battery plan accordingly. These are free Power Ups, priced at a zero import rate; a paid Power Up (`TURN_UP`), which rewards extra import in Octopoints, is priced differently - see [Octopus Saving sessions](#octopus-saving-sessions-power-down-events). Note that this is derived from external sources, which do not verify your eligibility for free sessions.
 
 For Predbat to automatically manage Octopus free sessions the following additional configuration item in `apps.yaml` is used.
 
