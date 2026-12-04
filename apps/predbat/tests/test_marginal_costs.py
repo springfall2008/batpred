@@ -376,8 +376,28 @@ def marginal_costs_forecast_hours(my_predbat):
                 print("ERROR: marginal_forecast_hours {} grid_import keys {} but expected {}".format(configured, list(my_predbat.marginal_grid_import.keys()), expected_labels))
                 failed = True
 
-        # The MarginalCosts chart's forward series covers every window, including those past +12 h
+        # run_prediction stops adding up cost at end_record, so a window whose hour of load does not end inside the
+        # recorded plan would read 0p (free); those windows are dropped, but "now" is always kept for the binary sensors
         my_predbat.args["marginal_forecast_hours"] = 23
+        for end_record, last_hours in ((8 * 60, 6), (7 * 60 + 30, 6), (7 * 60, 6), (6 * 60 + 59, 4), (30, 0)):
+            my_predbat.end_record = end_record
+            my_predbat.calculate_marginal_costs()
+            expected_offsets = [hour * 60 for hour in range(0, last_hours + 1, 2)]
+            if my_predbat.marginal_time_offsets != expected_offsets:
+                print("ERROR: end_record {} gave offsets {} but expected {}".format(end_record, my_predbat.marginal_time_offsets, expected_offsets))
+                failed = True
+            for kwh in MARGINAL_EXTRA_KWH_LEVELS:
+                row = my_predbat.marginal_costs_matrix.get(kwh, {})
+                if len(row) != len(expected_offsets):
+                    print("ERROR: end_record {} matrix row {} has {} cells but expected {}".format(end_record, kwh, len(row), len(expected_offsets)))
+                    failed = True
+                for label, cost in row.items():
+                    if label != my_predbat.marginal_time_labels[0] and abs(cost - 20.0) > 0.01:
+                        print("ERROR: end_record {} matrix[{}][{}] = {} but expected 20p".format(end_record, kwh, label, cost))
+                        failed = True
+        my_predbat.end_record = 24 * 60
+
+        # The MarginalCosts chart's forward series covers every window, including those past +12 h
         my_predbat.calculate_marginal_costs()
         web = WebInterface.__new__(WebInterface)
         web.base = my_predbat

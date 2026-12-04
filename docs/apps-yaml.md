@@ -644,6 +644,10 @@ The default is 12, which gives 7 windows (now, +2h, ... +12h); an odd value roun
 The maximum is 23 hours (windows up to +22h), and larger values are reduced to 23. The matrix and the `grid_import`/`grid_export` attributes are keyed on the
 window's start time as HH:MM, so a window 24 hours ahead would have the same key as the window starting now and would replace it.
 
+The windows also stop at the end of the plan: a window is only calculated if its hour of extra load ends inside the period the plan is costed over, which is at least
+[forecast_plan_hours](customisation.md#calculation-options) (24 by default). If you have lowered `forecast_plan_hours` below the marginal horizon, the later windows are left out
+of the matrix rather than shown as free, and the log says how far the matrix reaches.
+
 Each window is run at four load levels, and each run is a full plan prediction, so the work grows with the number of windows: the default runs 28 what-if predictions
 every time the plan is calculated, and 23 runs 48. On low-powered hardware a larger value makes each plan calculation take longer. If you don't use the
 marginal cost sensors, setting 0 cuts the work to the 4 runs for the "now" window, which still drives the `rate_now_*` attributes and the cheap/moderate binary sensors.

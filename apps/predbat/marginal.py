@@ -24,6 +24,7 @@ from utils import dp2
 MARGINAL_EXTRA_KWH_LEVELS = [1, 2, 4, 8]
 MARGINAL_EXTRA_KWH_LEVEL_NAMES = ["low", "med", "high", "ev"]  # Example labels for the extra load levels
 MARGINAL_TIME_STEP = 2 * 60  # Minutes between the start of one what-if window and the next
+MARGINAL_WINDOW_MINUTES = 60  # Length of each what-if window the extra load is injected into
 MARGINAL_FORECAST_HOURS_DEFAULT = 12
 # A window 24 hours ahead would share its HH:MM matrix key with the "now" window and overwrite it, so the horizon stops at 23 hours
 MARGINAL_FORECAST_HOURS_MAX = 23
@@ -53,6 +54,18 @@ class Marginal:
         if clamped != hours:
             self.log("Warn: marginal_forecast_hours {} is outside 0-{} - using {}".format(hours, MARGINAL_FORECAST_HOURS_MAX, clamped))
         return clamped
+
+    def marginal_offsets_in_plan(self, offsets):
+        """Return the window offsets whose hour of extra load ends inside the recorded plan (end_record).
+
+        run_prediction stops adding up cost at end_record, so load injected after it costs nothing and a
+        window straddling it is only part counted - either would publish a falsely cheap cell. The "now"
+        window is always kept, as the binary sensors read it.
+        """
+        kept = [offset for offset in offsets if offset == 0 or offset + MARGINAL_WINDOW_MINUTES <= self.end_record]
+        if len(kept) < len(offsets):
+            self.log("Marginal costs: plan covers {} minutes (forecast_plan_hours), so only windows up to +{} hours are calculated, not +{} hours".format(self.end_record, kept[-1] // 60, offsets[-1] // 60))
+        return kept
 
     def calculate_marginal_costs(self):
         """Calculate the marginal energy cost matrix.
@@ -90,8 +103,8 @@ class Marginal:
         )
         self.marginal_baseline_metric = baseline_metric
         self.log("Marginal costs baseline metric (no standing charge): {}".format(baseline_metric))
-        # Window offsets from marginal_forecast_hours, and the actual wall-clock HH:MM label for each
-        time_offsets = marginal_time_offsets(self.get_marginal_forecast_hours())
+        # Window offsets from marginal_forecast_hours, cut to the recorded plan, and the actual wall-clock HH:MM label for each
+        time_offsets = self.marginal_offsets_in_plan(marginal_time_offsets(self.get_marginal_forecast_hours()))
         time_labels = [(self.now_utc + timedelta(minutes=offset)).strftime("%H:%M") for offset in time_offsets]
         self.marginal_time_offsets = time_offsets
         self.marginal_time_labels = time_labels
@@ -116,7 +129,7 @@ class Marginal:
                 modified_load = dict(self.load_minutes_step)
 
                 # Inject extra load into the 1-hour window starting at `offset` minutes from now
-                for minute in range(offset, offset + 60, PREDICT_STEP):
+                for minute in range(offset, offset + MARGINAL_WINDOW_MINUTES, PREDICT_STEP):
                     if minute in modified_load:
                         modified_load[minute] += extra_per_step
 
