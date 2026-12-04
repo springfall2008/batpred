@@ -2635,6 +2635,46 @@ def test_accept_solis_no_battery():
     print("PASS: accept Solis no battery")
     return 0
 
+
+def test_accept_solis_parallel_slave_read_after_master():
+    """[Solis] The slave's detail arrives after the master's: once read it joins the fold, rather than taking a slot of its own and counting the shared battery twice."""
+    base, api, lines = _solis_site({"MASTER01": _solis_detail(), "SLAVE01": None}, parallel_slaves={"MASTER01": "SLAVE01"})
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args.get("inverter_type")
+    api.inverter_details["SLAVE01"] = _solis_detail()
+    api.refresh_discovery()
+    run_async(api.latch_fold_when_ready())
+    api.refresh_discovery()
+    assert api.is_folded_parallel_slave("SLAVE01") and api.parallel_folded == {"SLAVE01": "MASTER01"}, api.parallel_folded
+    assert base.args["inverter_type"] == ["SolisCloud"] and base.args["soc_percent"] == ["sensor.predbat_solis_master01_battery_soc"], (base.args.get("inverter_type"), base.args.get("soc_percent"))
+    print("PASS: accept Solis parallel slave read after master")
+    return 0
+
+
+def test_accept_solis_parallel_slave_waits_for_its_master():
+    """[Solis] The slave is read before its master: it is not configured on its own while the master's detail decides whether it folds."""
+    base, api, lines = _solis_site({"MASTER01": None, "SLAVE01": _solis_detail()}, parallel_slaves={"MASTER01": "SLAVE01"})
+    assert not base.args.get("inverter_type"), (base.args.get("inverter_type"), base.args.get("soc_percent"))
+    api.inverter_details["MASTER01"] = _solis_detail()
+    api.refresh_discovery()
+    run_async(api.latch_fold_when_ready())
+    assert base.args["inverter_type"] == ["SolisCloud"] and base.args["soc_percent"] == ["sensor.predbat_solis_master01_battery_soc"], (base.args.get("inverter_type"), base.args.get("soc_percent"))
+    assert api.parallel_folded == {"SLAVE01": "MASTER01"}, api.parallel_folded
+    print("PASS: accept Solis parallel slave waits for its master")
+    return 0
+
+
+def test_accept_solis_soh_missing_from_one_poll_keeps_the_slots():
+    """[Solis] One poll without an inverter's batteryHealthSoh does not release its slot or reorder the others; a positive "no battery" does."""
+    apps_yaml = {"soc_max": [7.5, 10.0]}
+    base, api, lines = _solis_site({"BAT001": _solis_detail(), "BAT002": _solis_detail()}, apps_yaml=apps_yaml)
+    before = list(base.args["soc_percent"])
+    api.inverter_details["BAT001"].pop("batteryHealthSoh")
+    api.refresh_discovery()
+    assert base.args["soc_percent"] == before and base.args["soc_max"] == [7.5, 10.0], (base.args["soc_percent"], base.args["soc_max"])
+    assert not [line for line in lines if "moved to slot" in line], lines
+    print("PASS: accept Solis SoH missing from one poll keeps the slots")
+    return 0
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2754,4 +2794,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_solis_details_unread_then_read()
     failures += test_accept_solis_leftover_modbus_slot()
     failures += test_accept_solis_no_battery()
+    failures += test_accept_solis_parallel_slave_read_after_master()
+    failures += test_accept_solis_parallel_slave_waits_for_its_master()
+    failures += test_accept_solis_soh_missing_from_one_poll_keeps_the_slots()
     return failures

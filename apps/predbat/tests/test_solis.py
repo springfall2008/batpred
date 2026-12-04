@@ -123,6 +123,7 @@ class MockSolisAPI(SolisAPI):
         self.automatic_config_done = False
         self.automatic_unavailable_warned = False
         self.no_battery_logged = set()
+        self.battery_seen = set()
         self.automatic_check_logged = set()
         self.tou_v2_mode_saved = None
         self.time_windows_reload_pending = set()
@@ -4364,8 +4365,11 @@ async def test_parallel_fold_latched_when_ready():
     assert api.parallel_folded == {slave: master}, api.parallel_folded
     assert sum("share the battery of master" in m for m in api.log_messages) == 1, api.log_messages
 
-    # A poll answers without batteryHealthSoh: the live computation would un-fold, the latched fold does not
+    # A poll answers without batteryHealthSoh: the master stays a battery inverter (drives_battery() is sticky), so the live fold holds too
     api.inverter_details[master].pop("batteryHealthSoh")
+    assert api.folded_parallel_slaves() == {slave: master}, api.folded_parallel_slaves()
+    # Were the live computation to un-fold (a fresh process seeing that poll first), the latched fold does not
+    api.battery_seen.discard(master)
     assert api.folded_parallel_slaves() == {}
     assert api.is_folded_parallel_slave(slave) and api.folded_slaves_of(master) == [slave]
     assert api.slot_power_limits(master)["discharge"] == int(270 * voltage), api.slot_power_limits(master)

@@ -728,6 +728,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.automatic_config_done = False  # Opted in to the discovery coordinator, so it does not need asking again
         self.automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
         self.no_battery_logged = set()  # The no-battery lines already logged ("warn", "info")
+        self.battery_seen = set()  # Inverters seen with a parsable batteryHealthSoh (drives_battery() is sticky)
         self.automatic_check_logged = set()  # The checker's lines already logged
         self.capacity_voltage_warned = set()  # Inverters already warned about an estimated capacity voltage
         self.verify_settle_seconds = SOLIS_VERIFY_SETTLE_SECONDS  # Pause before a verify read is re-taken, 0 in tests
@@ -851,15 +852,30 @@ class SolisAPI(ComponentBase, OAuthMixin):
         return max(0.0, current - self.parallel_slot_current(inverter_sn, slot, direction, 0))
 
     def drives_battery(self, inverter_sn):
-        """automatic_config()'s test for a battery inverter it configures: Solis Cloud does not say "no battery" and batteryHealthSoh parses as a number (0 is a valid reading)."""
+        """Whether inverter_sn is a battery inverter Predbat drives: Solis Cloud does not say "no battery", and batteryHealthSoh parses as a number (0 is a valid reading) - now, or on an earlier poll.
+
+        Sticky once seen: a poll that leaves batteryHealthSoh out (or a failed detail read) does not make a battery
+        inverter PV-only for a cycle, which would release its discovery slot and move the inverters above it. Only Solis
+        Cloud positively reporting no battery drops it.
+        """
         detail = self.inverter_details.get(inverter_sn, {}) or {}
         if self._reports_no_battery(detail):
+            self.battery_seen.discard(inverter_sn)
             return False
         try:
             float(detail.get("batteryHealthSoh"))
         except (ValueError, TypeError):
-            return False
+            return inverter_sn in self.battery_seen
+        self.battery_seen.add(inverter_sn)
         return True
+
+    def waiting_for_parallel_master(self, inverter_sn):
+        """Whether inverter_sn is a configured parallel slave whose master is one of the inverters but has no detail read yet: the master's detail decides whether it folds."""
+        for master in self.parallel_slaves:
+            master_sn = self.find_inverter_by_sn(master)
+            if master_sn is not None and not self.inverter_details.get(master_sn) and inverter_sn in self.parallel_group_slaves(master_sn):
+                return True
+        return False
 
     def folded_parallel_slaves(self):
         """{slave serial: master serial} for each solis_parallel_slaves slave whose master is one of the inverters and a battery inverter automatic_config() drives.
@@ -2850,11 +2866,20 @@ class SolisAPI(ComponentBase, OAuthMixin):
     async def latch_fold_when_ready(self):
         """Latch the parallel fold once the configuration it decides is settled: a battery inverter is driven and every parallel master that decides a fold has been read.
 
-        Called every cycle with solis_automatic until it has latched. The record and the control path both read
-        parallel_fold(), so they agree before and after; once latched a later detail poll cannot change it. The lines
+        Called every cycle with solis_automatic. The record and the control path both read parallel_fold(), so they
+        agree before and after; once latched a later detail poll cannot un-fold a slave, but a slave whose detail
+        arrives after the latch and folds then joins it, so it never takes a slot of its own. The lines
         the previous automatic configuration logged about the fold and the PV totals are logged once, here.
         """
-        if not self.automatic or self.parallel_folded is not None or not self.inverter_sn:
+        if not self.automatic or not self.inverter_sn:
+            return
+        if self.parallel_folded is not None:
+            # Additive once latched: a slave whose detail arrives after the latch, and folds now, joins; none ever leaves
+            grown = {slave_sn: master_sn for slave_sn, master_sn in self.folded_parallel_slaves().items() if slave_sn not in self.parallel_folded}
+            if grown:
+                for slave_sn, master_sn in sorted(grown.items()):
+                    self.log("Solis API: Parallel slave {} shares the battery of master {}, now folded into it (the slave's PV still counts)".format(slave_sn, master_sn))
+                await self.latch_parallel_fold(dict(self.parallel_folded, **grown))
             return
         self._log_no_battery()
         if not self._legacy_bindings():
@@ -2998,14 +3023,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
             if self._reports_no_battery(detail):
                 log("Solis API: Skipping inverter {} - Solis Cloud reports no battery attached (batteryType {!r}), so it will not be managed as a battery inverter".format(inverter_sn, detail.get("batteryType")))
                 continue
-            battery_soh = detail.get("batteryHealthSoh")
-            try:
-                battery_soh = float(battery_soh) / 100.0
-            except (ValueError, TypeError):
-                battery_soh = None
-            # A battery_soh of exactly 0 is a documented, valid Solis Cloud API response (not "no
-            # battery") - only a missing/unparseable field should exclude the inverter here.
-            if battery_soh is not None:
+            # A batteryHealthSoh of exactly 0 is a documented, valid Solis Cloud API response (not "no battery"); only a
+            # missing/unparseable field, never seen parsing on an earlier poll, excludes the inverter (drives_battery())
+            if self.drives_battery(inverter_sn):
                 batteries.append(inverter_sn)
 
         if not batteries:
@@ -3266,7 +3286,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 reports_soh = False
             # automatic_config()'s own predicate for an inverter it configures - the source of truth. A parallel slave
             # folded into its master is left to the master, so it is described like a battery inverter it declines.
-            drives_it = not self._reports_no_battery(detail) and reports_soh and sn not in folded
+            drives_it = self.drives_battery(sn) and sn not in folded and not self.waiting_for_parallel_master(sn)
 
             info = {}
             if detail.get("productModel"):

@@ -651,6 +651,14 @@ def test_replay_written_tuning_moves_with_its_inverter():
     return 0
 
 
+def test_replay_written_tuning_user_list_survives_a_late_inverter():
+    """A user's cap list outlives a pass with fewer slots: the inverter that joins a cycle late gets the user's entry, not nothing."""
+    apps = {"inverter_limit_charge": [3000, 5000]}
+    results, args = _phase_passes(apps, [[_src([_capped("a11111")])], [_src([_capped("a11111"), _capped("b11111")])]])
+    assert args["inverter_limit_charge"] == [3000, 5000], args["inverter_limit_charge"]
+    print("PASS: replay written tuning user list survives a late inverter")
+    return 0
+
 def test_compact_two_first_released():
     """Two discovered, slot 0 released: the device in slot 1 moves to slot 0, its whole configuration is rewritten and every list shortened."""
     results, args = _phase_passes({}, [[_src([_full("a11111"), _full("b11111")])], [_src([_full("b11111")])]])
@@ -1764,6 +1772,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_written_tuning_user_wins()
     failures += test_replay_written_tuning_left_alone_when_no_record_binds_it()
     failures += test_replay_written_tuning_moves_with_its_inverter()
+    failures += test_replay_written_tuning_user_list_survives_a_late_inverter()
     failures += test_replay_skip_setting()
     failures += test_replay_skip_summed_whole_key()
     failures += test_replay_keep_user_setting()

@@ -793,10 +793,18 @@ def _bound_tuning(entries):
 
 
 def _tuning_entry(entry, setting, apps_yaml, args):
-    """One slot's entry for a written tuning setting: a discovered slot keeps the user's value where apps.yaml gives one, else takes its record's; a manual slot keeps its live entry."""
+    """One slot's entry for a written tuning setting: a discovered slot keeps the user's value where apps.yaml gives one, else takes its record's; a manual slot keeps its live entry.
+
+    The user's value is the live entry (a resolved pattern stays resolved), or apps.yaml's own entry at that slot when
+    the live list no longer reaches it: a pass with fewer slots shortened the list, and an inverter that joins a cycle
+    late must still get the cap the user wrote for its slot.
+    """
     if entry.get("origin") == "discovered":
-        kept = dict(entry, keep_user_settings=tuple(entry.get("keep_user_settings", ())) + (setting,))
-        return _discovered_value(kept, setting, apps_yaml, args)
+        user = slot_value(apps_yaml.get(setting), entry["slot"])
+        if user is not None:
+            live = slot_value(args.get(setting), entry["slot"])
+            return live if live is not None else user
+        return _discovered_value(entry, setting, apps_yaml, args)
     if entry.get("origin") == "manual":
         return slot_value(args.get(setting), entry["slot"])
     return None

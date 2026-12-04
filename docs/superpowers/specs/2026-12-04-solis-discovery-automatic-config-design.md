@@ -57,8 +57,8 @@ Solis Cloud's `automatic_config()` still writes `apps.yaml` args itself, which i
   - `REPORTED_TUNING` in the contract becomes this constant.
 - **When one is decided.** Only when some discovered slot's record binds it (its `entities` names it). Otherwise it is not decided at all: never read, written or cleared, as today.
 - **The user always wins.**
-  - A single value in `apps.yaml` (not a list) is the user's for the whole key: not decided.
   - A list value in `apps.yaml` keeps the user's entry at every slot that has one.
+  - A single value in `apps.yaml` (not a list) is inverter 0's, as for the fallback settings below (Trefor, 4 Dec 2026).
 - **Per slot:**
   - A discovered slot takes its record's entity (or value) where the user gives none.
   - A manual slot keeps its live entry.
