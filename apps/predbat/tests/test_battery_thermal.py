@@ -754,6 +754,41 @@ def test_incremental_late_readings(my_predbat):
     return failed
 
 
+def test_fetch_wiring_order():
+    """
+    Pin how fetch_sensor_data() wires in the thermal model, its only production entry point (GH#5919).
+
+    The other tests call the thermal methods directly, so deleting or reordering these lines would leave them passing while
+    the model silently never runs. The forecast (fetch_battery_temperature) must come before the update, which must come
+    after this cycle's battery level history is read (so both histories are keyed from this cycle's now) and is told
+    whether that read succeeded; the configuration check runs every cycle. Driving the whole of fetch_sensor_data() would
+    need the entire sensor surface stood up, so this asserts on the source order instead. It matches exact source strings:
+    if a line is reformatted, update its needle; the order is what matters.
+    """
+    import inspect
+
+    from fetch import Fetch
+
+    failed = False
+    source = inspect.getsource(Fetch.fetch_sensor_data)
+    needles = [
+        "self.fetch_battery_temperature()",
+        'soc_kwh_data = self.get_history_wrapper(entity_id=self.prefix + ".soc_kw_h0"',
+        "self.battery_thermal_update(soc_fresh=bool(soc_kwh_data))",
+        "self.battery_thermal_check_config()",
+    ]
+    positions = [source.find(needle) for needle in needles]
+    for needle, position in zip(needles, positions):
+        failed = check(failed, position >= 0, "fetch_sensor_data() should contain {}".format(needle))
+    if all(position >= 0 for position in positions):
+        failed = check(failed, positions == sorted(positions), "fetch_sensor_data() should run {} in that order".format(" -> ".join(needles)))
+        # The update is only gated on the history sensor being set; the configuration check is not gated at all
+        update_line = source[source.rfind("\n", 0, positions[2]) + 1 : positions[2]]
+        check_line = source[source.rfind("\n", 0, positions[3]) + 1 : positions[3]]
+        failed = check(failed, len(check_line) < len(update_line), "the configuration check should run every cycle, outside the update's guard")
+    return failed
+
+
 def test_outdoor_config_warning(my_predbat):
     """battery_temperature_outdoor without a battery temperature history or outdoor temperature warns every cycle."""
     print("**** Running battery thermal outdoor switch configuration warning tests ****")
@@ -823,6 +858,7 @@ def run_battery_thermal_tests(my_predbat=None):
     failed |= test_statistics_merge()
     failed |= test_step_group()
     failed |= test_two_stage_fit_lagged_heat()
+    failed |= test_fetch_wiring_order()
     if my_predbat is not None:
         failed |= test_fetch_integration(my_predbat)
         failed |= test_incremental_late_readings(my_predbat)
