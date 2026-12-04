@@ -1426,6 +1426,17 @@ def test_manual_url_beats_serial_stickiness():
     return 0
 
 
+def test_manual_duplicate_url_cleared_wording():
+    """Two manual slots naming the same givtcp_rest URL: the second is cleared, its warning naming the inverter at that URL."""
+    apps_yaml = {"num_inverters": 2, "inverter_type": ["GE", "GE"], "givtcp_rest": ["http://h:6345", "http://h:6345/"]}
+    record = _group_record("local", "givtcp:AB123456", "AB123456")
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    _, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_group_source("givtcp", record)], None)
+    assert "Inverter slot 1: also names the inverter at http://h:6345, already configured in slot 0 - clearing this slot" in warnings, warnings
+    print("PASS: duplicate URL slot cleared with the right wording")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1446,6 +1457,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_slot_taken_over_by_url()
     failures += test_manual_slot_other_url_untouched()
     failures += test_manual_url_beats_serial_stickiness()
+    failures += test_manual_duplicate_url_cleared_wording()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()

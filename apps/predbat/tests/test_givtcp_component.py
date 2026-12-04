@@ -3705,6 +3705,20 @@ def _test_run_opts_in_before_reporting(my_predbat=None):
     return 0
 
 
+def _test_rediscovered_endpoint_online(my_predbat=None):
+    """An endpoint adopted on re-probe answered that cycle, so its record is online at once."""
+    _, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
+    component.rest[0].read_data = AsyncMock(return_value=_aged_blob(1, serial="AA111111"))
+    component.rest[1].read_data = AsyncMock(return_value=None)
+    run_async(component.run(seconds=0, first=True))
+    component.rest[1].read_data = AsyncMock(return_value=_aged_blob(1, serial="BB222222"))
+    run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
+    records = {record["device_id"]: record for record in component.build_discovery()["inverters"]}
+    assert records["givtcp:BB222222"]["online"] is True, records["givtcp:BB222222"]
+    print("PASS: a rediscovered endpoint is online at once")
+    return 0
+
+
 def _test_checker_never_raises(my_predbat=None):
     """A failure inside the checker is one Info line and []."""
     _, component, logs = _checker_component()
@@ -3890,6 +3904,7 @@ def test_givtcp_component(my_predbat=None):
         ("checker_dummied", _test_checker_dummied_is_info, "checker: dummied setting is Info"),
         ("checker_standby_site", _test_checker_standby_skips_site, "checker: standby skips site totals"),
         ("run_opt_in_first", _test_run_opts_in_before_reporting, "opts in before its first report"),
+        ("rediscovered_online", _test_rediscovered_endpoint_online, "rediscovered endpoint online at once"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),
         ("discovery_rate_max", test_build_discovery_uses_device_rate_max, "build_discovery uses the per-device rate max"),
         ("discovery_only_discovered", test_build_discovery_only_discovered_endpoints, "build_discovery reports only discovered endpoints"),

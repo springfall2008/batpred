@@ -690,6 +690,8 @@ class GivTCPComponent(ComponentBase):
             if not data:
                 continue
             rest.inverter.rest_data = data
+            # It answered this cycle, so its record is online from the first report that carries it
+            self.last_answered.add(n)
             # The order of self.discovered carries no meaning: automatic_config() fills Predbat
             # inverter n from REST endpoint n whatever order the endpoints answered in (#5209).
             self.discovered.append(n)
@@ -1137,7 +1139,8 @@ class GivTCPComponent(ComponentBase):
         GIVTCP_KNOWN_DIFFERENCES key, or on a user-wins key where apps.yaml gives the slot a value, is an Info line with
         its reason; any other is a Warn line, returned. Each distinct line is logged once per process.
 
-        Threading contract, as GE Cloud's: synchronous, no lock, no I/O, never calls refresh_discovery() or
+        Threading contract, as GE Cloud's: synchronous, no I/O, takes no lock of its own (discovery_standby() reads the
+        coordinator's bindings briefly under its lock, in the coordinator's documented order), never calls refresh_discovery() or
         allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
         line and gives [].
         """

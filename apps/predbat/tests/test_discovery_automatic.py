@@ -1927,7 +1927,8 @@ def test_standby_info_logged_once():
     base, coordinator, gecloud, givtcp = _shared_setup()
     coordinator.report("gecloud", {"automatic": True, "inverters": [dict(gecloud, info={"model": "x"})]})
     coordinator.configure()
-    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp"
+    # The serial as the standby record gives it (GE Cloud's upper case), not casefolded
+    line = "Coordinator: inverter slot 0: AB123456 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp"
     assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
     assert not [m for m in base.log_messages if m.startswith("Warn:") and "ab123456" in m.casefold()], base.log_messages

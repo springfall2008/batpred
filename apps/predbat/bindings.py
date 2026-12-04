@@ -315,6 +315,16 @@ def _choose(group):
     return active, standby
 
 
+def _serial_names(item):
+    """{casefolded serial: the serial as the record gave it} for a fresh grouping item; {} for a retained entry, which keeps only casefolded serials."""
+    if not isinstance(item, tuple):
+        return {}
+    record = item[1]
+    hardware = record.get("hardware_ids") if isinstance(record.get("hardware_ids"), dict) else {}
+    found = [hardware.get("serial")] + list(record.get("serials") or [])
+    return {serial.casefold(): serial for serial in found if isinstance(serial, str) and serial}
+
+
 def _standby_entries(standby, slots):
     """The bindings' standby list: each standby item with the source that drives it instead and the slot it shadows, sorted by (source, device_id)."""
     entries = []
@@ -333,6 +343,7 @@ def _standby_entries(standby, slots):
                 "active_source": active_source,
                 "active_composition": active.get("composition") if active else None,
                 "shadows": active["slot"] if active else None,
+                "serial_names": _serial_names(item),
             }
         )
     return sorted(entries, key=lambda entry: (str(entry["source"]), str(entry["device_id"])))
@@ -385,7 +396,8 @@ def _place(slots, target, entry, matched, warnings):
     slots[target] = entry
     for other in matched:
         if other["slot"] != target and slots[other["slot"]] is other:
-            named = _match_text(other, entry).replace("inverter ", "", 1)
+            shared = sorted(set(other["serials"]) & set(entry["serials"]))
+            named = shared[0] if shared else "the inverter at {}".format(entry.get("rest_url"))
             warnings.append("Inverter slot {}: also names {}, already configured in slot {} - clearing this slot".format(other["slot"], named, target))
             slots[other["slot"]] = _free_entry(other["slot"])
 

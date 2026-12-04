@@ -435,6 +435,8 @@ def standby_line(entry, bindings):
     active = next((slot for slot in bindings.get("inverters", []) if slot.get("slot") == entry.get("shadows")), {})
     shared = sorted(set(entry.get("serials") or []) & set(active.get("serials") or []))
     serial = shared[0] if shared else (entry.get("serials") or [entry.get("device_id")])[0]
+    # Serials are compared casefolded; the line gives the one the standby record reported, in its own case
+    serial = (entry.get("serial_names") or {}).get(serial, serial)
     slot = "-" if entry.get("shadows") is None else entry["shadows"]
     if entry.get("source") == entry.get("active_source"):
         # One component reporting a device both on its own and behind its EMS or Gateway: the EMS or Gateway drives it
