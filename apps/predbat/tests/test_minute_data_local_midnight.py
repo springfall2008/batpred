@@ -9,6 +9,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytz
+
 from utils import minute_data, get_now_from_cumulative
 
 CET = timezone(timedelta(hours=1))
@@ -68,17 +70,44 @@ def test_minute_data_local_midnight(my_predbat):
         print("ERROR: UTC reset below 1 kWh - counted today {} expected 0.61".format(got))
         failed = True
 
-    # A small dip away from local midnight is still a glitch, not a reset: 23:59 UTC is 00:59 CET
-    now = datetime(2024, 12, 3, 2, 0, tzinfo=CET)
+    # Europe/London in summer time: local midnight is 23:00 UTC (pytz zone, as Predbat passes it)
+    london = pytz.timezone("Europe/London")
+    now = london.localize(datetime(2024, 7, 3, 18, 20))
+    readings_bst = [(stamp.replace("2024-12-03", "2024-07-03"), value) for stamp, value in EXPORT_READINGS]
+    history = daily_counter_history("2024-07-02T23:00:03+00:00", 0.67, readings_bst)
+    got = today_from(history, now)
+    if got != 0.61:
+        print("ERROR: BST reset at local midnight - counted today {} expected 0.61".format(got))
+        failed = True
+
+    # ...and a counter that resets on UTC midnight there (an inverter clock without DST), 01:00 local: still a reset
+    readings_utc_clock = [(stamp.replace("2024-12-03T17:", "2024-07-03T16:"), value) for stamp, value in EXPORT_READINGS]
+    history = daily_counter_history("2024-07-03T00:00:03+00:00", 0.67, readings_utc_clock)
+    got = today_from(history, london.localize(datetime(2024, 7, 3, 17, 20)))
+    if got != 0.61:
+        print("ERROR: BST, counter resetting at UTC midnight - counted today {} expected 0.61".format(got))
+        failed = True
+
+    # West of UTC: America/New_York, local midnight 05:00 UTC
+    new_york = pytz.timezone("America/New_York")
+    readings_ny = [(stamp.replace("T17:", "T22:"), value) for stamp, value in EXPORT_READINGS]
+    history = daily_counter_history("2024-12-03T05:00:03+00:00", 0.67, readings_ny)
+    got = today_from(history, new_york.localize(datetime(2024, 12, 3, 17, 20)))
+    if got != 0.61:
+        print("ERROR: New York reset at local midnight - counted today {} expected 0.61".format(got))
+        failed = True
+
+    # A glitch to 0 at midday (away from midnight on both clocks) is still not a reset: only the real rise counts
+    now = datetime(2024, 12, 3, 14, 0, tzinfo=CET)
     history = [
-        {"state": "0.3", "last_updated": "2024-12-02T23:00:03+00:00", "attributes": {"unit_of_measurement": "kWh"}},
-        {"state": "0.5", "last_updated": "2024-12-02T23:30:00+00:00", "attributes": {"unit_of_measurement": "kWh"}},
-        {"state": "0.45", "last_updated": "2024-12-02T23:59:30+00:00", "attributes": {"unit_of_measurement": "kWh"}},
-        {"state": "0.6", "last_updated": "2024-12-03T00:30:00+00:00", "attributes": {"unit_of_measurement": "kWh"}},
+        {"state": "0.2", "last_updated": "2024-12-02T23:00:03+00:00", "attributes": {"unit_of_measurement": "kWh"}},
+        {"state": "0.5", "last_updated": "2024-12-03T10:30:00+00:00", "attributes": {"unit_of_measurement": "kWh"}},
+        {"state": "0.0", "last_updated": "2024-12-03T11:00:30+00:00", "attributes": {"unit_of_measurement": "kWh"}},
+        {"state": "0.6", "last_updated": "2024-12-03T12:30:00+00:00", "attributes": {"unit_of_measurement": "kWh"}},
     ]
     got = today_from(history, now)
-    if got != 0.3:
-        print("ERROR: dip at 00:59 local - counted today {} expected 0.3 (0.3 -> 0.6, the dip ignored)".format(got))
+    if got != 0.4:
+        print("ERROR: glitch to 0 at midday - counted today {} expected 0.4 (0.2 -> 0.6, the glitch ignored)".format(got))
         failed = True
 
     return failed
