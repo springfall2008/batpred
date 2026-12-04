@@ -8533,6 +8533,7 @@ def test_fox_checker_never_raises(my_predbat):
     print("PASS: Fox checker never raises")
     return 0
 
+
 def run_fox_api_tests(my_predbat):
     """
     Run all Fox API tests

@@ -224,7 +224,7 @@ def assert_summed_settings_agree(records, captured, settings=SUMMED_SETTINGS):
     """Fail unless the records account for every entity automatic_config() put in each summed setting, no more and no less.
 
     records are validated records in report order. For each setting in settings that captured binds, the entity ids in
-    the captured list must equal, as a multiset, each record's entities[setting] entity_id, plus each driven record's
+    the captured list must equal, counting repeats, each record's entities[setting] entity_id, plus each driven record's
     extra_entities[setting] ids. A summed list is not indexed by inverter, so assert_record_agrees() only ever reaches
     one entry of it per device; this is the check that sees a second entry, such as a third-party generator the inverter
     meters beside its own PV. Zero stand-ins and other literals are ignored on both sides: they add nothing to a sum.

@@ -2197,6 +2197,157 @@ def test_accept_givtcp_native_entities_beat_template_values():
     return 0
 
 
+def _fox_device(serial, pv=True, battery=True, third_party=False, scheduler=True, capacity=8):
+    """One Fox device as the cloud reports it: (device_list entry, device detail)."""
+    detail = {"deviceSN": serial, "hasPV": pv, "hasBattery": battery, "thirdPartyGen": third_party, "capacity": capacity, "function": {"scheduler": scheduler}}
+    return {"deviceSN": serial, "hasPV": pv, "hasBattery": battery}, detail
+
+
+def _fox_site(devices, settings=None, apps_yaml=None, ignore_pv=False, gecloud_records=None):
+    """
+    A real FoxAPI on a MockBase with a real Coordinator (CoordinatorHarness), run once with first=True: (base, fox, log lines).
+
+    devices is a list of _fox_device() pairs; settings {serial: device settings}, default an ExportLimit of 5000 W each.
+    The Fox cloud is never called: every fetch is stubbed and the data is preloaded, so run() reads exactly this site.
+    apps_yaml is the snapshot (and the starting args); gecloud_records, when given, are filed first as an opted-in gecloud report.
+    """
+    from unittest.mock import AsyncMock
+
+    from fox import FoxAPI
+    from mock_base import CoordinatorHarness, MockBase
+
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    if gecloud_records is not None:
+        harness.coordinator.allow_automatic("gecloud", keep_user_settings=("inverter_mode", "export_limit"))
+        harness.coordinator.report("gecloud", {"automatic": True, "inverters": gecloud_records})
+    fox = FoxAPI(base, key="test_key", automatic=True, automatic_ignore_pv=ignore_pv)
+    fox.component_name = "fox"
+    harness.register("fox", fox)
+    fox.device_list = [entry for entry, _ in devices]
+    fox.device_detail = {detail["deviceSN"]: detail for _, detail in devices}
+    fox.device_settings = settings if settings is not None else {detail["deviceSN"]: {"ExportLimit": {"value": 5000}} for _, detail in devices}
+    for name in ("load_cached_data", "get_device_detail", "get_battery_charging_time", "get_device_history", "get_device_settings", "get_scheduler", "get_schedule_settings_ha", "compute_schedule", "get_device_production_month", "get_real_time_data", "publish_data", "_save_cache"):
+        setattr(fox, name, AsyncMock(return_value=None))
+    fox.get_device_list = AsyncMock(return_value=fox.device_list)
+    assert run_async(fox.run(0, first=True)) is True
+    return base, fox, harness.log_lines
+
+
+def _summed_ids(value):
+    """The entity ids a summed setting's value counts, sorted: zero stand-ins add nothing."""
+    values = value if isinstance(value, (list, tuple)) else ([] if value is None else [value])
+    return sorted(entry for entry in values if isinstance(entry, str))
+
+
+def _assert_fox_sums_match(base, fox):
+    """pv_today and pv_power count exactly what the previous automatic configuration counted."""
+    legacy = fox._legacy_bindings()
+    for setting in ("pv_today", "pv_power"):
+        assert _summed_ids(base.args.get(setting)) == _summed_ids(legacy.get(setting)), (setting, base.args.get(setting), legacy.get(setting))
+
+
+def test_accept_fox_one_battery_with_pv():
+    """[Fox] One battery inverter with PV: one FoxCloud slot, the same PV as before, the checker quiet."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001")])
+    assert base.args["inverter_type"] == ["FoxCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox one battery with PV")
+    return 0
+
+
+def test_accept_fox_two_batteries():
+    """[Fox] Two battery inverters take slots in device_list order."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001"), _fox_device("FOXA00002")])
+    assert base.args["inverter_type"] == ["FoxCloud", "FoxCloud"], base.args.get("inverter_type")
+    assert base.args["soc_percent"] == ["sensor.predbat_fox_foxa00001_soc", "sensor.predbat_fox_foxa00002_soc"], base.args.get("soc_percent")
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox two batteries")
+    return 0
+
+
+def test_accept_fox_battery_plus_pv_only():
+    """[Fox] A battery inverter without its own PV and a PV-only device: the PV-only device is counted, as before."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", pv=False), _fox_device("PVONLY002", battery=False, capacity=5)])
+    assert "sensor.predbat_fox_pvonly002_pvenergytotal_today" in base.args["pv_today"], base.args["pv_today"]
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox battery plus PV-only")
+    return 0
+
+
+def test_accept_fox_battery_with_pv_and_ct2():
+    """[Fox] A battery inverter with its own PV and a metered third-party generator: both are counted."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", third_party=True)])
+    for entity in ("sensor.predbat_fox_foxa00001_pvenergytotal_today", "sensor.predbat_fox_foxa00001_feedin2"):
+        assert entity in base.args["pv_today"], (entity, base.args["pv_today"])
+    for entity in ("sensor.predbat_fox_foxa00001_pvpower", "sensor.predbat_fox_foxa00001_meterpower2"):
+        assert entity in base.args["pv_power"], (entity, base.args["pv_power"])
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox battery with PV and CT2")
+    return 0
+
+
+def test_accept_fox_ct2_only():
+    """[Fox] A battery inverter whose only generation is a metered third-party generator: that is its own PV."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", pv=False, third_party=True)])
+    assert base.args["pv_today"] == ["sensor.predbat_fox_foxa00001_feedin2"], base.args["pv_today"]
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox CT2 only")
+    return 0
+
+
+def test_accept_fox_ignore_pv():
+    """[Fox] fox_automatic_ignore_pv: pv_today and pv_power stay exactly as apps.yaml has them, CT2 extras included."""
+    apps_yaml = {"pv_today": ["sensor.my_pv_today"], "pv_power": ["sensor.my_pv_power"]}
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", third_party=True)], apps_yaml=apps_yaml, ignore_pv=True)
+    assert base.args["pv_today"] == ["sensor.my_pv_today"] and base.args["pv_power"] == ["sensor.my_pv_power"], (base.args["pv_today"], base.args["pv_power"])
+    assert base.args["inverter_type"] == ["FoxCloud"], base.args.get("inverter_type")
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox ignore PV")
+    return 0
+
+
+def test_accept_fox_nothing_qualifies():
+    """[Fox] No device Predbat can drive: no inverter_type written, one Warn, nothing raised."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", scheduler=False)])
+    assert not base.args.get("inverter_type"), base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive")]) == 1, lines
+    print("PASS: accept Fox nothing qualifies")
+    return 0
+
+
+def test_accept_fox_manual_slot_taken_over():
+    """[Fox] A hand-written FoxCloud slot naming the serial is taken over: one slot, not two."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["FoxCloud"], "charge_rate": ["number.predbat_fox_foxa00001_battery_schedule_charge_power"], "soc_percent": ["sensor.predbat_fox_foxa00001_soc"]}
+    base, fox, lines = _fox_site([_fox_device("FOXA00001")], apps_yaml=apps_yaml)
+    assert base.args["num_inverters"] == 1 and base.args["inverter_type"] == ["FoxCloud"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert base.args["soc_percent"] == ["sensor.predbat_fox_foxa00001_soc"], base.args["soc_percent"]
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox manual slot taken over")
+    return 0
+
+
+def test_accept_fox_pv_only_with_gecloud_battery():
+    """[Fox] A Fox PV-only device beside a GE Cloud battery: the battery has slot 0, the Fox PV is a site extra."""
+    entities = dict(_entities("ge00000001"), pv_today=_ro("sensor.predbat_gecloud_ge00000001_pv_today"))
+    record = _record("ge00000001", entities=entities)
+    record["connection"] = "cloud"
+    base, fox, lines = _fox_site([_fox_device("PVONLY002", battery=False, capacity=5)], gecloud_records=[record])
+    assert base.args["inverter_type"] == ["GEC"], base.args.get("inverter_type")
+    assert base.args["pv_today"] == ["sensor.predbat_gecloud_ge00000001_pv_today", "sensor.predbat_fox_pvonly002_pvenergytotal_today"], base.args["pv_today"]
+    assert "sensor.predbat_fox_pvonly002_pvpower" in base.args["pv_power"], base.args["pv_power"]
+    print("PASS: accept Fox PV-only beside a GE Cloud battery")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2293,4 +2444,13 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_native_entities_beat_template_values()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()
+    failures += test_accept_fox_one_battery_with_pv()
+    failures += test_accept_fox_two_batteries()
+    failures += test_accept_fox_battery_plus_pv_only()
+    failures += test_accept_fox_battery_with_pv_and_ct2()
+    failures += test_accept_fox_ct2_only()
+    failures += test_accept_fox_ignore_pv()
+    failures += test_accept_fox_nothing_qualifies()
+    failures += test_accept_fox_manual_slot_taken_over()
+    failures += test_accept_fox_pv_only_with_gecloud_battery()
     return failures
