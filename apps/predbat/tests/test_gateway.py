@@ -5512,13 +5512,15 @@ class TestGatewayUnitControlBinding:
         assert hybrid == "absent"
         assert self._hybrid_switch_calls(gw) == []
 
-    def test_coordinator_record_never_hybrid(self):
-        """A Gateway or EMS record is never hybrid - a Gateway fronts All-in-Ones, an EMS AC-coupled inverters - whatever its units' models say, including scan names and none."""
+    def test_coordinator_record_hybrid_from_the_units_it_fronts(self):
+        """A Gateway or EMS record takes hybrid from the units it fronts (False when any is not hybrid, True when every known one is), and is not hybrid when none of their models says either way."""
         cases = [
             (("All-in-One", "All-in-One"), False),
             (("Hybrid HV Gen3", "AC 3ph"), False),
-            (("Hybrid HV Gen3", "Hybrid HV Gen3"), False),
-            (("Hybrid HV Gen3", ""), False),
+            (("Hybrid HV Gen3", "Hybrid HV Gen3"), True),
+            (("Hybrid HV Gen3", ""), True),
+            (("AIO Hybrid", "AIO Hybrid"), True),
+            # Scan names or no models: nothing known, so a coordinator defaults to not hybrid
             (("GivEnergy WJ2330G027", "GivEnergy WJ9999G999"), False),
             (("", ""), False),
         ]

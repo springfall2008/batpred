@@ -2377,11 +2377,13 @@ class GatewayMQTT(ComponentBase):
         record listing the battery units it fronts. A battery-less unit counted for PV gets a solar-only
         record with its generation and no inverter type (spec D12).
 
-        An "ems" or "gateway" record always reports `hybrid` False: a GivEnergy Gateway only fronts All-in-Ones and
-        an EMS only fronts AC-coupled inverters. A direct unit reports it from its own inv.model by GE Cloud's rule
-        (utils.givenergy_model_is_hybrid), and leaves it out when the model says neither - the hub reports a
-        network-scan name ("GivEnergy <dongle serial>"), not a model class - so the user's switch is kept. The
-        solar-only records carry none. The discovery coordinator sets inverter_hybrid from it.
+        Each driven record reports `hybrid` by GE Cloud's rule (utils.givenergy_model_is_hybrid). An "ems" or
+        "gateway" record takes it from the units it fronts (False when any is not hybrid, True when every known one
+        is), and is False when none of their models says either way - a GivEnergy Gateway fronts All-in-Ones (or
+        AC3s) and an EMS AC-coupled inverters, while the hub can report network-scan names ("GivEnergy <dongle
+        serial>") rather than a model class. A direct unit reports it from its own inv.model, and leaves it out when
+        that says neither, so the user's switch is kept. The solar-only records carry none. The discovery coordinator
+        sets inverter_hybrid from it.
 
         Every OCPP EV charger the hub reports is a chargers record with a stub car (the charger knows
         nothing about the vehicle), keyed "gateway:evc:{charge point id}", whether or not
@@ -2418,11 +2420,14 @@ class GatewayMQTT(ComponentBase):
                 info["vendor"] = "GivEnergy"
             if inv.model:
                 info["model"] = inv.model
-            # hybrid: a GivEnergy Gateway only fronts All-in-Ones and an EMS only fronts AC-coupled inverters, so a
-            # coordinator record is never hybrid, whatever the units' models say (the hub reports their network-scan
-            # names, not a model class). A direct unit is judged from its own model, and left out when that says neither.
+            # hybrid: a Gateway or EMS's own model says nothing, so the units it fronts decide, by GE Cloud's rule (False
+            # when any is not hybrid, True when every known one is). When none of their models says either way - the hub
+            # can report network-scan names rather than a model class - a coordinator record is not hybrid: a GivEnergy
+            # Gateway fronts All-in-Ones (or AC3s) and an EMS fronts AC-coupled inverters, and an AIO Hybrid only counts
+            # when its model says so. A direct unit is judged from its own model, and left out when that says neither.
             if composition != "direct":
-                hybrid = False
+                known = [value for value in (givenergy_model_is_hybrid(units[serial].model) for serial in fronted if serial in units) if value is not None]
+                hybrid = all(known) if known else False
             else:
                 hybrid = givenergy_model_is_hybrid(inv.model)
             inverters.append(
