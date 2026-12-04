@@ -1458,7 +1458,7 @@ the controls of your inverter inside home assistant.
 - **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it
 - **ge_cloud_poll_settings** - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed
-- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS or more than one inverter, to stay within GivEnergy's daily allowance
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS, more than one inverter or `ge_cloud_data`, to stay within GivEnergy's daily allowance
 - **ge_cloud_evc_direct** - Set to true instead of **ge_cloud_direct** to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone
 
 #### GivEnergy partner connection (Predbat.com)

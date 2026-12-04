@@ -11,7 +11,7 @@
 
 from gecloud import GECloudDirect, GECloudData, regname_to_ha
 from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
-from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
+from gecloud import EVC_COMMAND_START, EVC_COMMAND_STOP, EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters, GE_API_INVERTER_METER
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
@@ -95,6 +95,7 @@ class MockGECloudDirect(GECloudDirect):
         self.rate_limit_allowance = False
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
+        self.status_time_carried_published = {}
         self.load_read_at = {}
         self.meter_new = {}
         self.evc_status_polled_at = {}
@@ -309,6 +310,8 @@ def test_ge_cloud(my_predbat=None):
         ("status_time_carried", _test_status_time_carried_and_charger_tick, "Clock carried between polls; charger ticks every 5 minutes"),
         ("download_rate_limited", _test_download_rate_limited, "History download stops and holds on 429"),
         ("evc_status_after_command", _test_evc_status_after_command, "Charger status older than the last command is not drift"),
+        ("evc_stop_no_status_read", _test_evc_stop_no_status_read, "A stop does not re-read an out-of-date charger status; a start does"),
+        ("refused_read_short_hold", _test_refused_read_short_hold, "A read refused under a hold already over does not mark the register unconfirmed"),
         ("api_rate_limit_concurrent", _test_rate_limit_concurrent, "In-flight 429s don't double the hold"),
         ("status_poll_due_drift", _test_status_poll_due_drift, "Clock-mark polls survive drift; none during a hold"),
         ("status_poll_due_midnight", _test_status_poll_due_drift_tail, "Clock mark across midnight"),
@@ -1194,6 +1197,8 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
 
     async def test():
         ge_cloud = MockGECloudDirect()
+        # Polled less often than the plan runs, where the clock is carried (the 5-minute default is checked at the end)
+        ge_cloud.status_poll_seconds = 15 * 60
         ticks = []
 
         async def tick(now):
@@ -1233,13 +1238,13 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
             return 1
         ge_cloud._now_utc_exact = hour + timedelta(minutes=21)
 
-        # An inverter that stops reporting: carried only for the poll interval plus the margin, then the raw
-        # reading is published so the clock skew check shows it, as it did with 5-minute polls
+        # An inverter that stops reporting: carried by at most the poll interval plus the margin (20 minutes here), so
+        # its age beyond that shows as clock skew - one missed poll does not reach the 30-minute restart
         ge_cloud._now_utc_exact = hour + timedelta(minutes=14) + timedelta(seconds=ge_cloud.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS + 60)
         ge_cloud.publish_status_time_carried()
         state = ge_cloud.dashboard_items[time_entity]["state"]
-        if state != "2026-12-01T10:13:40Z":
-            print("ERROR: a reading older than a poll interval plus margin should not be carried, got {}".format(state))
+        if state != "2026-12-01T10:33:40Z":
+            print("ERROR: a reading older than a poll interval plus margin should be carried by that much only, got {}".format(state))
             return 1
         # ... unless GivEnergy is refusing calls, when the refusal is reported and the reading is carried for the hold
         ge_cloud.rate_limit_since = hour
@@ -1252,6 +1257,21 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
         await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
         if ge_cloud.dashboard_items[time_entity]["state"] == "2026-12-01T10:13:40Z":
             print("ERROR: publish_status should carry an unchanged reading forward during a hold")
+            return 1
+        # At the 5-minute default nothing is carried, as before #6471, and an unchanged reading is not written again
+        ge_cloud.rate_limit_since = None
+        ge_cloud.rate_limit_until = None
+        ge_cloud.status_poll_seconds = 5 * 60
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=17)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:13:40Z":
+            print("ERROR: at a 5-minute poll the reading should not be carried, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
+            return 1
+        ge_cloud.dashboard_items[time_entity]["state"] = "written elsewhere"
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=18)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "written elsewhere":
+            print("ERROR: an unchanged clock reading should not be republished every minute")
             return 1
         return 0
 
@@ -1482,6 +1502,71 @@ def _test_evc_status_after_command(my_predbat):
     return 0
 
 
+def _test_evc_stop_no_status_read(my_predbat):
+    """An out-of-date charger status is re-read only before a start, which depends on it: a stop is sent without the extra
+    GivEnergy call (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.evc_device["evc-1"] = {"serial_number": "EVC1", "status": "Available"}
+        t0 = ge_cloud._now_utc_exact
+        ge_cloud.evc_status_polled_at["evc-1"] = t0
+        ge_cloud.evc_command_at["evc-1"] = t0 + timedelta(minutes=1)
+        reads = []
+        sent = []
+
+        async def get_evc_device(uuid, previous=None):
+            reads.append(uuid)
+            return {"serial_number": "EVC1", "status": "Available"}
+
+        async def send(uuid, command, params):
+            sent.append(command)
+            return {}
+
+        ge_cloud.async_get_evc_device = get_evc_device
+        ge_cloud.async_send_evc_command = send
+        await ge_cloud.charger_control_send("evc-1", False, 0)
+        if reads or sent != [EVC_COMMAND_STOP]:
+            print("ERROR: a stop should be sent without re-reading the status, got reads {} sent {}".format(reads, sent))
+            return 1
+        await ge_cloud.charger_control_send("evc-1", True, 0)
+        if reads != ["evc-1"] or sent != [EVC_COMMAND_STOP, EVC_COMMAND_START]:
+            print("ERROR: a start should re-read the out-of-date status first, got reads {} sent {}".format(reads, sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_refused_read_short_hold(my_predbat):
+    """A register read GivEnergy refused (HTTP 429) says nothing about the register, even when the hold it started is so
+    short (Retry-After: 1) that it is over by the time the results are stored (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+
+        async def refused(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if setting_id == 71:
+                # A refusal whose hold has already ended
+                ge_cloud.rate_limit_refusals += 1
+                return None
+            return {"value": False if setting_id == 24 else 5}
+
+        ge_cloud.async_get_inverter_data = refused
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+        if ge_cloud.rate_limit_active() or ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: a refused read should not mark the register unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
 def _test_rate_limit_concurrent(my_predbat):
     """Requests already in flight when a hold starts don't double it or log again (#6471)."""
 
@@ -1693,7 +1778,7 @@ def _test_status_poll_due_drift_tail(my_predbat):
 
 
 def _test_status_poll_minutes(my_predbat):
-    """ge_cloud_status_poll_minutes sets the status poll interval (default 15) to one that divides a 30-minute slot; anything else logs and keeps the default."""
+    """ge_cloud_status_poll_minutes sets the status poll interval (default 5) to one that divides a 30-minute slot; anything else logs and keeps the default."""
     logs = []
     cases = [(None, 300, False), (5, 300, False), (15, 900, False), ("10", 600, False), (30, 1800, False), (20, STATUS_POLL_SECONDS, True), (0, STATUS_POLL_SECONDS, True), (2.5, STATUS_POLL_SECONDS, True), ("x", STATUS_POLL_SECONDS, True)]
     for minutes, expected, warned in cases:

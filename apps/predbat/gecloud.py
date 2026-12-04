@@ -859,6 +859,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.last_charger_tick = None
         # {device: (status time string, when it was first seen)}, to carry the inverter clock forward between polls
         self.status_time_seen = {}
+        # {device: the clock reading publish_status_time_carried() last wrote}, so an unchanged one is not written again
+        self.status_time_carried_published = {}
         # {device: time} the latest complete load reading (a new status and a fresh meter) was taken, see note_load_reading()
         self.load_read_at = {}
         # {device: whether its latest meter call brought a new house load reading}, see meter_has_load_reading()
@@ -2780,9 +2782,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     @writes
     async def charger_control_send(self, uuid, charge, car_n):
         """Start the charger inside a planned window, stop it outside one."""
-        if not self.evc_status_current(uuid):
+        if charge and not self.evc_status_current(uuid):
             # The status is from before Predbat's last command - polled only every ge_cloud_status_poll_minutes -
-            # so read it now: a start sent to a charger already charging is rejected, and retried (#6471)
+            # so read it now: a start sent to a charger already charging is rejected, and retried (#6471). A stop
+            # does not depend on the status, so it costs no extra call
             previous_device = self.evc_device.get(uuid, {})
             self.evc_device[uuid] = await self.async_get_evc_device(uuid, previous_device)
             if self.evc_device[uuid] is not previous_device:
@@ -3590,6 +3593,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             futures = []
             pending = []
             complete = []
+            # A refusal during these reads, even under a hold too short to be running when the results are stored
+            read_refusals = self.rate_limit_refusals
             loop = asyncio.get_running_loop()
 
             # Create the read tasks
@@ -3654,7 +3659,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
                 if value is None and sid in results:
                     # Keep the previous value on a read failure, but it can no longer be trusted
-                    if not first and not self.rate_limit_active():
+                    if not first and not self.rate_limit_active() and self.rate_limit_refusals == read_refusals:
                         # Not for a read GivEnergy refused (HTTP 429), which says nothing about the register
                         self.unconfirmed_settings.setdefault(serial, set()).add(sid)
                 else:
@@ -4297,11 +4302,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         The inverter clock reading to publish for device: the status time carried forward by how long ago it was first seen.
 
         The status time is the inverter's clock when it took the reading, and the clock skew check compares it with
-        Predbat's clock every plan cycle. Between polls the reading only gets older, which would read as skew, so it
-        is carried forward - but only for a poll interval plus STATUS_TIME_CARRY_MARGIN_SECONDS, so an inverter that
-        stops reporting still shows up as skew, as it did with 5-minute polls. While GivEnergy is refusing calls
-        (HTTP 429) it is carried for the whole hold, as the refusal is already reported and its stale reading would
-        otherwise trigger the clock skew restart every cycle. None when there is no reading.
+        Predbat's clock every plan cycle. Polled less often than the plan runs (ge_cloud_status_poll_minutes above 5),
+        the reading only gets older between polls, which would read as skew, so it is carried forward by at most a poll
+        interval plus STATUS_TIME_CARRY_MARGIN_SECONDS: an inverter that stops reporting shows its age beyond that as
+        skew, and the clock skew restart needs as long without a reading beyond the usual gap as it does at 5 minutes.
+        At 5 minutes nothing is carried, as before #6471. While GivEnergy is refusing calls (HTTP 429) it is carried
+        for the whole hold, as the refusal is already reported and its stale reading would otherwise trigger the clock
+        skew restart every cycle. None when there is no reading.
         """
         seen = self.status_time_seen.get(device)
         if seen is None:
@@ -4315,9 +4322,15 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             return time_string
         now = self.now_utc_exact
         age = (now - seen_at).total_seconds()
-        if not self.rate_limit_active() and age > self.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS:
+        if self.rate_limit_active():
+            carried = age
+        elif self.status_poll_seconds <= PREDICT_STEP * 60:
+            carried = 0
+        else:
+            carried = min(age, self.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS)
+        if carried <= 0:
             return time_string
-        return (reading + (now - seen_at)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (reading + timedelta(seconds=carried)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def load_reading_time(self, device):
         """
@@ -4365,12 +4378,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             self.base.load_reading_at["gecloud"] = (min(reporting), max_age_seconds)
 
     def publish_status_time_carried(self):
-        """Republish each inverter's clock reading between polls - see status_time_to_publish(). Not while the API is denying access to the inverter, when publish_status() has marked the time unavailable."""
+        """Republish each inverter's clock reading between polls when it has changed - see status_time_to_publish(). Not while the API is denying access to the inverter, when publish_status() has marked the time unavailable."""
         if self.auth_denied_reported:
             return
         for device in self.status_time_seen:
             state = self.status_time_to_publish(device)
-            if state is not None:
+            if state is not None and state != self.status_time_carried_published.get(device):
+                self.status_time_carried_published[device] = state
                 entity_name = f"sensor.{self.prefix}_gecloud_{device}".lower()
                 self.dashboard_item(entity_name + "_time", state=state, attributes=attribute_table.get("time", {}), app="gecloud")
 
