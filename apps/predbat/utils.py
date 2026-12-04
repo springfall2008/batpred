@@ -3968,27 +3968,30 @@ def givenergy_model_is_hybrid(model):
     """
     Whether a GivEnergy inverter model name is a hybrid (PV on its own DC inputs): None when it cannot tell.
 
-    False when the lower-cased model contains "ac" or "aio", or any spelling of all-in-one ("All-in-One",
-    "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores removed). True only when
-    the model names a hybrid: the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid"), an "HY" model token as GE Cloud
-    and GivEnergy's part numbers write it ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"), or a Polar. One rule for
-    every component that reads a GivEnergy model name (GE Cloud's device model, GivTCP's Invertor_Type, the
-    Gateway's inv.model), so they cannot disagree about the same box.
+    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid", and "AIO Hybrid",
+    an All-in-One with its own PV inputs). Otherwise False when it contains "ac" or "aio", or any spelling of
+    all-in-one ("All-in-One", "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores
+    removed), and True when it has an "HY" model token as GE Cloud and GivEnergy's part numbers write it
+    ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"). One rule for every component that reads a GivEnergy model name
+    (GE Cloud's device model, GivTCP's Invertor_Type, the Gateway's inv.model), so they cannot disagree about the
+    same box.
 
     Unknown (None) for an empty or non-string model, for a coordinator's own model - one containing "gateway", or
     "ems" as a whole word ("Plant EMS", not "Systems") - since a Gateway or EMS says nothing about whether the
-    inverters it fronts are hybrid, and for any other model that names neither, such as a PV-only unit, "Unknown",
-    or a Gateway hub reporting its network-scan name ("GivEnergy WJ2330G027"). Unknown leaves the inverter_hybrid
-    switch as the user set it, rather than guessing hybrid.
+    inverters it fronts are hybrid, and for any other model that names neither, such as a PV-only unit, a Polar
+    (not supported), "Unknown", or a Gateway hub reporting its network-scan name ("GivEnergy WJ2330G027"). Unknown
+    leaves the inverter_hybrid switch as the user set it, rather than guessing hybrid.
     """
     if not isinstance(model, str) or not model:
         return None
     model = model.lower()
     if "gateway" in model or re.search(r"\bems\b", model):
         return None
+    if "hybrid" in model:
+        return True
     compact = model.replace(" ", "").replace("-", "").replace("_", "")
     if ("ac" in model) or ("aio" in model) or ("allinone" in compact):
         return False
-    if "hybrid" in model or "polar" in model or re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
+    if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None

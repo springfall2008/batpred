@@ -9429,7 +9429,7 @@ def _test_evc_control(my_predbat):
 
 
 def _test_givenergy_model_is_hybrid(my_predbat):
-    """utils.givenergy_model_is_hybrid(): False for an AC, AIO or All-in-One model, True only for a model that names a hybrid, None otherwise."""
+    """utils.givenergy_model_is_hybrid(): True for a model that names a hybrid (including an AIO Hybrid), False for an AC, AIO or All-in-One model, None otherwise."""
     cases = [
         ("GIV-HY5.0", True),
         ("GIV-HY3.6", True),
@@ -9447,10 +9447,10 @@ def _test_givenergy_model_is_hybrid(my_predbat):
         ("Hybrid Gen3+", True),
         ("Hybrid Gen4", True),
         ("Hybrid 3ph", True),
-        ("Polar", True),
+        ("Polar", None),
         ("AC Gen2+", False),
         ("AIO Commercial", False),
-        ("AIO Hybrid", False),
+        ("AIO Hybrid", True),
         # Every model string the Gateway hub's network scanner writes into inv.model (network_scanner.cpp): the
         # GivEnergy ones are scan names, never a model class, and the other brands' only state a range
         ("Solis Hybrid", True),
