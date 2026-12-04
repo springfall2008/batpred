@@ -329,6 +329,24 @@ def _clean_descriptor(value):
     return kept
 
 
+def _clean_extra_descriptors(value):
+    """An extra_entities value: a non-empty list of entity descriptors (_clean_descriptor, entity_id only), or None.
+
+    Each entry names one more entity to count in a summed setting (a meter this inverter reads beside its own), so a
+    value stand-in adds nothing and is refused. Any entry that fails refuses the whole list rather than keeping part of
+    it: a half-valid list would count part of a meter.
+    """
+    if not isinstance(value, list) or not value:
+        return None
+    cleaned = []
+    for entry in value:
+        descriptor = _clean_descriptor(entry)
+        if descriptor is None or "entity_id" not in descriptor:
+            return None
+        cleaned.append(descriptor)
+    return cleaned
+
+
 # container name -> value cleaner applied per key. Every container is published as reported: identifiers
 # are not secret (maintainer decision, 2 Nov 2026), so there is no pseudonymised class any more - see Redactor.
 CONTAINER_SPEC = {
@@ -338,11 +356,12 @@ CONTAINER_SPEC = {
     "ratings": _clean_number,
     "coverage": _clean_measure_or_tokens,
     "entities": _clean_descriptor,
+    "extra_entities": _clean_extra_descriptors,
     "capabilities": _clean_bool,
 }
 
 # Containers whose keys are a closed set - anything else is dropped and logged
-CONTAINER_KEYS = {"capabilities": CAPABILITY_KEYS + tuple(OPTIONAL_CAPABILITY_DEFAULTS)}
+CONTAINER_KEYS = {"capabilities": CAPABILITY_KEYS + tuple(OPTIONAL_CAPABILITY_DEFAULTS), "extra_entities": SUMMED_SETTINGS}
 
 # An email address anywhere in a string: the one kind of personal data the published catalogue withholds
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+")
@@ -1222,6 +1241,7 @@ def inverter_record(
     ratings=None,
     coverage=None,
     entities=None,
+    extra_entities=None,
 ):
     """Assemble one inverters-section record, omitting every field that is unset or empty.
 
@@ -1259,6 +1279,9 @@ def inverter_record(
     connection is "local" or "cloud" (CONNECTION_VALUES): how this component reaches the device, a constant per component.
     online is whether this component currently holds fresh data for the device (no older than ONLINE_MAX_AGE); None, left
     out, means the component does not say.
+
+    extra_entities is {summed setting: [entity descriptor, ...]}: more entities to count in that setting wherever this
+    inverter is configured, beside the one entities binds - a third-party generator the inverter meters, say.
     """
     return _record(
         device_id,
@@ -1281,6 +1304,7 @@ def inverter_record(
             "ratings": ratings,
             "coverage": coverage,
             "entities": entities,
+            "extra_entities": extra_entities,
         },
     )
 
