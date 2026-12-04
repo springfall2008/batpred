@@ -98,6 +98,7 @@ class MockSolisAPI(SolisAPI):
         self.parallel_slaves = {}
         self.parallel_slot_current_max = None
         self.parallel_slaves_warned = set()
+        self.parallel_folded = None
         self.configured_inverter_sn = []
         self.inverter_sn = []
 
@@ -2444,6 +2445,8 @@ def run_solis_tests(my_predbat):
         failed |= test_parallel_slave_kept_when_master_has_no_battery()
         failed |= asyncio.run(test_parallel_folded_master_stands_for_the_group())
         failed |= test_parallel_folded_slave_discovery_record()
+        failed |= test_parallel_pv_only_slave_not_folded()
+        failed |= asyncio.run(test_parallel_fold_latched_by_automatic_config())
         failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
@@ -4051,6 +4054,9 @@ def test_parallel_slave_folded_into_master():
         assert master.lower() in recorded[setting][0], (setting, recorded[setting])
     folded_logs = [m for m in api.log_messages if "share the battery of master" in m]
     assert len(folded_logs) == 1 and slave in folded_logs[0] and master in folded_logs[0], folded_logs
+    # The count is logged after the fold, and the folded slave is not called an inverter with no battery
+    assert "Solis API: Configuring Predbat for 1 inverter(s) with batteries" in api.log_messages, [m for m in api.log_messages if "Configuring" in m]
+    assert not any("with no battery" in m for m in api.log_messages), [m for m in api.log_messages if "no battery" in m]
 
     # Serials match ignoring case, and an all-digit serial written unquoted still matches
     api, master, slave = _parallel_fold_api(slaves={"master01": ["slave01"]})
@@ -4098,6 +4104,14 @@ def test_parallel_slave_kept_when_master_has_no_battery():
     result, recorded = _capture_fold(api)
     assert result is False and "num_inverters" not in recorded, (result, recorded)
     assert any("details not read yet, will retry" in m for m in api.log_messages), api.log_messages
+
+    # ...but an unread master whose slave has no battery decides nothing, so the rest of the fleet is configured now
+    api, master, slave = _parallel_fold_api(details={"SLAVE01": dict(_DETAIL_NO_BATTERY), "OTHER01": dict(_DETAIL_WITH_BATTERY)})
+    api.inverter_sn = [master, slave, "OTHER01"]
+    result, recorded = _capture_fold(api)
+    assert result is True and recorded["num_inverters"] == 1, (result, recorded.get("num_inverters"))
+    assert recorded["battery_power"] == ["sensor.predbat_solis_other01_battery_power"], recorded["battery_power"]
+    assert not any("will retry" in m for m in api.log_messages), api.log_messages
     print("PASSED: parallel slave kept without a battery master")
     return False
 
@@ -4179,6 +4193,66 @@ async def test_parallel_folded_master_stands_for_the_group():
     return False
 
 
+def test_parallel_pv_only_slave_not_folded():
+    """A slave with no battery is not a share of the bank: it is not folded, and its AC rating is not added to the master's inverter_size."""
+    print("\n=== Test: PV-only parallel slave not folded ===")
+    api, master, slave = _parallel_fold_api(details={"MASTER01": dict(_DETAIL_WITH_BATTERY, power=8, powerStr="kW"), "SLAVE01": dict(_DETAIL_NO_BATTERY, power=6, powerStr="kW")})
+    assert api.folded_parallel_slaves() == {}, api.folded_parallel_slaves()
+    assert api.folded_slaves_of(master) == [] and not api.is_folded_parallel_slave(slave)
+    assert api.parallel_group_inverter_size(master) == 8.0, api.parallel_group_inverter_size(master)
+    _, recorded = _capture_fold(api)
+    assert recorded["num_inverters"] == 1 and recorded["pv_power"][1] == "sensor.predbat_solis_slave01_pv_power", recorded
+    assert not any("share the battery of master" in m for m in api.log_messages), api.log_messages
+    print("PASSED: PV-only parallel slave not folded")
+    return False
+
+
+async def test_parallel_fold_latched_by_automatic_config():
+    """Once automatic_config() binds the args, the fold holds: a later detail poll that drops the master's battery fields does not un-fold the group."""
+    print("\n=== Test: parallel fold latched by automatic_config ===")
+    api, master, slave = _parallel_api()
+    api.automatic = True
+    for sn in (master, slave):
+        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    voltage = api.get_nominal_voltage(master)
+    assert api.parallel_folded is None
+    recorded = {}
+    api.set_arg_auto = lambda key, value, overwrite=True: recorded.__setitem__(key, value)
+    assert await api.automatic_config() is True
+    assert recorded["num_inverters"] == 1 and api.parallel_folded == {slave: master}, api.parallel_folded
+
+    # A poll answers without batteryHealthSoh: the live computation would un-fold, the latched fold does not
+    api.inverter_details[master].pop("batteryHealthSoh")
+    assert api.folded_parallel_slaves() == {}
+    assert api.is_folded_parallel_slave(slave) and api.folded_slaves_of(master) == [slave]
+    assert api.slot_power_limits(master)["discharge"] == int(270 * voltage), api.slot_power_limits(master)
+    assert api.parallel_slot_current(master, 1, "discharge", 135) == 135.0
+
+    # A master decoded before the fold took the slave's current off its share; latching hands it back, so the
+    # first write after auto-config finds the register unchanged rather than dropping the group to the master's share
+    api, master, slave = _parallel_api()
+    api.automatic = True
+    for sn in (master, slave):
+        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    api.inverter_details[master].pop("batteryHealthSoh")  # Not folded when decoded
+    for sn, register in ((master, "270"), (slave, "135")):
+        api.cached_values[sn].update({SOLIS_CID_DISCHARGE_CURRENT[0]: register, SOLIS_CID_DISCHARGE_ENABLE_BASE: "1", SOLIS_CID_DISCHARGE_TIME[0]: "16:00-19:00"})
+    await api.decode_time_windows_v2(slave)
+    await api.decode_time_windows_v2(master)
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 135.0
+    api.inverter_details[master]["batteryHealthSoh"] = 100.0
+    await api.latch_parallel_fold(api.folded_parallel_slaves())
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0, api.charge_discharge_time_windows[master][1]
+    assert await api.write_time_windows_if_changed(master) is True
+    assert _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) is None, _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])
+
+    # Latching again changes nothing: the share is decoded from the register, not added to
+    await api.latch_parallel_fold(api.folded_parallel_slaves())
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0
+    print("PASSED: parallel fold latched by automatic_config")
+    return False
+
+
 def test_parallel_folded_slave_discovery_record():
     """The discovery record of a folded slave is a declined battery inverter's (PV entities only), and the fleet still agrees with automatic_config()."""
     print("\n=== Test: folded parallel slave discovery record ===")
@@ -4192,6 +4266,9 @@ def test_parallel_folded_slave_discovery_record():
     assert "inverter_type" not in by_serial[slave], by_serial[slave]
     assert by_serial[slave]["functions"] == ["solar", "battery"], by_serial[slave]
     assert set(by_serial[slave]["entities"]) == set(_PARALLEL_SETTINGS_PV), by_serial[slave]["entities"]
+    # The master's inverter_limit rating is the group's, as its published inverter_size sensor is
+    assert by_serial[master]["ratings"]["inverter_limit"] == 16000.0, by_serial[master]["ratings"]
+    assert by_serial[slave]["ratings"]["inverter_limit"] == 8000.0, by_serial[slave]["ratings"]
     print("PASSED: folded parallel slave discovery record")
     return False
 
