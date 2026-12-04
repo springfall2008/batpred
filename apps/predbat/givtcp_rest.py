@@ -33,6 +33,7 @@ executor thread.
 """
 
 import asyncio
+from datetime import datetime
 
 from http_sync import async_http_request
 
@@ -423,6 +424,43 @@ class GivTCPRest:
         only model identification v3 gives in words - raw.invertor.model is a numeric code there.
         """
         return str(self.inverter_details().get("Invertor_Type", "") or "")
+
+    def last_updated(self):
+        """When GivTCP last read the device (Stats.Last_Updated_Time) as an aware datetime, or None when absent or unparsable."""
+        rest_data = self.inverter.rest_data
+        if not rest_data:
+            return None
+        value = (rest_data.get("Stats") or {}).get("Last_Updated_Time")
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else None
+
+    def gateway_aio_serials(self):
+        """
+        The serials of the AIOs behind a GivEnergy Gateway endpoint, in AIO order; [] for any other device or before the first read.
+
+        GivTCP serves a Gateway in the inverter layout with its AIOs under Inverters.AIO_<n>.AIO_<n>_Serial_Number
+        (GivTCP's processGatewayInfo()). The Gateway is recognised by its Invertor_Type, or by that AIO section when the
+        detail block cannot be found.
+        """
+        rest_data = self.inverter.rest_data
+        if not rest_data:
+            return []
+        aios = rest_data.get("Inverters") if isinstance(rest_data.get("Inverters"), dict) else {}
+        is_gateway = self.inverter_type().strip().lower() == "gateway" or (not self.inverter_type() and any(str(key).startswith("AIO_") for key in aios))
+        if not is_gateway:
+            return []
+        serials = []
+        for key in sorted((key for key in aios if str(key).startswith("AIO_")), key=lambda key: int(key[4:]) if key[4:].isdigit() else 0):
+            entry = aios[key] if isinstance(aios[key], dict) else {}
+            serial = entry.get("{}_Serial_Number".format(key))
+            if isinstance(serial, str) and serial.strip():
+                serials.append(serial.strip())
+        return serials
 
     def max_inverter_rate(self):
         """Maximum inverter throughput in W, or None if GivTCP does not report one."""

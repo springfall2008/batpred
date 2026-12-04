@@ -7,6 +7,7 @@ apps.yaml entity keys at them via automatic_config().
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -2716,7 +2717,7 @@ def test_build_discovery_falls_back_to_rest_api_without_a_serial(my_predbat=None
     run_async(component.publish_data())
     record = component.build_discovery()["inverters"][0]
     assert record["device_id"] == "givtcp:http://a:6345"
-    assert "hardware_ids" not in record
+    assert record["hardware_ids"] == {"rest_url": "http://a:6345"}, record["hardware_ids"]
     print("PASS: device_id falls back to the REST URL without a serial")
     return 0
 
@@ -2837,7 +2838,7 @@ def test_build_discovery_round_trips_through_the_coordinator(my_predbat=None):
     assert set(record["functions"]) == {"solar", "battery"}
     assert record["capabilities"] == original["capabilities"] == GIVTCP_CAPABILITIES
     assert set(record["flags"]) == set(original["flags"]) == {"rest_v3", "reports_soh"}
-    assert record["hardware_ids"] == {"serial": "EA2303G082"}
+    assert record["hardware_ids"]["serial"] == "EA2303G082" and set(record["hardware_ids"]) == {"serial", "rest_url"}, record["hardware_ids"]
     assert record["info"]["model"] == "Gen2 Hybrid"
     assert record["info"]["firmware"] == "D0.913-A0.913"
     assert record["ratings"] == {"soc_max": 9.52, "battery_rate_max": 3600, "inverter_limit": 3600, "export_limit": 6000}
@@ -3124,7 +3125,7 @@ def test_a_partial_first_report_is_replaced_once_the_inverter_fills_it_in(my_pre
     run_async(component.run(seconds=0, first=True))
     assert len(reports) == 1, f"Expected the startup report, got {len(reports)}"
     assert reports[0]["inverters"][0]["device_id"] == "givtcp:http://givtcp0:6345", "a first answer with no serial falls back to the URL"
-    assert "hardware_ids" not in reports[0]["inverters"][0]
+    assert reports[0]["inverters"][0]["hardware_ids"] == {"rest_url": "http://givtcp0:6345"}, reports[0]["inverters"][0]
 
     # Nothing has changed - the next poll must not re-file the same report
     run_async(component.run(seconds=GIVTCP_POLL_SECONDS, first=False))
@@ -3138,7 +3139,7 @@ def test_a_partial_first_report_is_replaced_once_the_inverter_fills_it_in(my_pre
 
     assert len(reports) == 2, "the completed report must replace the partial one, not be suppressed by an unchanged index list"
     assert reports[-1]["inverters"][0]["device_id"] == "givtcp:CE1234G567"
-    assert reports[-1]["inverters"][0]["hardware_ids"] == {"serial": "CE1234G567"}
+    assert reports[-1]["inverters"][0]["hardware_ids"] == {"serial": "CE1234G567", "rest_url": "http://givtcp0:6345"}, reports[-1]["inverters"][0]
     print("PASS: a partial first report is replaced once the inverter reports its serial")
     return 0
 
@@ -3418,6 +3419,84 @@ def test_build_discovery_temperature_history_mixed_fleet(my_predbat=None):
     return 0
 
 
+def _aged_blob(minutes_old, serial="AB123456", invertor_type=None, aios=None):
+    """A v3 readData blob whose data GivTCP read minutes_old minutes ago, for serial; invertor_type and aios (AIO serials) describe a Gateway."""
+    blob = _rest_data_blob(version="3.0.4")
+    blob["Stats"]["Last_Updated_Time"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes_old)).isoformat()
+    blob["raw"] = {"invertor": {"serial_number": serial}}
+    blob[serial] = {"Invertor_Type": invertor_type or "All_in_one"}
+    if aios is not None:
+        blob["Inverters"] = {"AIO_{}".format(n + 1): {"AIO_{}_Serial_Number".format(n + 1): aio} for n, aio in enumerate(aios)}
+    return blob
+
+
+def _test_record_connection_online_url(my_predbat=None):
+    """A discovered endpoint that answered with data 2 minutes old: local, online, and its givtcp_rest URL in hardware_ids."""
+    _, component = _make_component(rest_urls=["http://givtcp:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(2)
+    _mark_discovered(component)
+    component.last_answered = {0}
+    record = component.build_discovery()["inverters"][0]
+    assert record["connection"] == "local" and record["online"] is True, record
+    assert record["hardware_ids"]["rest_url"] == "http://givtcp:6345", record["hardware_ids"]
+    print("PASS: GivTCP record is local, online and carries its URL")
+    return 0
+
+
+def _test_record_offline_when_stale(my_predbat=None):
+    """Data 11 minutes old, or an endpoint that did not answer the last poll: online is False."""
+    _, component = _make_component(rest_urls=["http://givtcp:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(11)
+    _mark_discovered(component)
+    component.last_answered = {0}
+    assert component.build_discovery()["inverters"][0]["online"] is False
+    component.rest[0].inverter.rest_data = _aged_blob(2)
+    component.last_answered = set()
+    assert component.build_discovery()["inverters"][0]["online"] is False
+    print("PASS: GivTCP record offline when stale or unanswered")
+    return 0
+
+
+def _test_record_gateway_two_aios(my_predbat=None):
+    """A Gateway endpoint fronting two AIOs is reported as a gateway, with the AIO serials."""
+    _, component = _make_component(rest_urls=["http://gw:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111", "BB222222"])
+    _mark_discovered(component)
+    component.last_answered = {0}
+    record = component.build_discovery()["inverters"][0]
+    assert record["composition"] == "gateway" and record["serials"] == ["AA111111", "BB222222"] and record["inverter_type"] == "GE", record
+    print("PASS: GivTCP Gateway with two AIOs reported as a gateway")
+    return 0
+
+
+def _test_record_gateway_one_aio_not_driven(my_predbat=None):
+    """A Gateway with one AIO cannot control it: never driven, one Warn when no endpoint reads the AIO, none when one does."""
+    _, component = _make_component(rest_urls=["http://gw:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111"])
+    _mark_discovered(component)
+    component.last_answered = {0}
+    logs = []
+    component.log = logs.append
+    record = component.build_discovery()["inverters"][0]
+    component.build_discovery()
+    assert "inverter_type" not in record and record["control"] is False and record["serials"] == ["AA111111"], record
+    line = "Warn: GivTCP: the Gateway at http://gw:6345 has one AIO (AA111111) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest"
+    assert logs.count(line) == 1, logs
+
+    _, component = _make_component(rest_urls=["http://gw:6345", "http://aio:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111"])
+    component.rest[1].inverter.rest_data = _aged_blob(1, serial="aa111111")
+    _mark_discovered(component)
+    component.last_answered = {0, 1}
+    logs = []
+    component.log = logs.append
+    records = component.build_discovery()["inverters"]
+    assert [r.get("inverter_type") for r in records] == [None, "GE"], records
+    assert not [line for line in logs if "cannot control it" in line], logs
+    print("PASS: GivTCP Gateway with one AIO is never driven")
+    return 0
+
+
 def test_givtcp_component(my_predbat=None):
     """
     ======================================================================
@@ -3528,6 +3607,10 @@ def test_givtcp_component(my_predbat=None):
         ("fleet_grows", test_automatic_config_still_grows_the_fleet, "num_inverters still grows past apps.yaml"),
         ("fleet_tail_untouched", test_automatic_config_leaves_the_undiscovered_slot_untouched, "slots past discovery are left as configured"),
         ("discovery_shape", test_build_discovery_shape, "build_discovery record shape"),
+        ("record_online_url", _test_record_connection_online_url, "record is local, online and carries its URL"),
+        ("record_offline", _test_record_offline_when_stale, "record offline when stale or unanswered"),
+        ("record_gateway_two", _test_record_gateway_two_aios, "Gateway with two AIOs reported as a gateway"),
+        ("record_gateway_one", _test_record_gateway_one_aio_not_driven, "Gateway with one AIO never driven"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),
         ("discovery_rate_max", test_build_discovery_uses_device_rate_max, "build_discovery uses the per-device rate max"),
         ("discovery_only_discovered", test_build_discovery_only_discovered_endpoints, "build_discovery reports only discovered endpoints"),

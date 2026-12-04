@@ -37,7 +37,7 @@ import asyncio
 import re
 
 from component_base import ComponentBase
-from coordinator import inverter_record
+from coordinator import ONLINE_MAX_AGE, inverter_record
 from utils import dp4, givenergy_model_is_hybrid
 from givtcp_rest import GivTCPRest, InverterRestState
 
@@ -482,6 +482,10 @@ class GivTCPComponent(ComponentBase):
         # holds the indices that actually answered, and is what drives automatic_config().
         self.discovered = []
         self.discovery_done = False
+        # The endpoints that returned data on the last poll: a record is online only while its endpoint is one of them
+        self.last_answered = set()
+        # Gateway URLs whose "cannot control its one AIO" warning has been logged
+        self.gateway_warned = set()
         # Which inverters have had their identity logged. Version, firmware and serial are worth
         # saying once when an inverter is first seen, not every 60s poll for the life of the
         # process - Inverter.__init__ used to report this off a REST read of its own.
@@ -573,6 +577,7 @@ class GivTCPComponent(ComponentBase):
             # An endpoint that has never been adopted is not a failure - the shipped apps.yaml
             # over-provisions givtcp_rest, so a placeholder entry is the normal case. Only the
             # inverters actually being managed count against the component's health.
+            self.last_answered = set(answered)
             failed = [n for n in self.discovered if n not in answered]
             for n in failed:
                 self.log("Warn: GivTCP: inverter {} at {} did not respond - its entities are now stale, and the component will go into error if this continues".format(n, self.rest[n].inverter.rest_api))
@@ -1228,13 +1233,38 @@ class GivTCPComponent(ComponentBase):
         Reporting is independent of self.automatic: the catalogue records what hardware is
         physically there, not whether this component wired Predbat's apps.yaml to it - that
         distinction is what the report's own "automatic" flag is for, not a gate on reporting here.
+
+        Every record is connection "local", online while its endpoint answered the last poll with data GivTCP read no more
+        than ONLINE_MAX_AGE ago, and carries its givtcp_rest URL as hardware_ids.rest_url, which is how discovery
+        recognises the apps.yaml slot naming that endpoint. A Gateway endpoint fronting two or more AIOs is composition
+        "gateway" with the AIO serials in serials, as GE Cloud reports a Gateway; one fronting a single AIO cannot control
+        it, so it is reported with no inverter_type (never driven) and, when no endpoint here reads that AIO, one warning
+        says to add the AIO's own endpoint.
         """
         inverters = []
+        now = self.now_utc_exact
+        endpoint_serials = {self._known_serial(n).casefold() for n in self.discovered if self._known_serial(n)}
         for n in self.discovered:
             rest = self.rest[n]
-            serial = rest.serial_number
-            known_serial = serial if serial and serial != "Unknown" else None
-            device_id = "givtcp:{}".format(known_serial or rest.inverter.rest_api)
+            known_serial = self._known_serial(n)
+            device_id = self._device_id(n)
+            updated = rest.last_updated()
+            online = n in self.last_answered and (updated is None or now - updated <= ONLINE_MAX_AGE)
+            hardware_ids = {"rest_url": rest.inverter.rest_api}
+            if known_serial:
+                hardware_ids["serial"] = known_serial
+
+            aios = rest.gateway_aio_serials()
+            if rest.inverter_type().strip().lower() == "gateway" and len(aios) < 2:
+                # A Gateway with one AIO behind it cannot control it: the AIO's own endpoint must drive it, so this
+                # record is reported but never driven (no inverter_type)
+                if not {aio.casefold() for aio in aios} & endpoint_serials and rest.inverter.rest_api not in self.gateway_warned:
+                    self.gateway_warned.add(rest.inverter.rest_api)
+                    self.log(
+                        "Warn: GivTCP: the Gateway at {} has one AIO ({}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest".format(rest.inverter.rest_api, aios[0] if aios else "unknown")
+                    )
+                inverters.append(inverter_record(device_id, connection="local", online=online, composition="gateway", control=False, serials=aios, hardware_ids=hardware_ids))
+                continue
 
             max_battery_rate = rest.max_battery_rate()
             entities = self._record_entities(n, max_battery_rate)
@@ -1274,12 +1304,14 @@ class GivTCPComponent(ComponentBase):
                 inverter_record(
                     device_id,
                     connection="local",
+                    online=online,
                     inverter_type="GE",
-                    composition="direct",
+                    composition="gateway" if len(aios) >= 2 else "direct",
+                    serials=aios if len(aios) >= 2 else None,
                     functions=["solar", "battery"],
                     capabilities=dict(GIVTCP_CAPABILITIES),
                     flags=flags,
-                    hardware_ids={"serial": known_serial} if known_serial else None,
+                    hardware_ids=hardware_ids,
                     info=info,
                     ratings=ratings,
                     entities=entities,
@@ -1288,6 +1320,15 @@ class GivTCPComponent(ComponentBase):
             )
 
         return {"automatic": self.automatic, "inverters": inverters}
+
+    def _known_serial(self, n):
+        """Endpoint n's serial number from its last read, or None before GivTCP has reported one."""
+        serial = self.rest[n].serial_number
+        return serial if serial and serial != "Unknown" else None
+
+    def _device_id(self, n):
+        """Endpoint n's discovery device_id: givtcp:<serial>, or givtcp:<url> until a serial has been read."""
+        return "givtcp:{}".format(self._known_serial(n) or self.rest[n].inverter.rest_api)
 
     def _parse_entity(self, entity_id):
         """entity_id -> (inverter index, control name), or (None, None) if it doesn't match."""
