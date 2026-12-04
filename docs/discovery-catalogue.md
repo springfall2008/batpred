@@ -439,6 +439,14 @@ extras or another component's inverters, are not differences. It also warns abou
 configured by hand as `FoxESS` or `FoxCloud` beside the ones discovery configures, which is usually
 the same inverter left over from the Fox Modbus template.
 
+Solis Cloud does the same again, logging `Solis API: discovery configuration matches the previous
+automatic configuration` or a `Warn: Solis API: discovery ...` line per difference. A slot power cap
+you set in `apps.yaml` is yours and is not compared; `battery_power_invert` is compared as on or off,
+as the old configuration wrote the text `True`. An inverter whose details Solis Cloud has not returned
+yet is one `Info` line, since it joins the PV totals once they are read. It warns about an inverter
+you configured by hand as `GS`, `GS_fb00`, `solis_rc` or `SolisCloud` beside the ones discovery
+configures, usually the same inverter left over from a Solis Modbus template.
+
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component

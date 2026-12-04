@@ -2463,6 +2463,13 @@ def run_solis_tests(my_predbat):
         failed |= test_solis_no_battery_logs()
         failed |= test_solis_without_coordinator_warns_once()
         failed |= asyncio.run(test_solis_run_cycle_opts_in_before_first_report())
+        failed |= test_solis_checker_quiet_on_a_matching_site()
+        failed |= test_solis_checker_warns_on_a_changed_slot_setting()
+        failed |= test_solis_checker_compares_battery_power_invert_as_a_bool()
+        failed |= test_solis_checker_skips_user_caps()
+        failed |= test_solis_checker_unread_pv_is_info()
+        failed |= test_solis_checker_warns_on_a_leftover_modbus_slot()
+        failed |= test_solis_checker_never_raises()
         failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
@@ -4389,6 +4396,108 @@ async def test_parallel_fold_latched_when_ready():
     await api.latch_parallel_fold(api.folded_parallel_slaves())
     assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0
     print("PASSED: parallel fold latched when ready")
+    return False
+
+
+def _solis_on_coordinator(details, apps_yaml=None, pv_load_ignore=False, parallel_slaves=None):
+    """A real SolisAPI with solis_automatic on, registered with a real discovery Coordinator and configured from details ({sn: detail, None for unread}): (base, harness, api)."""
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args = copy.deepcopy(base.args_from_apps_yaml)
+    if pv_load_ignore:
+        base.args["solis_cloud_pv_load_ignore"] = True
+    harness = CoordinatorHarness(base)
+    api = SolisAPI(base, api_key="k", api_secret="s", automatic=True, parallel_slaves=parallel_slaves)
+    api.component_name = "solis"
+    harness.register("solis", api)
+    api.inverter_sn = list(details)
+    api.inverter_details = {sn: dict(detail) for sn, detail in details.items() if detail is not None}
+    api.cached_values = {}
+    asyncio.run(api.automatic_config())
+    api.refresh_discovery()
+    asyncio.run(api.latch_fold_when_ready())
+    return base, harness, api
+
+
+def _solis_checker_warns(harness):
+    """The Warn lines Solis's checker logged."""
+    return [line for line in harness.log_lines if line.startswith("Warn: Solis API: discovery")]
+
+
+def test_solis_checker_quiet_on_a_matching_site():
+    """A site configured through discovery matches the previous automatic configuration: no Warn, one matches line."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    assert base.args.get("inverter_type") == ["SolisCloud"], base.args.get("inverter_type")
+    assert api.check_automatic_config([]) == []
+    assert _solis_checker_warns(harness) == [], _solis_checker_warns(harness)
+    matches = [line for line in harness.log_lines if line.startswith("Solis API: discovery configuration matches the previous automatic configuration")]
+    assert len(matches) == 1, harness.log_lines
+    return False
+
+
+def test_solis_checker_warns_on_a_changed_slot_setting():
+    """A per-inverter setting that differs at the inverter's slot is a Warn naming the slot and both values."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    base.args["soc_percent"] = ["sensor.other"]
+    warnings = api.check_automatic_config([])
+    assert warnings == ["Warn: Solis API: discovery set soc_percent[0] to sensor.other, the previous automatic configuration would set sensor.predbat_solis_bat001_battery_soc"], warnings
+    return False
+
+
+def test_solis_checker_compares_battery_power_invert_as_a_bool():
+    """The previous configuration's "True" and discovery's True are the same; a False is a difference."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    assert base.args["battery_power_invert"] == [True], base.args["battery_power_invert"]
+    assert api.check_automatic_config([]) == []
+    base.args["battery_power_invert"] = [False]
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and "battery_power_invert[0]" in warnings[0], warnings
+    return False
+
+
+def test_solis_checker_skips_user_caps():
+    """A slot power cap the user gives in apps.yaml is theirs, as it was before: not a difference."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"inverter_limit_charge": [3000]})
+    assert base.args["inverter_limit_charge"] == [3000], base.args["inverter_limit_charge"]
+    assert api.check_automatic_config([]) == []
+    return False
+
+
+def test_solis_checker_unread_pv_is_info():
+    """An inverter whose details are unread was in the previous PV lists but its record carries none yet: one Info naming it, not a Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY, "NEW001": None})
+    assert "sensor.predbat_solis_new001_pv_energy_total" not in base.args["pv_today"], base.args["pv_today"]
+    assert api.check_automatic_config([]) == []
+    infos = [line for line in harness.log_lines if line.startswith("Info: Solis API:") and "NEW001" in line]
+    assert len(infos) == 1, harness.log_lines
+    return False
+
+
+def test_solis_checker_warns_on_a_leftover_modbus_slot():
+    """A slot configured by hand as a Solis Modbus inverter beside the discovered ones is one Warn naming it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GS"], "charge_rate": ["number.solis_charge_rate"]}
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GS", "SolisCloud"], base.args["inverter_type"]
+    warnings = [line for line in api.check_automatic_config([]) if line.startswith("Warn: Solis API: inverter slot 0 is configured by hand as GS")]
+    assert len(warnings) == 1, api.check_automatic_config([])
+    return False
+
+
+def test_solis_checker_never_raises():
+    """A failure inside the checker is one Info line and no differences."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+
+    def broken(log=None):
+        """Fail as a bug would."""
+        raise RuntimeError("broken")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([]) == []
+    assert api.check_automatic_config([]) == []
+    infos = [line for line in harness.log_lines if line.startswith("Info: Solis API: could not compare")]
+    assert len(infos) == 1, harness.log_lines
     return False
 
 

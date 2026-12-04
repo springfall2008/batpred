@@ -22,7 +22,7 @@ import yaml
 from datetime import datetime, timedelta, UTC
 from predbat_metrics import record_api_call
 from component_base import ComponentBase, writes
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -69,6 +69,9 @@ SOLIS_RECORD_SETTINGS = frozenset(
 # The binding settings Solis's record never binds, which keep the user's own value at a discovered slot rather than
 # being cleared: soc_max above all, which the Solis Cloud template and docs have the user set by hand
 SOLIS_FALLBACK_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS - SOLIS_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}))
+
+# inverter_type values, casefolded, a hand-written Solis slot may carry: the Solis Modbus templates' and Solis Cloud's own
+SOLIS_INVERTER_TYPES = ("gs", "gs_fb00", "solis_rc", "soliscloud")
 
 # API Endpoints
 SOLIS_BASE_URL = "https://www.soliscloud.com:13333"
@@ -2858,6 +2861,124 @@ class SolisAPI(ComponentBase, OAuthMixin):
             return
         self._legacy_bindings(log=self.log)
         await self.latch_parallel_fold(self.folded_parallel_slaves())
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave Solis's inverters; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th battery inverter the previous configuration bound (inverter_sn order, folded parallel slaves left out),
+        found in discovery_slot_map() by its device_id (slots, the coordinator's per-record list, is accepted for the
+        interface and not needed). A driven inverter with no slot that is not on standby is one Warn line. Per-inverter
+        settings are compared at that slot; num_inverters not at all, nor the four load/PV settings under
+        solis_cloud_pv_load_ignore; a slot power cap only where apps.yaml gives that slot none (the user's then, as
+        before); battery_power_invert as a bool, since the previous "True" is now the record's invert. A summed setting
+        is compared by content: each entity the legacy list counts must be in the live list, except that an inverter
+        whose details are unread is an Info line (its record names no PV yet), and one the live list holds twice is
+        counted twice. A slot configured by hand as a Solis inverter is a Warn (_check_manual_solis_slots()). With no
+        Warn it logs once that the two match.
+
+        Threading contract, as Fox's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery() or
+        allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info line
+        and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Solis API: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged.add(line)
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_solis_slots(self, warnings, slot_of, slots, args):
+        """Warn about each slot configured by hand as a Solis inverter beside the Solis Cloud inverters discovery configures.
+
+        A slot left over from a Solis Modbus template (GS, GS_fb00, solis_rc) is kept as a manual slot, and its entities
+        never name the serial, so discovery cannot tell it is the same inverter; the previous automatic configuration
+        overwrote it. Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning when the rest
+        of the checker is retired.
+        """
+        if not slots:
+            return
+        discovered = set(slot_of.values())
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SOLIS_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Solis API: inverter slot {} is configured by hand as {} beside the Solis Cloud inverter(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        skipped = {"num_inverters"} | ({"load_today", "pv_today", "load_power", "pv_power"} if self.get_arg("solis_cloud_pv_load_ignore", default=False) else set())
+        args = self.base.args
+        warnings = []
+        slots = {}
+        fold = self.parallel_fold()
+        driven = [sn for sn in self.inverter_sn if self.drives_battery(sn) and sn not in fold]
+        for index, sn in enumerate(driven):
+            device_id = "solis:{}".format(sn)
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: Solis API: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(sn))
+
+        self._check_manual_solis_slots(warnings, slot_of, slots, args)
+        unread = {sn.lower(): sn for sn in self.inverter_sn if not self.inverter_details.get(sn)}
+
+        for setting, value in legacy.items():
+            if setting in skipped:
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in (value if isinstance(value, list) else [value]) if isinstance(entry, str)]
+                missing = []
+                for entry in counted:
+                    if entry in live_list:
+                        continue
+                    waiting = [sn for device, sn in unread.items() if "_solis_{}_".format(device) in entry]
+                    if waiting:
+                        self._log_check_once("Info: Solis API: inverter {}'s PV is not counted yet - its details have not been read, and it joins the totals once they are".format(waiting[0]))
+                    else:
+                        missing.append(entry)
+                if missing:
+                    self._warn_check(warnings, "Warn: Solis API: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Solis API: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+            elif not isinstance(value, list):
+                if live != value:
+                    self._warn_check(warnings, "Warn: Solis API: discovery set {} to {}, the previous automatic configuration would set {}".format(setting, live, value))
+            else:
+                for index, slot in sorted(slots.items()):
+                    if setting in SOLIS_LEGACY_USER_WINS and slot_value(self.apps_yaml_value(setting), slot) is not None:
+                        continue
+                    expected = slot_value(value, index)
+                    actual = slot_value(live, slot)
+                    if setting in INVERT_SETTINGS:
+                        expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                    if actual != expected:
+                        self._warn_check(warnings, "Warn: Solis API: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Solis API: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     def _legacy_bindings(self, log=None):
         """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, the two caps included (SOLIS_LEGACY_USER_WINS, which it bound with overwrite=False).
