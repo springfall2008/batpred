@@ -19,6 +19,7 @@ from this class.
 """
 
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from utils import clock_change_minutes, minutes_since_midnight
@@ -87,6 +88,52 @@ def new_http_session(**kwargs):
     if factory is None:
         return aiohttp.ClientSession(**kwargs)
     return factory(**kwargs)
+
+
+def telemetry_number(value):
+    """Return a finite numeric measurement, never a boolean or coerced missing default."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def telemetry_time(value, unit="seconds"):
+    """Decode an aware ISO time or an epoch measurement, returning None when unknown.
+
+    unit is seconds, milliseconds or auto (milliseconds for epochs at least 10**11).
+    This parses provenance only; freshness thresholds and clock-skew policy belong to hosts.
+    """
+    try:
+        if isinstance(value, str) and not value.isdigit():
+            stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+            return stamp if stamp.utcoffset() is not None else None
+        number = telemetry_number(value)
+        if number is None or number <= 0:
+            return None
+        if unit == "milliseconds" or (unit == "auto" and number >= 10**11):
+            number /= 1000
+        return datetime.fromtimestamp(number, timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def observe_telemetry(component, build):
+    """Run build() to report telemetry, only when the component has an observer, and never let it raise.
+
+    build holds code that exists only to describe a response to the observer. The observer is read with
+    getattr, so a plain stand-in without the attribute is skipped. A failure is logged per failure
+    by type, as the vendor data or the observer may put secrets in the text, and the poll carries on.
+    """
+    if getattr(component, "telemetry_observer", None) is None:
+        return
+    try:
+        build()
+    except Exception as exc:
+        component.log("Warn: Component telemetry observation failed ({})".format(type(exc).__name__))
 
 
 def _base_override(component, name):
@@ -165,6 +212,48 @@ class ComponentBase(ABC):
     # AttributeError escaping run() is exactly the degradation an observer is forbidden to cause.
     component_name = None
     _discovery_report = None
+
+    @property
+    def telemetry_observer(self):
+        """Return the optional per-instance observer, ignoring attributes invented by mocks."""
+        return _base_override(self, "component_telemetry_observer")
+
+    def report_telemetry(self, device_id, values, *, source, sample_time=None, updated_fields=(), fallback=False):
+        """Observe applied telemetry without changing component health or freshness policy.
+
+        An optional synchronous base.component_telemetry_observer receives one detached dict.
+        values uses component field names and units (vendor variables for Fox). updated_fields
+        identifies fields accepted from this response, never fields held from an earlier response
+        or defaults. Derived fields count only when all their inputs arrived in this response.
+        held_fields is the remainder, including unknown placeholders. sample_time is an aware
+        vendor datetime or None when unknown, never a timestamp inferred from changed values.
+        received_at (UTC) and received_monotonic describe receipt in this process, not device
+        freshness. Replays are reported too: value validation, ordering and age thresholds belong
+        to the observer, since accepted vendor fields can also carry categorical states.
+        No observer means no work. Its failure must not affect polling, publication or health.
+        """
+        try:
+            observer = self.telemetry_observer
+            if observer is None:
+                return
+            updated = set(updated_fields) & set(values)
+            observer(
+                {
+                    "component": self.component_name or type(self).__name__,
+                    "device_id": device_id,
+                    "source": source,
+                    "sample_time": sample_time,
+                    "received_at": datetime.fromtimestamp(self.wall_time(), timezone.utc),
+                    "received_monotonic": self.monotonic(),
+                    "values": deepcopy(values),
+                    "updated_fields": frozenset(updated),
+                    "held_fields": frozenset(set(values) - updated),
+                    "fallback": fallback,
+                }
+            )
+        except Exception as exc:
+            # Exception text may contain vendor data or credentials supplied by the observer.
+            self.log("Warn: Component telemetry observer failed ({})".format(type(exc).__name__))
 
     def __init__(self, base, **kwargs):
         """

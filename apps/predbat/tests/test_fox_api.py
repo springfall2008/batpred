@@ -8,6 +8,7 @@
 
 from datetime import datetime
 import asyncio
+import copy
 import time
 import pytz
 import aiohttp
@@ -8277,6 +8278,100 @@ def test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat):
     return 0
 
 
+def test_fox_telemetry_observations(my_predbat):
+    """Only fields in this response renew; aggregate SoC never hides held battery inputs."""
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from fox import _sample_time
+
+    fox = MockFoxAPIWithRequests()
+    events = []
+    fox.base = SimpleNamespace(component_telemetry_observer=events.append)
+    endpoint = "/op/v1/device/real/query"
+    stamp = "2025-09-14 18:43:09 BST+0100"
+    fox.set_mock_response(
+        endpoint,
+        [
+            {
+                "deviceSN": "TEST",
+                "time": stamp,
+                "datas": [
+                    {"name": "Battery one", "variable": "soc_1", "value": 40},
+                    {"name": "Battery two", "variable": "soc_2", "value": 60},
+                ],
+            }
+        ],
+    )
+    asyncio.run(fox.get_real_time_data("TEST"))
+    assert events[-1]["values"]["SoC"] == 50
+    assert "SoC" in events[-1]["updated_fields"]
+    assert events[-1]["sample_time"].astimezone(timezone.utc) == datetime(2025, 9, 14, 17, 43, 9, tzinfo=timezone.utc)
+    asyncio.run(fox.get_real_time_data("TEST"))
+    assert len(events) == 2 and events[0]["sample_time"] == events[1]["sample_time"]
+    fox.set_mock_response(endpoint, [{"deviceSN": "TEST", "datas": [{"name": "Battery one", "variable": "soc_1", "value": 80}]}])
+    asyncio.run(fox.get_real_time_data("TEST"))
+    assert events[-1]["values"]["SoC"] == 70
+    assert "SoC" in events[-1]["held_fields"]
+    assert events[-1]["sample_time"] is None
+    count = len(events)
+    for response in (None, {"errno": 1}, [{"deviceSN": "OTHER", "datas": [{"name": "SOC", "variable": "SoC", "value": 50}]}], [{"datas": [{}, {"variable": "SoC", "value": None}]}]):
+        fox.set_mock_response(endpoint, response)
+        asyncio.run(fox.get_real_time_data("TEST"))
+    assert len(events) == count
+    for invalid in ("2025-09-14 18:43:09", "2025-09-14 18:43:09 BST+1460", "bad", "2025-09-14 18:43:09 BST+1401"):
+        assert _sample_time(invalid) is None
+    return False
+
+
+def test_fox_publish_data_soc_without_observer(my_predbat):
+    """publish_data's combined SoC is the rounded mean of the positive soc_* values, replacing any SoC key of another case."""
+    print("  - test_fox_publish_data_soc_without_observer")
+    fox = MockFoxAPIWithRequests()
+    serial = "TEST123456"
+    fox.device_list = [{"deviceSN": serial}]
+    fox.device_detail[serial] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {}, "deviceType": "KH8", "stationName": "Test", "batteryList": []}
+    fox.fdpwr_max[serial] = 8000
+    fox.fdsoc_min[serial] = 10
+    fox.local_schedule[serial] = {}
+    fox.device_values[serial] = {
+        "soc_1": {"value": 40, "unit": "%", "name": "Battery one"},
+        "soc_2": {"value": "60", "unit": "%", "name": "Battery two"},
+        "soc_3": {"value": 0, "unit": "%", "name": "Battery three"},
+        "SOC": {"value": 99, "unit": "%", "name": "Old"},
+    }
+    run_async(fox.publish_data())
+    values = fox.device_values[serial]
+    assert "SOC" not in values
+    assert values["SoC"] == {"name": "State of Charge Total", "unit": "%", "value": 50.0}, values["SoC"]
+    return False
+
+
+def test_fox_failing_observation_leaves_poll_unchanged(my_predbat):
+    """An observation builder that raises is logged by type and cannot change the real-time poll."""
+    from types import SimpleNamespace
+
+    print("  - test_fox_failing_observation_leaves_poll_unchanged")
+    response = [{"deviceSN": "TEST", "time": "2025-09-14 18:43:09 BST+0100", "datas": [{"name": "Battery one", "variable": "soc_1", "value": 40}]}]
+    endpoint = "/op/v1/device/real/query"
+    baseline = MockFoxAPIWithRequests()
+    baseline.set_mock_response(endpoint, copy.deepcopy(response))
+    expected = asyncio.run(baseline.get_real_time_data("TEST"))
+
+    fox = MockFoxAPIWithRequests()
+    fox.base = SimpleNamespace(component_telemetry_observer=lambda event: None)
+    fox.set_mock_response(endpoint, copy.deepcopy(response))
+
+    def explode(*args):
+        raise KeyError("secret-token")
+
+    fox._observe_real_time = explode
+    result = asyncio.run(fox.get_real_time_data("TEST"))
+    assert result == expected and fox.device_values == baseline.device_values
+    logged = "\n".join(str(m) for m in getattr(fox, "log_messages", []))
+    assert "telemetry observation failed (KeyError)" in logged and "secret-token" not in logged, logged
+    return False
+
+
 def run_fox_api_tests(my_predbat):
     """
     Run all Fox API tests
@@ -8558,6 +8653,11 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_build_discovery_returns_none_before_discovery(my_predbat)
         failed |= test_fox_run_reports_discovery_and_survives_a_failure(my_predbat)
         failed |= test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat)
+
+        # Observation tests last, so a failure in them cannot hide the tests above
+        failed |= test_fox_publish_data_soc_without_observer(my_predbat)
+        failed |= test_fox_telemetry_observations(my_predbat)
+        failed |= test_fox_failing_observation_leaves_poll_unchanged(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback
