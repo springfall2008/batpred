@@ -8657,7 +8657,6 @@ async def test_automatic_config():
         "DEF456": {"batteryHealthSoh": 88},
     }
 
-
     # Run automatic_config
     set_arg_calls = _run_legacy(api)
 
@@ -8734,7 +8733,6 @@ async def test_automatic_config():
     api2.inverter_sn = ["SINGLE123"]
     api2.inverter_details = {"SINGLE123": {"batteryHealthSoh": 90}}
 
-
     set_arg_calls2 = _run_legacy(api2)
 
     # Verify single inverter config
@@ -8746,7 +8744,6 @@ async def test_automatic_config():
     # Test with empty inverter list
     api3 = MockSolisAPI()
     api3.inverter_sn = []
-
 
     set_arg_calls3 = _run_legacy(api3)
 
@@ -8760,7 +8757,6 @@ async def test_automatic_config():
     api4.inverter_sn = ["GOOD123"]
     # inverter_details exists but has no batteryHealthSoh entry
     api4.inverter_details = {"GOOD123": {"someOtherField": "value"}}
-
 
     set_arg_calls4 = _run_legacy(api4)
 
@@ -8776,7 +8772,6 @@ async def test_automatic_config():
     api5 = MockSolisAPI()
     api5.inverter_sn = ["SN0SOH999"]
     api5.inverter_details = {"SN0SOH999": {"batteryHealthSoh": 0}}
-
 
     set_arg_calls5 = _run_legacy(api5)
 

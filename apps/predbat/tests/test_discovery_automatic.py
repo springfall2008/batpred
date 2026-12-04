@@ -15,7 +15,7 @@ import threading
 import time
 
 import coordinator as coordinator_module
-from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, slot_value
+from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from config import APPS_SCHEMA
 from coordinator import Coordinator
 from gecloud import DEVICE_REFRESH_SECONDS, GE_CLOUD_DUMMIED_SETTINGS, GECloudData, apply_legacy_bindings
@@ -2459,6 +2459,182 @@ def test_accept_fox_solar_beside_givtcp_battery():
     print("PASS: accept Fox solar beside a GivTCP battery")
     return 0
 
+
+def _solis_site(details, apps_yaml=None, pv_load_ignore=False, parallel_slaves=None):
+    """
+    A real SolisAPI on a MockBase with a real Coordinator (CoordinatorHarness), configured as one run() cycle would: (base, api, log lines).
+
+    details is {serial: detail}, None for an inverter whose detail has not been read. The cycle's configuration steps run
+    directly - opt in, file the report, latch the fold - so the Solis cloud is never called. apps_yaml is the snapshot
+    (and the starting args); solis_cloud_pv_load_ignore is set in args when pv_load_ignore.
+    """
+    from mock_base import CoordinatorHarness, MockBase
+    from solis import SolisAPI
+
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    if pv_load_ignore:
+        base.args["solis_cloud_pv_load_ignore"] = True
+    api = SolisAPI(base, api_key="k", api_secret="s", automatic=True, parallel_slaves=parallel_slaves)
+    api.component_name = "solis"
+    harness.register("solis", api)
+    api.inverter_sn = list(details)
+    api.inverter_details = {sn: dict(detail) for sn, detail in details.items() if detail is not None}
+    api.cached_values = {}
+    run_async(api.automatic_config())
+    api.refresh_discovery()
+    run_async(api.latch_fold_when_ready())
+    return base, api, harness.log_lines
+
+
+def _assert_solis_matches_legacy(base, api, apps_yaml=None):
+    """Every key the previous automatic configuration bound has the same value in args, under the rules it bound them by.
+
+    Summed settings are compared by what they count; battery_power_invert as a bool; a slot power cap only where apps.yaml
+    gives that inverter none (the user's then, as with overwrite=False); everything else, num_inverters included, directly.
+    """
+    from solis import SOLIS_LEGACY_USER_WINS
+
+    apps_yaml = apps_yaml or {}
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "battery_power_invert":
+            assert [str(entry).lower() == "true" for entry in value] == [bool(slot_value(live, index)) for index in range(len(value))], (setting, live, value)
+        elif setting in SOLIS_LEGACY_USER_WINS:
+            for index, entry in enumerate(value):
+                if slot_value(apps_yaml.get(setting), index) is None:
+                    assert slot_value(live, index) == entry, (setting, index, live, value)
+        else:
+            assert live == value, (setting, live, value)
+
+
+def _solis_detail(**fields):
+    """The captured Solis Cloud detail of a battery inverter, with fields changed."""
+    from tests.test_solis import _DETAIL_WITH_BATTERY
+
+    return dict(_DETAIL_WITH_BATTERY, **fields)
+
+
+def _solis_detail_no_battery():
+    """The captured Solis Cloud detail of an inverter with no battery."""
+    from tests.test_solis import _DETAIL_NO_BATTERY
+
+    return dict(_DETAIL_NO_BATTERY)
+
+
+def test_accept_solis_one_battery():
+    """[Solis] One battery inverter with the template's single soc_max: the same configuration as before, and soc_max kept as inverter 0's."""
+    apps_yaml = {"soc_max": 7.5}
+    base, api, lines = _solis_site({"BAT001": _solis_detail()}, apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["SolisCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["soc_max"] == [7.5], base.args.get("soc_max")
+    _assert_solis_matches_legacy(base, api, apps_yaml)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis one battery")
+    return 0
+
+
+def test_accept_solis_two_batteries():
+    """[Solis] Two battery inverters take slots in inverter_sn order."""
+    base, api, lines = _solis_site({"BAT001": _solis_detail(), "BAT002": _solis_detail()})
+    assert base.args["inverter_type"] == ["SolisCloud", "SolisCloud"], base.args.get("inverter_type")
+    _assert_solis_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis two batteries")
+    return 0
+
+
+def test_accept_solis_battery_plus_pv_only():
+    """[Solis] A battery inverter and a PV-only inverter: one slot, both inverters' PV counted, as before (#4922)."""
+    base, api, lines = _solis_site({"BAT001": _solis_detail(), "PV001": _solis_detail_no_battery()})
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args.get("inverter_type")
+    for setting, suffix in (("pv_today", "pv_energy_total"), ("pv_power", "pv_power")):
+        assert "sensor.predbat_solis_pv001_{}".format(suffix) in base.args[setting], (setting, base.args[setting])
+    _assert_solis_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis battery plus PV-only")
+    return 0
+
+
+def test_accept_solis_parallel_folded():
+    """[Solis] A parallel master and slave: one slot for the group, both inverters' PV counted, and the fold latched."""
+    base, api, lines = _solis_site({"MASTER01": _solis_detail(), "SLAVE01": _solis_detail()}, parallel_slaves={"MASTER01": "SLAVE01"})
+    assert base.args["inverter_type"] == ["SolisCloud"] and base.args["soc_percent"] == ["sensor.predbat_solis_master01_battery_soc"], (base.args.get("inverter_type"), base.args.get("soc_percent"))
+    for setting in ("pv_today", "pv_power"):
+        assert len(_summed_ids(base.args[setting])) == 2, (setting, base.args[setting])
+    assert api.parallel_folded == {"SLAVE01": "MASTER01"}, api.parallel_folded
+    _assert_solis_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis parallel folded")
+    return 0
+
+
+def test_accept_solis_pv_load_ignore():
+    """[Solis] solis_cloud_pv_load_ignore leaves load_today, pv_today, load_power and pv_power as apps.yaml has them."""
+    apps_yaml = {"load_today": ["sensor.my_load"], "pv_today": ["sensor.my_pv"], "load_power": ["sensor.my_load_power"], "pv_power": ["sensor.my_pv_power"]}
+    base, api, lines = _solis_site({"BAT001": _solis_detail()}, apps_yaml=apps_yaml, pv_load_ignore=True)
+    for setting, value in apps_yaml.items():
+        assert base.args[setting] == value, (setting, base.args[setting])
+    _assert_solis_matches_legacy(base, api, apps_yaml)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis pv_load_ignore")
+    return 0
+
+
+def test_accept_solis_user_charge_cap():
+    """[Solis] A charge cap in apps.yaml stays the user's; the discharge cap comes from the record."""
+    apps_yaml = {"inverter_limit_charge": [3000]}
+    base, api, lines = _solis_site({"BAT001": _solis_detail()}, apps_yaml=apps_yaml)
+    assert base.args["inverter_limit_charge"] == [3000], base.args["inverter_limit_charge"]
+    assert base.args["inverter_limit_discharge"] == ["sensor.predbat_solis_bat001_slot_discharge_power_max"], base.args["inverter_limit_discharge"]
+    _assert_solis_matches_legacy(base, api, apps_yaml)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis user charge cap")
+    return 0
+
+
+def test_accept_solis_details_unread_then_read():
+    """[Solis] Details unread on the first cycle: nothing configured and one Info; once read, the next report configures the inverter."""
+    base, api, lines = _solis_site({"BAT001": None})
+    assert not base.args.get("inverter_type"), base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Info: Solis API: inverter details not read yet")]) == 1, lines
+    assert not [line for line in lines if line.startswith("Warn:")], lines
+    api.inverter_details["BAT001"] = _solis_detail()
+    api.refresh_discovery()
+    run_async(api.latch_fold_when_ready())
+    assert base.args["inverter_type"] == ["SolisCloud"], base.args.get("inverter_type")
+    _assert_solis_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis details unread then read")
+    return 0
+
+
+def test_accept_solis_leftover_modbus_slot():
+    """[Solis] A hand-written Solis Modbus slot beside Solis Cloud is kept, and one Warn names it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GS"], "charge_rate": ["number.solis_charge_rate"]}
+    base, api, lines = _solis_site({"BAT001": _solis_detail()}, apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GS", "SolisCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Solis API: inverter slot 0 is configured by hand as GS")]) == 1, lines
+    assert not _checker_warnings(lines, "Solis API"), _checker_warnings(lines, "Solis API")
+    print("PASS: accept Solis leftover Modbus slot")
+    return 0
+
+
+def test_accept_solis_no_battery():
+    """[Solis] No inverter has a battery: no inverter configured, one Warn, nothing raised."""
+    base, api, lines = _solis_site({"PV001": _solis_detail_no_battery()})
+    assert not base.args.get("inverter_type"), base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Solis API: no inverter with a battery Predbat can drive")]) == 1, lines
+    print("PASS: accept Solis no battery")
+    return 0
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2569,4 +2745,13 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_fox_pv_only_beside_a_hand_configured_battery()
     failures += test_accept_fox_solar_beside_gecloud_battery()
     failures += test_accept_fox_solar_beside_givtcp_battery()
+    failures += test_accept_solis_one_battery()
+    failures += test_accept_solis_two_batteries()
+    failures += test_accept_solis_battery_plus_pv_only()
+    failures += test_accept_solis_parallel_folded()
+    failures += test_accept_solis_pv_load_ignore()
+    failures += test_accept_solis_user_charge_cap()
+    failures += test_accept_solis_details_unread_then_read()
+    failures += test_accept_solis_leftover_modbus_slot()
+    failures += test_accept_solis_no_battery()
     return failures

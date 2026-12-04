@@ -114,6 +114,7 @@ BINDING_SETTINGS = frozenset(
 # at a slot apps.yaml gives no value (a single value is inverter 0's). A manual slot keeps its live entry.
 WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
 
+
 @lru_cache(maxsize=None)
 def modify_settings() -> tuple[str, ...]:
     """The APPS_SCHEMA settings Predbat writes to, sorted: a bound entity on one of these gives a slot a control method.
