@@ -22,6 +22,7 @@ import yaml
 from datetime import datetime, timedelta, UTC
 from predbat_metrics import record_api_call
 from component_base import ComponentBase, writes
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -30,6 +31,44 @@ from utils import load_apps_yaml
 
 # The keys the previous automatic configuration bound with set_arg_auto(..., overwrite=False), so a value in apps.yaml won
 SOLIS_LEGACY_USER_WINS = ("inverter_limit_charge", "inverter_limit_discharge")
+
+# Every setting a Solis record can bind: SolisAPI._discovery_entities() and _discovery_pv_entities()
+SOLIS_RECORD_SETTINGS = frozenset(
+    {
+        "battery_min_soc",
+        "battery_power",
+        "battery_rate_max",
+        "battery_scaling",
+        "battery_voltage",
+        "charge_end_time",
+        "charge_limit",
+        "charge_rate",
+        "charge_start_time",
+        "discharge_end_time",
+        "discharge_rate",
+        "discharge_start_time",
+        "discharge_target_soc",
+        "export_limit",
+        "export_today",
+        "grid_power",
+        "import_today",
+        "inverter_limit",
+        "inverter_limit_charge",
+        "inverter_limit_discharge",
+        "load_power",
+        "load_today",
+        "pv_power",
+        "pv_today",
+        "reserve",
+        "scheduled_charge_enable",
+        "scheduled_discharge_enable",
+        "soc_percent",
+    }
+)
+
+# The binding settings Solis's record never binds, which keep the user's own value at a discovered slot rather than
+# being cleared: soc_max above all, which the Solis Cloud template and docs have the user set by hand
+SOLIS_FALLBACK_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS - SOLIS_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}))
 
 # API Endpoints
 SOLIS_BASE_URL = "https://www.soliscloud.com:13333"
@@ -683,7 +722,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.quota_exhausted_until = None  # UTC time the daily API allowance pause lifts, None when not paused
         self.datalogger_offline_until = {}  # {inverter_sn: UTC time that inverter's reads resume}
         self.datalogger_cooldown_code = {}  # {inverter_sn: API code of its latest datalogger refusal}
-        self.automatic_config_done = False  # Auto-config succeeded, so it does not need re-running
+        self.automatic_config_done = False  # Opted in to the discovery coordinator, so it does not need asking again
+        self.automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
+        self.no_battery_logged = set()  # The no-battery lines already logged ("warn", "info")
+        self.automatic_check_logged = set()  # The checker's lines already logged
         self.capacity_voltage_warned = set()  # Inverters already warned about an estimated capacity voltage
         self.verify_settle_seconds = SOLIS_VERIFY_SETTLE_SECONDS  # Pause before a verify read is re-taken, 0 in tests
         self.control_event_loop = None  # The component's own loop, recorded by run() so the executor thread can hand work to it
@@ -2761,27 +2803,61 @@ class SolisAPI(ComponentBase, OAuthMixin):
         return True
 
     async def automatic_config(self):
-        """Automatically configure Predbat base args based on discovered inverters.
+        """Hand the Solis inverters to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Returns True when the outcome is final - either the args were bound, or every inverter's
-        details have been read and there is nothing to bind. False means the details are still
-        missing, which is the retryable case run() tries again on a later cycle (issue #5087).
+        Solis writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what each
+        record names. Settings the record never binds keep the user's own value (SOLIS_FALLBACK_USER_SETTINGS), the slot
+        power caps a record names are written only where apps.yaml gives none, and solis_cloud_pv_load_ignore leaves
+        load_today, pv_today, load_power and pv_power to apps.yaml. Every inverter's PV counts, battery or not (#4922).
+
+        Returns True once opted in, so run() asks only once; an inverter whose detail arrives later is configured from
+        that later report. With no coordinator (a bare base) it logs one warning, configures nothing and returns False.
+        Never raises, including when no inverter has a battery Predbat can drive (_log_no_battery()).
         """
-        if not self.inverter_sn:
-            self.log("Warn: Solis API automatic_config: No inverters to configure")
+        if not self.automatic or not self.inverter_sn:
             return False
-        bindings = self._legacy_bindings(log=self.log)
-        if not bindings:
-            # Nothing to bind: settled once every inverter's details are read and none is a battery inverter;
-            # a battery inverter whose parallel master is unread waits for it
-            details_read = all(sn in self.inverter_details for sn in self.inverter_sn)
-            return details_read and not any(self.drives_battery(sn) for sn in self.inverter_sn)
-        for key, value in bindings.items():
-            self.set_arg_auto(key, value, overwrite=key not in SOLIS_LEGACY_USER_WINS)
-        # The control path follows the fold the args were bound with from here on, not each later detail poll
+        self._log_no_battery()
+        if self.allow_automatic_config(**self._automatic_options()):
+            self.log("Solis API: discovery configures the inverters from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Solis API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _automatic_options(self):
+        """The options Solis opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
+        skip = ("load_today", "pv_today", "load_power", "pv_power") if self.get_arg("solis_cloud_pv_load_ignore", default=False) else ()
+        return {"skip_settings": skip, "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": SOLIS_FALLBACK_USER_SETTINGS}
+
+    def _log_no_battery(self):
+        """When no inverter is a battery inverter Predbat drives, say so once: a Warn once every detail is read, an Info while some are not."""
+        if any(self.drives_battery(sn) for sn in self.inverter_sn):
+            return
+        if all(self.inverter_details.get(sn) for sn in self.inverter_sn):
+            kind, message = "warn", "Warn: Solis API: no inverter with a battery Predbat can drive - Solis configures no battery inverter, though every inverter's PV still counts"
+        else:
+            kind, message = "info", "Info: Solis API: inverter details not read yet - the inverters are configured once they are"
+        if kind not in self.no_battery_logged:
+            self.no_battery_logged.add(kind)
+            self.log(message)
+
+    async def latch_fold_when_ready(self):
+        """Latch the parallel fold once the configuration it decides is settled: a battery inverter is driven and every parallel master that decides a fold has been read.
+
+        Called every cycle with solis_automatic until it has latched. The record and the control path both read
+        parallel_fold(), so they agree before and after; once latched a later detail poll cannot change it. The lines
+        the previous automatic configuration logged about the fold and the PV totals are logged once, here.
+        """
+        if not self.automatic or self.parallel_folded is not None or not self.inverter_sn:
+            return
+        self._log_no_battery()
+        if not self._legacy_bindings():
+            return
+        self._legacy_bindings(log=self.log)
         await self.latch_parallel_fold(self.folded_parallel_slaves())
-        self.log("Solis API: Automatic configuration complete")
-        return True
 
     def _legacy_bindings(self, log=None):
         """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, the two caps included (SOLIS_LEGACY_USER_WINS, which it bound with overwrite=False).
@@ -5465,20 +5541,18 @@ class SolisAPI(ComponentBase, OAuthMixin):
         if first or (seconds % 60 == 0):
             await self.publish_entities()
 
-        # Filed every cycle, right after this cycle's publish and before the automatic_config()
-        # gate below. Solis's automatic_config() never raises, but it runs only when
-        # self.automatic is set and automatic_config_done is not, so a report filed after it
-        # would depend on unrelated auto-config state. refresh_discovery() owns the
-        # compare/retry/guard loop and never raises.
-        self.refresh_discovery()
-
-        # Auto-configure Predbat if enabled. Retried on later cycles rather than being a
-        # first-cycle-only step: when the first cycle can't read the inverter details (an exhausted
-        # API allowance, a cloud outage) there is nothing to bind the args to, and without a retry
-        # load_today and the rest stay unset until Predbat is restarted - which is what left
-        # every cycle failing with no load source in issue #5087 (a traceback then, a skipped cycle since #5092).
+        # Opt in to the discovery coordinator before the cycle's report, so the coordinator configures from the first
+        # report Solis files. automatic_config() never raises, and is asked again only while there is no coordinator.
         if self.automatic and self.inverter_sn and not self.automatic_config_done:
             self.automatic_config_done = bool(await self.automatic_config())
+
+        # Filed every cycle, whatever the opt-in state: refresh_discovery() owns the compare/retry/guard loop and never
+        # raises. A report that fills in later (an inverter's detail read on a later cycle) replaces the earlier one,
+        # and the coordinator configures from it.
+        self.refresh_discovery()
+
+        # The control path follows the parallel fold the configuration was settled with from then on
+        await self.latch_fold_when_ready()
 
         # Learn the slot current ceiling the inverter enforces but does not report. Last in the cycle,
         # so a first probe - a minute or two of writes - never delays the control writes, the publish

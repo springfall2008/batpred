@@ -17,7 +17,8 @@ from datetime import datetime, timedelta, UTC
 from unittest.mock import MagicMock, patch
 from solis import SolisAPI, SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_TIME, SOLIS_CID_CHARGE_SOC_BASE, SOLIS_CID_CHARGE_CURRENT, SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_BATTERY_CAPACITY
 from solis import SOLIS_CID_BATTERY_FORCE_CHARGE_SOC, SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC, SOLIS_CID_CHARGE_DISCHARGE_SETTINGS
-from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS
+from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS, SOLIS_RECORD_SETTINGS, SOLIS_FALLBACK_USER_SETTINGS
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
 from solis import SOLIS_CID_TOU_V2_MODE, SOLIS_CID_LIST_TOU_V2
 from solis import SOLIS_CID_ALLOW_EXPORT, SOLIS_ALLOW_EXPORT_ON, SOLIS_ALLOW_EXPORT_OFF, SOLIS_CID_BATTERY_RESERVE_SOC
 from solis import SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, SOLIS_CID_BATTERY_RECOVERY_SOC, SOLIS_CID_DISCHARGE_SOC
@@ -38,6 +39,8 @@ class MockBase:
     def __init__(self, prefix="predbat"):
         self.prefix = prefix
         self.args = {}
+        # No component registry, so no discovery coordinator, as for a standalone CLI run (mock_base.MockBase)
+        self.components = None
 
     def get_arg(self, key, default=None, **kwargs):
         """Mock get_arg method - prefix, then anything a test put in args, else the default"""
@@ -118,6 +121,9 @@ class MockSolisAPI(SolisAPI):
         self.datalogger_offline_until = {}
         self.datalogger_cooldown_code = {}
         self.automatic_config_done = False
+        self.automatic_unavailable_warned = False
+        self.no_battery_logged = set()
+        self.automatic_check_logged = set()
         self.tou_v2_mode_saved = None
         self.time_windows_reload_pending = set()
 
@@ -2375,7 +2381,6 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_datalogger_diagnostic_dropped_once_the_inverter_leaves_the_rotation())
         failed |= asyncio.run(test_datalogger_diagnostic_cleared_by_an_unrelated_failure_after_its_cooldown())
         failed |= asyncio.run(test_datalogger_reason_follows_the_latest_refusal())
-        failed |= asyncio.run(test_automatic_config_settles_on_a_pv_only_fleet())
         failed |= asyncio.run(test_discovery_cache_lets_a_restart_configure_without_the_api())
         failed |= asyncio.run(test_successful_discovery_is_cached_and_session_reused())
         failed |= asyncio.run(test_failed_tou_mode_read_is_retried_and_saved())
@@ -2451,7 +2456,13 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_parallel_folded_master_stands_for_the_group())
         failed |= test_parallel_folded_slave_discovery_record()
         failed |= test_parallel_pv_only_slave_not_folded()
-        failed |= asyncio.run(test_parallel_fold_latched_by_automatic_config())
+        failed |= asyncio.run(test_parallel_fold_latched_when_ready())
+        failed |= test_solis_automatic_config_opts_in()
+        failed |= test_solis_automatic_config_pv_load_ignore_skips()
+        failed |= test_solis_fallback_user_settings_cover_what_the_record_does_not_bind()
+        failed |= test_solis_no_battery_logs()
+        failed |= test_solis_without_coordinator_warns_once()
+        failed |= asyncio.run(test_solis_run_cycle_opts_in_before_first_report())
         failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
@@ -4210,19 +4221,141 @@ def test_parallel_pv_only_slave_not_folded():
     return False
 
 
-async def test_parallel_fold_latched_by_automatic_config():
-    """Once automatic_config() binds the args, the fold holds: a later detail poll that drops the master's battery fields does not un-fold the group."""
-    print("\n=== Test: parallel fold latched by automatic_config ===")
+def _record_opt_in(api, answer=True):
+    """Replace api's coordinator calls with recorders: allow_automatic_config() answers answer. Returns the record."""
+    calls = {"allow": [], "refresh": 0, "set_arg_auto": 0}
+
+    def allow(**options):
+        """Record the opt-in options."""
+        calls["allow"].append(options)
+        return answer
+
+    def refresh():
+        """Count a report filed."""
+        calls["refresh"] += 1
+
+    def set_arg_auto(*args, **kwargs):
+        """Count a write the component made itself."""
+        calls["set_arg_auto"] += 1
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = refresh
+    api.set_arg_auto = set_arg_auto
+    return calls
+
+
+def test_solis_automatic_config_opts_in():
+    """automatic_config() opts in to the coordinator with Solis's options, files its report and writes no arg itself."""
+    api = _solis_fleet()
+    api.automatic = True
+    calls = _record_opt_in(api)
+    assert asyncio.run(api.automatic_config()) is True
+    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": SOLIS_FALLBACK_USER_SETTINGS}], calls["allow"]
+    assert calls["refresh"] == 1 and calls["set_arg_auto"] == 0, calls
+    return False
+
+
+def test_solis_automatic_config_pv_load_ignore_skips():
+    """solis_cloud_pv_load_ignore leaves load_today, pv_today, load_power and pv_power to apps.yaml."""
+    api = _solis_fleet()
+    api.automatic = True
+    api.get_arg = lambda name, default=None: True if name == "solis_cloud_pv_load_ignore" else default
+    calls = _record_opt_in(api)
+    asyncio.run(api.automatic_config())
+    assert calls["allow"][0]["skip_settings"] == ("load_today", "pv_today", "load_power", "pv_power"), calls["allow"]
+    return False
+
+
+def test_solis_fallback_user_settings_cover_what_the_record_does_not_bind():
+    """Every binding setting Solis's record never binds keeps the user's own value: soc_max (set by hand, as the template does) among them."""
+    api = MockSolisAPI()
+    bound = set(api._discovery_entities("X")) | set(api._discovery_pv_entities("X"))
+    assert SOLIS_RECORD_SETTINGS == bound, sorted(SOLIS_RECORD_SETTINGS ^ bound)
+    assert "soc_max" in SOLIS_FALLBACK_USER_SETTINGS
+    fallback = set(SOLIS_FALLBACK_USER_SETTINGS)
+    assert not fallback & (SOLIS_RECORD_SETTINGS | set(INVERT_SETTINGS) | SITE_SETTINGS | set(SUMMED_SETTINGS)), sorted(fallback & SOLIS_RECORD_SETTINGS)
+    assert fallback == BINDING_SETTINGS - SOLIS_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS), sorted(fallback)
+    return False
+
+
+def test_solis_no_battery_logs():
+    """No inverter with a battery: one Warn once the details are read, one Info while they are not; never an exception, and it still opts in."""
+    api = _solis_fleet()
+    api.automatic = True
+    api.inverter_sn = ["PV001"]
+    calls = _record_opt_in(api)
+    for _ in range(2):
+        asyncio.run(api.automatic_config())
+    warns = [m for m in api.log_messages if m.startswith("Warn: Solis API: no inverter with a battery Predbat can drive")]
+    assert len(warns) == 1, api.log_messages
+    assert calls["allow"], "it opts in all the same, so an inverter whose battery appears later is configured"
+
+    api = _solis_fleet()
+    api.automatic = True
+    api.inverter_sn = ["NEW001"]
+    _record_opt_in(api)
+    for _ in range(2):
+        asyncio.run(api.automatic_config())
+    infos = [m for m in api.log_messages if m.startswith("Info: Solis API: inverter details not read yet")]
+    assert len(infos) == 1 and not any(m.startswith("Warn:") for m in api.log_messages), api.log_messages
+    return False
+
+
+def test_solis_without_coordinator_warns_once():
+    """With no coordinator nothing is configured and one Warn says so, however often it is asked."""
+    api = _solis_fleet()
+    api.automatic = True
+    _record_opt_in(api, answer=False)
+    assert asyncio.run(api.automatic_config()) is False
+    assert asyncio.run(api.automatic_config()) is False
+    expected = "Warn: Solis API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+    assert [m for m in api.log_messages if m.startswith("Warn:")] == [expected], api.log_messages
+    return False
+
+
+async def test_solis_run_cycle_opts_in_before_first_report():
+    """run()'s first cycle opts in before it files its first report, so the coordinator configures from that report."""
+    sn = "INV001"
+    api = _make_run_api(configured_sns=[sn], automatic=True)
+    order = []
+
+    async def automatic_config():
+        """Record the opt-in."""
+        order.append("automatic_config")
+        return True
+
+    api.automatic_config = automatic_config
+    api.refresh_discovery = lambda: order.append("refresh_discovery")
+
+    async def mock_get_inverter_list():
+        """Discover the one inverter."""
+        return [{"sn": sn}]
+
+    api.get_inverter_list = mock_get_inverter_list
+    api.inverter_details = {sn: dict(_DETAIL_WITH_BATTERY)}
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+    assert order and order[0] == "automatic_config" and "refresh_discovery" in order, order
+    return False
+
+
+async def test_parallel_fold_latched_when_ready():
+    """The fold latches once the master's detail is read, and then holds: a later detail poll that drops the master's battery fields does not un-fold the group."""
+    print("\n=== Test: parallel fold latched when ready ===")
     api, master, slave = _parallel_api()
     api.automatic = True
-    for sn in (master, slave):
-        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    api.inverter_details[slave].update(_DETAIL_WITH_BATTERY)
+    master_detail = dict(api.inverter_details[master], **_DETAIL_WITH_BATTERY)
+    api.inverter_details[master] = {}
+
+    # The master's detail decides whether the slave folds: nothing latches until it is read
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded is None, api.parallel_folded
+    api.inverter_details[master] = master_detail
     voltage = api.get_nominal_voltage(master)
-    assert api.parallel_folded is None
-    recorded = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: recorded.__setitem__(key, value)
-    assert await api.automatic_config() is True
-    assert recorded["num_inverters"] == 1 and api.parallel_folded == {slave: master}, api.parallel_folded
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded == {slave: master}, api.parallel_folded
+    assert sum("share the battery of master" in m for m in api.log_messages) == 1, api.log_messages
 
     # A poll answers without batteryHealthSoh: the live computation would un-fold, the latched fold does not
     api.inverter_details[master].pop("batteryHealthSoh")
@@ -4230,6 +4363,9 @@ async def test_parallel_fold_latched_by_automatic_config():
     assert api.is_folded_parallel_slave(slave) and api.folded_slaves_of(master) == [slave]
     assert api.slot_power_limits(master)["discharge"] == int(270 * voltage), api.slot_power_limits(master)
     assert api.parallel_slot_current(master, 1, "discharge", 135) == 135.0
+    # A second call changes nothing once latched
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded == {slave: master} and api.is_folded_parallel_slave(slave), api.parallel_folded
 
     # A master decoded before the fold took the slave's current off its share; latching hands it back, so the
     # first write after auto-config finds the register unchanged rather than dropping the group to the master's share
@@ -4252,7 +4388,7 @@ async def test_parallel_fold_latched_by_automatic_config():
     # Latching again changes nothing: the share is decoded from the register, not added to
     await api.latch_parallel_fold(api.folded_parallel_slaves())
     assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0
-    print("PASSED: parallel fold latched by automatic_config")
+    print("PASSED: parallel fold latched when ready")
     return False
 
 
@@ -10109,35 +10245,6 @@ async def test_datalogger_reason_follows_the_latest_refusal():
 
     if not failed:
         print("PASSED: the reported reason follows the latest refusal")
-    return failed
-
-
-async def test_automatic_config_settles_on_a_pv_only_fleet():
-    """A fleet that genuinely has no batteries is a final answer, not something to re-ask every cycle.
-
-    The retry added for #5087 must not turn the existing "No inverters with batteries found" warning
-    into a once-a-minute log line for everyone running PV-only inverters.
-    """
-    failed = False
-    api = MockSolisAPI()
-    api.inverter_sn = ["PV001"]
-    api.inverter_details = {"PV001": {"batteryType": "No Battery"}}
-
-    if await api.automatic_config() is not True:
-        print("ERROR: a read PV-only fleet should be settled, not retried forever")
-        failed = True
-
-    # Details missing (the API could not be reached) is the retryable case
-    api = MockSolisAPI()
-    api.inverter_sn = ["INV001"]
-    api.inverter_details = {}
-
-    if await api.automatic_config() is not False:
-        print("ERROR: missing inverter details should be retried, not settled")
-        failed = True
-
-    if not failed:
-        print("PASSED: a PV-only fleet settles while unread details stay retryable")
     return failed
 
 

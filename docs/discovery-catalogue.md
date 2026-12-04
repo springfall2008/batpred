@@ -132,7 +132,7 @@ happened to run first - the catalogue observes them, it does not resolve them:
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
-**GivTCP** (`givtcp_automatic`) and **Fox Cloud** (`fox_automatic`) do so far, and none of them writes
+**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`) and **Solis Cloud** (`solis_automatic`) do so far, and none of them writes
 any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
@@ -190,14 +190,22 @@ discovered slot.
 ### Options a component passes
 
 - **Skipped settings** are left exactly as `apps.yaml` has them: GE Cloud skips `load_today` when
-  `ge_cloud_load_today_ignore` is set, and Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
-  is set. A skipped summed setting such as `load_today` is left alone as a
+  `ge_cloud_load_today_ignore` is set, Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
+  is set, and Solis skips `load_today`, `pv_today`, `load_power` and `pv_power` when
+  `solis_cloud_pv_load_ignore` is set. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
+- **Fallback settings** are ones the component's record may not bind; where it binds none, the value
+  you wrote in `apps.yaml` for that slot is kept rather than cleared; a single value (not a list) is
+  inverter 0's, so it is kept at slot 0. GivTCP uses this for the pause, charge
+  limit, battery voltage and discharge target controls an inverter may lack; Solis for every per-inverter
+  setting its record never binds (`soc_max`, which you set by hand, `battery_temperature`, `inverter_mode`
+  and others), which its old configuration never touched.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
-  GE Cloud when `ge_cloud_automatic_split_pv` is on; Fox when some Fox battery inverter has no PV of its
+  GE Cloud when `ge_cloud_automatic_split_pv` is on; Solis always (an inverter with no battery, or a folded
+  parallel slave); Fox when some Fox battery inverter has no PV of its
   own, or when Fox has no battery inverter at all. One you already list yourself is counted once, and
   a component that skips `pv_today`/`pv_power` adds none. When every inverter is configured by hand
   (Fox solar beside another make's battery in `apps.yaml`), these are the only settings discovery
