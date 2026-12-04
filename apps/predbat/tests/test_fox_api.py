@@ -8586,6 +8586,23 @@ def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
     return 0
 
 
+def test_fox_automatic_config_solar_only_is_info(my_predbat):
+    """Fox with only PV-only devices (solar beside another make's battery) logs Info, not a Warn."""
+    print("**** test_fox_automatic_config_solar_only_is_info ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = MockFoxAPIWithRequests()
+    fox.automatic = True
+    fox.device_list = [device_list[1]]
+    fox.device_detail = {"PVONLY1": device_detail["PVONLY1"]}
+    calls, _ = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    assert not [line for line in fox.log_messages if line.startswith("Warn:")], fox.log_messages
+    assert "Info: Fox API: Fox reports solar only (1 PV device, no battery inverter) - its PV is counted beside the inverters other sources configure" in fox.log_messages, fox.log_messages
+    assert calls and calls[0]["include_pv_only"] is True, calls
+    print("PASS: Fox solar only is Info")
+    return 0
+
+
 def run_fox_api_tests(my_predbat):
     """
     Run all Fox API tests
@@ -8884,6 +8901,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
+        failed |= test_fox_automatic_config_solar_only_is_info(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

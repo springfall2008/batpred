@@ -2454,7 +2454,12 @@ class FoxAPI(ComponentBase, OAuthMixin):
         if not self.automatic:
             return
         if not self._driven_serials():
-            self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
+            solar = [serial for serial in self._device_serials() if (self.device_detail.get(serial) or {}).get("hasPV", False) and not (self.device_detail.get(serial) or {}).get("hasBattery", False)]
+            if solar and len(solar) == len(self._device_serials()):
+                # Fox solar beside another make's battery: supported, and its PV is counted (_include_pv_only())
+                self.log("Info: Fox API: Fox reports solar only ({} PV device{}, no battery inverter) - its PV is counted beside the inverters other sources configure".format(len(solar), "" if len(solar) == 1 else "s"))
+            else:
+                self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
         options = self._automatic_options()
         if self.allow_automatic_config(**options):
             self.automatic_options = options
@@ -2804,6 +2809,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
         detail = detail or {}
         capacity = detail.get("capacity", 0)
         return bool(detail.get("hasBattery", False)) and bool((detail.get("function") or {}).get("scheduler", False)) and isinstance(capacity, (int, float)) and capacity > 0
+
+    def _device_serials(self):
+        """Every device serial in device_list, in order."""
+        return [device["deviceSN"] for device in self.device_list if device.get("deviceSN")]
 
     def _driven_serials(self):
         """The serials of the devices Predbat drives, as device_list gives them, in device_list order: those build_discovery() reports with inverter_type FoxCloud."""

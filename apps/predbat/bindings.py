@@ -498,6 +498,17 @@ def _fill_user_fallbacks(slots, scan_args):
                 entry["settings"][setting] = dict(_manual_descriptor(value), user_fallback=True)
 
 
+def _counts_pv_only(source):
+    """Whether a source counts at least one PV-only device's pv_power or pv_today (it opted in with include_pv_only)."""
+    if not source.get("include_pv_only"):
+        return False
+    for record in source.get("records") or []:
+        entities = _record_entities(record)
+        if not _is_driven(record) and any(isinstance(entities.get(setting), dict) and entities[setting].get("entity_id") for setting in ("pv_power", "pv_today")):
+            return True
+    return False
+
+
 def _site_extras(apps_yaml, sources):
     """The summed-setting entries that belong to no slot: the user's apps.yaml extras in order, then PV-only devices' entity ids where included, each not already listed."""
     num_inverters = max(_num_inverters(apps_yaml), 0)
@@ -567,7 +578,10 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     for source in sorted(sources, key=lambda item: item["name"]):
         driven = [record for record in source.get("records") or [] if _is_driven(record)]
         if not driven:
-            warnings.append("{} reported no inverter to configure - keeping its existing slots".format(source["name"]))
+            # Not worth a warning from a source that only counts PV-only devices and never had a slot (Fox solar beside
+            # another make's battery): there are no slots to keep, and its PV is counted
+            if source["name"] in {entry.get("source") for entry in previous_entries} or not _counts_pv_only(source):
+                warnings.append("{} reported no inverter to configure - keeping its existing slots".format(source["name"]))
             continue
         driven_sources.add(source["name"])
         for record in driven:

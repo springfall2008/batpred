@@ -2344,6 +2344,8 @@ def test_accept_fox_pv_only_with_gecloud_battery():
     assert base.args["inverter_type"] == ["GEC"], base.args.get("inverter_type")
     assert base.args["pv_today"] == ["sensor.predbat_gecloud_ge00000001_pv_today", "sensor.predbat_fox_pvonly002_pvenergytotal_today"], base.args["pv_today"]
     assert "sensor.predbat_fox_pvonly002_pvpower" in base.args["pv_power"], base.args["pv_power"]
+    # A supported site: neither Fox nor the coordinator warns about it
+    assert not [line for line in lines if line.startswith("Warn: Fox API") or line.startswith("Warn: Coordinator: fox ")], lines
     print("PASS: accept Fox PV-only beside a GE Cloud battery")
     return 0
 

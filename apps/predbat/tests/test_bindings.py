@@ -1566,6 +1566,23 @@ def test_build_pv_only_not_counted_twice():
     return 0
 
 
+def test_build_pv_only_source_does_not_warn():
+    """A source whose only records are PV-only devices it counts is not warned about, unless it is losing slots it had."""
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    pv["device_id"] = "fox:pv1111"
+    fox = {"name": "fox", "records": [pv], "skip_settings": frozenset(), "keep_user_settings": frozenset(), "include_pv_only": True}
+    b, w = build_bindings({}, {}, [_src([_rec("a11111")]), fox], None)
+    assert w == [], w
+    assert b["site"]["extras"] == {"pv_today": ["sensor.pv1111_pv_today"]}, b["site"]
+    battery = _rec("b11111")
+    battery["device_id"] = "fox:b11111"
+    first, _ = build_bindings({}, {}, [dict(fox, records=[battery, pv])], None)
+    _, w = build_bindings({}, {}, [fox], first)
+    assert w == ["fox reported no inverter to configure - keeping its existing slots"], w
+    print("PASS: a PV-only source is not warned about")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1622,6 +1639,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_extra_entities_skipped()
     failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_pv_only_not_counted_twice()
+    failures += test_build_pv_only_source_does_not_warn()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()
