@@ -1555,6 +1555,17 @@ def test_build_extra_entities_standby_and_retained():
     return 0
 
 
+def test_build_pv_only_not_counted_twice():
+    """A PV-only device's entity the user already lists as an extra is counted once."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.pv1111_pv_today"]
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_rec("a11111"), pv], include_pv_only=True)], None)
+    assert b["site"]["extras"] == {"pv_today": ["sensor.pv1111_pv_today"]}, b["site"]
+    print("PASS: PV-only entity the user lists is counted once")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1610,6 +1621,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_extra_entities_deduplicated()
     failures += test_replay_extra_entities_skipped()
     failures += test_build_extra_entities_standby_and_retained()
+    failures += test_build_pv_only_not_counted_twice()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()

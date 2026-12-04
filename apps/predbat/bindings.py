@@ -499,7 +499,7 @@ def _fill_user_fallbacks(slots, scan_args):
 
 
 def _site_extras(apps_yaml, sources):
-    """The summed-setting entries that belong to no slot: the user's apps.yaml extras in order, then PV-only devices' entity ids where included."""
+    """The summed-setting entries that belong to no slot: the user's apps.yaml extras in order, then PV-only devices' entity ids where included, each not already listed."""
     num_inverters = max(_num_inverters(apps_yaml), 0)
     extras = {}
     for setting in SUMMED_SETTINGS:
@@ -512,7 +512,8 @@ def _site_extras(apps_yaml, sources):
                     continue
                 for record in source.get("records") or []:
                     descriptor = _record_entities(record).get(setting)
-                    if not _is_driven(record) and isinstance(descriptor, dict) and descriptor.get("entity_id"):
+                    # One the user already lists as an extra is counted once
+                    if not _is_driven(record) and isinstance(descriptor, dict) and descriptor.get("entity_id") and descriptor["entity_id"] not in entries:
                         entries.append(descriptor["entity_id"])
         if entries:
             extras[setting] = entries

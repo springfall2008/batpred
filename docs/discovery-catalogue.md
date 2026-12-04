@@ -197,7 +197,8 @@ discovered slot.
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
-  Fox always does, GE Cloud when `ge_cloud_automatic_split_pv` is on. If their component then reports no devices at all, those entries
+  GE Cloud when `ge_cloud_automatic_split_pv` is on; Fox when some Fox battery inverter has no PV of its
+  own, or when Fox has no battery inverter at all. One you already list yourself is counted once. If their component then reports no devices at all, those entries
   drop out until its next good report; the inverter slots are kept.
 
 ### Takeover
@@ -412,8 +413,10 @@ Fox Cloud does the same, logging `Fox API: discovery configuration matches the p
 configuration` when they agree and a `Warn: Fox API: discovery ...` line for each difference. It
 compares `pv_today`, `pv_power` and the energy totals by what they count rather than their order:
 everything the old configuration counted must still be there, and an entity listed twice is a
-warning because it would be counted twice. Entries discovery adds beyond the old configuration's
-are not differences: a PV-only Fox device is now always counted.
+warning because it would be counted twice. Entries beyond the old configuration's, such as your own
+extras or another component's inverters, are not differences. It also warns about an inverter you
+configured by hand as `FoxESS` or `FoxCloud` beside the ones discovery configures, which is usually
+the same inverter left over from the Fox Modbus template.
 
 ## What is, and is not, redacted
 

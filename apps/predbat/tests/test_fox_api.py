@@ -127,6 +127,7 @@ class MockFoxAPIWithRequests(FoxAPI):
         self.args_set = {}
         self.automatic_unavailable_warned = False
         self.automatic_check_logged = set()
+        self.automatic_options = None
 
         # Track method calls for run() testing
         self.method_calls = []
@@ -8342,12 +8343,13 @@ def _fox_driven_mock(**detail):
 
 
 def test_fox_automatic_config_opts_in(my_predbat):
-    """automatic_config() opts in with no skipped or kept settings and PV-only devices counted, files the report, and writes no arg."""
+    """automatic_config() opts in with no skipped or kept settings, files the report, and writes no arg."""
     print("**** test_fox_automatic_config_opts_in ****")
     fox = _fox_driven_mock()
     calls, refreshes = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
     assert refreshes == [1], refreshes
     assert fox.args_set == {}, fox.args_set
     print("PASS: Fox opts in to the coordinator")
@@ -8500,7 +8502,7 @@ def test_fox_checker_warns_on_double_counting(my_predbat):
 
 
 def test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat):
-    """PV-only devices the previous rule left out, and zero stand-ins, are not differences."""
+    """A PV-only device is counted exactly as the previous rule counted it (#2943), and zero stand-ins are not differences."""
     print("**** test_fox_checker_ignores_extra_pv_and_zero_stand_ins ****")
     device_list, device_detail, device_settings = _fox_discovery_devices()
     base, harness, fox = _fox_on_coordinator(my_predbat)
@@ -8508,8 +8510,7 @@ def test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat):
     fox.device_detail = dict(device_detail)
     fox.device_settings = dict(device_settings)
     run_async(fox.automatic_config())
-    assert any("pvonly1" in entity for entity in base.args["pv_today"]), base.args["pv_today"]
-    assert not any("pvonly1" in entity for entity in fox._legacy_bindings()["pv_today"]), "every battery has PV: the previous rule leaves the PV-only device out"
+    assert not any("pvonly1" in entity for entity in base.args["pv_today"]), "every battery has PV: the PV-only device is left out, as #2943 leaves it out"
     assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
     base, harness, fox = _fox_configured_site(my_predbat, hasPV=False, thirdPartyGen=False)
     assert fox._legacy_bindings()["pv_today"] == [0], fox._legacy_bindings()["pv_today"]
@@ -8531,6 +8532,57 @@ def test_fox_checker_never_raises(my_predbat):
     assert fox.check_automatic_config([]) == []
     assert "Info: Fox API: could not compare the discovery configuration with the previous automatic configuration: boom" in harness.log_lines, harness.log_lines
     print("PASS: Fox checker never raises")
+    return 0
+
+
+def test_fox_include_pv_only_follows_the_previous_rule(my_predbat):
+    """PV-only devices count only while some Fox battery inverter has no PV of its own (#2943), or when Fox drives no battery at all."""
+    print("**** test_fox_include_pv_only_follows_the_previous_rule ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = _fox_discovery_api(my_predbat)
+    assert fox._include_pv_only() is False, "BATT001 sees its own PV"
+    fox.device_detail["BATT001"] = dict(device_detail["BATT001"], hasPV=False)
+    assert fox._include_pv_only() is True, "the battery does not see the PV"
+    fox.device_list = [device_list[1]]
+    assert fox._include_pv_only() is True, "no Fox battery: the PV-only device is the site's Fox generation"
+    print("PASS: Fox counts PV-only devices by the previous rule")
+    return 0
+
+
+def test_fox_pv_only_option_follows_the_devices(my_predbat):
+    """When a later report changes whether PV-only devices count, Fox re-sends its options and the coordinator follows."""
+    print("**** test_fox_pv_only_option_follows_the_devices ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = [device_list[1]]
+    fox.device_detail = {"PVONLY1": device_detail["PVONLY1"]}
+    run_async(fox.automatic_config())
+    assert harness.coordinator.automatic["fox"]["include_pv_only"] is True
+    fox.device_list = list(device_list[:2])
+    fox.device_detail = dict(device_detail)
+    fox.device_settings = dict(device_settings)
+    fox._sync_automatic_options()
+    assert harness.coordinator.automatic["fox"]["include_pv_only"] is False
+    fox.refresh_discovery()
+    assert not any("pvonly1" in entity for entity in base.args["pv_today"]), base.args["pv_today"]
+    print("PASS: Fox's PV-only option follows the devices")
+    return 0
+
+
+def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
+    """A later run() re-sends the opt-in options when they have changed, and not otherwise."""
+    print("**** test_fox_run_syncs_options_after_the_first_cycle ****")
+    fox = MockFoxAPIWithRunTracking()
+    fox.automatic = True
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    calls, _ = _fox_opt_in_recorder(fox)
+    fox.refresh_discovery = lambda: None
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
+    run_async(fox.run(120, first=False))
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    run_async(fox.run(240, first=False))
+    assert len(calls) == 1, calls
+    print("PASS: run() re-sends changed options only")
     return 0
 
 
@@ -8829,6 +8881,9 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_checker_warns_on_double_counting(my_predbat)
         failed |= test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat)
         failed |= test_fox_checker_never_raises(my_predbat)
+        failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
+        failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
+        failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

@@ -44,6 +44,10 @@ FOX_AC_COUPLED_TYPE_PATTERN = re.compile(r"^AC[13](?!\d)", re.IGNORECASE)
 FOX_HYBRID_TYPE_PATTERN = re.compile(r"^(?:H[13](?!\d)|KH(?![A-Z]))", re.IGNORECASE)
 
 
+# inverter_type values (casefolded) of a Fox inverter configured by hand: the Modbus template's and Fox Cloud's own
+FOX_INVERTER_TYPES = ("foxess", "foxcloud")
+
+
 def fox_model_hybrid(detail):
     """The discovery hybrid value a Fox device detail's deviceType and productType state, or None.
 
@@ -442,6 +446,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         self.automatic_ignore_pv = automatic_ignore_pv
         # One warning when automatic configuration has no coordinator to opt in to
         self.automatic_unavailable_warned = False
+        # The options last sent to the coordinator, None until Fox has opted in
+        self.automatic_options = None
         # check_automatic_config() lines already logged in this process
         self.automatic_check_logged = set()
         # Maximum age of the real time data before it is re-fetched; settings, production and
@@ -672,6 +678,9 @@ class FoxAPI(ComponentBase, OAuthMixin):
         # It raises nothing: with no device to drive it warns and stays opted in.
         if first and self.automatic:
             await self.automatic_config()
+        elif self.automatic and self.automatic_options is not None:
+            # Opted in already: whether PV-only devices count follows the devices this cycle read
+            self._sync_automatic_options()
 
         # Unconditional, once per cycle and outside any one-shot gate, so a transient failure is
         # retried rather than lost - see ComponentBase.refresh_discovery(), which owns the
@@ -2436,7 +2445,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         Fox never writes an inverter binding itself any more: it opts in to the coordinator, which binds the entities each
         record names (and its extra_entities, a metered third-party generator), and check_automatic_config() compares that
         with _legacy_bindings(). Nothing in apps.yaml wins, as the previous configuration overwrote every key;
-        fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml; PV-only devices are always counted.
+        fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml; PV-only devices count as _include_pv_only() says.
 
         When no device is one Predbat can drive it warns and raises nothing: it stays opted in, so a device whose detail
         arrives later is configured from that report, and Predbat itself stops only when no source configures any inverter.
@@ -2446,14 +2455,39 @@ class FoxAPI(ComponentBase, OAuthMixin):
             return
         if not self._driven_serials():
             self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
-        skip_settings = ("pv_today", "pv_power") if self.automatic_ignore_pv else ()
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=(), include_pv_only=True):
+        options = self._automatic_options()
+        if self.allow_automatic_config(**options):
+            self.automatic_options = options
             self.log("Fox API: discovery configures the inverters from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:
             self.automatic_unavailable_warned = True
             self.log("Warn: Fox API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+
+    def _include_pv_only(self):
+        """
+        Whether Fox's PV-only devices count in pv_today and pv_power: while some battery inverter Fox drives has no PV of
+        its own, or when Fox drives none.
+
+        The first is the previous automatic configuration's rule (#2943): a battery inverter that sees its PV already
+        counts it, and on such a site a Fox PV inverter is typically AC coupled and metered on the hybrid's CT2, so
+        counting it too would count that generation twice. The second keeps a Fox solar inverter counted beside another
+        manufacturer's battery, where Fox drives no battery and there is nothing to count it twice against.
+        """
+        driven = self._driven_serials()
+        with_pv = [serial for serial in driven if (self.device_detail.get(serial) or {}).get("hasPV", False)]
+        return not driven or len(with_pv) < len(driven)
+
+    def _automatic_options(self):
+        """The options Fox opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
+        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only()}
+
+    def _sync_automatic_options(self):
+        """Re-send the opt-in options when they have changed since they were last sent: the device mix can change whether PV-only devices count."""
+        options = self._automatic_options()
+        if options != self.automatic_options and self.allow_automatic_config(**options):
+            self.automatic_options = options
 
     def _legacy_bindings(self):
         """
@@ -2592,6 +2626,28 @@ class FoxAPI(ComponentBase, OAuthMixin):
         warnings.append(line)
         self._log_check_once(line)
 
+    def _check_manual_fox_slots(self, warnings, slot_of, slots, args):
+        """
+        Warn about each slot configured by hand as a Fox inverter beside the Fox Cloud inverters discovery configures.
+
+        A slot left over from the Fox Modbus template (inverter_type FoxESS) is kept as a manual slot, and its entities
+        never name the serial, so discovery cannot tell it is the same inverter; the previous automatic configuration
+        overwrote it. Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning when the rest of
+        the checker is retired.
+        """
+        if not slots:
+            return
+        discovered = set(slot_of.values())
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in FOX_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Fox API: inverter slot {} is configured by hand as {} beside the Fox Cloud inverter(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
     def _check_automatic_config(self):
         """The body of check_automatic_config(), which catches anything it raises."""
         legacy = self._legacy_bindings()
@@ -2609,6 +2665,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
                 slots[index] = slot_of[device_id]
             elif device_id not in standby:
                 self._warn_check(warnings, "Warn: Fox API: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(serial))
+
+        self._check_manual_fox_slots(warnings, slot_of, slots, args)
 
         for setting, value in legacy.items():
             if setting in skipped:

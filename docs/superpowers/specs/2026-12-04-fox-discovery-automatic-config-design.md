@@ -83,7 +83,7 @@ Fox Cloud's `automatic_config()` still writes `apps.yaml` args itself, which is 
 - **The call.** `automatic_config()` becomes `allow_automatic_config(skip_settings, keep_user_settings=(), include_pv_only=True)`, then `refresh_discovery()`:
   - `skip_settings` is `("pv_today", "pv_power")` when `fox_automatic_ignore_pv` is set, else `()`.
   - `keep_user_settings=()` matches today, where every key is overwritten.
-  - `include_pv_only=True` keeps PV-only devices counted.
+  - `include_pv_only` follows the previous rule (#2943): true while some Fox battery inverter has no PV of its own, and also true when Fox drives no battery at all (Fox solar beside another manufacturer's battery). Fox re-sends its options whenever the devices change that answer. *Revised after the final review, 4 Dec 2026: the first draft counted PV-only devices always, which reverses #2943 and counts a CT2-metered Fox PV inverter twice. Trefor to confirm.*
 - **No coordinator** (a bare base): one Warn line, and nothing is configured.
 - **No device qualifies** as a battery inverter: one Warn line saying so and why (no battery, no scheduler or no capacity), and no exception. The record refreshes every cycle, so a device whose detail arrives later is configured then. This replaces today's `ValueError`, which only made `run()` retry.
   - The failure belongs to Predbat as a whole, not to Fox (Trefor, 4 Dec 2026). With no inverter configured by anything, `Inverter` already stops with "inverter_type is not set yet - waiting for ... to configure this inverter" (`inverter.py`). A Fox solar-only site whose battery is another manufacturer's therefore runs. Its Fox PV is added to `pv_today`/`pv_power` (`include_pv_only`) when that battery is configured through discovery. When the battery is configured by hand in `apps.yaml`, the PV stays the user's to list, as it is today.
@@ -97,7 +97,7 @@ Fox Cloud's `automatic_config()` still writes `apps.yaml` args itself, which is 
   - It compares summed settings by content, not order, since order does not change a sum and the coordinator's order differs from today's.
     - Every entity id the legacy list holds must be in the live list.
     - Zero stand-ins are ignored on both sides: today's single `[0]` and discovery's per-slot `0` both sum to 0.
-    - Further live entries are not differences. They are the user's extras, another source's inverters, or PV-only devices today's rule would have left out when every battery inverter has PV, which discovery always counts.
+    - Further live entries are not differences: the user's extras, or another source's inverters.
     - An entity id the live list holds twice is a Warn: generation counted twice.
   - It does not compare `num_inverters`.
   - It skips a skipped setting.
@@ -106,7 +106,8 @@ Fox Cloud's `automatic_config()` still writes `apps.yaml` args itself, which is 
 ## Behaviour changes for the release note
 
 - Fox Cloud configures through discovery. `apps.yaml` inverter entries are replaced from Fox's records, as with GE Cloud.
-- A Fox PV-only device is always counted in `pv_today`/`pv_power`. Today that happens only when some battery inverter lacks its own PV.
+- A Fox PV-only device is counted in `pv_today`/`pv_power` as today (#2943), and also when Fox has no battery inverter at all, so Fox solar beside another manufacturer's battery is counted.
+- An inverter configured by hand as `FoxESS`/`FoxCloud` beside discovery's Fox inverters is kept, and Predbat warns that it is probably the same inverter (today's configuration overwrote it).
 - No battery inverter found is now a warning, not a component error.
 
 ## Testing

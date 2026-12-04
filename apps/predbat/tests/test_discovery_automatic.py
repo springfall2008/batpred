@@ -2348,6 +2348,27 @@ def test_accept_fox_pv_only_with_gecloud_battery():
     return 0
 
 
+
+def test_accept_fox_ct2_with_a_fox_pv_inverter():
+    """[Fox] A hybrid with its own PV whose CT2 meters a Fox PV inverter on the same account: that generation is counted once."""
+    base, fox, lines = _fox_site([_fox_device("FOXA00001", third_party=True), _fox_device("PVONLY002", battery=False, capacity=5)])
+    assert "sensor.predbat_fox_pvonly002_pvenergytotal_today" not in base.args["pv_today"], base.args["pv_today"]
+    _assert_fox_sums_match(base, fox)
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox CT2 metering a Fox PV inverter")
+    return 0
+
+
+def test_accept_fox_leftover_modbus_slot_warns():
+    """[Fox] A hand-written Fox Modbus slot left beside Fox Cloud is kept, and a Warn says it may be the same inverter."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["FoxESS"], "charge_rate": ["number.foxess_force_charge_power"], "soc_percent": ["sensor.foxess_bat_soc"]}
+    base, fox, lines = _fox_site([_fox_device("FOXA00001")], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["FoxESS", "FoxCloud"], base.args.get("inverter_type")
+    warns = [line for line in lines if line.startswith("Warn: Fox API: inverter slot 0 is configured by hand as FoxESS")]
+    assert len(warns) == 1, lines
+    print("PASS: accept Fox leftover Modbus slot warns")
+    return 0
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2453,4 +2474,6 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_fox_nothing_qualifies()
     failures += test_accept_fox_manual_slot_taken_over()
     failures += test_accept_fox_pv_only_with_gecloud_battery()
+    failures += test_accept_fox_ct2_with_a_fox_pv_inverter()
+    failures += test_accept_fox_leftover_modbus_slot_warns()
     return failures
