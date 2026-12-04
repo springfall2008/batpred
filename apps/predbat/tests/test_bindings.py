@@ -1630,10 +1630,15 @@ def test_replay_pv_only_beside_hand_configured_inverters_skipped():
 
 
 def test_replay_fallback_single_value_is_inverter_zeros():
-    """A fallback setting no record binds keeps the user's value per slot: a list entry at each slot, and a single value at slot 0, whose it is."""
+    """A fallback setting no record binds keeps the user's value per slot: a list entry at each slot, and a single value at slot 0, whose it is.
+
+    This pins the coordinator's existing fallback rule (_fill_user_fallbacks()/desired_args(), unchanged here) that the
+    Fox fix relies on, so it passes before the fix too; the tests that cover the fix are
+    test_accept_fox_keeps_hand_set_settings_it_does_not_bind and test_fox_fallback_user_settings_cover_what_the_record_does_not_bind.
+    """
     source = dict(_src([_rec("a11111"), _rec("b11111")]), fallback_user_settings=frozenset({"soc_max", "battery_charge_today"}))
     apps = {"soc_max": 7.5, "battery_charge_today": ["sensor.a_charge", "sensor.b_charge"]}
-    bindings, args = _bind(apps, [], args=copy.deepcopy(apps))
+    args = copy.deepcopy(apps)
     bindings, _ = build_bindings(apps, args, [source], None)
     desired = desired_args(bindings, apps, args)
     assert desired["soc_max"] == [7.5, None], desired.get("soc_max")
