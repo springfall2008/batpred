@@ -1907,10 +1907,61 @@ def test_accept_run_loop_incremental():
     return 0
 
 
+def _shared_setup(gecloud_composition=None):
+    """(base, coordinator) with gecloud (cloud) and givtcp (local) opted in and both reporting serial ab123456."""
+    base, _, coordinator = _setup(components={"gecloud": _GECloud(), "givtcp": _GECloud()})
+    gecloud = _record("AB123456")
+    gecloud["connection"] = "cloud"
+    if gecloud_composition:
+        gecloud["composition"] = gecloud_composition
+    givtcp = {"device_id": "givtcp:ab123456", "inverter_type": "GE", "connection": "local", "composition": "direct", "hardware_ids": {"serial": "ab123456"}, "entities": {"charge_rate": _rw("number.predbat_givtcp_0_charge_rate")}}
+    coordinator.allow_automatic("gecloud")
+    coordinator.allow_automatic("givtcp")
+    coordinator.report("gecloud", {"automatic": True, "inverters": [gecloud]})
+    coordinator.report("givtcp", {"automatic": True, "inverters": [givtcp]})
+    return base, coordinator, gecloud, givtcp
+
+
+def test_standby_info_logged_once():
+    """GE Cloud and GivTCP report one inverter: one slot from givtcp, and the standby Info line once however often they refile."""
+    base, coordinator, gecloud, givtcp = _shared_setup()
+    coordinator.report("gecloud", {"automatic": True, "inverters": [dict(gecloud, info={"model": "x"})]})
+    coordinator.configure()
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp"
+    assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    assert not [m for m in base.log_messages if m.startswith("Warn:") and "ab123456" in m.casefold()], base.log_messages
+    print("PASS: standby Info line logged once")
+    return 0
+
+
+def test_standby_records_exposed():
+    """standby_records() gives a source's standby entries from the last pass."""
+    _, coordinator, _, _ = _shared_setup()
+    standby = coordinator.standby_records("gecloud")
+    assert [(entry["device_id"], entry["active_source"]) for entry in standby] == [("gecloud:AB123456", "givtcp")], standby
+    assert coordinator.standby_records("givtcp") == []
+    print("PASS: standby records exposed")
+    return 0
+
+
+def test_standby_ems_line():
+    """GE Cloud reports an EMS, GivTCP the inverter directly: GE Cloud configures it and the EMS line names givtcp."""
+    base, coordinator, _, _ = _shared_setup(gecloud_composition="ems")
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet"
+    assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
+    assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
+    print("PASS: standby EMS line")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
     failures += test_configures_on_report()
+    failures += test_standby_info_logged_once()
+    failures += test_standby_records_exposed()
+    failures += test_standby_ems_line()
     failures += test_not_opted_in_is_not_configured()
     failures += test_unchanged_report_writes_nothing()
     failures += test_second_device_leaves_first_alone()

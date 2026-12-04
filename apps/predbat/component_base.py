@@ -421,6 +421,16 @@ class ComponentBase(ABC):
             return {}
         return dict(coordinator.slot_map)
 
+    def discovery_standby(self):
+        """This component's standby entries from the coordinator's last pass: records another source configures instead (see Coordinator.standby_records()).
+
+        [] when there is no coordinator.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return []
+        return coordinator.standby_records(self.component_name)
+
     def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 

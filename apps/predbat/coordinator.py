@@ -430,6 +430,22 @@ def remembered_hybrid(report, previous):
     return known
 
 
+def standby_line(entry, bindings):
+    """The Info line for one bindings["standby"] entry: which source configures the device instead, and why."""
+    active = next((slot for slot in bindings.get("inverters", []) if slot.get("slot") == entry.get("shadows")), {})
+    shared = sorted(set(entry.get("serials") or []) & set(active.get("serials") or []))
+    serial = shared[0] if shared else (entry.get("serials") or [entry.get("device_id")])[0]
+    slot = "-" if entry.get("shadows") is None else entry["shadows"]
+    # A record that gives no composition is a direct one (inverter_record() leaves an unset field out)
+    if (entry.get("composition") or "direct") == (entry.get("active_composition") or "direct"):
+        return "Coordinator: inverter slot {}: {} is reported by {} ({}) and {} ({}) - configured from {}".format(
+            slot, serial, entry["active_source"], active.get("connection") or "-", entry["source"], entry.get("connection") or "-", entry["active_source"]
+        )
+    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {} cannot drive it as {} yet".format(
+        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], entry["source"], entry["active_composition"]
+    )
+
+
 class Coordinator:
     """Collects component discovery reports and assembles them into one catalogue.
 
@@ -460,6 +476,8 @@ class Coordinator:
         # The snapshot's ge_cloud_serial as the first pass expanded it (slot 0's serial, see _configure_pass())
         self.ge_cloud_serial_baseline = None
         self.warned = set()
+        # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
+        self.noted = set()
         # The inverter_hybrid value apply_hybrid() last scheduled a write of, until the setting holds it (None: nothing pending)
         self.hybrid_pending = None
         # The last bool each reported inverter record gave for hybrid, by component name then device_id: a record whose
@@ -747,6 +765,9 @@ class Coordinator:
         self.slot_map = slot_map(bindings)
         # Committed: from here on a failure leaves this pass's writes in place, matching the bindings just stored
         before.clear()
+        # Every pass, not only one that wrote: a record can go on standby without changing what is bound
+        for entry in bindings.get("standby", []):
+            self._note_once(standby_line(entry, bindings))
         # Every pass, not only one that wrote: a component not opted in never triggers a pass, so one that reports
         # after the opted-in components are configured is only seen here; _warn_once keeps a repeat silent
         self._warn_unconverted(reports, automatic)
@@ -764,6 +785,18 @@ class Coordinator:
             return self.base.get_arg(setting, indirect=False, can_override=False)
         except Exception:
             return None
+
+    def _note_once(self, text):
+        """Log an Info line the first time its text is seen in this coordinator's life."""
+        if text not in self.noted:
+            self.noted.add(text)
+            self.log(text)
+
+    def standby_records(self, source):
+        """A deep copy of one source's standby entries from the last automatic configuration pass ([] before any pass)."""
+        with self.lock:
+            entries = (self.bindings or {}).get("standby", [])
+            return copy.deepcopy([entry for entry in entries if entry.get("source") == source])
 
     def _warn_once(self, text):
         """Log a warning the first time its text is seen in this coordinator's life; passes repeat them while the situation lasts."""
