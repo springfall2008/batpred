@@ -178,9 +178,12 @@ Where a setting is not tied to one inverter the lists are written the way the ol
 configuration wrote them. `load_today`, `import_today`, `export_today` and `pv_today` are summed
 whatever their length, so they hold each slot's entry in slot order with unbound slots left out
 (one entry on a shared CT clamp or behind an EMS). `pv_power` stays indexed by slot, with `0` for a
-slot that binds nothing. Entries you put past your own `num_inverters` in any of these are your
-extras and are kept, after the slots' entries; with `ge_cloud_automatic_split_pv` the PV-only
-devices' entries follow them. `battery_temperature_history` is set once, from the lowest-numbered
+slot that binds nothing. An inverter whose record names more entities for one of these
+(`extra_entities`, such as a third-party generator it meters) has them added straight after the
+slots' entries, in slot order. Entries you put past your own `num_inverters` in any of these are your
+extras and are kept after those; the PV-only devices' entries follow them, for a component that
+counts PV-only devices (GE Cloud with `ge_cloud_automatic_split_pv`). An entity already in the list,
+because you listed it yourself, say, is not added a second time. `battery_temperature_history` is set once, from the lowest-numbered
 discovered slot.
 
 ### Options a component passes

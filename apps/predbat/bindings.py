@@ -251,7 +251,10 @@ def _match_text(slot, entry):
 
 
 def _discovered_entry(source, record):
-    """A discovered slot's entry for a fresh record (slot filled in on placement); site settings are left out of its settings."""
+    """A discovered slot's entry for a fresh record (slot filled in on placement); site settings are left out of its settings.
+
+    The record's extra_entities, when it has any, ride on the entry as {setting: [entity_id, ...]}, so a retained entry keeps them.
+    """
     settings = {name: copy.deepcopy(descriptor) for name, descriptor in _record_entities(record).items() if name not in SITE_SETTINGS}
     entry = {
         "slot": None,
@@ -271,7 +274,21 @@ def _discovered_entry(source, record):
     rest_url = _record_rest_url(record)
     if rest_url is not None:
         entry["rest_url"] = rest_url
+    extras = _record_extra_entities(record)
+    if extras:
+        entry["extra_entities"] = extras
     return entry
+
+
+def _record_extra_entities(record):
+    """A record's extra_entities as {summed setting: [entity_id, ...]}: other keys, and descriptors without an entity_id, left out."""
+    raw = record.get("extra_entities") if isinstance(record.get("extra_entities"), dict) else {}
+    extras = {}
+    for setting in SUMMED_SETTINGS:
+        ids = [descriptor["entity_id"] for descriptor in raw.get(setting) or [] if isinstance(descriptor, dict) and isinstance(descriptor.get("entity_id"), str)]
+        if ids:
+            extras[setting] = ids
+    return extras
 
 
 def _item_fields(item):
@@ -696,13 +713,26 @@ def _slot_entry(entry, setting, apps_yaml, args):
     return entry["inverter_type"] if setting == "inverter_type" else None
 
 
+def _slot_extras(entries, setting):
+    """The discovered slots' extra entity ids for one summed setting, in slot order, each once."""
+    found = []
+    for entry in entries:
+        if entry.get("origin") != "discovered":
+            continue
+        for entity_id in (entry.get("extra_entities") or {}).get(setting, ()):
+            if entity_id not in found:
+                found.append(entity_id)
+    return found
+
+
 def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     """The full value of every arg the bindings decide: {setting: list-or-scalar}, None for a key that should be absent. Pure.
 
     Decided: num_inverters (the slot count), inverter_type and every BINDING_SETTINGS member, and the site
     settings the bindings carry. Slot-indexed settings are lists as long as the slot count; COMPACT_SETTINGS
-    are the slots' entries in slot order with None left out, then site extras; pv_power is slot-indexed, then
-    its extras. A list whose every entry is None is None. With no discovered slot nothing is decided: {}.
+    are the slots' entries in slot order with None left out, then each discovered slot's extra_entities in slot
+    order, then site extras; pv_power is slot-indexed, then the same extras. A slot's extra entity already in the
+    list (the user named it in apps.yaml, say) is not added again, so it is counted once. A list whose every entry is None is None. With no discovered slot nothing is decided: {}.
 
     A kept setting (a discovered slot's keep_user_settings) that the snapshot gives as a single value - not a
     list, and not None or absent; 0 and False count - is the user's for the whole key: nothing is decided for
@@ -730,7 +760,9 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
         if setting in COMPACT_SETTINGS:
             values = [value for value in values if value is not None]
         if setting in SUMMED_SETTINGS:
-            values += list(extras.get(setting) or [])
+            site_extras = list(extras.get(setting) or [])
+            values += [entity_id for entity_id in _slot_extras(entries, setting) if entity_id not in values and entity_id not in site_extras]
+            values += site_extras
         desired[setting] = values if any(value is not None for value in values) else None
     for name, descriptor in (site.get("settings") or {}).items():
         desired[name] = _descriptor_value(descriptor)

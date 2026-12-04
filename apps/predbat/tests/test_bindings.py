@@ -1473,6 +1473,88 @@ def test_fallback_user_setting_reads_the_baseline_not_live_args():
     return 0
 
 
+def _rec_extras(serial, entities, extras):
+    """A GE Cloud-shaped driven record with extra_entities {setting: [entity_id, ...]} as read-only descriptors."""
+    record = _rec(serial, entities)
+    record["extra_entities"] = {setting: [_ro(entity_id) for entity_id in ids] for setting, ids in extras.items()}
+    return record
+
+
+def test_build_extra_entities_on_entry():
+    """A record's extra_entities reach its slot entry as entity ids; a record without them adds no key."""
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    b, _ = build_bindings({}, {}, [_src([record, _rec("b11111")])], None)
+    assert b["inverters"][0]["extra_entities"] == {"pv_today": ["sensor.a_feedin2"]}, b["inverters"][0]
+    assert "extra_entities" not in b["inverters"][1], b["inverters"][1]
+    print("PASS: extra_entities on the slot entry")
+    return 0
+
+
+def test_replay_extra_entities_order():
+    """A summed list is the slot entries, then each slot's extras, then the user's extras, then PV-only devices."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.extra_pv_today"]
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    b, args = _bind(apps, [record, pv], include_pv_only=True)
+    _apply(b, apps, args)
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.a_pv_today", "sensor.a_feedin2", "sensor.extra_pv_today", "sensor.pv1111_pv_today"], args["pv_today"]
+    print("PASS: extra_entities order in a summed list")
+    return 0
+
+
+def test_replay_extra_entities_pv_power_after_slots():
+    """pv_power stays indexed by slot: a slot's extras follow the last slot."""
+    a = _rec_extras("a11111", {"pv_power": _ro("sensor.a_pv_power")}, {"pv_power": ["sensor.a_meterpower2"]})
+    b11 = _rec("b11111", {"pv_power": _ro("sensor.b_pv_power")})
+    b, args = _bind({}, [a, b11])
+    _apply(b, {}, args)
+    assert args["pv_power"] == ["sensor.a_pv_power", "sensor.b_pv_power", "sensor.a_meterpower2"], args["pv_power"]
+    print("PASS: extra_entities follow pv_power's slots")
+    return 0
+
+
+def test_replay_extra_entities_deduplicated():
+    """An extra the user already lists in apps.yaml is counted once."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.a_feedin2"]
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    b, args = _bind(apps, [record])
+    _apply(b, apps, args)
+    assert args["pv_today"].count("sensor.a_feedin2") == 1, args["pv_today"]
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.a_pv_today", "sensor.a_feedin2"], args["pv_today"]
+    print("PASS: extra_entities deduplicated")
+    return 0
+
+
+def test_replay_extra_entities_skipped():
+    """A skipped summed setting is the user's whole key: no extras are added to it."""
+    apps = {"pv_today": ["sensor.user_pv_today"], "pv_power": ["sensor.user_pv_power"]}
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today"), "pv_power": _ro("sensor.a_pv_power")}, {"pv_today": ["sensor.a_feedin2"], "pv_power": ["sensor.a_meterpower2"]})
+    b, args = _bind(apps, [record], skip_settings={"pv_today", "pv_power"})
+    desired = desired_args(b, apps, args)
+    assert "pv_today" not in desired and "pv_power" not in desired, desired
+    _apply(b, apps, args)
+    assert args["pv_today"] == ["sensor.user_pv_today"] and args["pv_power"] == ["sensor.user_pv_power"], args
+    print("PASS: extra_entities not added to a skipped setting")
+    return 0
+
+
+def test_build_extra_entities_standby_and_retained():
+    """A record on standby adds no extras; a retained entry keeps writing them."""
+    cloud = _group_record("cloud", "gecloud:AB123456", "AB123456")
+    cloud["extra_entities"] = {"pv_today": [_ro("sensor.cloud_feedin2")]}
+    local = _group_record("local", "givtcp:ab123456", "ab123456")
+    bindings, _ = build_bindings({}, {}, [_group_source("gecloud", cloud), _group_source("givtcp", local)], None)
+    assert "sensor.cloud_feedin2" not in (desired_args(bindings, {}, {}).get("pv_today") or []), desired_args(bindings, {}, {})
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    first, _ = build_bindings({}, {}, [_src([record])], None)
+    again, _ = build_bindings({}, {}, [], first)
+    assert desired_args(again, {}, {})["pv_today"] == ["sensor.a_pv_today", "sensor.a_feedin2"], desired_args(again, {}, {})
+    print("PASS: extra_entities skipped on standby, kept when retained")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1522,6 +1604,12 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_site_setting()
     failures += test_build_pv_only()
     failures += test_build_user_extras()
+    failures += test_build_extra_entities_on_entry()
+    failures += test_replay_extra_entities_order()
+    failures += test_replay_extra_entities_pv_power_after_slots()
+    failures += test_replay_extra_entities_deduplicated()
+    failures += test_replay_extra_entities_skipped()
+    failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()
