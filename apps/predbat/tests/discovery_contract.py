@@ -17,7 +17,7 @@ import re
 
 from collections import Counter
 
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, WRITTEN_TUNING
 from config import INVERTER_DEF
 from coordinator import CONNECTION_VALUES, PRESENCE_FLAGS, inverter_definition, validate_report
 
@@ -55,9 +55,8 @@ SETTINGS_OUTSIDE_THE_RECORD = frozenset(
 )
 
 # User tuning that TESLA, SIGCLOUD, SolisCloud and SunsynkCloud records bind but BINDING_SETTINGS leaves out. The
-# coordinator never clears these; whether it writes them when a record binds them is decided when one of those
-# components is converted. GE Cloud, the only component converted so far, binds none of them.
-REPORTED_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
+# coordinator never clears these, and writes one a record binds only at a slot apps.yaml gives no value (bindings.WRITTEN_TUNING).
+REPORTED_TUNING = WRITTEN_TUNING
 
 # GE Cloud builds entity ids from the raw, upper-case serial, so the object id may hold capitals
 ENTITY_ID_RE = re.compile(r"^[a-z_]+\.[A-Za-z0-9_]+$")
