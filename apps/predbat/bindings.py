@@ -788,9 +788,6 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     set_arg_auto(..., overwrite=False) did: it kept the user's whole value, never only its first entry. A list
     value is per slot, as _discovered_value() describes.
 
-    A fallback setting (a discovered slot's fallback_user_settings) that no discovered record binds and the snapshot gives
-    as a single value is the user's whole key too: not decided, so args keep it for every slot.
-
     A SUMMED_SETTINGS member that any discovered slot skips is the user's for the whole key too, whatever apps.yaml
     gives: nothing is decided for it, for any slot, extra or PV-only device. Its list is a site total, not indexed
     by slot, so rebuilding it from per-slot entries plus the entries past num_inverters would count the user's own
@@ -808,11 +805,6 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     kept = {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("keep_user_settings", ())}
     user_owned = {setting for setting in kept if apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))}
     user_owned |= {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("skip_settings", ()) if setting in SUMMED_SETTINGS}
-    # A fallback setting no discovered record binds, given in apps.yaml as one value, is the user's whole key: a per-slot fill
-    # would keep it at slot 0 only (slot_value), where the component's previous configuration left it alone for every inverter
-    fallback = {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("fallback_user_settings", ())}
-    bound = {setting for entry in entries if entry.get("origin") == "discovered" for setting, descriptor in entry.get("settings", {}).items() if not (isinstance(descriptor, dict) and descriptor.get("user_fallback"))}
-    user_owned |= {setting for setting in fallback - bound if apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))}
     desired = {"num_inverters": len(entries)}
     for setting in sorted((BINDING_SETTINGS | {"inverter_type"}) - user_owned):
         values = _setting_values(entries, setting, apps_yaml, args, extras)

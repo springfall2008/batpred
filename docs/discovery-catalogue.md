@@ -197,8 +197,8 @@ discovered slot.
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
 - **Fallback settings** are ones the component's record may not bind; where it binds none, the value
-  you wrote in `apps.yaml` for that slot is kept rather than cleared, and a single value (not a list)
-  that no record binds is kept as it is, for every inverter. GivTCP uses this for the pause, charge
+  you wrote in `apps.yaml` for that slot is kept rather than cleared; a single value (not a list) is
+  inverter 0's, so it is kept at slot 0. GivTCP uses this for the pause, charge
   limit, battery voltage and discharge target controls an inverter may lack; Fox for every per-inverter
   setting its record never binds (`battery_charge_today`, `battery_discharge_today`, `inverter_mode`,
   `battery_calibration` and others), which its old configuration never touched.

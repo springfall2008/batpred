@@ -2461,12 +2461,12 @@ def test_accept_fox_solar_beside_givtcp_battery():
 
 
 def test_accept_fox_keeps_hand_set_settings_it_does_not_bind():
-    """[Fox] Settings Fox's record never binds keep the user's apps.yaml values - per inverter, and a single value whole - as the previous configuration left them."""
+    """[Fox] Settings Fox's record never binds keep the user's apps.yaml values: a list per inverter, and a single value as inverter 0's."""
     apps_yaml = {"battery_charge_today": ["sensor.my_charge_a", "sensor.my_charge_b"], "inverter_mode": "Eco"}
     base, fox, lines = _fox_site([_fox_device("FOXA00001"), _fox_device("FOXA00002")], apps_yaml=apps_yaml)
     assert base.args["inverter_type"] == ["FoxCloud", "FoxCloud"], base.args.get("inverter_type")
     assert base.args.get("battery_charge_today") == ["sensor.my_charge_a", "sensor.my_charge_b"], base.args.get("battery_charge_today")
-    assert base.args.get("inverter_mode") == "Eco", base.args.get("inverter_mode")
+    assert base.args.get("inverter_mode") == ["Eco", None], base.args.get("inverter_mode")
     assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
     print("PASS: accept Fox keeps hand-set settings it does not bind")
     return 0
