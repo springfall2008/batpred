@@ -33,7 +33,7 @@ from fox import (
     FOX_CLI_OAUTH_KEYS,
     FOX_CAPABILITIES,
 )
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, assert_summed_settings_agree, capture_automatic_config, validated_inverters
 from tests.test_infra import run_async, create_aiohttp_mock_response, create_aiohttp_mock_session
 
 
@@ -7863,7 +7863,8 @@ def test_fox_build_discovery_round_trips_through_validate_report(my_predbat):
 
     by_id = {record["device_id"]: record for record in cleaned["inverters"]}
     battery = by_id["fox:BATT001"]
-    assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "connection", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities"}, set(battery)
+    # Fox's sample meters a third-party generator beside its own PV, so the generator rides in extra_entities
+    assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "connection", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities", "extra_entities"}, set(battery)
     assert battery["hybrid"] is True, "a KH is a hybrid"
     assert set(battery["info"]) == {"model", "product_type", "firmware"}, battery["info"]
     assert set(battery["ratings"]) == {"inverter_limit", "export_limit", "battery_capacity_entries", "battery_capacity_serials"}, battery["ratings"]
@@ -8064,7 +8065,9 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
 
     Run over each shape automatic_config() treats differently: an ExportLimit setting or the 99999
     stand-in, the device's own PV, no PV at all (the [0] stand-ins), a metered third-party generator
-    with and without the device's own PV, and fox_automatic_ignore_pv. The last is the user's opt-out,
+    with and without the device's own PV, and fox_automatic_ignore_pv. The summed settings are checked
+    whole too (assert_summed_settings_agree), so a second entry - the metered generator beside the
+    device's own PV - is held to the record's extra_entities. The last case is the user's opt-out,
     not a fact about the device (spec D11): automatic_config() binds no PV, while the record still
     carries it, so pv_power and pv_today are the only settings allowed beyond what was bound.
     """
@@ -8085,6 +8088,7 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
         try:
             assert_record_agrees(record, captured, index=0)
             assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=("pv_power", "pv_today") if ignore_pv else ())
+            assert_summed_settings_agree(validated_inverters(fox.build_discovery()), captured)
         except AssertionError as error:
             raise AssertionError(f"{name}: {error}")
         entities = record["entities"]
@@ -8096,6 +8100,26 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
             assert "pv_power" not in captured and "pv_today" not in captured, "automatic_config() binds no PV setting when told to ignore PV"
             assert entities["pv_power"]["entity_id"] == "sensor.predbat_fox_batt001_pvpower", "the record still describes the device's PV"
     print("PASS: Fox's record agrees with automatic_config()")
+    return 0
+
+
+def test_fox_build_discovery_reports_ct2_generation_as_extra_entities(my_predbat):
+    """A driven device with its own PV and a metered third-party generator names the generator's entities as extra_entities."""
+    print("**** test_fox_build_discovery_reports_ct2_generation_as_extra_entities ****")
+    record = validated_inverters(_fox_driven_api(my_predbat, thirdPartyGen=True).build_discovery())[0]
+    assert record["extra_entities"] == {
+        "pv_today": [{"entity_id": "sensor.predbat_fox_batt001_feedin2", "access": "r"}],
+        "pv_power": [{"entity_id": "sensor.predbat_fox_batt001_meterpower2", "access": "r"}],
+    }, record.get("extra_entities")
+    assert record["entities"]["pv_today"]["entity_id"] == "sensor.predbat_fox_batt001_pvenergytotal_today", record["entities"]["pv_today"]
+    for detail in ({"thirdPartyGen": False}, {"hasPV": False, "thirdPartyGen": True}):
+        record = validated_inverters(_fox_driven_api(my_predbat, **detail).build_discovery())[0]
+        assert "extra_entities" not in record, (detail, record)
+    fox = _fox_discovery_api(my_predbat)
+    fox.device_detail["PVONLY1"] = dict(fox.device_detail["PVONLY1"], thirdPartyGen=True)
+    pv_only = [record for record in validated_inverters(fox.build_discovery()) if not record.get("inverter_type")]
+    assert pv_only and all("extra_entities" not in record for record in pv_only), pv_only
+    print("PASS: Fox reports CT2 generation as extra_entities")
     return 0
 
 
@@ -8552,6 +8576,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_build_discovery_reports_the_configured_import_limit(my_predbat)
         failed |= test_fox_build_discovery_record_rebuilds_the_foxcloud_row(my_predbat)
         failed |= test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat)
+        failed |= test_fox_build_discovery_reports_ct2_generation_as_extra_entities(my_predbat)
         failed |= test_fox_build_discovery_two_inverters_get_their_own_entities(my_predbat)
         failed |= test_fox_build_discovery_pv_only_device_carries_its_pv(my_predbat)
         failed |= test_fox_build_discovery_claims_no_controls_for_a_device_it_does_not_drive(my_predbat)

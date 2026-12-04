@@ -2566,6 +2566,20 @@ class FoxAPI(ComponentBase, OAuthMixin):
             return {"pv_today": self._fox_entity(serial, "sensor", "feedin2"), "pv_power": self._fox_entity(serial, "sensor", "meterpower2")}
         return {"pv_today": {"value": 0, "access": "r"}, "pv_power": {"value": 0, "access": "r"}}
 
+    def _discovery_extra_entities(self, serial, has_pv, third_party):
+        """
+        The record's extra_entities for one driven device: its metered third-party generator's pv_today and pv_power when
+        the device also has PV of its own, else None.
+
+        automatic_config() sums both for such a device - its own PV and the generator - but a record binds one entity per
+        setting, and entities holds the device's own PV (_discovery_pv_entities()). The generator goes here, and the
+        coordinator adds it to the summed lists wherever the device has a slot. A device whose only generation is the
+        third-party one already has it in entities.
+        """
+        if not (has_pv and third_party):
+            return None
+        return {"pv_today": [self._fox_entity(serial, "sensor", "feedin2")], "pv_power": [self._fox_entity(serial, "sensor", "meterpower2")]}
+
     def _discovery_entities(self, serial, has_pv, third_party, has_export_limit, first):
         """
         The discovery record's entities for one inverter Fox drives: one descriptor per setting
@@ -2644,7 +2658,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         whose detail has not been read yet - claims no entities.
 
         A third-party generator this inverter meters is topology, not something the inverter can
-        do, so it is a flag.
+        do, so it is a flag. On a driven device that also has PV of its own, the generator's entities
+        are its extra_entities (_discovery_extra_entities()), so they are still counted.
 
         hybrid comes from the device detail's deviceType and productType (fox_model_hybrid()): False
         for the AC-coupled AC1/AC3 range, True for the H1/H3/KH hybrids, left out otherwise or when
@@ -2750,8 +2765,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
             # runs the real automatic_config() to keep the two in step.
             drives_it = has_battery and has_scheduler and capacity_is_rating
             entities = None
+            extra_entities = None
             if drives_it:
                 entities = self._discovery_entities(serial, has_pv, third_party, export_setting is not None, driven_count == 0)
+                extra_entities = self._discovery_extra_entities(serial, has_pv, third_party)
                 driven_count += 1
             elif has_pv and not has_battery:
                 entities = self._discovery_pv_entities(serial, has_pv, third_party)
@@ -2770,6 +2787,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                     info=info,
                     ratings=ratings,
                     entities=entities,
+                    extra_entities=extra_entities,
                 )
             )
 
