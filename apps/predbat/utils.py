@@ -3968,8 +3968,8 @@ def givenergy_model_is_hybrid(model):
     """
     Whether a GivEnergy inverter model name is a hybrid (PV on its own DC inputs): None when it cannot tell.
 
-    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid", and "AIO Hybrid",
-    an All-in-One with its own PV inputs). Otherwise False when it contains "ac" or "aio", or any spelling of
+    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid"; it is checked
+    first, so the firmware's reserved "AIO Hybrid" class counts as hybrid). Otherwise False when it contains "ac" or "aio", or any spelling of
     all-in-one ("All-in-One", "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores
     removed), and True when it has an "HY" model token as GE Cloud and GivEnergy's part numbers write it
     ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"). One rule for every component that reads a GivEnergy model name
