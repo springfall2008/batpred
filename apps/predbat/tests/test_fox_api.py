@@ -14,6 +14,7 @@ import aiohttp
 import json
 from unittest.mock import MagicMock, patch, AsyncMock
 from fox import (
+    FOX_FALLBACK_USER_SETTINGS,
     validate_schedule,
     minutes_to_schedule_time,
     end_minute_inclusive_to_exclusive,
@@ -8349,7 +8350,7 @@ def test_fox_automatic_config_opts_in(my_predbat):
     calls, refreshes = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
     # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}], calls
     assert refreshes == [1], refreshes
     assert fox.args_set == {}, fox.args_set
     print("PASS: Fox opts in to the coordinator")
@@ -8578,9 +8579,9 @@ def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
     fox.device_list = [{"deviceSN": "TEST123"}]
     calls, _ = _fox_opt_in_recorder(fox)
     fox.refresh_discovery = lambda: None
-    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}
     run_async(fox.run(120, first=False))
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}], calls
     run_async(fox.run(240, first=False))
     assert len(calls) == 1, calls
     print("PASS: run() re-sends changed options only")
@@ -8601,6 +8602,21 @@ def test_fox_automatic_config_solar_only_is_info(my_predbat):
     assert "Info: Fox API: Fox reports solar only (1 PV device, no battery inverter) - its PV is added to pv_today and pv_power beside your battery inverter" in fox.log_messages, fox.log_messages
     assert calls and calls[0]["include_pv_only"] is True, calls
     print("PASS: Fox solar only is Info")
+    return 0
+
+
+def test_fox_fallback_user_settings_cover_what_the_record_does_not_bind(my_predbat):
+    """FOX_FALLBACK_USER_SETTINGS is every per-inverter setting a Fox record never binds: battery_charge_today and inverter_mode, never soc_max or anything the record binds."""
+    print("**** test_fox_fallback_user_settings_cover_what_the_record_does_not_bind ****")
+    from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
+
+    fox = _fox_discovery_api(my_predbat)
+    bound = set(fox._discovery_entities("BATT001", True, True, True, True))
+    assert not bound & set(FOX_FALLBACK_USER_SETTINGS), sorted(bound & set(FOX_FALLBACK_USER_SETTINGS))
+    assert {"battery_charge_today", "battery_discharge_today", "inverter_mode", "battery_calibration"} <= set(FOX_FALLBACK_USER_SETTINGS), FOX_FALLBACK_USER_SETTINGS
+    assert not set(FOX_FALLBACK_USER_SETTINGS) & (set(INVERT_SETTINGS) | SITE_SETTINGS | set(SUMMED_SETTINGS) | {"inverter_type"}), FOX_FALLBACK_USER_SETTINGS
+    assert set(FOX_FALLBACK_USER_SETTINGS) == BINDING_SETTINGS - bound - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}
+    print("PASS: Fox's fallback settings are what its record does not bind")
     return 0
 
 
@@ -8903,6 +8919,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
         failed |= test_fox_automatic_config_solar_only_is_info(my_predbat)
+        failed |= test_fox_fallback_user_settings_cover_what_the_record_does_not_bind(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

@@ -1629,6 +1629,21 @@ def test_replay_pv_only_beside_hand_configured_inverters_skipped():
     return 0
 
 
+def test_replay_fallback_single_value_is_the_users_whole_key():
+    """A fallback setting the user gives as one value, and no record binds, is left exactly as apps.yaml has it, for every slot."""
+    source = dict(_src([_rec("a11111"), _rec("b11111")]), fallback_user_settings=frozenset({"soc_max", "battery_charge_today"}))
+    apps = {"soc_max": 7.5, "battery_charge_today": ["sensor.a_charge", "sensor.b_charge"]}
+    bindings, args = _bind(apps, [], args=copy.deepcopy(apps))
+    bindings, _ = build_bindings(apps, args, [source], None)
+    desired = desired_args(bindings, apps, args)
+    assert "soc_max" not in desired, desired.get("soc_max")
+    assert desired["battery_charge_today"] == ["sensor.a_charge", "sensor.b_charge"], desired.get("battery_charge_today")
+    _apply(bindings, apps, args)
+    assert args["soc_max"] == 7.5, args["soc_max"]
+    print("PASS: a fallback setting given as one value is the user's whole key")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1686,6 +1701,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
+    failures += test_replay_fallback_single_value_is_the_users_whole_key()
     failures += test_build_unread_source_does_not_warn()
     failures += test_replay_pv_only_beside_hand_configured_inverters()
     failures += test_replay_pv_only_beside_hand_configured_inverters_skipped()

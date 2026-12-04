@@ -27,7 +27,7 @@ import json
 import argparse
 import random
 import re
-from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase
@@ -46,6 +46,46 @@ FOX_HYBRID_TYPE_PATTERN = re.compile(r"^(?:H[13](?!\d)|KH(?![A-Z]))", re.IGNOREC
 
 # inverter_type values (casefolded) of a Fox inverter configured by hand: the Modbus template's and Fox Cloud's own
 FOX_INVERTER_TYPES = ("foxess", "foxcloud")
+
+# Every setting a Fox inverter record can bind (FoxAPI._discovery_entities())
+FOX_RECORD_SETTINGS = frozenset(
+    {
+        "load_today",
+        "import_today",
+        "export_today",
+        "pv_today",
+        "pv_power",
+        "battery_rate_max",
+        "battery_power",
+        "grid_power",
+        "load_power",
+        "soc_percent",
+        "soc_max",
+        "reserve",
+        "battery_min_soc",
+        "charge_start_time",
+        "charge_end_time",
+        "charge_limit",
+        "scheduled_charge_enable",
+        "charge_rate",
+        "scheduled_discharge_enable",
+        "discharge_target_soc",
+        "discharge_start_time",
+        "discharge_end_time",
+        "discharge_rate",
+        "battery_temperature",
+        "inverter_limit",
+        "battery_scaling",
+        "schedule_write_button",
+        "export_limit",
+        "battery_temperature_history",
+    }
+)
+
+# The per-inverter settings a Fox record never binds. The previous automatic configuration never touched them, so a value the
+# user set in apps.yaml (battery_charge_today, inverter_mode, ...) is kept rather than cleared (allow_automatic_config's
+# fallback_user_settings). The invert flags follow the record's descriptors, and site and summed settings are not per slot.
+FOX_FALLBACK_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS - FOX_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}))
 
 
 def fox_model_hybrid(detail):
@@ -2487,7 +2527,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
     def _automatic_options(self):
         """The options Fox opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
-        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only()}
+        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": (), "include_pv_only": self._include_pv_only(), "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}
 
     def _sync_automatic_options(self):
         """Re-send the opt-in options when they have changed since they were last sent: the device mix can change whether PV-only devices count."""

@@ -196,6 +196,12 @@ discovered slot.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
+- **Fallback settings** are ones the component's record may not bind; where it binds none, the value
+  you wrote in `apps.yaml` for that slot is kept rather than cleared, and a single value (not a list)
+  that no record binds is kept as it is, for every inverter. GivTCP uses this for the pause, charge
+  limit, battery voltage and discharge target controls an inverter may lack; Fox for every per-inverter
+  setting its record never binds (`battery_charge_today`, `battery_discharge_today`, `inverter_mode`,
+  `battery_calibration` and others), which its old configuration never touched.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
   GE Cloud when `ge_cloud_automatic_split_pv` is on; Fox when some Fox battery inverter has no PV of its
   own, or when Fox has no battery inverter at all. One you already list yourself is counted once, and
