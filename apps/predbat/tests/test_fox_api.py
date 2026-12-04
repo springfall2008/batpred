@@ -7863,7 +7863,7 @@ def test_fox_build_discovery_round_trips_through_validate_report(my_predbat):
 
     by_id = {record["device_id"]: record for record in cleaned["inverters"]}
     battery = by_id["fox:BATT001"]
-    assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities"}, set(battery)
+    assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "connection", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities"}, set(battery)
     assert battery["hybrid"] is True, "a KH is a hybrid"
     assert set(battery["info"]) == {"model", "product_type", "firmware"}, battery["info"]
     assert set(battery["ratings"]) == {"inverter_limit", "export_limit", "battery_capacity_entries", "battery_capacity_serials"}, battery["ratings"]

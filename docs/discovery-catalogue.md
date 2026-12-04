@@ -467,6 +467,22 @@ feeds the `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting))
 `inverter_record(..., hybrid=...)`. See the design in
 `docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md`.
 
+The structural field `connection` says how the component reaches the device: `local` (its own
+connection on your network) or `cloud` (a vendor's cloud API). Every inverter record Predbat drives
+must carry it; any other value is dropped with a warning. When two components report the same inverter,
+discovery configures it from one of them and prefers the local one (see the design in
+`docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md`). Pass it to
+`inverter_record(..., connection=...)`; it is a constant per component:
+
+| Component | `connection` |
+| --------- | ------------ |
+| GivTCP, Gateway | `local` |
+| AlphaESS, Deye, Enphase, Fox, GE Cloud, Growatt, Hanchu, Sigenergy, Solis, SolaX, Sunsynk, Teslemetry | `cloud` |
+
+The structural field `online` says whether the component currently holds fresh data for the device: its
+last read succeeded and the data is no more than 10 minutes old. It must be a bool, and is left out by a
+component that does not say. GivTCP and GE Cloud report it.
+
 ### Writing a reporter
 
 A component reports by defining **`build_discovery()`**, returning its report dict - or `None` when

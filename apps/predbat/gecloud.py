@@ -2803,6 +2803,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "gecloud:{}".format(device),
+                    connection="cloud",
                     inverter_type=inverter_type,
                     composition=composition,
                     measures_meter=self._meter_cross_link(devices, device),
@@ -2823,6 +2824,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "gecloud:{}".format(device),
+                    connection="cloud",
                     composition="direct",
                     functions=["solar"],
                     hardware_ids={"serial": device},

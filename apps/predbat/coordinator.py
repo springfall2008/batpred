@@ -28,7 +28,7 @@ import copy
 import re
 import string
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, SUMMED_SETTINGS, build_bindings, replay_bindings, slot_map, slot_value
@@ -167,10 +167,17 @@ NOT_APPLICABLE_DEFAULTS = {
 ACCESS_VALUES = ("rw", "r")
 
 # Structural fields that must be a bool: anything else is dropped and logged rather than kept as a number or string
-BOOL_STRUCTURAL = {"inverters": ("hybrid",)}
+BOOL_STRUCTURAL = {"inverters": ("hybrid", "online")}
+
+# How a component reaches an inverter: its own connection on the local network, or a vendor's cloud. When two components
+# report the same inverter the coordinator configures it from one of them, local before cloud (bindings.build_bindings())
+CONNECTION_VALUES = ("local", "cloud")
+
+# How old a component's data for a device may be and still count as online
+ONLINE_MAX_AGE = timedelta(minutes=10)
 
 SECTION_SPEC = {
-    "inverters": {"structural": ("device_id", "inverter_type", "control", "composition", "measures_meter", "serials", "hybrid"), "sub_records": ()},
+    "inverters": {"structural": ("device_id", "inverter_type", "control", "composition", "measures_meter", "serials", "hybrid", "connection", "online"), "sub_records": ()},
     "chargers": {"structural": ("device_id", "serves_cars"), "sub_records": ()},
     "cars": {"structural": ("device_id", "charged_by"), "sub_records": ()},
     "meters": {"structural": ("device_id", "direction"), "sub_records": ("tariff",)},
@@ -1103,6 +1110,12 @@ def _validate_record(record, section, component_name, log):
             else:
                 log("Warn: Coordinator: {} {} {} is not a bool - dropped".format(component_name, section, field))
             continue
+        if field == "connection" and section == "inverters":
+            if value in CONNECTION_VALUES:
+                out[field] = value
+            else:
+                log("Warn: Coordinator: {} {} connection {!r} is not local or cloud - dropped".format(component_name, section, value))
+            continue
         if isinstance(value, list):
             out[field] = [entry for entry in value if isinstance(entry, str) and len(entry) <= MAX_STRING]
         elif isinstance(value, bool) or isinstance(value, (int, float)):
@@ -1153,6 +1166,8 @@ def inverter_record(
     measures_meter=None,
     serials=None,
     hybrid=None,
+    connection=None,
+    online=None,
     functions=None,
     capabilities=None,
     flags=None,
@@ -1196,6 +1211,10 @@ def inverter_record(
 
     hybrid is True when the inverter is a hybrid (PV on its own DC inputs), False when it is not (AC coupled, or a
     battery-only unit) and None, left out, when the component cannot tell. False is a fact and is kept.
+
+    connection is "local" or "cloud" (CONNECTION_VALUES): how this component reaches the device, a constant per component.
+    online is whether this component currently holds fresh data for the device (no older than ONLINE_MAX_AGE); None, left
+    out, means the component does not say.
     """
     return _record(
         device_id,
@@ -1206,6 +1225,8 @@ def inverter_record(
             "measures_meter": measures_meter,
             "serials": serials,
             "hybrid": hybrid,
+            "connection": connection,
+            "online": online,
             "functions": functions,
             "capabilities": capabilities,
             "flags": flags,

@@ -1273,6 +1273,7 @@ class GivTCPComponent(ComponentBase):
             inverters.append(
                 inverter_record(
                     device_id,
+                    connection="local",
                     inverter_type="GE",
                     composition="direct",
                     functions=["solar", "battery"],

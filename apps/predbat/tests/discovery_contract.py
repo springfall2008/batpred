@@ -17,7 +17,7 @@ import re
 
 from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS
 from config import INVERTER_DEF
-from coordinator import PRESENCE_FLAGS, inverter_definition, validate_report
+from coordinator import CONNECTION_VALUES, PRESENCE_FLAGS, inverter_definition, validate_report
 
 # inverter.py's own defaults for the fields some rows leave out (inverter.py:400-432)
 ROW_DEFAULTS = {
@@ -85,6 +85,8 @@ def validated_inverters(report):
     assert len(records) == len(raw), "validate_report() dropped {} of {} inverter records: {}".format(len(raw) - len(records), len(raw), logs)
     for record in records:
         assert_entities_owned(record)
+        if isinstance(record.get("inverter_type"), str) and record["inverter_type"].strip():
+            assert record.get("connection") in CONNECTION_VALUES, "{} has no valid connection (local or cloud)".format(record["device_id"])
     return records
 
 

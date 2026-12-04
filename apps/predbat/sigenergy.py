@@ -2943,6 +2943,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "sigenergy:{}".format(serials[0]) if serials else "sigenergy:system:{}".format(system_id),
+                    connection="cloud",
                     inverter_type="SIGCLOUD",
                     composition="direct",
                     serials=serials if len(serials) > 1 else None,

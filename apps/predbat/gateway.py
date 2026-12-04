@@ -2423,6 +2423,7 @@ class GatewayMQTT(ComponentBase):
             inverters.append(
                 inverter_record(
                     "gateway:{}".format(inv.serial),
+                    connection="local",
                     inverter_type="GWMQTT",
                     composition=composition,
                     serials=fronted if composition != "direct" else None,
@@ -2446,7 +2447,7 @@ class GatewayMQTT(ComponentBase):
             info = {"vendor": "GivEnergy"} if inv.type in GIVENERGY_INVERTER_TYPES else {}
             if inv.model:
                 info["model"] = inv.model
-            inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
+            inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", connection="local", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
         return {"automatic": not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
 
     def _discovery_ev_records(self, status):
