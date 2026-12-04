@@ -328,6 +328,7 @@ def apply_givtcp_legacy_bindings(bound, args, apps_yaml):
             result[setting] = copy.deepcopy(value)
     return result
 
+
 # Everything else the Energy block carries, as key -> (section, field). From the same snapshot at no
 # extra cost, and published but NOT auto-configured: Predbat has no apps.yaml key that consumes a
 # battery flow or a lifetime counter, so there is nothing to point at them.
@@ -1174,7 +1175,12 @@ class GivTCPComponent(ComponentBase):
             reason = GIVTCP_KNOWN_DIFFERENCES.get(setting)
             if reason is None and setting in GIVTCP_RECORD_DUMMIED_KEYS:
                 reason = "inverter.py replaces it with a dummy for GE, so the discovery record leaves it out"
-            if reason is None and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS and slot is not None and (slot_value(apps_yaml.get(setting), slot) is not None or (apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple)))):
+            if (
+                reason is None
+                and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS
+                and slot is not None
+                and (slot_value(apps_yaml.get(setting), slot) is not None or (apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))))
+            ):
                 reason = "the user's apps.yaml value for the slot is kept"
             if reason is not None:
                 known.append(setting)
@@ -1375,9 +1381,7 @@ class GivTCPComponent(ComponentBase):
                 # record is reported but never driven (no inverter_type)
                 if not {aio.casefold() for aio in aios} & endpoint_serials and rest.inverter.rest_api not in self.gateway_warned:
                     self.gateway_warned.add(rest.inverter.rest_api)
-                    self.log(
-                        "Warn: GivTCP: the Gateway at {} has one AIO ({}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest".format(rest.inverter.rest_api, aios[0] if aios else "unknown")
-                    )
+                    self.log("Warn: GivTCP: the Gateway at {} has one AIO ({}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest".format(rest.inverter.rest_api, aios[0] if aios else "unknown"))
                 inverters.append(inverter_record(device_id, connection="local", online=online, composition="gateway", control=False, serials=aios, hardware_ids=hardware_ids))
                 continue
 

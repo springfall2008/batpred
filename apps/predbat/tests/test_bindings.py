@@ -1278,7 +1278,7 @@ def test_replay_never_writes_givtcp_rest():
     return 0
 
 
-def _grec(connection, device_id, serial, composition="direct", serials=None, entities=None):
+def _group_record(connection, device_id, serial, composition="direct", serials=None, entities=None):
     """A driven record for the grouping tests."""
     return {
         "device_id": device_id,
@@ -1291,14 +1291,14 @@ def _grec(connection, device_id, serial, composition="direct", serials=None, ent
     }
 
 
-def _gsrc(name, *records):
+def _group_source(name, *records):
     """One opted-in source for the grouping tests."""
     return {"name": name, "records": list(records)}
 
 
 def test_group_local_wins():
     """GivTCP and GE Cloud report one inverter (serial case differs): one slot, from givtcp; gecloud standby shadowing slot 0."""
-    sources = [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp", _grec("local", "givtcp:ab123456", "ab123456"))]
+    sources = [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp", _group_record("local", "givtcp:ab123456", "ab123456"))]
     bindings, _ = build_bindings({}, {}, sources, None)
     assert [(e["slot"], e["source"]) for e in bindings["inverters"]] == [(0, "givtcp")], bindings["inverters"]
     assert [(s["source"], s["active_source"], s["shadows"]) for s in bindings["standby"]] == [("gecloud", "givtcp", 0)], bindings["standby"]
@@ -1308,7 +1308,7 @@ def test_group_local_wins():
 
 def test_group_ems_stays_with_cloud():
     """A direct record never stands in for an ems one: gecloud ems active, givtcp direct standby."""
-    sources = [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456", composition="ems")), _gsrc("givtcp", _grec("local", "givtcp:AB123456", "AB123456"))]
+    sources = [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456", composition="ems")), _group_source("givtcp", _group_record("local", "givtcp:AB123456", "AB123456"))]
     bindings, _ = build_bindings({}, {}, sources, None)
     assert [e["source"] for e in bindings["inverters"]] == ["gecloud"], bindings["inverters"]
     assert bindings["standby"][0]["composition"] == "direct" and bindings["standby"][0]["active_composition"] == "ems", bindings["standby"]
@@ -1319,7 +1319,7 @@ def test_group_ems_stays_with_cloud():
 def test_group_gateway_like_for_like():
     """GivTCP gateway (2 AIOs) and GE Cloud gateway: one slot from givtcp."""
     gw = ["AA111111", "BB222222"]
-    sources = [_gsrc("gecloud", _grec("cloud", "gecloud:GW000001", "GW000001", composition="gateway", serials=gw)), _gsrc("givtcp", _grec("local", "givtcp:GW000001", "GW000001", composition="gateway", serials=gw))]
+    sources = [_group_source("gecloud", _group_record("cloud", "gecloud:GW000001", "GW000001", composition="gateway", serials=gw)), _group_source("givtcp", _group_record("local", "givtcp:GW000001", "GW000001", composition="gateway", serials=gw))]
     bindings, _ = build_bindings({}, {}, sources, None)
     assert [e["source"] for e in bindings["inverters"]] == ["givtcp"], bindings["inverters"]
     print("PASS: group - gateway like for like")
@@ -1329,7 +1329,7 @@ def test_group_gateway_like_for_like():
 def test_group_gateway_beats_own_aio_endpoint():
     """Within one source: a GivTCP AIO endpoint behind a GivTCP gateway endpoint is standby."""
     gw = ["AA111111", "BB222222"]
-    sources = [_gsrc("givtcp", _grec("local", "givtcp:GW000001", "GW000001", composition="gateway", serials=gw), _grec("local", "givtcp:AA111111", "AA111111"))]
+    sources = [_group_source("givtcp", _group_record("local", "givtcp:GW000001", "GW000001", composition="gateway", serials=gw), _group_record("local", "givtcp:AA111111", "AA111111"))]
     bindings, _ = build_bindings({}, {}, sources, None)
     assert [e["device_id"] for e in bindings["inverters"]] == ["givtcp:GW000001"], bindings["inverters"]
     assert [s["device_id"] for s in bindings["standby"]] == ["givtcp:AA111111"], bindings["standby"]
@@ -1339,7 +1339,7 @@ def test_group_gateway_beats_own_aio_endpoint():
 
 def test_group_unrelated_records_untouched():
     """Records sharing no serial are placed exactly as before, in source then report order."""
-    sources = [_gsrc("gecloud", _grec("cloud", "gecloud:CC333333", "CC333333")), _gsrc("givtcp", _grec("local", "givtcp:AB123456", "AB123456"))]
+    sources = [_group_source("gecloud", _group_record("cloud", "gecloud:CC333333", "CC333333")), _group_source("givtcp", _group_record("local", "givtcp:AB123456", "AB123456"))]
     bindings, _ = build_bindings({}, {}, sources, None)
     assert [e["device_id"] for e in bindings["inverters"]] == ["gecloud:CC333333", "givtcp:AB123456"] and bindings["standby"] == [], bindings
     print("PASS: group - unrelated records untouched")
@@ -1348,8 +1348,8 @@ def test_group_unrelated_records_untouched():
 
 def test_group_late_local_keeps_slot():
     """GE Cloud placed alone first; GivTCP then reports the same serial: givtcp takes slot 0, no move warning."""
-    first, _ = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456"))], None)
-    second, warnings = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp", _grec("local", "givtcp:AB123456", "AB123456"))], first)
+    first, _ = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456"))], None)
+    second, warnings = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp", _group_record("local", "givtcp:AB123456", "AB123456"))], first)
     assert [(e["slot"], e["source"]) for e in second["inverters"]] == [(0, "givtcp")], second["inverters"]
     assert not [w for w in warnings if "moved" in w], warnings
     print("PASS: group - late local source keeps the slot")
@@ -1358,8 +1358,8 @@ def test_group_late_local_keeps_slot():
 
 def test_group_retained_entry_still_groups():
     """GivTCP active, then reports no driven record: its slot is retained and gecloud stays standby (no second slot)."""
-    first, _ = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp", _grec("local", "givtcp:AB123456", "AB123456"))], None)
-    second, _ = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp")], first)
+    first, _ = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp", _group_record("local", "givtcp:AB123456", "AB123456"))], None)
+    second, _ = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp")], first)
     assert [(e["slot"], e["source"]) for e in second["inverters"]] == [(0, "givtcp")], second["inverters"]
     assert [s["source"] for s in second["standby"]] == ["gecloud"], second["standby"]
     print("PASS: group - a retained entry still groups")
@@ -1368,9 +1368,9 @@ def test_group_retained_entry_still_groups():
 
 def test_group_serial_arrives_joins_group():
     """A GivTCP record with no serial is placed alone; when its serial arrives it joins the group, keeps slot 0 and releases slot 1."""
-    first, _ = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp", _grec("local", "givtcp:http://h:6345", None))], None)
+    first, _ = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp", _group_record("local", "givtcp:http://h:6345", None))], None)
     assert [e["source"] for e in first["inverters"]] == ["gecloud", "givtcp"], first["inverters"]
-    second, _ = build_bindings({}, {}, [_gsrc("gecloud", _grec("cloud", "gecloud:AB123456", "AB123456")), _gsrc("givtcp", _grec("local", "givtcp:AB123456", "AB123456"))], first)
+    second, _ = build_bindings({}, {}, [_group_source("gecloud", _group_record("cloud", "gecloud:AB123456", "AB123456")), _group_source("givtcp", _group_record("local", "givtcp:AB123456", "AB123456"))], first)
     assert [(e["slot"], e["device_id"]) for e in second["inverters"]] == [(0, "givtcp:AB123456")], second["inverters"]
     print("PASS: group - serial arrives, record joins its group")
     return 0
@@ -1379,9 +1379,9 @@ def test_group_serial_arrives_joins_group():
 def test_manual_slot_taken_over_by_url():
     """A template slot naming no serial is taken over by the GivTCP record at its givtcp_rest URL; num_inverters stays 1."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345/ "], "charge_rate": ["number.givtcp_{geserial}_charge_rate"]}
-    record = _grec("local", "givtcp:AB123456", "AB123456")
+    record = _group_record("local", "givtcp:AB123456", "AB123456")
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    bindings, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_gsrc("givtcp", record)], None)
+    bindings, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_group_source("givtcp", record)], None)
     assert [(e["slot"], e["origin"], e["source"]) for e in bindings["inverters"]] == [(0, "discovered", "givtcp")], bindings["inverters"]
     assert "Inverter slot 0: givtcp inverter at http://h:6345 is also configured manually in apps.yaml - discovery is taking over this slot" in warnings, warnings
     print("PASS: manual slot taken over by URL")
@@ -1391,9 +1391,9 @@ def test_manual_slot_taken_over_by_url():
 def test_manual_slot_other_url_untouched():
     """A manual slot with a different URL and no shared serial is never changed."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://other:6345"], "charge_rate": ["number.x_charge_rate"]}
-    record = _grec("local", "givtcp:AB123456", "AB123456")
+    record = _group_record("local", "givtcp:AB123456", "AB123456")
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    bindings, _ = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_gsrc("givtcp", record)], None)
+    bindings, _ = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_group_source("givtcp", record)], None)
     assert [(e["slot"], e["origin"]) for e in bindings["inverters"]] == [(0, "manual"), (1, "discovered")], bindings["inverters"]
     print("PASS: manual slot with another URL untouched")
     return 0
