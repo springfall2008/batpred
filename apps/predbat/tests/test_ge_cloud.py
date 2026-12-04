@@ -10783,10 +10783,13 @@ def _test_cloud_data_ems_comes_and_goes(my_predbat):
         # History downloaded before the EMS appeared is dropped when the episode begins, so it is never served
         ge_data.mdata = [{"last_updated": "2024-12-17T10:00:00Z", "consumption": 1.5, "import": 0.5, "export": 0.0, "pv": 2.0}]
         ge_data.oldest_data_time = datetime(2024, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        # A partner authorisation failure from before the EMS no longer stands once no download is attempted
+        ge_data.history_auth_error = "needs_reauth"
 
         for seconds in (0, 600, 1200):
             assert run_async(ge_data.run(seconds, seconds == 0)) is True
         assert downloads == [], downloads
+        assert ge_data.history_auth_error is None, ge_data.history_auth_error
         assert ge_data.log_messages.count(CLOUD_DATA_EMS_SKIP) == 1, ge_data.log_messages
         assert ge_data.get_data() == ([], None), ge_data.get_data()
 
@@ -10987,12 +10990,14 @@ def _test_history_oauth_preflight_failure(my_predbat):
         ge_data.oauth_failed_reason = "needs_reauth"
         ge_data.max_days_previous = 0
         ge_data.api_started = True
+        # run() downloads only for a serial resolve_serial() gives: the user's ge_cloud_serial, with no discovery coordinator
+        ge_data.base = SimpleNamespace(components=None)
+        ge_data.config_args["ge_cloud_serial"] = ge_data.ge_cloud_serial
 
         with patch("aiohttp.ClientSession") as session_class, patch("gecloud.record_api_call") as record:
             result = await ge_data.download_ge_data(now)
             download_tick = await ge_data.run(600, False)
             between_ticks = await ge_data.run(660, False)
-            ge_data.config_args["ge_cloud_serial"] = ge_data.ge_cloud_serial
             startup_retry = await ge_data.run(120, True)
 
         assert result is False, result
