@@ -2459,7 +2459,7 @@ def test_reading_interval_from_poll_setting(test_name, my_predbat):
         ("GEC", 30, 30, 30 * 60),
         ("GEC", "30", "30", 30 * 60),
         ("GEE", 5, 5, 5 * 60),
-        # Values the component rejects: the inverter must not read them its own way
+        # Values the component rounds up to an allowed interval: the inverter must not read them its own way
         ("GEC", 20, 20, 30 * 60),
         ("GEC", 5.5, 5.5, 10 * 60),
         # Changed in args after the component started: the component still polls at its old interval

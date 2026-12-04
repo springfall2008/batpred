@@ -614,7 +614,7 @@ class Inverter(BatteryCurve):
         # How often a new reading arrives when that is slower than the 1-minute fetch, else None: a GE Cloud inverter is
         # polled only every ge_cloud_status_poll_minutes (#6471), so the control-failure monitor must wait longer for it.
         # Taken from the running component rather than parsed from args again, so it is always the interval actually polled
-        # (the component rejects some values that args would accept, and reads the setting only when it starts). While the
+        # (the component rounds some values that args would accept, and reads the setting only when it starts). While the
         # component is not running - before it starts, or for the seconds of a restart - the last interval seen is kept
         reading_component = READING_INTERVAL_COMPONENT.get(self.inverter_type)
         if reading_component:

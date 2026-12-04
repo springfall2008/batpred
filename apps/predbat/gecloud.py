@@ -493,14 +493,14 @@ def status_poll_seconds_from(minutes, log):
         value = float(minutes)
     except (TypeError, ValueError):
         value = None
-    if value is None or not math.isfinite(value):
-        log("GECloud: Warn: ge_cloud_status_poll_minutes must be one of {} - got {}, using {}".format(", ".join(str(item) for item in STATUS_POLL_MINUTES_ALLOWED), minutes, STATUS_POLL_SECONDS // 60))
-        return STATUS_POLL_SECONDS
-    if value not in STATUS_POLL_MINUTES_ALLOWED:
+    if value is not None and value in STATUS_POLL_MINUTES_ALLOWED:
+        return int(value) * 60
+    if value is None or math.isnan(value):
+        used = STATUS_POLL_SECONDS // 60
+    else:
         used = next((item for item in STATUS_POLL_MINUTES_ALLOWED if item >= value), STATUS_POLL_MINUTES_ALLOWED[-1])
-        log("GECloud: Warn: ge_cloud_status_poll_minutes must be one of {} - got {}, using {}".format(", ".join(str(item) for item in STATUS_POLL_MINUTES_ALLOWED), minutes, used))
-        return used * 60
-    return int(value) * 60
+    log("GECloud: Warn: ge_cloud_status_poll_minutes must be one of {} - got {}, using {}".format(", ".join(str(item) for item in STATUS_POLL_MINUTES_ALLOWED), minutes, used))
+    return used * 60
 
 
 def response_retry_after(response):
@@ -865,8 +865,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         self.last_charger_tick = None
         # {device: (status time string, when it was first seen)}, to carry the inverter clock forward between polls
         self.status_time_seen = {}
-        # {device: the clock reading publish_status_time_carried() last wrote}, so an unchanged one is not written again
+        # {device: the clock reading last written to its _time sensor}, so publish_status_time_carried() does not write an unchanged one again
         self.status_time_carried_published = {}
+        # {device: seconds of 429 holds since its clock reading was seen, already over}, see status_time_hold_seconds()
+        self.status_time_held = {}
         # {device: time} the latest complete load reading (a new status and a fresh meter) was taken, see note_load_reading()
         self.load_read_at = {}
         # {device: whether its latest meter call brought a new house load reading}, see meter_has_load_reading()
@@ -1596,6 +1598,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 seen = self.status_time_seen.get(device)
                 if seen is None or seen[0] != status[key]:
                     self.status_time_seen[device] = (status[key], self.now_utc_exact)
+                    self.status_time_held.pop(device, None)
                 # A poll during a hold hands back the previous status, so this may be an old reading carried forward
                 state = self.status_time_to_publish(device)
                 self.status_time_carried_published[device] = state
@@ -2912,7 +2915,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         # Every store rather than just the devices polled until now, so entries that never were polled
         # (settings restored from the storage cache for hardware that has since gone) are dropped too
-        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings, self.status_time_seen, self.status_time_carried_published, self.load_read_at)
+        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings, self.status_time_seen, self.status_time_carried_published, self.status_time_held, self.load_read_at)
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:
                 store.pop(device, None)
@@ -4314,10 +4317,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         Predbat's clock every plan cycle. Polled less often than the plan runs (ge_cloud_status_poll_minutes above 5),
         the reading only gets older between polls, which would read as skew, so it is carried forward by at most two
         poll intervals: one missed poll is absorbed, and an inverter that stops reporting shows its age beyond that as
-        skew. At 5 minutes nothing is carried, as before #6471. While GivEnergy is refusing calls (HTTP 429) it is
-        carried for the whole hold, as the refusal is already reported and its stale reading would otherwise trigger
-        the clock skew restart every cycle; after a hold the allowance runs from when the hold ended, so a first poll
-        that fails does not read the hold's length as skew. None when there is no reading.
+        skew. At 5 minutes nothing is carried between polls, as before #6471. While GivEnergy is refusing calls (HTTP 429)
+        the reading is carried for the whole hold, as the refusal is already reported and its stale reading would
+        otherwise trigger the clock skew restart every cycle; after a hold, at any interval, the hold's length stays
+        carried (see status_time_hold_seconds()), so a first poll that fails does not read the hold as skew. None when
+        there is no reading.
         """
         seen = self.status_time_seen.get(device)
         if seen is None:
@@ -4334,14 +4338,23 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         if self.rate_limit_active():
             carried = age
         else:
-            # Up to two poll intervals (none at 5 minutes), counted from the end of a hold the reading was carried across
+            # Up to two poll intervals (none at 5 minutes), plus however long GivEnergy held calls off after the reading
             allowance = 2 * self.status_poll_seconds if self.status_poll_seconds > PREDICT_STEP * 60 else 0
-            if self.rate_limit_until is not None and self.rate_limit_until > seen_at:
-                allowance += (self.rate_limit_until - seen_at).total_seconds()
-            carried = min(age, allowance)
+            carried = min(age, allowance + self.status_time_hold_seconds(device, seen_at))
         if carried <= 0:
             return time_string
         return (reading + timedelta(seconds=carried)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def status_time_hold_seconds(self, device, seen_at):
+        """How long GivEnergy has held calls off (HTTP 429) since device's clock reading was seen at seen_at: holds already
+        over (banked by end_rate_limit_hold(), which runs on the first answered call), plus the current episode up to its end
+        or now. Only the hold itself counts, not the time the reading was already old before it."""
+        held = self.status_time_held.get(device, 0)
+        if self.rate_limit_since is not None and self.rate_limit_until is not None:
+            start = max(seen_at, self.rate_limit_since)
+            end = min(self.rate_limit_until, self.now_utc_exact)
+            held += max(0.0, (end - start).total_seconds())
+        return held
 
     def load_reading_time(self, device):
         """
@@ -4486,6 +4499,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         if self.rate_limit_since is None:
             return
         self.log("GECloud: GivEnergy is answering API calls again, after refusing them for {} minutes".format(int((self.now_utc_exact - self.rate_limit_since).total_seconds() // 60)))
+        # Bank how long each carried clock reading was held for, before the hold's times are cleared
+        for device, (_, seen_at) in self.status_time_seen.items():
+            self.status_time_held[device] = self.status_time_hold_seconds(device, seen_at)
         self.rate_limit_until = None
         self.rate_limit_seconds = 0
         self.rate_limit_since = None

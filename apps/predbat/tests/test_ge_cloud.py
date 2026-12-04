@@ -96,6 +96,7 @@ class MockGECloudDirect(GECloudDirect):
         self.rate_limit_refusals = 0
         self.status_time_seen = {}
         self.status_time_carried_published = {}
+        self.status_time_held = {}
         self.load_read_at = {}
         self.meter_new = {}
         self.evc_status_polled_at = {}
@@ -1280,13 +1281,25 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
         if ge_cloud.dashboard_items[time_entity]["state"] != "written elsewhere":
             print("ERROR: an unchanged clock reading should not be republished every minute")
             return 1
-        # A hold that ended at 11:00 after carrying the 10:13:40 reading: the first poll after it fails, and the time is
-        # carried to the hold's end rather than its hours read as skew
+        # A hold from 10:20 to 11:00, after the reading seen at 10:14 (as 10:13:40), ended by a call answered at 11:01
+        # (a 5xx, or another call that succeeds) while the status poll fails: the hold's 40 minutes stay carried rather
+        # than being read as skew - and only the hold, not the 6 minutes the reading was already old before it
+        ge_cloud.rate_limit_since = hour + timedelta(minutes=20)
         ge_cloud.rate_limit_until = hour + timedelta(hours=1)
+        ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=1)
+        ge_cloud.end_rate_limit_hold()
+        if ge_cloud.rate_limit_until is not None:
+            print("ERROR: an answered call should end the hold")
+            return 1
         ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=3)
         ge_cloud.publish_status_time_carried()
-        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:59:40Z":
-            print("ERROR: after a hold the reading should be carried to the hold's end, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:53:40Z":
+            print("ERROR: after a hold the reading should stay carried by the hold's length, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
+            return 1
+        # A new reading drops the banked hold
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T11:03:10Z"})
+        if "inv001" in ge_cloud.status_time_held or ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T11:03:10Z":
+            print("ERROR: a new reading should be published as read and drop the banked hold, got {} {}".format(ge_cloud.status_time_held, ge_cloud.dashboard_items[time_entity]["state"]))
             return 1
         return 0
 
@@ -1804,6 +1817,8 @@ def _test_status_poll_minutes(my_predbat):
         (20, 1800, True),
         (60, 1800, True),
         (5.5, 600, True),
+        (float("inf"), 1800, True),
+        (float("nan"), STATUS_POLL_SECONDS, True),
         (0, STATUS_POLL_SECONDS, True),
         (2.5, STATUS_POLL_SECONDS, True),
         ("x", STATUS_POLL_SECONDS, True),
