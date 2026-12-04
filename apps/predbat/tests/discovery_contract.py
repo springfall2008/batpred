@@ -15,7 +15,9 @@ import asyncio
 import inspect
 import re
 
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS
+from collections import Counter
+
+from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
 from config import INVERTER_DEF
 from coordinator import CONNECTION_VALUES, PRESENCE_FLAGS, inverter_definition, validate_report
 
@@ -211,3 +213,36 @@ def assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=(
             bound.add(setting)
     extra = sorted(set(record.get("entities") or {}) - bound - set(allowed_extra))
     assert not extra, "{} record binds settings automatic_config() did not bind for device {}: {}".format(record["inverter_type"], index, extra)
+
+
+def _entity_ids(values):
+    """The entity ids among a list of setting values, as a Counter: zero stand-ins and other literals add nothing to a sum."""
+    return Counter(value for value in values if isinstance(value, str) and ENTITY_ID_RE.match(value))
+
+
+def assert_summed_settings_agree(records, captured, settings=SUMMED_SETTINGS):
+    """Fail unless the records account for every entity automatic_config() put in each summed setting, no more and no less.
+
+    records are validated records in report order. For each setting in settings that captured binds, the entity ids in
+    the captured list must equal, as a multiset, each record's entities[setting] entity_id, plus each driven record's
+    extra_entities[setting] ids. A summed list is not indexed by inverter, so assert_record_agrees() only ever reaches
+    one entry of it per device; this is the check that sees a second entry, such as a third-party generator the inverter
+    meters beside its own PV. Zero stand-ins and other literals are ignored on both sides: they add nothing to a sum.
+    """
+    problems = []
+    for setting in settings:
+        value = captured.get(setting)
+        if value is None:
+            continue
+        expected = _entity_ids(value if isinstance(value, list) else [value])
+        reported = Counter()
+        for record in records:
+            descriptor = (record.get("entities") or {}).get(setting) or {}
+            reported += _entity_ids([descriptor.get("entity_id")])
+            if record.get("inverter_type"):
+                reported += _entity_ids([descriptor.get("entity_id") for descriptor in (record.get("extra_entities") or {}).get(setting) or []])
+        if reported != expected:
+            missing = sorted((expected - reported).elements())
+            extra = sorted((reported - expected).elements())
+            problems.append("{}: automatic_config() sums {} the records do not name, the records name {} it does not sum".format(setting, missing, extra))
+    assert not problems, "records disagree with automatic_config()'s summed settings: {}".format(problems)
