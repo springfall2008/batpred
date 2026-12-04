@@ -9451,6 +9451,19 @@ def _test_givenergy_model_is_hybrid(my_predbat):
         ("AC Gen2+", False),
         ("AIO Commercial", False),
         ("AIO Hybrid", False),
+        # Every model string the Gateway hub's network scanner writes into inv.model (network_scanner.cpp): the
+        # GivEnergy ones are scan names, never a model class, and the other brands' only state a range
+        ("Solis Hybrid", True),
+        ("Solis AC-Coupled", False),
+        ("GivEnergy", None),
+        ("GivEnergy (no serial)", None),
+        ("GivEnergy EMS WE2208G123", None),
+        ("GivEnergy Gateway WK2316G484", None),
+        ("Sofar G3", None),
+        ("Growatt SPH", None),
+        ("Deye/Sunsynk", None),
+        ("Unknown Inverter", None),
+        ("Modbus Device", None),
         # Names that say nothing about the coupling: unknown, so the user's switch is left alone
         ("GivEnergy WJ2330G027", None),
         ("Unknown", None),
