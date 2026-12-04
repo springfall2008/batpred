@@ -3878,34 +3878,50 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 self.log("Warn: SigenergyAPI: Authentication failed — cannot proceed")
                 return False
             await self.discover_systems()
-            if self._unconfirmed_systems:
-                # A throttled or failed lookup says nothing about authorisation, so this must not
-                # fall through to onboarding; returning False retries discovery on the startup backoff.
-                self._publish_onboard_status()
-                self.log("Warn: SigenergyAPI: Could not confirm system(s) {} yet, will retry discovery".format(sorted(self._unconfirmed_systems)))
-                return False
 
-            # Onboard each configured system its device list refused with HTTP 403 (not authorised)
-            missing_ids = set(self._not_onboarded)
-            for sid in sorted(missing_ids):
-                self.onboard_status.setdefault(str(sid), "not_onboarded")
+            # Correct the status of each system its device list refused with HTTP 403 (not authorised)
+            # before any early return below, so an "active" restored from the cache from before an
+            # offboard cannot outlive the 403 and hide the approval prompt in the UI.
+            missing_ids = set()
+            for sid in self._not_onboarded:
                 slug = self._system_slug(sid)
                 # The switch is the source of truth: it is a control entity, so its state
                 # is restored on startup like every other one. Onboarding a system the
                 # owner deliberately left would cost them a fresh approval email.
                 is_offboard_at_start = self.get_state_wrapper("switch.{}_sigenergy_{}_offboard".format(self.prefix, slug), default="off") == "on"
                 if is_offboard_at_start:
+                    self.onboard_status.setdefault(str(sid), "not_onboarded")
                     self.log("SigenergyAPI: System {} offboard toggle is on — skipping onboard attempt".format(sid))
                     continue
+                self.onboard_status[str(sid)] = "not_onboarded"
+                missing_ids.add(sid)
+
+            # Each early return below persists the status as well as publishing it: a startup-backoff
+            # retry reloads the cache, which would otherwise restore the value corrected here.
+            if self._unconfirmed_systems:
+                # A throttled or failed lookup says nothing about authorisation, so this must not
+                # fall through to onboarding; returning False retries discovery on the startup backoff.
+                await self._save_cache("onboard_status", self.onboard_status)
+                self._publish_onboard_status()
+                self.log("Warn: SigenergyAPI: Could not confirm system(s) {} yet, will retry discovery".format(sorted(self._unconfirmed_systems)))
+                return False
+
+            # Onboard each system that is not authorised and was not deliberately offboarded
+            for sid in sorted(missing_ids):
                 self.log("SigenergyAPI: System {} not authorised — attempting onboard".format(sid))
                 result = await self.onboard_systems([sid])
                 if result is not True:
                     # Publish status before exiting — run() won't reach the normal publish block.
+                    await self._save_cache("onboard_status", self.onboard_status)
                     self._publish_onboard_status()
                     return False
                 # Confirm it from its device list, as discovery would; if that is not readable yet
                 # (the 403 may count against its five-minute allowance), retry discovery on the backoff
                 if not await self.fetch_device_list(sid):
+                    # An accepted onboard raises a fresh approval request to the owner, and the
+                    # device list stays refused until they approve it
+                    self.onboard_status[str(sid)] = "pending_approval"
+                    await self._save_cache("onboard_status", self.onboard_status)
                     self._publish_onboard_status()
                     self.log("SigenergyAPI: System {} onboarded, device list not readable yet — will retry discovery".format(sid))
                     return False

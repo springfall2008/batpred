@@ -52,6 +52,12 @@ from utils import services_send_power, calc_percent_limit, compute_window_minute
 
 TIME_FORMAT_HMS = "%H:%M:%S"
 
+# What a missing energy_control_switch stops Predbat enforcing on a Solis, for write_solis_energy_control() to warn about (#5857)
+SOLIS_MISSING_SWITCH_WARN_MINUTES = 60
+SOLIS_MISSING_SWITCH_CHARGE = "Predbat cannot make sure the inverter allows grid charging"
+SOLIS_MISSING_SWITCH_DISCHARGE = "Predbat cannot set timed discharge, so a forced export or an export hold cannot be enforced"
+SOLIS_MISSING_SWITCH_HOLD = "a freeze or hold cannot be enforced: outside a Battery Reserve mode the battery keeps discharging, and where Predbat raises the reserve with grid charging allowed the inverter imports from the grid to reach it"
+
 # Sentinel for "this side has committed nothing yet", distinct from any real commit key a caller
 # might use - including None, which adjust_charge_window() can legitimately produce for an unset
 # window time.
@@ -370,6 +376,8 @@ class Inverter(BatteryCurve):
         self.battery_scaling_invalid_warned = False
         # Set once battery_min_soc naming a reserve entity has been warned about (#4013); cleared when it no longer does
         self.battery_min_soc_is_reserve_warned = False
+        # What a missing energy_control_switch stops Predbat enforcing -> when it was last warned about (#5857)
+        self.solis_energy_control_missing_warned = {}
         # Commit-once state, keyed by scope - see commit_needed(). Each entry is the last state that
         # scope actually committed to this inverter; a scope absent from the dict has committed
         # nothing yet in this run, so its next call commits once. commit_pending marks a scope whose
@@ -387,6 +395,9 @@ class Inverter(BatteryCurve):
         self.registers_moved = 0
         # Per-control write backoff state, keyed by entity_id - see _write_attempts().
         self.write_backoff = {}
+        # The last eco toggle problem adjust_inverter_mode() warned about, so it is said once rather than every
+        # cycle (#4909). Set here, not in refresh_config(), which runs every cycle and would reset it each time.
+        self.eco_toggle_warned = None
         # The last charge and discharge rate set, in W, keyed "charge"/"discharge", for an inverter with
         # no rate entity of its own - see rate_without_entity().
         self.rate_last_set = {}
@@ -571,6 +582,9 @@ class Inverter(BatteryCurve):
         # True when no reserve between 80 and 100 is honoured (a Powerwall, GH#6046), so above 80% a hold that must not
         # discharge at all can only ask for 100. Defaults False so an inverter type has to opt in.
         self.inv_reserve_full_only_above_80 = INVERTER_DEF[self.inverter_type].get("reserve_full_only_above_80", False)
+        # Shortest export window the device can act on (a Powerwall needs 10 minutes, GH#6434). Defaults to the
+        # optimiser's own 5 minute step so an inverter type has to opt in.
+        self.inv_min_export_minutes = int(INVERTER_DEF[self.inverter_type].get("min_export_minutes", 5))
         # True when an inverter with no reserve register can hold the reserve with a zero discharge rate, which
         # stops discharge but still lets PV charge the battery (Sigenergy, #5358). Defaults False so an inverter
         # type has to opt in.
@@ -2844,7 +2858,38 @@ class Inverter(BatteryCurve):
             inverter_mode                      string
 
         """
-        inverter_mode_configured = "inverter_mode" in self.base.args
+        if self.inv_has_ge_eco_toggle:
+            entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
+            # The eco toggle can only be turned on and off through a switch (or an input_boolean standing in for
+            # one). A mode select, sensor or fixed value bound in its place cannot be switched, so every write would
+            # fail: skip it (and the window sleep below) and say why once rather than every cycle (#4909)
+            problem = None
+            missing = entity_id is None or entity_id == ""
+            if missing:
+                if "inverter_mode" in self.base.args:
+                    # An empty entry in a configured inverter_mode is deliberate: in a fleet with an eco switch, GE
+                    # Cloud leaves one for a 3-phase inverter, which has no eco mode, and for one that exports at full
+                    # power with eco left on, whose eco ensure_full_power_eco() holds on. Neither has anything to
+                    # write or warn about
+                    self.eco_toggle_warned = None
+                    return
+                # Not configured at all - including a site whose inverters are all 3-phase, as GE Cloud then sets none
+                problem = "No entity_id for ECO Toggle, inverter_mode should be set to xxx_enable_eco_mode (not needed on a GivEnergy 3-phase inverter, which has no eco mode)"
+            elif not is_entity_id(entity_id):
+                problem = "ECO Toggle inverter_mode is the fixed value {} rather than a switch, so eco mode cannot be changed - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode".format(entity_id)
+            elif entity_id.split(".")[0] not in ["switch", "input_boolean"]:
+                problem = "ECO Toggle inverter_mode {} is not a switch so cannot be turned on or off - set it to xxx_enable_eco_mode, or leave its list entry blank if there is no eco mode (GivEnergy 3-phase)".format(entity_id)
+            if problem:
+                if problem != self.eco_toggle_warned:
+                    self.log("Warn: Inverter {} adjust_inverter_mode: {}".format(self.id, problem))
+                self.eco_toggle_warned = problem
+                # A wrong entity means eco mode can never be controlled, so the status keeps showing it every cycle;
+                # for a missing inverter_mode only the log says so, as on main
+                if not missing:
+                    self.base.record_status("Warn: Inverter {} inverter_mode {} cannot be used as an ECO Toggle, set it to the xxx_enable_eco_mode switch".format(self.id, entity_id), had_errors=True)
+                return
+            self.eco_toggle_warned = None
+
         if changed_start_end:
             # XXX: Workaround for GivTCP window state update time to take effort
             self.base.log("Sleeping (workaround) as start/end of discharge window was just adjusted")
@@ -2871,16 +2916,11 @@ class Inverter(BatteryCurve):
         # Change inverter mode
         if old_inverter_mode != new_inverter_mode:
             self.log("Inverter {} current mode is {} and new target is {} has_ge_eco_toggle {}".format(self.id, old_inverter_mode, new_inverter_mode, self.inv_has_ge_eco_toggle))
-            entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
             if self.inv_has_ge_eco_toggle:
                 # GE has an eco toggle rather than a mode, so we write the opposite of the force export to the eco toggle
-                if entity_id:
-                    self.write_and_poll_switch("inverter_mode", entity_id, new_inverter_mode == "on")
-                else:
-                    if not inverter_mode_configured:
-                        self.log("Warn: Inverter {} adjust_inverter_mode: No entity_id for ECO Toggle, inverter_mode should be set to xxx_enable_eco_mode".format(self.id))
-                    return
+                self.write_and_poll_switch("inverter_mode", entity_id, new_inverter_mode == "on")
             else:
+                entity_id = self.base.get_arg("inverter_mode", indirect=False, index=self.id)
                 self.write_and_poll_option("inverter_mode", entity_id, new_inverter_mode)
 
             # Notify
@@ -3259,7 +3299,7 @@ class Inverter(BatteryCurve):
             # adjust_charge_immediate / adjust_export_immediate instead.
             solax_modes = SOLAX_SOLIS_MODES_NEW if self.base.get_arg("solax_modbus_new", True) else SOLAX_SOLIS_MODES
             new_switch = 35 if (enable or direction == "eco") else 33
-            self.write_solis_energy_control(new_switch, solax_modes, f"{direction} {enable}", warn_missing=(direction == "charge" and enable))
+            self.write_solis_energy_control(new_switch, solax_modes, f"{direction} {enable}", missing_warning={"charge": SOLIS_MISSING_SWITCH_CHARGE, "discharge": SOLIS_MISSING_SWITCH_DISCHARGE}.get(direction) if enable else None)
 
         # MQTT
         if direction == "charge" and enable:
@@ -3272,19 +3312,27 @@ class Inverter(BatteryCurve):
         else:
             self.mqtt_message("set/auto", payload="true")
 
-    def write_solis_energy_control(self, new_switch, solax_modes, reason, warn_missing=False):
+    def write_solis_energy_control(self, new_switch, solax_modes, reason, missing_warning=None):
         """
         Put the Solis Energy Storage Control Switch on mode value new_switch, writing only when it differs.
 
         solax_modes maps the Solax Modbus plugin's option names to their values, which differ between the
         pre-FB00 and FB00 plugins. A switch state the table does not know (e.g. unavailable) counts as a
-        difference. With no energy_control_switch configured nothing is written, and warn_missing says
-        whether that deserves a warning - only while charging, when a switch without grid charging stops it.
+        difference. With no energy_control_switch configured nothing is written, and missing_warning, when
+        given, says what that stops Predbat enforcing: a charge (a switch without grid charging stops it), or
+        on FB00 a freeze or hold (the raised reserve only holds with the Battery Reserve bit, and grid charging must
+        be off). Each is a warning at most every SOLIS_MISSING_SWITCH_WARN_MINUTES and Info in between, so it stays
+        visible without a warning every cycle (#5857).
         """
         entity_id = self.base.get_arg("energy_control_switch", indirect=False, index=self.id)
         if not entity_id:
-            if warn_missing:
-                self.base.log(f"Warn: Inverter {self.id} energy_control_switch is not set in apps.yaml, so Predbat cannot make sure the inverter allows grid charging")
+            if missing_warning:
+                last_warned = self.solis_energy_control_missing_warned.get(missing_warning)
+                # A clock set back since the last warning counts as the interval having passed
+                level = "Info" if last_warned is not None and timedelta(0) <= (self.base.now_utc - last_warned) < timedelta(minutes=SOLIS_MISSING_SWITCH_WARN_MINUTES) else "Warn"
+                if level == "Warn":
+                    self.solis_energy_control_missing_warned[missing_warning] = self.base.now_utc
+                self.base.log(f"{level}: Inverter {self.id} energy_control_switch is not set in apps.yaml, so {missing_warning}")
             return
 
         old_mode = str(self.base.get_state_wrapper(entity_id, ""))
@@ -3443,7 +3491,8 @@ class Inverter(BatteryCurve):
         # is raised. Exporting cycles drive it from adjust_export_immediate, and GS from mimic_target_soc instead.
         if self.inv_has_target_soc and self.inv_has_solis_energy_control:
             reason = "freeze or hold" if freeze else "charge" if target_soc > 0 else "idle"
-            self.write_solis_energy_control(17 if freeze else 49, SOLAX_SOLIS_MODES_FB00, reason, warn_missing=(target_soc > 0 and not freeze))
+            missing_warning = SOLIS_MISSING_SWITCH_HOLD if freeze else SOLIS_MISSING_SWITCH_CHARGE if target_soc > 0 else None
+            self.write_solis_energy_control(17 if freeze else 49, SOLAX_SOLIS_MODES_FB00, reason, missing_warning=missing_warning)
 
         service_data_stop = {"device_id": self.base.get_arg("device_id", index=self.id, default="")}
         extra_data = {"charge_start_time": self.base.get_arg("charge_start_time", index=self.id, default="00:00:00"), "charge_end_time": self.base.get_arg("charge_end_time", index=self.id, default="00:00:00")}

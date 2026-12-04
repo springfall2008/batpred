@@ -138,7 +138,10 @@ CAPABILITY_KEYS = (
 # the field takes base's value, or this default - the rate_step_percent_of_capacity pattern. Only the
 # rows that need one (EnphaseCloud and TESLA set reserve_above_soc_charges_from_grid, TESLA alone sets
 # reserve_full_only_above_80, SIG alone sets reserve_via_discharge_rate) have to state it.
-OPTIONAL_CAPABILITY_DEFAULTS = {"reserve_above_soc_charges_from_grid": False, "reserve_full_only_above_80": False, "reserve_via_discharge_rate": False}
+OPTIONAL_CAPABILITY_DEFAULTS = {"reserve_above_soc_charges_from_grid": False, "reserve_full_only_above_80": False, "reserve_via_discharge_rate": False, "min_export_minutes": 5}
+
+# Capabilities stated as a whole number of minutes rather than True/False - TESLA alone sets min_export_minutes (GH#6434)
+CAPABILITY_MINUTE_KEYS = frozenset({"min_export_minutes"})
 
 # INVERTER_DEF presence flags -> the settings that must be bound to a real rw entity for the flag to be
 # True. inverter.py creates a dummy entity for exactly these settings when the flag is False
@@ -225,6 +228,13 @@ def _clean_scalar(value):
 def _clean_bool(value):
     """A True/False fact, or None. Numbers are refused: 1 is not a capability statement."""
     return value if isinstance(value, bool) else None
+
+
+def _clean_minutes(value):
+    """A positive whole number of minutes, or None. Bools are refused: True is not a duration."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
 
 
 def _clean_descriptor_value(value):
@@ -1068,7 +1078,7 @@ def _validate_container(container_name, value, component_name, section, log):
         if allowed is not None and key not in allowed:
             log("Warn: Coordinator: {} {}.{} is not a recognised key - dropped".format(component_name, container_name, key))
             continue
-        cleaned = cleaner(entry)
+        cleaned = _clean_minutes(entry) if container_name == "capabilities" and key in CAPABILITY_MINUTE_KEYS else cleaner(entry)
         if cleaned is None:
             log("Warn: Coordinator: {} {}.{} value does not fit the container's type - dropped".format(component_name, container_name, key))
             continue
@@ -1320,7 +1330,12 @@ def inverter_definition(record, write_and_poll_sleep, base=None, write_max_retry
         else:
             gaps.append(key)
     for key, default in OPTIONAL_CAPABILITY_DEFAULTS.items():
-        if isinstance(capabilities.get(key), bool):
+        if key in CAPABILITY_MINUTE_KEYS:
+            if _clean_minutes(capabilities.get(key)) is not None:
+                definition[key] = capabilities[key]
+            else:
+                definition.setdefault(key, default)
+        elif isinstance(capabilities.get(key), bool):
             definition[key] = capabilities[key]
         else:
             definition.setdefault(key, default)

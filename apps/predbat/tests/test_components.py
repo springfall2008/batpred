@@ -67,6 +67,60 @@ def test_gecloud_data_warns_when_actually_misconfigured(my_predbat):
     return False
 
 
+def test_gecloud_credentials_gate(my_predbat):
+    """Both GivEnergy cloud components start from a Predbat.com partner connection with only a token hash.
+
+    ge_cloud_key used to be "required", so an OAuth instance whose embedded access token had been dropped
+    (ge_cloud_auth_method: oauth plus ge_cloud_token_hash, the shape a restart after expiry leaves) never
+    constructed either component. Credentials are now a separate "credentials_or" gate: a key as before,
+    or OAuth with a token hash. The enable switches still gate on their own - Direct's required_or over
+    ge_cloud_direct/ge_cloud_evc_direct and Data's ge_cloud_data - and a token hash outside OAuth mode is
+    not credentials. Runs the real Components.initialize() and the real component classes.
+    """
+    from gecloud import GECloudDirect, GECloudData
+
+    partner = {"ge_cloud_auth_method": "oauth", "ge_cloud_token_hash": "hash-only", "ge_cloud_token_expires_at": "2099-01-01T00:00:00Z"}
+    cases = [
+        # (description, component, apps.yaml args, expected to start)
+        ("direct: partner token hash only", "gecloud", {"ge_cloud_direct": True, **partner}, True),
+        ("direct: EV charger only, partner token hash only", "gecloud", {"ge_cloud_evc_direct": True, **partner}, True),
+        ("direct: existing key", "gecloud", {"ge_cloud_direct": True, "ge_cloud_key": "key"}, True),
+        ("direct: OAuth with an embedded access token only", "gecloud", {"ge_cloud_direct": True, "ge_cloud_auth_method": "oauth", "ge_cloud_key": "token"}, True),
+        ("direct: token hash without OAuth", "gecloud", {"ge_cloud_direct": True, "ge_cloud_token_hash": "hash-only"}, False),
+        ("direct: empty partner credentials", "gecloud", {"ge_cloud_direct": True, "ge_cloud_auth_method": "oauth", "ge_cloud_key": "", "ge_cloud_token_hash": ""}, False),
+        ("direct: switches off", "gecloud", dict(partner), False),
+        ("direct: switches off with a key", "gecloud", {"ge_cloud_direct": False, "ge_cloud_evc_direct": False, "ge_cloud_key": "key"}, False),
+        ("data: partner token hash only", "gecloud_data", {"ge_cloud_data": True, **partner}, True),
+        ("data: existing key", "gecloud_data", {"ge_cloud_data": True, "ge_cloud_key": "key"}, True),
+        ("data: token hash without OAuth", "gecloud_data", {"ge_cloud_data": True, "ge_cloud_auth_method": "api_key", "ge_cloud_token_hash": "hash-only"}, False),
+        ("data: switch off", "gecloud_data", {"ge_cloud_data": False, **partner}, False),
+    ]
+    for description, name, args, should_start in cases:
+        base = LoggingMockBase(days_previous=[7], **args)
+        comps = Components(base)
+        comps.initialize(only=name, phase=1)
+        component = comps.components.get(name)
+        assert comps.load_error(name) is None, f"{description}: failed to construct: {comps.load_error(name)}"
+        if not should_start:
+            assert component is None, f"{description}: must not start"
+            continue
+        assert isinstance(component, GECloudDirect if name == "gecloud" else GECloudData), f"{description}: did not start: {base.log_messages}"
+        if args.get("ge_cloud_auth_method") == "oauth" and "ge_cloud_key" not in args:
+            assert component.auth_method == "oauth" and component.access_token is None, f"{description}: OAuth state {component.auth_method!r}/{component.access_token!r}"
+            assert component.token_hash == "hash-only", f"{description}: token hash {component.token_hash!r}"
+            assert component._token_needs_refresh(), f"{description}: an expiry without an access token must be ignored"
+
+    # A token hash outside OAuth mode names the missing credentials rather than starting
+    base = LoggingMockBase(ge_cloud_direct=True, ge_cloud_token_hash="hash-only")
+    Components(base).initialize(only="gecloud", phase=1)
+    warnings = _skip_warnings(base)
+    assert len(warnings) == 1 and "needs credentials: ge_cloud_key or ge_cloud_auth_method: oauth with ge_cloud_token_hash" in warnings[0], warnings
+
+    # Opt-in: no other registry entry uses credentials_or
+    assert sorted(name for name, info in COMPONENT_LIST.items() if info.get("credentials_or")) == ["gecloud", "gecloud_data"]
+    return False
+
+
 def test_every_component_class_imports(my_predbat):
     """Every registry entry's module imports cleanly and names a ComponentBase subclass.
 
@@ -426,6 +480,7 @@ def test_components_all(my_predbat):
         ("load_error_is_reported_as_a_component_error", test_load_error_is_reported_as_a_component_error, "record_final_run_status() shows a load failure as a component error"),
         ("gecloud_data_no_warning_from_global_days_previous", test_gecloud_data_no_warning_from_global_days_previous, "days_previous alone must not trigger a GE Cloud Data warning"),
         ("gecloud_data_warns_when_actually_misconfigured", test_gecloud_data_warns_when_actually_misconfigured, "GE Cloud Data still warns once genuinely (partially) configured"),
+        ("gecloud_credentials_gate", test_gecloud_credentials_gate, "GE Cloud Direct and Data start from a key or a partner token hash, still behind their enable switches"),
         ("event_dispatch_respects_configured_prefix", test_event_dispatch_respects_configured_prefix, "event dispatch matches the configured prefix, not the literal word 'predbat' (#4939)"),
         ("registry_bool_default_survives_an_empty_apps_yaml_value", test_registry_bool_default_survives_an_empty_apps_yaml_value, "a registry default applies to an absent or empty apps.yaml key, and an explicit False still opts out (#5186)"),
         ("registry_align_minute_reaches_the_component", test_registry_align_minute_reaches_the_component, "the registry's align_minute reaches the component, and only Teslemetry sets it"),

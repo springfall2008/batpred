@@ -8,7 +8,7 @@
 # pylint: disable=line-too-long
 
 """
-Pick the tests unit_test.py runs for --test and -k.
+Pick the tests unit_test.py runs for --test and -k, and the order --jobs hands them out in.
 
 A test has two names: its name in TEST_REGISTRY (e.g. "currency_icon_e2e"), which --list shows, and the
 name of its Python function (e.g. "test_currency_icon_end_to_end"). It's easy to type the second, or to
@@ -78,3 +78,14 @@ def choose_tests(registry, keyword=None, test_names=None):
             entries.append(entry)
         return entries, None
     return list(registry), None
+
+
+def order_longest_first(entries, timings=None):
+    """Return entries longest-running first, for --jobs to hand out, so no long test starts near the end of the run.
+
+    Run times come from timings (registry name to seconds). A test it doesn't list (a new or renamed one) goes first:
+    it may be long, and a long test handed out last would hold up the end of the run, while a short one costs nothing
+    run early. Ties keep the order entries came in, so with no timings at all the order is unchanged.
+    """
+    timings = timings or {}
+    return sorted(entries, key=lambda entry: (0, 0.0) if entry[0] not in timings else (1, -float(timings[entry[0]])))

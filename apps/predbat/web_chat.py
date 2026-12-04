@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from ruamel.yaml import YAML
 
-from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for
+from chat import AgentNotReadyError, ChatBusyError, PROVIDER_DEFAULT_URLS, PROVIDER_SETUP_HINTS, PROVIDERS, conversation_model_for, default_model_for, default_url_for, normalise_system_context
 from utils import ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH
 
 SSE_POLL_SECONDS = 0.1
@@ -202,6 +202,31 @@ class WebChat:
             return error
         return web.json_response({"deleted": cid})
 
+    async def html_chat_system_context(self, request):
+        """Include or exclude the configured system context for one conversation.
+
+        A per-conversation choice rather than a global setting: the same installation can be
+        discussed with or without the owner's description of it, and a conversation that does not
+        need the context should not pay for it on every turn. Changing the choice drops the
+        conversation's frozen prompt, so the next turn rebuilds it with the chosen content - see
+        ConversationStore.set_use_system_context() and ChatAgent._frozen_system_prompt().
+        """
+        agent = self.agent
+        if agent is None:
+            return web.json_response({"error": "Chat is not configured"}, status=404)
+        body = await request.json()
+        cid = body.get("id")
+        meta, error = self._conversation_or_404(agent, cid)
+        if error:
+            return error
+        enabled = bool(body.get("enabled"))
+        if not agent.store.set_use_system_context(cid, enabled):
+            return web.json_response({"error": "Unknown conversation"}, status=404)
+        _, error = await self._marshal(agent, agent.store.flush(cid))
+        if error:
+            return error
+        return web.json_response({"id": cid, "enabled": enabled})
+
     async def html_chat_history(self, request):
         """Return one conversation's full transcript for first paint."""
         agent = self.agent
@@ -237,6 +262,11 @@ class WebChat:
                 # same helper resolve_model() uses rather than a second copy of the rule: a page
                 # showing a model the next turn would not use is worse than showing none.
                 "model": conversation_model_for(meta, getattr(agent, "active_provider", None)),
+                # Whether an installation-wide system context exists at all, and whether this
+                # conversation is currently set to use it. The Chat tab shows its per-conversation
+                # toggle only when there is something to include.
+                "system_context_configured": bool(agent.system_context),
+                "use_system_context": agent.store.get_use_system_context(cid),
                 "usage_total": meta.get("usage_total"),
                 # The most recent completion's prompt_tokens, not the cumulative usage_total.prompt_tokens
                 # - see ConversationStore.add_usage() and the Chat tab's context-size footer
@@ -574,13 +604,17 @@ class WebChat:
             api_key = str(api_key).strip() or None
         return {"name": name, "type": api_type, "url": url, "model": model, "api_key": api_key, "saved_api_key": saved, "original_name": original}, None
 
-    def _write_provider_block(self, cleaned):
+    def _write_provider_block(self, cleaned, system_context=None):
         """Write the validated providers into apps.yaml, returning (chat block, error message).
 
         Existing entries are edited in place rather than replaced so their comments survive, and
         provider entries written loosely in the chat: block - the shape documented briefly before
         `providers:` existed - are folded in rather than left behind as config that silently stops
         being read once `providers:` is present.
+
+        system_context is written only when the caller supplied one, so a request that predates
+        the setting - or a test posting only providers - cannot silently erase a context the file
+        already holds. An empty string clears it deliberately.
         """
         yaml = YAML()
         yaml.preserve_quotes = True
@@ -608,6 +642,13 @@ class WebChat:
         # lingering as settings the user can see but Predbat ignores.
         for key in [key for key, value in list(chat_block.items()) if key != "providers" and isinstance(value, dict)]:
             del chat_block[key]
+
+        if system_context is not None:
+            context = normalise_system_context(system_context)
+            if context:
+                chat_block["system_context"] = context
+            else:
+                chat_block.pop("system_context", None)
 
         keys_by_name = {entry["original_name"]: providers.get(entry["original_name"]) for entry in cleaned}
         for name in [name for name in list(providers.keys()) if name not in [entry["original_name"] for entry in cleaned]]:
@@ -650,7 +691,7 @@ class WebChat:
         agent = self.agent
         if agent is None:
             return web.json_response({"error": "Chat is not configured"}, status=404)
-        return web.json_response({"providers": agent.provider_summary(), "types": provider_type_choices(), "ready": agent.provider_ready()})
+        return web.json_response({"providers": agent.provider_summary(), "types": provider_type_choices(), "ready": agent.provider_ready(), "system_context": agent.system_context})
 
     async def html_chat_provider_models(self, request):
         """Probe one endpoint for its model list, so a provider can be set up before it is saved.
@@ -730,7 +771,13 @@ class WebChat:
         if active and active not in seen:
             return web.json_response({"error": "'{}' is not one of the providers being saved".format(active)}, status=400)
 
-        chat_block, error = self._write_provider_block(cleaned)
+        # None means "the request did not carry the field", which leaves whatever apps.yaml
+        # already has alone. A string is a deliberate save, including an empty one that clears it.
+        system_context = body.get("system_context")
+        if system_context is not None and not isinstance(system_context, str):
+            return web.json_response({"error": "system_context must be a string"}, status=400)
+
+        chat_block, error = self._write_provider_block(cleaned, system_context=system_context)
         if error:
             return web.json_response({"error": error}, status=500)
 
@@ -1566,6 +1613,22 @@ body {
     display: inline-block;
 }
 
+/* Shown only when a system context is configured and a conversation is open. The same
+   .visible convention as the provider picker: an inline display change would not survive the
+   rule above, so hiding and showing both go through this class. */
+#chat-context-toggle-wrap {
+    display: none;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+#chat-context-toggle-wrap.visible {
+    display: inline-flex;
+}
+
 #chat-model-wrap {
     position: relative;
 }
@@ -1964,7 +2027,8 @@ body {
 }
 
 .chat-field input,
-.chat-field select {
+.chat-field select,
+.chat-field textarea {
     padding: 6px 8px;
     border: 1px solid var(--chat-border);
     border-radius: 4px;
@@ -1974,6 +2038,13 @@ body {
     /* Without this a long model id or URL widens the dialog instead of fitting it. */
     min-width: 0;
     max-width: 100%;
+}
+
+.chat-field textarea {
+    font-family: inherit;
+    line-height: 1.4;
+    resize: vertical;
+    min-height: 96px;
 }
 
 .chat-field-row {
@@ -2108,6 +2179,10 @@ def get_chat_body():
         </div>
         <div id="chat-footer">
             <select id="chat-provider-select" title="Which provider answers. Switching takes effect immediately - nothing is written and Predbat does not restart."></select>
+            <label id="chat-context-toggle-wrap" class="chat-footer-toggle" for="chat-context-toggle" title="Include your system context - the description of this installation's hardware and sensors from Settings - in this conversation's system prompt. Takes effect from the next message; changing it rebuilds this chat's cached prompt.">
+                <input type="checkbox" id="chat-context-toggle">
+                System context
+            </label>
             <span id="chat-model-wrap">
                 <input type="text" id="chat-model" {autofill_off} spellcheck="false" placeholder="Choose a model">
                 <div id="chat-model-list"></div>
@@ -2163,6 +2238,13 @@ def get_chat_body():
                 <button id="chat-provider-apply" type="button">Done</button>
                 <button id="chat-provider-cancel" type="button" class="chat-secondary-button">Cancel</button>
             </div>
+        </div>
+        <h3>System context</h3>
+        <p class="chat-modal-note">Describe your installation once - solar panels, battery, inverter, car charger, the sensors or integrations that matter - and the model can use it to understand your setup. It is sent as part of the prompt only in conversations where the <strong>System context</strong> toggle in the footer is on. Saving writes it to <code>apps.yaml</code> alongside the providers.</p>
+        <div class="chat-field">
+            <label for="chat-system-context">Your setup</label>
+            <textarea id="chat-system-context" rows="6" spellcheck="false" placeholder="For example: 8 kWp solar array split east/west on a GivEnergy hybrid inverter; 9.5 kWh battery; Zappi car charger on the drive; Octopus Flux import tariff."></textarea>
+            <span class="chat-field-note">Plain text. A few lines naming the hardware and any entity names the model should recognise is usually enough; leave it empty to turn the feature off.</span>
         </div>
         <h3>What the model is allowed to do</h3>
         <p class="chat-modal-note">These are Predbat switches and take effect the moment you change them - they are not part of the Save below.</p>
@@ -2402,7 +2484,7 @@ function setTitleText(node, title) {
 // the server's only shared state is the single active turn, broadcast via the busy/idle events.
 // ---------------------------------------------------------------------------------------------
 
-var state = { catalogueError: '', streamConnected: false, freeOnly: readFreeOnly(), conversation: localStorage.getItem('predbatChatConversation'), cursor: 0, source: null, busy: null, models: [], defaultModel: '', selectedModel: '', currentModel: null, catalogueAvailable: true };
+var state = { catalogueError: '', streamConnected: false, freeOnly: readFreeOnly(), conversation: localStorage.getItem('predbatChatConversation'), cursor: 0, source: null, busy: null, models: [], defaultModel: '', selectedModel: '', currentModel: null, catalogueAvailable: true, systemContextConfigured: false, useSystemContext: true };
 var toolRows = {};
 // Per tool call, keyed by call id: the summary element (so an approval badge can be attached),
 // and the status marker. Declared here beside toolRows rather than next to the functions that
@@ -3813,6 +3895,9 @@ function loadConversationData(id) {
             // conversation's model for one frame.
             state.cursor = payload.cursor || 0;
             state.currentModel = payload.model || null;
+            state.systemContextConfigured = !!payload.system_context_configured;
+            state.useSystemContext = payload.use_system_context !== false;
+            updateSystemContextToggle();
             renderHistory(payload);
             // The last failure is stored beside the messages rather than among them, so
             // renderHistory() cannot show it - it has to be replayed here. Without this the
@@ -4067,6 +4152,7 @@ function deleteConversation(id) {
                 }
                 clearThinkingBubble();
                 updateChatTitle();
+                updateSystemContextToggle();
                 byId('chat-transcript').innerHTML = '';
                 if (state.source) {
                     state.source.close();
@@ -4162,7 +4248,7 @@ function sendMessage() {
 // accidentally blank its credentials, and the browser never holds one.
 // ---------------------------------------------------------------------------------------------
 
-var settings = { providers: [], types: [], active: null, editing: null, loaded: false, baseline: null };
+var settings = { providers: [], types: [], active: null, editing: null, loaded: false, baseline: null, system_context: '' };
 
 // What the dialog would post right now, as a comparable string. Save is ghosted while this still
 // equals the baseline taken when the list was loaded, so closing a dialog you only looked at, or
@@ -4172,6 +4258,7 @@ var settings = { providers: [], types: [], active: null, editing: null, loaded: 
 function settingsSnapshot() {
     return JSON.stringify({
         active: settings.active || '',
+        system_context: settings.system_context || '',
         providers: settings.providers.map(function (entry) {
             return [entry.name, entry.type, entry.url, entry.model, entry.api_key || '', entry.original_name];
         })
@@ -4257,8 +4344,15 @@ function loadProviders() {
             });
             settings.types = payload.types || [];
             settings.active = (payload.providers || []).reduce(function (found, entry) { return entry.active ? entry.name : found; }, null);
+            settings.system_context = payload.system_context || '';
+            state.systemContextConfigured = !!settings.system_context;
+            var contextBox = byId('chat-system-context');
+            if (contextBox) {
+                contextBox.value = settings.system_context;
+            }
             settings.loaded = true;
             settings.baseline = settingsSnapshot();
+            updateSystemContextToggle();
             renderProviderTypes();
             renderProviderList();
             renderProviderSelect();
@@ -4625,10 +4719,56 @@ function changeProvider() {
         });
 }
 
+// The footer toggle is only meaningful when there is a context to include and a conversation to
+// include it in. Both conditions are re-evaluated whenever either changes - a page load may finish
+// loading providers before or after the conversation's history, so neither can assume the other
+// has already reported.
+function updateSystemContextToggle() {
+    var wrap = byId('chat-context-toggle-wrap');
+    var show = !!state.conversation && !!state.systemContextConfigured;
+    wrap.classList.toggle('visible', show);
+    if (show) {
+        byId('chat-context-toggle').checked = state.useSystemContext !== false;
+    }
+}
+
+function changeSystemContext() {
+    var conversation = state.conversation;
+    if (!conversation) {
+        return;
+    }
+    var checkbox = byId('chat-context-toggle');
+    var enabled = !!checkbox.checked;
+    fetch('./chat/system-context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: conversation, enabled: enabled })
+    })
+        .then(function (response) { return response.json(); })
+        .then(function (result) {
+            if (result.error) {
+                checkbox.checked = !enabled;
+                showChatNotice(result.error);
+                return;
+            }
+            state.useSystemContext = !!result.enabled;
+            // The cached prompt has just been dropped server-side, so the next message rebuilds it
+            // with the chosen content. Saying so is what stops the change looking as though it
+            // applies retroactively to the reply already on screen.
+            showChatNotice(enabled ? 'System context will be included from your next message.' : 'System context will be left out from your next message.');
+        })
+        .catch(function (error) {
+            checkbox.checked = !enabled;
+            console.error('Failed to change the system context', error);
+            showChatNotice('Could not change the system context.');
+        });
+}
+
 function saveSettings() {
     var button = byId('chat-settings-save');
     var payload = {
         active: settings.active,
+        system_context: settings.system_context || '',
         providers: settings.providers.map(function (entry) {
             return { name: entry.name, type: entry.type, url: entry.url, model: entry.model, api_key: entry.api_key, original_name: entry.original_name };
         })
@@ -4688,6 +4828,11 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
     chatToggles().forEach(function (toggle) { toggle.addEventListener('change', changeChatSwitch); });
+    byId('chat-context-toggle').addEventListener('change', changeSystemContext);
+    byId('chat-system-context').addEventListener('input', function (event) {
+        settings.system_context = event.target.value;
+        updateSaveButton();
+    });
 
     byId('chat-title-button').addEventListener('click', function (event) {
         event.stopPropagation();

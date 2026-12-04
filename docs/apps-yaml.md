@@ -1458,7 +1458,10 @@ Connecting to the cloud is less efficient and means that Predbat will be depende
 
 - **ge_cloud_data** - When true Predbat will connect to the GivEnergy cloud rather than GivTCP sensors for historical load_today, import_today and export_today inverter data
 - **ge_cloud_serial** - Set the inverter serial number to use for the cloud data. Optional while GivEnergy Cloud Direct (`ge_cloud_direct`) is running, which supplies the serial of its first inverter (the first battery behind a Gateway)
-- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string)
+- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string). With a Predbat.com partner connection (**ge_cloud_auth_method**: `oauth`) it instead holds the partner access token supplied by Predbat.com, and may be left out when **ge_cloud_token_hash** is set
+- **ge_cloud_auth_method**, **ge_cloud_token_expires_at** and **ge_cloud_token_hash** - the partner connection state supplied by Predbat.com, shared with GivEnergy Cloud Direct - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom). **ge_cloud_token_hash** is a credential, keep it in `secrets.yaml`
+
+If the partner connection cannot be authorised, Predbat keeps the last good cloud history rather than replacing it, marks GivEnergy Cloud Data as unhealthy and asks you to reconnect GivEnergy in Predbat.com.
 
 When GivEnergy Cloud Direct reports a GivEnergy EMS the cloud data is not used: Predbat takes its load history from **load_today**, exactly as if **ge_cloud_data** were false, and goes back to the cloud data by itself if the EMS is no longer reported.
 
@@ -1486,10 +1489,31 @@ the controls of your inverter inside home assistant.
 *Note:* You will still have to configure `apps.yaml` to point to these controls.
 
 - **ge_cloud_direct** - Set to true to enable GE Cloud direct access
-- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string)
+- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it
 - **ge_cloud_poll_settings** - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed
 - **ge_cloud_evc_direct** - Set to true instead of **ge_cloud_direct** to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone
+
+#### GivEnergy partner connection (Predbat.com)
+
+On Predbat.com, GivEnergy can instead be connected through GivEnergy's partner OAuth flow. Predbat.com then supplies the connection itself, so there is no personal API key and these settings are generated for the instance rather than copied into a user's `apps.yaml`:
+
+```yaml
+  ge_cloud_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_auth_method: oauth
+  ge_cloud_token_expires_at: '2026-12-01T23:00:00Z'
+  ge_cloud_token_hash: !secret ge_cloud_token_hash
+```
+
+- **ge_cloud_auth_method** - `oauth` for a Predbat.com partner connection; leave unset (or `api_key`) to use a personal API key
+- **ge_cloud_key** - in OAuth mode this holds the short-lived partner access token supplied by Predbat.com, not a personal API key. If it is unavailable, Predbat requests an access token for the site from Predbat.com
+- **ge_cloud_token_expires_at** - when the supplied access token expires, so Predbat can refresh it before then
+- **ge_cloud_token_hash** - identifies the token version so Predbat.com can avoid refreshing the same rejected token twice. It is used in `oauth` mode
+
+Predbat.com manages all four values. Treat **ge_cloud_key** and **ge_cloud_token_hash** as sensitive. GivEnergy Cloud Direct still needs **ge_cloud_direct** or **ge_cloud_evc_direct**, and GivEnergy Cloud Data still needs **ge_cloud_data**, to start.
+
+If GivEnergy refuses the partner connection, the Predbat status asks you to reconnect GivEnergy in Predbat.com rather than to check an API key.
 
 ## Load filtering
 
@@ -1558,6 +1582,7 @@ Example:
 ```
 
 NB: inverter_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **pv_ac_limit**
 
@@ -1580,6 +1605,7 @@ Example:
 ```
 
 NB: pv_ac_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **export_limit**
 
@@ -1594,6 +1620,8 @@ approval was lower than your maximum inverter power (check your install informat
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **battery_export_permitted**
 
@@ -2440,6 +2468,7 @@ Details of configuring `apps.yaml` for EV charging are described in [Configure a
 
 - **num_cars** number of cars you want Predbat to plan for
 - **car_charging_exclusive** for multiple EV's to indicate if they can be charged independently or not
+- **car_charging_plan_enable** - Set to False to stop Predbat planning car charging (see [car charging documentation](car-charging.md#turning-off-predbats-car-planning))
 - **car_energy_reported_load** - Set to False if your EV charger is wired outside the inverter's CT clamp (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))
 - **car_charging_energy** - Energy consumed by your EV charger
 - **car_charging_power** - Live power drawn by your EV charger, used for display only
@@ -2457,7 +2486,7 @@ whether you are within an Octopus Energy "smart charge" slot
 - **car_charging_planned** - Indicates when your EV is plugged in and planned to charge during low-rate slots.
 - **car_charging_planned_response** - Values for the car_charging_planned sensor that indicate that the car is plugged in and will charge in the next low rate slot.
 - **car_charging_plugged** - Optional, indicates only whether your EV is plugged in, even after its charge has finished. Used to reset the manual car SoC when the car is unplugged; **car_charging_planned** is not used for this, as many chargers turn it off when a charge finishes.
-- **car_charging_now** - Sensor to indicate when the EV is charging, used to hold the house battery for the car. Either an on/off sensor or a charging power sensor (W or kW, 200W or more counts as charging)
+- **car_charging_now** - Sensor to indicate when the EV is charging, used to hold the house battery for the car. Either an on/off sensor or a charging power sensor (W or kW, 500W or more counts as charging)
 - **car_charging_now_response** - Responses for car_charging_now to indicate that the car is charging (default `yes`, `on`, `enable`, `true` and `charging`). The sensor state must match one of them, ignoring case
 - **car_charging_battery_size** - Car battery size in kWh
 - **car_charging_limit** - Percentage limit the car is set to charge to
@@ -2623,6 +2652,29 @@ A hosted endpoint needs an **api_key**; a local one needs only a **url** and no 
     turn_timeout: 1800
 ```
 
+### System context
+
+The model answers more usefully when it knows what your installation actually is - which inverter, how big the battery is, what the solar array faces, whether a car charger is involved - because it can then make sense of the sensor and entity names in your configuration instead of guessing from their labels alone.
+
+Describe that once in **system_context**, either by hand or in the Chat tab's **Settings** dialog:
+
+```yaml
+  chat:
+    providers:
+      openrouter:
+        type: openrouter
+        api_key: !secret openrouter_api_key
+    system_context: |
+      Solar: 8 kWp array, 4 kWp east and 4 kWp west, on a GivEnergy hybrid inverter.
+      Battery: 9.5 kWh, reserve normally 1.5 kWh.
+      Car: Zappi charger on the drive, 7 kW, controlled by Octopus Intelligent Go.
+      Tariff: Octopus Flux; import sensor is sensor.octopus_flux_import_rate.
+```
+
+Keep it to a few lines of plain text. Naming the hardware and the sensors or integrations that matter is usually enough; it is reference information for the model, not a place for instructions or long configuration dumps. **Do not put API keys, passwords or other secrets here** - unlike a provider's `api_key`, this text is sent to the model provider on every turn that includes it.
+
+The context is optional per conversation. A **System context** checkbox in the Chat tab footer includes it in the chat you are reading and leaves it out of the others, and new chats default to including it. Changing the checkbox takes effect from your next message and rebuilds that conversation's cached prompt once, which is why it is worth setting before a long conversation rather than after. Editing the text itself takes effect from the first message after Predbat restarts to pick up the saved `apps.yaml`, and a conversation that has the context switched off ignores the edit.
+
 Everything else the agent takes sits alongside **providers** in the same block, without the `chat_` prefix those settings used to carry.
 
 **type** is only needed when the name does not already say which kind of endpoint it is. Left out, Predbat uses the entry's name if that is a provider it knows (`openrouter`, `ollama`, `openai`), and otherwise works it out from the URL - a `localhost` or private-network address needs no key, anything else does. Set it explicitly if the guess is wrong for your setup; `local` is the generic keyless option for an OpenAI-compatible server that is not Ollama.
@@ -2640,9 +2692,10 @@ Before enabling this, read the [chat component's security note](components.md#se
 All of these live inside the **chat** block:
 
 - **providers** - The named endpoints described above. Each takes **url**, **api_key**, **type** and **model**, all optional individually but needing enough between them to reach something
+- **system_context** - Free text describing your installation, sent as part of the prompt in conversations where the Chat tab's **System context** toggle is on. Leave it out or empty to turn the feature off (default: none)
 - **max_tokens** - Maximum tokens per completion; `0` leaves it to the model/provider's own default (default: `0`)
 - **max_tool_rounds** - Maximum model round trips (completions) allowed within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls (default: `32`)
-- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn (default: `0`)
+- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn. A non-zero limit makes the request's starting point move as the conversation grows, which defeats prompt caching for the history, so leave it at `0` unless you specifically need to cap the request size (default: `0`)
 - **max_conversations** - Maximum conversations kept; the least recently updated are pruned once you go over this (default: `20`)
 - **expiry_days** - Days of inactivity before a conversation's stored copy expires (default: `30`)
 - **turn_timeout** - Seconds a whole turn is allowed to run, across every round trip, before Predbat stops it (default: `1800`)

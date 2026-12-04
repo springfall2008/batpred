@@ -37,6 +37,7 @@ appsyaml
 argname
 armhf
 armv
+ascontiguousarray
 ASHP
 asn
 asname
@@ -126,10 +127,12 @@ configform
 connack
 Consolas
 cooldown
+copyto
 coro
 corruptleg
 corruptplans
 cprofile
+cpuset
 CREAT
 creds
 crosscharge
@@ -240,6 +243,7 @@ eonnext
 epod
 epvtoday
 errno
+esac
 ESSAPI
 etime
 ETIMEDOUT
@@ -260,6 +264,7 @@ exportlimit
 exportvalue
 facecolor
 faketime
+fcntl
 fdpwr
 fdsoc
 feedin
@@ -383,8 +388,10 @@ invname
 iot
 IPPROTO
 isinstance
+isneginf
 isoformat
 isort
+isposinf
 itemsize
 itemtype
 ivtime
@@ -551,6 +558,7 @@ oninput
 onmouseout
 onmouseover
 openapi
+OPENBLAS
 openrouter
 openweathermap
 Opticaster
@@ -585,6 +593,7 @@ pload
 plugncharge
 pmeter
 poinv
+popleft
 popv
 postdata
 powercontrolmode
@@ -606,6 +615,7 @@ prevs
 procps
 propcache
 protobuf
+PRRT
 pseudonymisation
 pseudonymise
 pseudonymised
@@ -630,6 +640,7 @@ pyproject
 pytest
 pythonhashseed
 PYTHONPATH
+PYTHONUNBUFFERED
 pytz
 Quattro
 Qwen
@@ -791,6 +802,7 @@ timestr
 timezone
 tmpfs
 tmrw
+tobytes
 tojson
 topbar
 tottime
@@ -850,6 +862,7 @@ userinterface
 utcoffset
 Vallery
 varh
+VECLIB
 venv
 Victron
 Viridis
