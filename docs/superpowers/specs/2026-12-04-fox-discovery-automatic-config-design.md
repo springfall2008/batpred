@@ -54,7 +54,7 @@ Fox Cloud's `automatic_config()` still writes `apps.yaml` args itself, which is 
 
 - **Shape.** A new inverters-section container, `extra_entities: {setting: [descriptor, ...]}`, with a matching `inverter_record(extra_entities=...)` keyword.
 - **Keys.** A closed set: SUMMED_SETTINGS (`load_today`, `import_today`, `export_today`, `pv_today`, `pv_power`). Any other key is dropped with the coordinator's usual "not a recognised key" warning.
-- **Entries.** Each is cleaned by `_clean_descriptor`. Only an `entity_id` descriptor is kept; a `value` stand-in adds nothing to a sum, so it is dropped with a warning. A non-list value, or an empty list after cleaning, drops the key.
+- **Entries.** Each is cleaned by `_clean_descriptor`, and must be an `entity_id` descriptor; a `value` stand-in adds nothing to a sum. A non-list value, an empty list, or any entry that fails drops the whole key, with the coordinator's usual "does not fit the container's type" warning. That is stricter than dropping entries one by one, and it means a half-valid list never adds part of a meter.
 - **Same guards as `entities`.** The key is checked for credential-looking names, and the container is published to the catalogue as reported.
 - **Meaning.** "Count these too, wherever this inverter is configured." It is a fact about what the inverter meters, so it travels with the record into its slot.
 
@@ -94,13 +94,14 @@ Fox Cloud's `automatic_config()` still writes `apps.yaml` args itself, which is 
 - **`_legacy_bindings()`** is today's `automatic_config()` body returning `{setting: value}`. It is pure, and gives `{}` when no device qualifies. It exists only for the checker, to be deleted once the checker has been quiet on real installs.
 - **`check_automatic_config(slots)`** follows GivTCP's:
   - It finds each driven device's slot through `discovery_slot_map()` and compares per-slot settings at that slot.
-  - It compares summed settings as a multiset of entries. Order does not change a sum, and the coordinator's order differs from today's.
+  - It compares summed settings by content, not order, since order does not change a sum and the coordinator's order differs from today's.
+    - Every entity id the legacy list holds must be in the live list.
+    - Zero stand-ins are ignored on both sides: today's single `[0]` and discovery's per-slot `0` both sum to 0.
+    - Further live entries are not differences. They are the user's extras, another source's inverters, or PV-only devices today's rule would have left out when every battery inverter has PV, which discovery always counts.
+    - An entity id the live list holds twice is a Warn: generation counted twice.
   - It does not compare `num_inverters`.
   - It skips a skipped setting.
-- **Expected differences (Info):**
-  - **PV-only devices** listed where today's rule would leave them out, when every battery inverter has PV. Discovery counts every PV-only device.
-  - **`[0]` stand-ins.** Where nothing has PV, today writes `pv_today: [0]` once and discovery writes `0` per slot. Both sum to 0.
-- **Anything else** is a Warn line. The checker logs one "matches" line when there are no Warns. It is synchronous, does no I/O, never raises, and changes no configuration.
+- **Any other difference** is a Warn line. The checker logs one "matches" line when there are no Warns. It is synchronous, does no I/O, never raises, and changes no configuration.
 
 ## Behaviour changes for the release note
 
