@@ -3527,9 +3527,10 @@ class _RecordingCoordinator:
         self.calls = []
         self.slot_map = {}
 
-    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False):
+    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
         """Record the opt-in and accept it."""
         self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
+        self.fallbacks = tuple(fallback_user_settings)
         self.calls.append("allow")
         return True
 
@@ -3584,6 +3585,8 @@ def _test_automatic_opts_in(my_predbat=None):
     coordinator = _with_recording_coordinator(base)
     run_async(component.automatic_config())
     assert coordinator.allowed == [("givtcp", (), tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS), False)], coordinator.allowed
+    # The keys the previous configuration claimed only where every inverter could: where one cannot, the user's own value stays
+    assert set(coordinator.fallbacks) == {"pause_mode", "pause_start_time", "pause_end_time", "charge_limit_enable", "battery_voltage", "discharge_target_soc"}, coordinator.fallbacks
     assert [name for name, _ in coordinator.reports] == ["givtcp"], coordinator.reports
     assert "charge_rate" not in base.args, "GivTCP must not write a binding itself"
 
@@ -3716,6 +3719,25 @@ def _test_rediscovered_endpoint_online(my_predbat=None):
     records = {record["device_id"]: record for record in component.build_discovery()["inverters"]}
     assert records["givtcp:BB222222"]["online"] is True, records["givtcp:BB222222"]
     print("PASS: a rediscovered endpoint is online at once")
+    return 0
+
+
+def _test_checker_user_kept_value_is_info(my_predbat=None):
+    """A user-wins key (export_limit) that the user's apps.yaml sets for the slot differs from the old plan at Info, with that reason, not as a Warn."""
+    base, component, logs = _checker_component()
+    legacy = dict(component._legacy_bindings())
+    legacy["export_limit"] = ["sensor.predbat_givtcp_0_export_limit"]
+    component._legacy_bindings = lambda: legacy
+    base.args_from_apps_yaml["export_limit"] = [3600]
+    base.args["export_limit"] = [3600]
+    assert component.check_automatic_config([0]) == [], logs
+    assert [line for line in logs if line.startswith("Info: GivTCP: discovery differs on export_limit (the user's apps.yaml value for the slot is kept)")], logs
+    # Without the apps.yaml value it is a real finding
+    base, component, logs = _checker_component()
+    component._legacy_bindings = lambda: legacy
+    base.args["export_limit"] = [3600]
+    assert [line for line in component.check_automatic_config([0]) if "export_limit" in line], logs
+    print("PASS: GivTCP checker treats the user's kept value as Info")
     return 0
 
 
@@ -3933,6 +3955,7 @@ def test_givtcp_component(my_predbat=None):
         ("checker_never_raises", _test_checker_never_raises, "checker never raises"),
         ("checker_dummied", _test_checker_dummied_is_info, "checker: dummied setting is Info"),
         ("checker_standby_site", _test_checker_standby_skips_site, "checker: standby skips site totals"),
+        ("checker_user_kept", _test_checker_user_kept_value_is_info, "checker: the user's kept value is Info"),
         ("run_opt_in_first", _test_run_opts_in_before_reporting, "opts in before its first report"),
         ("rediscovered_online", _test_rediscovered_endpoint_online, "rediscovered endpoint online at once"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),

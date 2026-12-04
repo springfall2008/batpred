@@ -518,14 +518,20 @@ class Coordinator:
         if changed:
             self.apply_hybrid()
 
-    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False):
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
         """Opt a component in to automatic configuration by the coordinator; returns True, as the coordinator will configure it.
 
         The options are stored under the component's name and a pass runs at once. skip_settings are left exactly
         as args hold them; keep_user_settings yield to an apps.yaml value at the slot; include_pv_only lets records
-        with no inverter_type contribute pv_power and pv_today.
+        with no inverter_type contribute pv_power and pv_today; fallback_user_settings keep the user's own value at a
+        slot whose record does not bind them (bindings._fill_user_fallbacks()), where other unbound settings are cleared.
         """
-        options = {"skip_settings": frozenset(skip_settings or ()), "keep_user_settings": frozenset(keep_user_settings or ()), "include_pv_only": bool(include_pv_only)}
+        options = {
+            "skip_settings": frozenset(skip_settings or ()),
+            "keep_user_settings": frozenset(keep_user_settings or ()),
+            "include_pv_only": bool(include_pv_only),
+            "fallback_user_settings": frozenset(fallback_user_settings or ()),
+        }
         with self.lock:
             self.automatic[component_name] = options
         self.configure()

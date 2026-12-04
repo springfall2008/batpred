@@ -1437,6 +1437,42 @@ def test_manual_duplicate_url_cleared_wording():
     return 0
 
 
+def test_fallback_user_setting_kept_where_the_record_cannot_bind_it():
+    """A fallback setting the record does not bind keeps the user's own value at that slot; one it does bind takes the record's entity."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"], "pause_mode": ["select.mine_pause"]}
+    args = copy.deepcopy(apps_yaml)
+    record = _group_record("local", "givtcp:AB123456", "AB123456", entities={"charge_rate": {"entity_id": "number.predbat_givtcp_0_charge_rate"}, "pause_mode": {"entity_id": "select.predbat_givtcp_0_pause_mode"}})
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable", "pause_mode"}))
+    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+    desired = desired_args(bindings, apps_yaml, args)
+    assert desired["charge_limit_enable"] == ["switch.mine_enable_charge_target"], desired.get("charge_limit_enable")
+    assert desired["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], desired.get("pause_mode")
+    # Without the option the unbound setting is cleared, as before
+    bindings, _ = build_bindings(apps_yaml, args, [_group_source("givtcp", record)], None)
+    assert desired_args(bindings, apps_yaml, args)["charge_limit_enable"] is None
+    print("PASS: a fallback setting keeps the user's value where the record cannot bind it")
+    return 0
+
+
+def test_fallback_user_setting_reads_the_baseline_not_live_args():
+    """The fallback comes from the args as they were before discovery wrote anything, so a value replay wrote earlier is never kept as the user's."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"]}
+    baseline = copy.deepcopy(apps_yaml)
+    live = dict(copy.deepcopy(apps_yaml), charge_limit_enable=["switch.predbat_givtcp_0_charge_limit_enable"])
+    record = _group_record("local", "givtcp:AB123456", "AB123456")
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable"}))
+    bindings, _ = build_bindings(apps_yaml, live, [source], None, scan_args=baseline)
+    assert desired_args(bindings, apps_yaml, live)["charge_limit_enable"] == ["switch.mine_enable_charge_target"]
+    # A slot the user never configured has no fallback
+    record2 = _group_record("local", "givtcp:CD654321", "CD654321")
+    bindings, _ = build_bindings({}, {}, [dict(_group_source("givtcp", record2), fallback_user_settings=frozenset({"charge_limit_enable"}))], None)
+    assert desired_args(bindings, {}, {}).get("charge_limit_enable") is None
+    print("PASS: the fallback reads the baseline")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1458,6 +1494,8 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_slot_other_url_untouched()
     failures += test_manual_url_beats_serial_stickiness()
     failures += test_manual_duplicate_url_cleared_wording()
+    failures += test_fallback_user_setting_kept_where_the_record_cannot_bind_it()
+    failures += test_fallback_user_setting_reads_the_baseline_not_live_args()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()

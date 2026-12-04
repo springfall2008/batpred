@@ -266,6 +266,8 @@ def _discovered_entry(source, record):
         "skip_settings": sorted(source.get("skip_settings") or ()),
         "keep_user_settings": sorted(source.get("keep_user_settings") or ()),
     }
+    if source.get("fallback_user_settings"):
+        entry["fallback_user_settings"] = sorted(source["fallback_user_settings"])
     rest_url = _record_rest_url(record)
     if rest_url is not None:
         entry["rest_url"] = rest_url
@@ -458,6 +460,27 @@ def _compact(slots, apps_yaml, warnings):
         slots[old] = _free_entry(old, free.get(old))
 
 
+def _fill_user_fallbacks(slots, scan_args):
+    """Give each discovered slot the user's own value of a fallback setting its record does not bind, from scan_args at its final slot.
+
+    scan_args is the args before discovery wrote anything (the coordinator's baseline), so the value kept is the one
+    the user configured, never one an earlier replay wrote. A slot the user gave no value keeps the setting unbound.
+    """
+    for entry in slots:
+        if entry["origin"] != "discovered":
+            continue
+        # Refilled every pass from the slot's current index: a retained entry carries last pass's fill, possibly from
+        # another index if compaction has moved it since
+        for setting in [name for name, descriptor in entry["settings"].items() if isinstance(descriptor, dict) and descriptor.get("user_fallback")]:
+            del entry["settings"][setting]
+        for setting in entry.get("fallback_user_settings", ()):
+            if setting in entry["settings"]:
+                continue
+            value = slot_value(scan_args.get(setting), entry["slot"])
+            if value is not None:
+                entry["settings"][setting] = dict(_manual_descriptor(value), user_fallback=True)
+
+
 def _site_extras(apps_yaml, sources):
     """The summed-setting entries that belong to no slot: the user's apps.yaml extras in order, then PV-only devices' entity ids where included."""
     num_inverters = max(_num_inverters(apps_yaml), 0)
@@ -497,7 +520,9 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     """Return (bindings, warnings) for the apps.yaml snapshot, live args, the opted-in sources and the previous bindings. Writes nothing.
 
     sources: one dict per opted-in component, {"name", "records", "skip_settings", "keep_user_settings",
-    "include_pv_only"}. previous: the bindings the last call returned, or None. A record previous placed
+    "include_pv_only", "fallback_user_settings"}. A fallback setting the record does not bind keeps the user's own value
+    at that slot (from scan_args), where any other unbound setting is cleared: for settings a component can bind only on
+    some inverters, so an inverter that cannot do it keeps what the user configured (_fill_user_fallbacks()). previous: the bindings the last call returned, or None. A record previous placed
     keeps its slot. A source that reports no driven record, or is absent from sources, keeps every slot
     previous gave it, copied verbatim; only a source reporting at least one driven record can lose a slot.
     A lost (released) slot below a discovered one is closed up: see _compact() for the pinned and movable
@@ -571,6 +596,7 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
             placements.append((entry, None))
     _allocate(slots, sorted(sticky, key=lambda item: item[1]) + placements, warnings)
     _compact(slots, apps_yaml, warnings)
+    _fill_user_fallbacks(slots, args if scan_args is None else scan_args)
 
     while slots and slots[-1]["origin"] == "free":
         slots.pop()

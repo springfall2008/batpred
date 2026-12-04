@@ -298,6 +298,12 @@ GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
 # reason. check_automatic_config() logs these at Info, never as a warning.
 GIVTCP_FLEET_GATED = "the previous automatic configuration binds it only when every inverter supports it, discovery per inverter (spec D10)"
+# The keys the previous automatic configuration claimed only where every inverter supported them, leaving the user's
+# apps.yaml value otherwise. Discovery binds them per inverter, and keeps the user's own value at an inverter whose record
+# cannot bind one (fallback_user_settings), rather than clearing it: a hand-set charge_limit_enable or battery_voltage
+# survives on an inverter GivTCP cannot control it on, while Predbat's own entity still replaces the template's elsewhere
+GIVTCP_FALLBACK_USER_SETTINGS = ("pause_mode", "pause_start_time", "pause_end_time", "charge_limit_enable", "battery_voltage", "discharge_target_soc")
+
 GIVTCP_KNOWN_DIFFERENCES = {
     "pause_mode": GIVTCP_FLEET_GATED,
     "pause_start_time": GIVTCP_FLEET_GATED,
@@ -1023,7 +1029,7 @@ class GivTCPComponent(ComponentBase):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
             skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False, fallback_user_settings=GIVTCP_FALLBACK_USER_SETTINGS):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:
@@ -1165,7 +1171,6 @@ class GivTCPComponent(ComponentBase):
         standby = {entry.get("device_id") for entry in self.discovery_standby()}
         not_driven = {self._device_id(n) for n in self.discovered if self._gateway_not_driven(n)}
         skipped = set(GIVTCP_AUTO_CONFIG_POWER_KEYS) | set(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS) if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in self.discovered) else set()
-        apps_yaml = getattr(self.base, "args_from_apps_yaml", None) or {}
         args = self.base.args
         warnings = []
         known = []
@@ -1189,12 +1194,9 @@ class GivTCPComponent(ComponentBase):
             reason = GIVTCP_KNOWN_DIFFERENCES.get(setting)
             if reason is None and setting in GIVTCP_RECORD_DUMMIED_KEYS:
                 reason = "inverter.py replaces it with a dummy for GE, so the discovery record leaves it out"
-            if (
-                reason is None
-                and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS
-                and slot is not None
-                and (slot_value(apps_yaml.get(setting), slot) is not None or (apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))))
-            ):
+            user_value = self.apps_yaml_value(setting)
+            # Kept where apps.yaml gives the slot a value, or one single value for every slot, as the coordinator keeps it
+            if reason is None and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS and slot is not None and (slot_value(user_value, slot) is not None or (user_value is not None and not isinstance(user_value, (list, tuple)))):
                 reason = "the user's apps.yaml value for the slot is kept"
             if reason is not None:
                 known.append(setting)

@@ -697,7 +697,7 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset()}
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
@@ -2172,6 +2172,31 @@ def test_accept_real_gateway_capture():
     return 0
 
 
+def test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind():
+    """A GivTCP v2 inverter publishes no pause, battery voltage or discharge target: the user's own apps.yaml values for those stay, as the previous configuration left them."""
+    from tests.test_givtcp_component import _aged_blob
+
+    blob = _aged_blob(1, serial="AB123456")
+    blob["Stats"]["GivTCP_Version"] = "2.4.0"
+    blob["Power"]["Power"].pop("Battery_Voltage", None)
+    apps_yaml = {"pause_mode": ["select.my_pause_mode"], "battery_voltage": ["sensor.my_battery_voltage"], "discharge_target_soc": ["number.my_discharge_target"]}
+    base, _, _ = _givtcp_site([blob], apps_yaml=apps_yaml)
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    print("PASS: accept GivTCP keeps user values the inverter cannot bind")
+    return 0
+
+
+def test_accept_givtcp_native_entities_beat_template_values():
+    """Where the inverter does publish one of those controls, Predbat's own GivTCP entity replaces the template's, as before."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://givtcp0:6345"], "pause_mode": ["select.givtcp_{geserial}_battery_pause_mode"]}
+    base, _, _ = _givtcp_site([_blob("AB123456")], apps_yaml=apps_yaml)
+    assert base.args["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], base.args.get("pause_mode")
+    print("PASS: accept GivTCP native entities beat template values")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2264,6 +2289,8 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_gateway_before_aios_have_charged()
     failures += test_accept_givtcp_with_real_gecloud_checkers_quiet()
     failures += test_accept_real_gateway_capture()
+    failures += test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind()
+    failures += test_accept_givtcp_native_entities_beat_template_values()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()
     return failures
