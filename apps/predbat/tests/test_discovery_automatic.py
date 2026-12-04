@@ -697,7 +697,7 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset()}
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
@@ -1821,12 +1821,12 @@ def test_accept_user_invert_replaced_warns():
 
 
 def test_accept_givtcp_rest_manual():
-    """A manual GivTCP inverter with givtcp_rest: the old run deletes the key and takes over, the new run keeps slot 0 and clears only its own slot (a known difference)."""
+    """A manual GivTCP inverter with givtcp_rest: the old run deletes the key and takes over, the new run keeps slot 0 and never writes givtcp_rest (a known difference)."""
     rest = "http://192.168.1.10:6345"
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": [rest]}
     old, new, log = run_old_and_new(*_one_battery(), apps_yaml=apps_yaml)
     assert "givtcp_rest" not in old and old["inverter_type"] == ["GEC"] and old["num_inverters"] == 1, old
-    assert _normal(new.get("givtcp_rest")) == [rest], new.get("givtcp_rest")
+    assert new.get("givtcp_rest") == [rest], new.get("givtcp_rest")
     assert new["inverter_type"] == ["GE", "GEC"] and new["num_inverters"] == 2, new
     single, _ = run_new(*_one_battery())
     for setting in SLOT_SETTINGS:
@@ -1907,10 +1907,303 @@ def test_accept_run_loop_incremental():
     return 0
 
 
+def _shared_setup(gecloud_composition=None):
+    """(base, coordinator) with gecloud (cloud) and givtcp (local) opted in and both reporting serial ab123456."""
+    base, _, coordinator = _setup(components={"gecloud": _GECloud(), "givtcp": _GECloud()})
+    gecloud = _record("AB123456")
+    gecloud["connection"] = "cloud"
+    if gecloud_composition:
+        gecloud["composition"] = gecloud_composition
+    givtcp = {"device_id": "givtcp:ab123456", "inverter_type": "GE", "connection": "local", "composition": "direct", "hardware_ids": {"serial": "ab123456"}, "entities": {"charge_rate": _rw("number.predbat_givtcp_0_charge_rate")}}
+    coordinator.allow_automatic("gecloud")
+    coordinator.allow_automatic("givtcp")
+    coordinator.report("gecloud", {"automatic": True, "inverters": [gecloud]})
+    coordinator.report("givtcp", {"automatic": True, "inverters": [givtcp]})
+    return base, coordinator, gecloud, givtcp
+
+
+def test_standby_info_logged_once():
+    """GE Cloud and GivTCP report one inverter: one slot from givtcp, and the standby Info line once however often they refile."""
+    base, coordinator, gecloud, givtcp = _shared_setup()
+    coordinator.report("gecloud", {"automatic": True, "inverters": [dict(gecloud, info={"model": "x"})]})
+    coordinator.configure()
+    # The serial as the standby record gives it (GE Cloud's upper case), not casefolded
+    line = "Coordinator: inverter slot 0: AB123456 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp"
+    assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    assert not [m for m in base.log_messages if m.startswith("Warn:") and "ab123456" in m.casefold()], base.log_messages
+    print("PASS: standby Info line logged once")
+    return 0
+
+
+def test_standby_records_exposed():
+    """standby_records() gives a source's standby entries from the last pass."""
+    _, coordinator, _, _ = _shared_setup()
+    standby = coordinator.standby_records("gecloud")
+    assert [(entry["device_id"], entry["active_source"]) for entry in standby] == [("gecloud:AB123456", "givtcp")], standby
+    assert coordinator.standby_records("givtcp") == []
+    print("PASS: standby records exposed")
+    return 0
+
+
+def test_standby_ems_line():
+    """GE Cloud reports an EMS, GivTCP the inverter directly: GE Cloud configures it and the EMS line names givtcp."""
+    base, coordinator, _, _ = _shared_setup(gecloud_composition="ems")
+    line = "Coordinator: inverter slot 0: ab123456 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet"
+    assert base.log_messages.count(line) == 1, [m for m in base.log_messages if "reported by" in m]
+    assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
+    print("PASS: standby EMS line")
+    return 0
+
+
+def _givtcp_site(blobs, urls=None, apps_yaml=None, gecloud_records=None, automatic=True, extra_args=None, gecloud_serials=None):
+    """
+    A real GivTCPComponent on a MockBase with a real Coordinator (CoordinatorHarness), run once: (base, component, log lines).
+
+    blobs is one readData blob per endpoint (None for one that does not answer); urls default to http://givtcp<n>:6345.
+    apps_yaml is the snapshot (and the starting args); gecloud_records, when given, are filed as an opted-in gecloud report
+    first, as GE Cloud starting before GivTCP would. gecloud_serials instead starts a real GECloudDirect for those battery
+    serials, registered with the coordinator, so its own report and its check_automatic_config() run too.
+    """
+    from unittest.mock import AsyncMock
+
+    from tests.test_givtcp_component import _make_component
+
+    urls = urls or ["http://givtcp{}:6345".format(n) for n in range(len(blobs))]
+    base, component = _make_component(rest_urls=urls, automatic=automatic, coordinator=True)
+    harness = base.components
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.args.update(extra_args or {})
+    base.apps_yaml_override_warned = set()
+    if gecloud_records is not None:
+        harness.coordinator.allow_automatic("gecloud", keep_user_settings=("inverter_mode", "export_limit"))
+        harness.coordinator.report("gecloud", {"automatic": True, "inverters": gecloud_records})
+    if gecloud_serials is not None:
+        from gecloud import GECloudDirect
+
+        ge = GECloudDirect(base, ge_cloud_direct=True, api_key="test_api_key", automatic=True)
+        ge.component_name = "gecloud"
+        harness.register("gecloud", ge)
+        devices = {"ems": None, "gateway": None, "battery": list(gecloud_serials), "pv": [], "battery_meters": {serial: [1001 + n] for n, serial in enumerate(gecloud_serials)}}
+        ge.devices_dict = devices
+        ge.settings = {serial: dict(GEC_FULL_REGISTERS) for serial in gecloud_serials}
+        ge.info = {serial: GEC_INFO for serial in gecloud_serials}
+        run_async(ge.async_automatic_config(devices))
+    for n, blob in enumerate(blobs):
+        component.rest[n].read_data = AsyncMock(return_value=blob)
+    run_async(component.run(seconds=0, first=True))
+    return base, component, harness.log_lines
+
+
+def _ge_record(serial, composition=None, serials=None):
+    """A GE Cloud record for serial, cloud connection, optionally an EMS or Gateway one."""
+    record = _record(serial)
+    record["connection"] = "cloud"
+    if composition:
+        record["composition"] = composition
+    if serials:
+        record["serials"] = list(serials)
+    return record
+
+
+def _blob(serial, invertor_type=None, aios=None):
+    """A fresh v3 GivTCP readData blob for serial (a Gateway with aios when given)."""
+    from tests.test_givtcp_component import _aged_blob
+
+    return _aged_blob(1, serial=serial, invertor_type=invertor_type, aios=aios)
+
+
+def _checker_warnings(lines, component="GivTCP"):
+    """The Warn lines a checker logged."""
+    return [line for line in lines if line.startswith("Warn: {}: discovery".format(component))]
+
+
+def test_accept_givtcp_template_rest_only():
+    """[1] The GivTCP template on a REST-only install: slot 0 is taken over by URL, num_inverters stays 1, givtcp_rest is kept."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://givtcp0:6345"], "charge_rate": ["number.givtcp_{geserial}_battery_charge_rate"]}
+    base, _, lines = _givtcp_site([_blob("AB123456")], apps_yaml=apps_yaml)
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    assert base.args["givtcp_rest"] == ["http://givtcp0:6345"], base.args["givtcp_rest"]
+    assert lines.count("Warn: Coordinator: Inverter slot 0: givtcp inverter at http://givtcp0:6345 is also configured manually in apps.yaml - discovery is taking over this slot") == 1, [l for l in lines if "Inverter slot" in l]
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    print("PASS: accept GivTCP template REST-only")
+    return 0
+
+
+def test_accept_givtcp_two_endpoints():
+    """[2] Two endpoints both answering: slots 0 and 1 in endpoint order."""
+    base, _, lines = _givtcp_site([_blob("AB123456"), _blob("CD654321")])
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], base.args.get("charge_rate")
+    assert base.args["num_inverters"] == 2 and not _checker_warnings(lines), (base.args["num_inverters"], _checker_warnings(lines))
+    print("PASS: accept two GivTCP endpoints")
+    return 0
+
+
+def test_accept_givtcp_and_gecloud_direct():
+    """[3] GivTCP and GE Cloud report one inverter: one slot, bound to GivTCP's entities; the standby line once."""
+    base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456")])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    standby = [l for l in lines if "is reported by givtcp (local) and gecloud (cloud) - configured from givtcp" in l]
+    assert len(standby) == 1, standby
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    print("PASS: accept GivTCP and GE Cloud direct")
+    return 0
+
+
+def test_accept_givtcp_automatic_off():
+    """[4] givtcp_automatic off: nothing configured from GivTCP, entities still published."""
+    base, _, _ = _givtcp_site([_blob("AB123456")], automatic=False)
+    assert "charge_rate" not in base.args and "num_inverters" not in base.args, sorted(base.args)
+    assert "number.predbat_givtcp_0_charge_rate" in base.entities
+    print("PASS: accept givtcp_automatic off")
+    return 0
+
+
+def test_accept_givtcp_power_ignore():
+    """[5] givtcp_rest_power_ignore: the power and voltage keys keep their apps.yaml values."""
+    apps_yaml = {"battery_power": ["sensor.my_battery_power"], "pv_power": ["sensor.my_pv_power"], "grid_power": ["sensor.my_grid_power"], "load_power": ["sensor.my_load_power"], "battery_voltage": ["sensor.my_voltage"]}
+    base, _, _ = _givtcp_site([_blob("AB123456")], apps_yaml=apps_yaml, extra_args={"givtcp_rest_power_ignore": True})
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"]
+    print("PASS: accept GivTCP power ignore")
+    return 0
+
+
+def test_accept_givtcp_user_load_today():
+    """[6] A load_today sensor the user named in apps.yaml is kept."""
+    base, _, _ = _givtcp_site([_blob("AB123456")], apps_yaml={"load_today": ["sensor.my_load_today"]})
+    assert base.args["load_today"] == ["sensor.my_load_today"], base.args.get("load_today")
+    print("PASS: accept user load_today kept")
+    return 0
+
+
+def test_accept_gecloud_ems_keeps_givtcp_standby():
+    """[10] GE Cloud reports an EMS for the inverter GivTCP reads directly: GE Cloud configures it, GivTCP waits, one line says why."""
+    base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456", composition="ems")])
+    assert base.args["charge_rate"] == ["number.predbat_gecloud_AB123456_battery_charge_rate"], base.args.get("charge_rate")
+    ems = [l for l in lines if "configured from gecloud, givtcp cannot drive it as ems yet" in l]
+    assert len(ems) == 1, ems
+    print("PASS: accept GE Cloud EMS keeps GivTCP on standby")
+    return 0
+
+
+def test_accept_gateway_two_aios_local_wins():
+    """[12] A GivTCP Gateway endpoint fronting two AIOs and GE Cloud's Gateway record: one slot, from GivTCP."""
+    aios = ["AA111111", "BB222222"]
+    base, _, _ = _givtcp_site([_blob("GW000001", "Gateway", aios)], gecloud_records=[_ge_record("GW000001", composition="gateway", serials=aios)])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    print("PASS: accept Gateway, local wins")
+    return 0
+
+
+def test_accept_gateway_beats_aio_endpoint():
+    """[13] A GivTCP Gateway endpoint fronting two AIOs plus an endpoint for one of them: one slot, from the Gateway."""
+    base, _, _ = _givtcp_site([_blob("GW000001", "Gateway", ["AA111111", "BB222222"]), _blob("AA111111")])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    print("PASS: accept Gateway beats its AIO endpoint")
+    return 0
+
+
+def test_accept_gateway_one_aio_uses_aio():
+    """[14] A Gateway fronting one AIO plus the AIO's endpoint: the AIO drives, the Gateway takes no slot - with GE Cloud too."""
+    blobs = [_blob("GW000001", "Gateway", ["AA111111"]), _blob("AA111111")]
+    base, _, _ = _givtcp_site(blobs)
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_1_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    base, _, _ = _givtcp_site(blobs, gecloud_records=[_ge_record("AA111111")])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_1_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    print("PASS: accept one-AIO Gateway uses the AIO")
+    return 0
+
+
+def test_accept_gateway_one_aio_no_endpoint():
+    """[15] A Gateway fronting one AIO and no AIO endpoint: no GivTCP slot, one GivTCP warning."""
+    base, _, lines = _givtcp_site([_blob("GW000001", "Gateway", ["AA111111"])])
+    assert "charge_rate" not in base.args, base.args.get("charge_rate")
+    line = "Warn: GivTCP: the Gateway at http://givtcp0:6345 has one AIO (AA111111) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest"
+    assert lines.count(line) == 1, [l for l in lines if "Gateway" in l]
+    print("PASS: accept one-AIO Gateway with no AIO endpoint")
+    return 0
+
+
+def test_accept_givtcp_template_after_gecloud():
+    """[1 with 3] The GivTCP template on a REST-only install with GE Cloud configured first: GivTCP takes the template slot, GE Cloud's slot goes, nothing is left empty."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://givtcp0:6345"], "charge_rate": ["number.givtcp_{geserial}_battery_charge_rate"]}
+    base, _, lines = _givtcp_site([_blob("AB123456")], apps_yaml=apps_yaml, gecloud_records=[_ge_record("AB123456")])
+    assert base.args["num_inverters"] == 1 and base.args["inverter_type"] == ["GE"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    assert not [l for l in lines if "stop on it" in l], [l for l in lines if "Inverter slot" in l]
+    print("PASS: accept GivTCP template after GE Cloud")
+    return 0
+
+
+def test_accept_gateway_before_aios_have_charged():
+    """A GivTCP Gateway fronting two AIOs before either has charged today (no AIO sections): still one inverter, driven through the Gateway."""
+    from tests.test_givtcp_component import _aged_blob
+
+    base, _, lines = _givtcp_site([_aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111", "BB222222"], listed=0)])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    assert not [l for l in lines if "cannot control it" in l], lines
+    print("PASS: accept Gateway before its AIOs have charged")
+    return 0
+
+
+def test_accept_givtcp_with_real_gecloud_checkers_quiet():
+    """[3] A real GE Cloud component and GivTCP for one inverter: one slot from GivTCP, and neither checker logs a warning."""
+    base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_serials=["AB123456"])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    assert not _checker_warnings(lines, "GivTCP") and not _checker_warnings(lines, "GECloud"), _checker_warnings(lines, "GivTCP") + _checker_warnings(lines, "GECloud")
+    assert any(l.startswith("Info: GECloud: inverter 0 (AB123456) is configured from givtcp") for l in lines), [l for l in lines if "GECloud" in l]
+    print("PASS: accept GivTCP with a real GE Cloud, both checkers quiet")
+    return 0
+
+
+def test_accept_real_gateway_capture():
+    """GivTCP's own recorded Gateway output: one Predbat inverter, driven through the Gateway - alone, and beside GE Cloud's Gateway record."""
+    from tests.test_givtcp_component import _gateway_capture
+
+    base, _, _ = _givtcp_site([_gateway_capture()])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    base, _, lines = _givtcp_site([_gateway_capture()], gecloud_records=[_ge_record("GW2412G000", composition="gateway", serials=["CH2414G000", "CH2542G000"])])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    assert [l for l in lines if "configured from givtcp" in l], [l for l in lines if "reported by" in l]
+    print("PASS: accept real Gateway capture")
+    return 0
+
+
+def test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind():
+    """A GivTCP v2 inverter publishes no pause, battery voltage or discharge target: the user's own apps.yaml values for those stay, as the previous configuration left them."""
+    from tests.test_givtcp_component import _aged_blob
+
+    blob = _aged_blob(1, serial="AB123456")
+    blob["Stats"]["GivTCP_Version"] = "2.4.0"
+    blob["Power"]["Power"].pop("Battery_Voltage", None)
+    apps_yaml = {"pause_mode": ["select.my_pause_mode"], "battery_voltage": ["sensor.my_battery_voltage"], "discharge_target_soc": ["number.my_discharge_target"]}
+    base, _, _ = _givtcp_site([blob], apps_yaml=apps_yaml)
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    print("PASS: accept GivTCP keeps user values the inverter cannot bind")
+    return 0
+
+
+def test_accept_givtcp_native_entities_beat_template_values():
+    """Where the inverter does publish one of those controls, Predbat's own GivTCP entity replaces the template's, as before."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://givtcp0:6345"], "pause_mode": ["select.givtcp_{geserial}_battery_pause_mode"]}
+    base, _, _ = _givtcp_site([_blob("AB123456")], apps_yaml=apps_yaml)
+    assert base.args["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], base.args.get("pause_mode")
+    print("PASS: accept GivTCP native entities beat template values")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
     failures += test_configures_on_report()
+    failures += test_standby_info_logged_once()
+    failures += test_standby_records_exposed()
+    failures += test_standby_ems_line()
     failures += test_not_opted_in_is_not_configured()
     failures += test_unchanged_report_writes_nothing()
     failures += test_second_device_leaves_first_alone()
@@ -1981,6 +2274,23 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_template_unexpanded()
     failures += test_accept_user_invert_replaced_warns()
     failures += test_accept_givtcp_rest_manual()
+    failures += test_accept_givtcp_template_rest_only()
+    failures += test_accept_givtcp_two_endpoints()
+    failures += test_accept_givtcp_and_gecloud_direct()
+    failures += test_accept_givtcp_automatic_off()
+    failures += test_accept_givtcp_power_ignore()
+    failures += test_accept_givtcp_user_load_today()
+    failures += test_accept_gecloud_ems_keeps_givtcp_standby()
+    failures += test_accept_gateway_two_aios_local_wins()
+    failures += test_accept_gateway_beats_aio_endpoint()
+    failures += test_accept_gateway_one_aio_uses_aio()
+    failures += test_accept_gateway_one_aio_no_endpoint()
+    failures += test_accept_givtcp_template_after_gecloud()
+    failures += test_accept_gateway_before_aios_have_charged()
+    failures += test_accept_givtcp_with_real_gecloud_checkers_quiet()
+    failures += test_accept_real_gateway_capture()
+    failures += test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind()
+    failures += test_accept_givtcp_native_entities_beat_template_values()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()
     return failures

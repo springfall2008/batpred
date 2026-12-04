@@ -428,7 +428,17 @@ class ComponentBase(ABC):
             return {}
         return dict(coordinator.slot_map)
 
-    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False):
+    def discovery_standby(self):
+        """This component's standby entries from the coordinator's last pass: records another source configures instead (see Coordinator.standby_records()).
+
+        [] when there is no coordinator.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return []
+        return coordinator.standby_records(self.component_name)
+
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
         """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
 
         False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
@@ -437,7 +447,7 @@ class ComponentBase(ABC):
         coordinator = self._coordinator()
         if not coordinator:
             return False
-        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only)
+        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, fallback_user_settings=fallback_user_settings)
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.

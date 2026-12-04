@@ -209,6 +209,14 @@ until Predbat next starts with the pattern already matched. Discovery takes the 
 Warn: Coordinator: Inverter slot 0: gecloud inverter ce1234g567 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
+A GivTCP inverter also takes over the manual slot whose `givtcp_rest` entry is its own endpoint URL (compared without
+surrounding spaces or a trailing `/`). On a REST-only install the template's `{geserial}` entities never resolve, so the URL is
+the only thing naming the inverter:
+
+```text
+Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
 So an install still carrying the `givenergy_cloud.yaml` template bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
 `inverter_mode`, where your value stays. Any other manual slot naming the same serial is cleared,
@@ -234,6 +242,26 @@ been silent for more than five days - the slots compact (see Slots above), so di
 its own. The one empty slot that can remain is your own: an `apps.yaml` slot with no `inverter_type`
 below a slot you configured by hand, once the inverter discovery placed there has gone. It gets the
 warning and errors above; give it an `inverter_type` or remove it.
+
+### One inverter, two components
+
+When two components that discovery configures report the same inverter - records sharing a serial, or a Gateway record and the
+inverters behind it - discovery configures it once, from one of them:
+
+- A record that describes how the hardware is driven more completely wins: an EMS record over a Gateway record over a plain
+  inverter record, since driving the inverters behind an EMS or Gateway directly would fight it.
+- Then the local connection (`connection: local`, GivTCP) over the cloud (GE Cloud).
+
+The other records wait on standby: they are not configured, and they are listed under `observations.bindings.standby` with the
+source configuring that inverter instead and the slot it uses. The log says so once:
+
+```text
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet
+```
+
+An inverter keeps its slot when the source configuring it changes. GivTCP records carry their endpoint URL as
+`hardware_ids.rest_url`, which is how a manual `givtcp_rest` slot is matched.
 
 ### The bindings in the catalogue
 
@@ -466,6 +494,22 @@ bool - anything else is dropped with a warning - and `false` is a fact, kept lik
 feeds the `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)); pass it to
 `inverter_record(..., hybrid=...)`. See the design in
 `docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md`.
+
+The structural field `connection` says how the component reaches the device: `local` (its own
+connection on your network) or `cloud` (a vendor's cloud API). Every inverter record Predbat drives
+must carry it; any other value is dropped with a warning. When two components report the same inverter,
+discovery configures it from one of them and prefers the local one (see the design in
+`docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md`). Pass it to
+`inverter_record(..., connection=...)`; it is a constant per component:
+
+| Component | `connection` |
+| --------- | ------------ |
+| GivTCP, Gateway | `local` |
+| AlphaESS, Deye, Enphase, Fox, GE Cloud, Growatt, Hanchu, Sigenergy, Solis, SolaX, Sunsynk, Teslemetry | `cloud` |
+
+The structural field `online` says whether the component currently holds fresh data for the device: its
+last read succeeded and the data is no more than 10 minutes old. It must be a bool, and is left out by a
+component that does not say. GivTCP and GE Cloud report it.
 
 ### Writing a reporter
 

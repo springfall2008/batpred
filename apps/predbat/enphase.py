@@ -1670,6 +1670,7 @@ class EnphaseAPI(ComponentBase):
         ac_batteries = site_flags.get("hasEncharge") is True or site_flags.get("hasAcb") is True
         record = inverter_record(
             "enphase:{}".format(envoy),
+            connection="cloud",
             inverter_type="EnphaseCloud",
             composition="gateway",
             serials=batteries,

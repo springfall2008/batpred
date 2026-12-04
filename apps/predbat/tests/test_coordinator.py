@@ -1267,10 +1267,57 @@ def test_published_catalogue_refuses_credentials():
     print("PASS: credentials are refused")
     return 0
 
+def test_connection_kept_when_valid():
+    """A record's connection survives validation when it is local or cloud."""
+    logs = []
+    cleaned = validate_report({"inverters": [inverter_record("a:1", inverter_type="GE", connection="local", online=True)]}, "a", logs.append)
+    record = cleaned["inverters"][0]
+    assert record["connection"] == "local" and record["online"] is True, record
+    assert not logs, logs
+    print("PASS: connection and online kept when valid")
+    return 0
+
+
+def test_connection_invalid_dropped_and_logged():
+    """Any other connection is dropped with one Warn line; the record is kept."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "inverter_type": "GE", "connection": "lan"}]}, "a", logs.append)
+    assert "connection" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters connection 'lan' is not local or cloud - dropped"], logs
+    print("PASS: invalid connection dropped and logged")
+    return 0
+
+
+def test_online_must_be_bool():
+    """online is a bool structural field: a string is dropped with the bool warning."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "online": "yes"}]}, "a", logs.append)
+    assert "online" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters online is not a bool - dropped"], logs
+    print("PASS: online must be a bool")
+    return 0
+
+
+def test_standby_line_within_one_source():
+    """An AIO endpoint behind the same component's Gateway endpoint: the line says the Gateway drives it, not that the source cannot."""
+    from coordinator import standby_line
+
+    bindings = {"inverters": [{"slot": 0, "origin": "discovered", "source": "givtcp", "device_id": "givtcp:GW000001", "serials": ["aa111111", "bb222222", "gw000001"], "connection": "local", "composition": "gateway"}]}
+    entry = {"source": "givtcp", "device_id": "givtcp:AA111111", "serials": ["aa111111"], "connection": "local", "composition": "direct", "active_source": "givtcp", "active_composition": "gateway", "shadows": 0}
+    line = standby_line(entry, bindings)
+    assert line == "Coordinator: inverter slot 0: aa111111 is reported by givtcp on its own and behind its gateway - configured through the gateway", line
+    print("PASS: standby line within one source")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
     failures += test_report_keeps_valid_containers()
+    failures += test_connection_kept_when_valid()
+    failures += test_connection_invalid_dropped_and_logged()
+    failures += test_online_must_be_bool()
+    failures += test_standby_line_within_one_source()
     failures += test_published_catalogue_keeps_account_ids_readable()
     failures += test_published_catalogue_keeps_long_digit_runs_readable()
     failures += test_published_catalogue_keeps_location_readable()

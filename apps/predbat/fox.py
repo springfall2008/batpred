@@ -2759,6 +2759,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "fox:{}".format(serial),
+                    connection="cloud",
                     inverter_type="FoxCloud" if drives_it else None,
                     composition="direct",
                     hybrid=fox_model_hybrid(detail),

@@ -606,6 +606,7 @@ class SolaxAPI(ComponentBase):
             inverters.append(
                 inverter_record(
                     "solax:{}".format(serials[0]),
+                    connection="cloud",
                     inverter_type="SolaxCloud",
                     composition="direct",
                     serials=serials if len(serials) > 1 else None,

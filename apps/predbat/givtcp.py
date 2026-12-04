@@ -34,10 +34,12 @@ that owns it now rather than Inverter.
 """
 
 import asyncio
+import copy
 import re
 
+from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
-from coordinator import inverter_record
+from coordinator import ONLINE_MAX_AGE, inverter_record
 from utils import dp4, givenergy_model_is_hybrid
 from givtcp_rest import GivTCPRest, InverterRestState
 
@@ -293,6 +295,46 @@ GIVTCP_ENERGY_TODAY_FIELDS = {
 # Applied per key, so naming one of these by hand does not opt the others out.
 GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit",)
 
+# Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
+# reason. check_automatic_config() logs these at Info, never as a warning.
+GIVTCP_FLEET_GATED = "the previous automatic configuration binds it only when every inverter supports it, discovery per inverter (spec D10)"
+# The keys the previous automatic configuration claimed only where every inverter supported them, leaving the user's
+# apps.yaml value otherwise. Discovery binds them per inverter, and keeps the user's own value at an inverter whose record
+# cannot bind one (fallback_user_settings), rather than clearing it: a hand-set charge_limit_enable or battery_voltage
+# survives on an inverter GivTCP cannot control it on, while Predbat's own entity still replaces the template's elsewhere
+GIVTCP_FALLBACK_USER_SETTINGS = ("pause_mode", "pause_start_time", "pause_end_time", "charge_limit_enable", "battery_voltage", "discharge_target_soc")
+
+GIVTCP_KNOWN_DIFFERENCES = {
+    "pause_mode": GIVTCP_FLEET_GATED,
+    "pause_start_time": GIVTCP_FLEET_GATED,
+    "pause_end_time": GIVTCP_FLEET_GATED,
+    "charge_limit_enable": GIVTCP_FLEET_GATED,
+    "battery_voltage": GIVTCP_FLEET_GATED,
+    "discharge_target_soc": GIVTCP_FLEET_GATED,
+}
+
+
+def apply_givtcp_legacy_bindings(bound, args, apps_yaml):
+    """
+    A copy of args with _legacy_bindings() output applied as the previous automatic configuration wrote it. Pure.
+
+    A GIVTCP_AUTO_CONFIG_USER_WINS_KEYS key is left alone where apps_yaml (the snapshot) gives it a value other than the
+    bound one, as set_arg_auto(..., overwrite=False) did; every other key is written as set_arg() did, None deleting it.
+    """
+    result = copy.deepcopy(args or {})
+    snapshot = apps_yaml or {}
+    for setting, value in bound.items():
+        if setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS:
+            raw_value = snapshot.get(setting)
+            if raw_value is not None and raw_value != value:
+                continue
+        if value is None:
+            result.pop(setting, None)
+        else:
+            result[setting] = copy.deepcopy(value)
+    return result
+
+
 # Everything else the Energy block carries, as key -> (section, field). From the same snapshot at no
 # extra cost, and published but NOT auto-configured: Predbat has no apps.yaml key that consumes a
 # battery flow or a lifetime counter, so there is nothing to point at them.
@@ -482,6 +524,10 @@ class GivTCPComponent(ComponentBase):
         # holds the indices that actually answered, and is what drives automatic_config().
         self.discovered = []
         self.discovery_done = False
+        # The endpoints that returned data on the last poll: a record is online only while its endpoint is one of them
+        self.last_answered = set()
+        # Gateway URLs whose "cannot control its one AIO" warning has been logged
+        self.gateway_warned = set()
         # Which inverters have had their identity logged. Version, firmware and serial are worth
         # saying once when an inverter is first seen, not every 60s poll for the life of the
         # process - Inverter.__init__ used to report this off a REST read of its own.
@@ -499,11 +545,11 @@ class GivTCPComponent(ComponentBase):
         # published points the arg at a non-existent entity, and get_arg then returns its default
         # instead of the user's own apps.yaml value.
         self.published_discovery = {}
-        # What each key held before automatic_config() first claimed it. A capability-gated claim is
-        # made on the fleet as it stands, which can include gap slots whose endpoint has not answered
-        # yet; if that endpoint turns out to lack the capability, the re-run hands the key back to
-        # this value rather than leaving the stale claim in place until restart.
-        self.claimed_from = {}
+        # automatic_config()'s once-only warnings: no coordinator to configure through, and each URL that has not answered
+        self.automatic_unavailable_warned = False
+        self.unanswered_warned = set()
+        # check_automatic_config() lines already logged, so each says itself once per process
+        self.automatic_check_logged = set()
         # publish_data() runs every poll; the unsupported-model notice is per inverter and only
         # worth saying once rather than every 60 seconds for the life of the process
         self.discharge_target_warned = {}
@@ -573,6 +619,7 @@ class GivTCPComponent(ComponentBase):
             # An endpoint that has never been adopted is not a failure - the shipped apps.yaml
             # over-provisions givtcp_rest, so a placeholder entry is the normal case. Only the
             # inverters actually being managed count against the component's health.
+            self.last_answered = set(answered)
             failed = [n for n in self.discovered if n not in answered]
             for n in failed:
                 self.log("Warn: GivTCP: inverter {} at {} did not respond - its entities are now stale, and the component will go into error if this continues".format(n, self.rest[n].inverter.rest_api))
@@ -600,6 +647,14 @@ class GivTCPComponent(ComponentBase):
         # this cycle's report is built over the fleet publish_data() actually published for, so it
         # is unchanged and files nothing; the next cycle republishes the grown fleet first, and the
         # report that finally fires sees real entities.
+        #
+        # On the first cycle with data, opt in to the coordinator first (automatic_config() files the report itself once
+        # it has): a report filed before the opt-in would let another component's configure pass in between see GivTCP
+        # as a component that configures inverters itself, and log that it is not supported.
+        if not self.automatic_config_done:
+            await self.automatic_config()
+            self.configured_for = list(self.discovered)
+            self.automatic_config_done = True
         self.refresh_discovery()
 
         if rediscover:
@@ -641,6 +696,8 @@ class GivTCPComponent(ComponentBase):
             if not data:
                 continue
             rest.inverter.rest_data = data
+            # It answered this cycle, so its record is online from the first report that carries it
+            self.last_answered.add(n)
             # The order of self.discovered carries no meaning: automatic_config() fills Predbat
             # inverter n from REST endpoint n whatever order the endpoints answered in (#5209).
             self.discovered.append(n)
@@ -943,16 +1000,14 @@ class GivTCPComponent(ComponentBase):
         return values
 
     async def automatic_config(self):
-        """Point Predbat's standard entity-based apps.yaml keys at the entities this component publishes."""
-        # What gets claimed is driven by the endpoints that answered discovery, not by the length of
-        # the configured givtcp_rest list: no slot is claimed past the highest endpoint that
-        # answered, so the template's trailing placeholder URLs never become inverters. Below that
-        # endpoint Predbat inverter n has to be REST endpoint n (#5209), so a slot whose endpoint has
-        # not answered is claimed too - with the user's own configuration where there is one, and
-        # otherwise with the entities that endpoint will publish once it does. Until then Predbat
-        # plans that inverter without live data, which is the cost of not renumbering the fleet
-        # around it; the warning below says so. Past the highest endpoint the fleet can still come
-        # out larger, but only where the user asked for it: see n_inverters below.
+        """
+        Hand this component's inverters to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        GivTCP never writes an inverter binding itself any more: it opts in to the coordinator, which binds the entities
+        each record names, and check_automatic_config() compares that with _legacy_bindings(). givtcp_rest_power_ignore
+        skips the power and voltage keys; the energy totals and export_limit keep a value the user set in apps.yaml. With no
+        coordinator (a bare base) it logs one warning and configures nothing.
+        """
         if not self.automatic:
             self.log("Info: GivTCP: givtcp_automatic is off - publishing entities but leaving apps.yaml to you")
             return
@@ -962,7 +1017,44 @@ class GivTCPComponent(ComponentBase):
             self.log("Warn: GivTCP automatic_config: no inverters discovered, skipping configuration")
             return
 
-        n_discovered = len(discovered)
+        self.log("GivTCP: discovery configures the inverters from this component's report")
+        for n in range(len(self.rest)):
+            url = self.rest[n].inverter.rest_api
+            if n not in discovered and n < max(discovered) and url not in self.unanswered_warned:
+                self.unanswered_warned.add(url)
+                self.log("Warn: GivTCP: no inverter has answered yet at {} - it is not configured until it answers".format(url))
+
+        skip_settings = ()
+        if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
+            self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
+            skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
+
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False, fallback_user_settings=GIVTCP_FALLBACK_USER_SETTINGS):
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+        elif not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: GivTCP: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+
+        # Not gated on the claim: in a mixed fleet the key stays unclaimed, yet an inverter that does
+        # report its limit can still show a hand-typed figure is stale
+        self._note_export_limit_mismatch(claimed="export_limit" in self._legacy_bindings())
+
+    def _legacy_bindings(self):
+        """
+        What the previous automatic configuration bound: {setting: value}, the value it wrote for each key it claimed. Pure - writes nothing, logs nothing.
+
+        Kept only so check_automatic_config() can compare against it, as GE Cloud keeps its own; to be removed once
+        discovery is trusted. The body is the one automatic_config() ran before discovery configured GivTCP: Predbat
+        inverter n is REST endpoint n (#5209), the fleet only grows (#5029), and each capability-gated key is claimed
+        only when every managed inverter supports it. A key it would not claim is absent. A
+        GIVTCP_AUTO_CONFIG_USER_WINS_KEYS key was written with overwrite=False, so the user's apps.yaml value won;
+        apply_givtcp_legacy_bindings() applies that rule. {} when nothing has been discovered.
+        """
+        discovered = self.discovered
+        if not discovered:
+            return {}
+
         # Predbat inverter n is REST endpoint n, so the fleet reaches at least the highest endpoint
         # that answered. It only ever grows here: an inverter this component cannot discover -
         # another vendor's, or one configured by hand - is still part of the fleet, so writing the
@@ -970,23 +1062,7 @@ class GivTCPComponent(ComponentBase):
         # (#5029).
         n_covered = max(discovered) + 1
         n_inverters = max(n_covered, self._configured_num_inverters())
-        self.log("GivTCP: configuring Predbat for {} discovered inverter(s)".format(n_discovered))
-        # The two kinds of slot that did not answer are treated differently by _per_endpoint_values(),
-        # so they are reported separately: a gap below the highest endpoint that answered is bound
-        # to its own endpoint's entities wherever nothing is configured for it, a slot past it is
-        # only ever left as configured.
-        gap = [n for n in range(n_covered) if n not in discovered]
-        tail = list(range(n_covered, n_inverters))
-        if gap:
-            self.log(
-                "Warn: GivTCP: no inverter has answered yet at {} - Predbat inverter(s) {} keep their own slot and are bound to that endpoint's entities wherever nothing is configured for them, so they are planned without live data until it answers. Remove the URL from givtcp_rest if that inverter no longer exists.".format(
-                    ", ".join(self.rest[n].inverter.rest_api for n in gap), ", ".join(str(n) for n in gap)
-                )
-            )
-        if tail:
-            self.log("Info: GivTCP: {} inverter(s) are configured and {} answered here - leaving inverter(s) {} as configured".format(n_inverters, n_discovered, ", ".join(str(n) for n in tail)))
-        self.set_arg_auto("inverter_type", self._per_endpoint_values("inverter_type", lambda n: "GE", n_inverters))
-        self.set_arg_auto("num_inverters", n_inverters)
+        bound = {"inverter_type": self._per_endpoint_values("inverter_type", lambda n: "GE", n_inverters), "num_inverters": n_inverters}
 
         keys = list(GIVTCP_AUTO_CONFIG_KEYS)
 
@@ -995,14 +1071,10 @@ class GivTCPComponent(ComponentBase):
         # power sensors (see docs/apps-yaml.md). Claiming those keys here would silently override
         # exactly the config they set it to protect. It is a per-inverter arg, but these keys are
         # written as one whole list, so any inverter opting out leaves all of them to the user.
-        if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
-            self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
-        else:
+        if not any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
             keys += GIVTCP_AUTO_CONFIG_POWER_KEYS
             if all("battery_voltage" in self.published_discovery.get(n, set()) for n in discovered):
                 keys += GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS
-            else:
-                self.log("Info: GivTCP: battery voltage is only reported by GivTCP v3 - leaving battery_voltage to your apps.yaml config")
 
         # Discovery keys are claimed per key, and only where every managed inverter actually
         # published that sensor. Claiming one that was never published leaves the arg pointing at a
@@ -1013,8 +1085,6 @@ class GivTCPComponent(ComponentBase):
         for key in GIVTCP_AUTO_CONFIG_DISCOVERY_KEYS + GIVTCP_AUTO_CONFIG_SCHEDULE_KEYS:
             if all(key in self.published_discovery.get(n, set()) for n in discovered):
                 keys.append(key)
-            else:
-                self.log("Info: GivTCP: {} is not reported by every inverter - leaving it to your apps.yaml config".format(key))
 
         # battery_temperature_history has to follow battery_temperature. The forward temperature
         # prediction is built from it, so a different sensor - typically the GivTCP template's
@@ -1026,54 +1096,31 @@ class GivTCPComponent(ComponentBase):
 
         if all(self.rest[n].battery_soh() is not None for n in discovered):
             keys += GIVTCP_AUTO_CONFIG_SCALING_KEYS
-        else:
-            self.log("Info: GivTCP: no design capacity reported by every inverter - leaving battery_scaling to your apps.yaml config")
 
         if all(self.rest[n].charge_target_enabled is not None for n in discovered):
             keys += GIVTCP_AUTO_CONFIG_CHARGE_ENABLE_KEYS
-        else:
-            self.log("Info: GivTCP: Enable_Charge_Target is not reported by every inverter - leaving charge_limit_enable to your apps.yaml config")
 
         if all(self.rest[n].rest_v3 and not discharge_target_unsupported(self.rest[n]) for n in discovered):
             keys += GIVTCP_AUTO_CONFIG_DISCHARGE_TARGET_KEYS
-        else:
-            self.log("Info: GivTCP: the export target register needs GivTCP v3 and a model that supports it on every inverter - leaving discharge_target_soc to your apps.yaml config")
 
-        if not all(self.rest[n].rest_v3 for n in discovered):
-            self.log("Info: GivTCP: pause control needs GivTCP v3 on every inverter - leaving pause_mode/pause_start_time/pause_end_time to your apps.yaml config")
-        else:
+        if all(self.rest[n].rest_v3 for n in discovered):
             if all(self.rest[n].pause_mode_supported for n in discovered):
                 keys += GIVTCP_AUTO_CONFIG_PAUSE_MODE_KEYS
-            else:
-                self.log("Info: GivTCP: Battery_pause_mode is not reported by every inverter - leaving pause_mode to your apps.yaml config")
 
             if all(self.rest[n].pause_slots_supported for n in discovered):
                 keys += GIVTCP_AUTO_CONFIG_PAUSE_SLOT_KEYS
-            else:
-                self.log("Info: GivTCP: the battery pause time slots are not reported by every inverter - leaving pause_start_time/pause_end_time to your apps.yaml config")
-
-        # A key claimed on an earlier run whose gate has since failed - typically a late endpoint
-        # adopted on re-probe that lacks the capability the earlier fleet had - goes back to what it
-        # held before. Left alone, its gap-slot entry points at an entity that endpoint will never
-        # publish, so get_arg returns its default instead of the user's own apps.yaml value.
-        for key in [key for key in self.claimed_from if key not in keys]:
-            self.log("Info: GivTCP: {} is no longer supported by every managed inverter - handing it back to your apps.yaml config".format(key))
-            self.set_arg(key, self.claimed_from.pop(key))
 
         for key in keys:
-            if key not in self.claimed_from:
-                previous = self._configured_value(key)
-                self.claimed_from[key] = list(previous) if isinstance(previous, list) else previous
             domain, _, _ = GIVTCP_CONTROLS.get(key, (None, None, None))
             domain = domain or "sensor"
             if key == "battery_scaling":
-                self.set_arg_auto(key, self._per_endpoint_values(key, lambda n: self._entity_id("sensor", n, "battery_dod_soh"), n_inverters))
+                bound[key] = self._per_endpoint_values(key, lambda n: self._entity_id("sensor", n, "battery_dod_soh"), n_inverters)
                 continue
             if key == "battery_temperature_history":
                 # Read as history, but unlike the energy totals the user's sensor does not win: the
                 # prediction looks back only 24 hours and holds the current temperature flat until
                 # history builds, so repointing it costs at most a day of trend, not the plan.
-                self.set_arg_auto(key, self._entity_id("sensor", min(discovered), "battery_temperature"))
+                bound[key] = self._entity_id("sensor", min(discovered), "battery_temperature")
                 continue
             # Indexed by REST endpoint, not by position: _parse_entity feeds self.rest[n] on every
             # write, so renumbering would route the surviving inverter's writes at a dead client.
@@ -1081,11 +1128,108 @@ class GivTCPComponent(ComponentBase):
             # overwrite=False on the history-bearing energy totals leaves a sensor the user named
             # themselves in place, so its recorded history survives - set_arg_auto still fills the
             # key in when they named nothing.
-            self.set_arg_auto(key, self._per_endpoint_values(key, lambda n, domain=domain, key=key: self._entity_id(domain, n, key), n_inverters), overwrite=key not in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS)
+            bound[key] = self._per_endpoint_values(key, lambda n, domain=domain, key=key: self._entity_id(domain, n, key), n_inverters)
 
-        # Not gated on the claim: in a mixed fleet the key stays unclaimed, yet an inverter that does
-        # report its limit can still show a hand-typed figure is stale
-        self._note_export_limit_mismatch(claimed="export_limit" in keys)
+        return bound
+
+    def check_automatic_config(self, slots):
+        """
+        Compare _legacy_bindings() with live args for the slots discovery gave this component's inverters; log and return one line per unexpected difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Each discovered endpoint
+        n is found by its device_id in discovery_slot_map() (slots, the coordinator's per-record list, is accepted for the
+        interface and not needed). An endpoint with no slot that is on the coordinator's standby list or is a Gateway that
+        cannot be driven is skipped (the coordinator and build_discovery() already say why); any other is one Warn line.
+        Legacy entry n is compared with args at that slot; SUMMED_SETTINGS as an ordered subsequence; scalars and
+        SITE_SETTINGS directly; num_inverters not at all; a skipped setting never. A difference on a
+        GIVTCP_KNOWN_DIFFERENCES key, or on a user-wins key where apps.yaml gives the slot a value, is an Info line with
+        its reason; any other is a Warn line, returned. Each distinct line is logged once per process.
+
+        Threading contract, as GE Cloud's: synchronous, no I/O, takes no lock of its own (discovery_standby() reads the
+        coordinator's bindings briefly under its lock, in the coordinator's documented order), never calls refresh_discovery() or
+        allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives [].
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: GivTCP: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged.add(line)
+            self.log(line)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        not_driven = {self._device_id(n) for n in self.discovered if self._gateway_not_driven(n)}
+        skipped = set(GIVTCP_AUTO_CONFIG_POWER_KEYS) | set(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS) if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in self.discovered) else set()
+        args = self.base.args
+        warnings = []
+        known = []
+        slots = {}
+        # An inverter another source configures (standby) is not compared, and while any is, neither are the site totals
+        # and site settings it would have fed: the source driving it binds those (as GE Cloud's checker does)
+        any_standby = any(self._device_id(n) in standby for n in self.discovered)
+        for n in sorted(self.discovered):
+            device_id = self._device_id(n)
+            slot = slot_of.get(device_id)
+            if slot is None:
+                if device_id not in standby and device_id not in not_driven:
+                    line = "Warn: GivTCP: discovery gave inverter {} ({}) no slot, the previous automatic configuration would configure it".format(n, self.rest[n].inverter.rest_api)
+                    warnings.append(line)
+                    self._log_check_once(line)
+                continue
+            slots[n] = slot
+
+        def differs(setting, where, actual, expected, slot=None):
+            """Classify and log one difference."""
+            reason = GIVTCP_KNOWN_DIFFERENCES.get(setting)
+            if reason is None and setting in GIVTCP_RECORD_DUMMIED_KEYS:
+                reason = "inverter.py replaces it with a dummy for GE, so the discovery record leaves it out"
+            user_value = self.apps_yaml_value(setting)
+            # Kept where apps.yaml gives the slot a value, or one single value for every slot, as the coordinator keeps it
+            if reason is None and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS and slot is not None and (slot_value(user_value, slot) is not None or (user_value is not None and not isinstance(user_value, (list, tuple)))):
+                reason = "the user's apps.yaml value for the slot is kept"
+            if reason is not None:
+                known.append(setting)
+                self._log_check_once("Info: GivTCP: discovery differs on {} ({}): {} is {}, the previous automatic configuration would set {}".format(setting, reason, where, actual, expected))
+            else:
+                line = "Warn: GivTCP: discovery set {} to {}, the previous automatic configuration would set {}".format(where, actual, expected)
+                warnings.append(line)
+                self._log_check_once(line)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters" or setting in skipped:
+                continue
+            live = args.get(setting)
+            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+                continue
+            if setting in SITE_SETTINGS or not isinstance(value, list):
+                if live != value:
+                    differs(setting, setting, live, value)
+            elif setting in SUMMED_SETTINGS:
+                expected = [slot_value(value, n) for n in sorted(slots) if slot_value(value, n) is not None]
+                entries = iter(live if isinstance(live, (list, tuple)) else ([] if live is None else [live]))
+                # A subsequence: each legacy entry for a configured endpoint is found, in order, in what is left of the live list
+                if not all(any(entry == candidate for candidate in entries) for entry in expected):
+                    differs(setting, setting, live, value, slot=min(slots.values()) if slots else None)
+            else:
+                for n, slot in sorted(slots.items()):
+                    expected = slot_value(value, n)
+                    if slot_value(live, slot) != expected:
+                        differs(setting, "{}[{}]".format(setting, slot), slot_value(live, slot), expected, slot=slot)
+
+        if not warnings:
+            self._log_check_once("GivTCP: discovery configuration matches the previous automatic configuration{}".format(" apart from {} known difference(s)".format(len(set(known))) if known else ""))
+        return warnings
 
     def _note_export_limit_mismatch(self, claimed):
         """
@@ -1228,13 +1372,40 @@ class GivTCPComponent(ComponentBase):
         Reporting is independent of self.automatic: the catalogue records what hardware is
         physically there, not whether this component wired Predbat's apps.yaml to it - that
         distinction is what the report's own "automatic" flag is for, not a gate on reporting here.
+
+        Every record is connection "local", online while its endpoint answered the last poll with data GivTCP read no more
+        than ONLINE_MAX_AGE ago, and carries its givtcp_rest URL as hardware_ids.rest_url, which is how discovery
+        recognises the apps.yaml slot naming that endpoint. A Gateway endpoint is composition "gateway" with the AIO
+        serials GivTCP lists in serials, as GE Cloud reports a Gateway (GivTCP lists an AIO only once it has charged that
+        day, so the list can be short). One that says it fronts a single AIO (Parallel_Total_AIO_Number 1) cannot control
+        it, so it is reported with no inverter_type (never driven) and, when no endpoint here can be that AIO, one warning
+        says to add the AIO's own endpoint. A Gateway that does not give its AIO count is driven as a Gateway.
         """
         inverters = []
+        now = self.now_utc_exact
+        endpoint_serials = {self._known_serial(n).casefold() for n in self.discovered if self._known_serial(n)}
         for n in self.discovered:
             rest = self.rest[n]
-            serial = rest.serial_number
-            known_serial = serial if serial and serial != "Unknown" else None
-            device_id = "givtcp:{}".format(known_serial or rest.inverter.rest_api)
+            known_serial = self._known_serial(n)
+            device_id = self._device_id(n)
+            updated = rest.last_updated()
+            online = n in self.last_answered and (updated is None or now - updated <= ONLINE_MAX_AGE)
+            hardware_ids = {"rest_url": rest.inverter.rest_api}
+            if known_serial:
+                hardware_ids["serial"] = known_serial
+
+            aios = rest.gateway_aio_serials()
+            if self._gateway_not_driven(n):
+                # A Gateway with one AIO behind it cannot control it: the AIO's own endpoint must drive it, so this
+                # record is reported but never driven (no inverter_type). Before the AIO is listed (it has not charged
+                # today) its serial is unknown, and any other endpoint here may be it
+                others = [m for m in self.discovered if m != n]
+                aio_read_here = bool({aio.casefold() for aio in aios} & endpoint_serials) if aios else bool(others)
+                if not aio_read_here and rest.inverter.rest_api not in self.gateway_warned:
+                    self.gateway_warned.add(rest.inverter.rest_api)
+                    self.log("Warn: GivTCP: the Gateway at {} has one AIO ({}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest".format(rest.inverter.rest_api, aios[0] if aios else "unknown"))
+                inverters.append(inverter_record(device_id, connection="local", online=online, composition="gateway", control=False, serials=aios, hardware_ids=hardware_ids))
+                continue
 
             max_battery_rate = rest.max_battery_rate()
             entities = self._record_entities(n, max_battery_rate)
@@ -1273,12 +1444,15 @@ class GivTCPComponent(ComponentBase):
             inverters.append(
                 inverter_record(
                     device_id,
+                    connection="local",
+                    online=online,
                     inverter_type="GE",
-                    composition="direct",
+                    composition="gateway" if rest.is_gateway() else "direct",
+                    serials=aios if rest.is_gateway() else None,
                     functions=["solar", "battery"],
                     capabilities=dict(GIVTCP_CAPABILITIES),
                     flags=flags,
-                    hardware_ids={"serial": known_serial} if known_serial else None,
+                    hardware_ids=hardware_ids,
                     info=info,
                     ratings=ratings,
                     entities=entities,
@@ -1287,6 +1461,19 @@ class GivTCPComponent(ComponentBase):
             )
 
         return {"automatic": self.automatic, "inverters": inverters}
+
+    def _gateway_not_driven(self, n):
+        """Whether endpoint n is a Gateway that says it fronts exactly one AIO, which it cannot control: never driven. A Gateway whose count is unknown is driven, as before."""
+        return self.rest[n].gateway_aio_count() == 1
+
+    def _known_serial(self, n):
+        """Endpoint n's serial number from its last read, or None before GivTCP has reported one."""
+        serial = self.rest[n].serial_number
+        return serial if serial and serial != "Unknown" else None
+
+    def _device_id(self, n):
+        """Endpoint n's discovery device_id: givtcp:<serial>, or givtcp:<url> until a serial has been read."""
+        return "givtcp:{}".format(self._known_serial(n) or self.rest[n].inverter.rest_api)
 
     def _parse_entity(self, entity_id):
         """entity_id -> (inverter index, control name), or (None, None) if it doesn't match."""

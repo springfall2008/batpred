@@ -13,6 +13,7 @@ def _sunsynk_like_record():
     return {
         "device_id": "test:SN1",
         "inverter_type": "SunsynkCloud",
+        "connection": "cloud",
         "capabilities": {key: row.get(key, key == "target_soc_used_for_discharge") for key in CAPABILITY_KEYS},
         "entities": {
             "soc_percent": {"entity_id": "sensor.soc", "access": "r", "unit": "%"},
@@ -213,10 +214,23 @@ def test_record_binding_an_unowned_setting_fails():
     return 0
 
 
+def test_driven_record_without_connection_fails():
+    """validated_inverters() refuses a driven record with no connection, naming the device."""
+    try:
+        validated_inverters({"inverters": [{"device_id": "x:1", "inverter_type": "GE"}]})
+    except AssertionError as error:
+        assert "x:1" in str(error) and "connection" in str(error), error
+    else:
+        raise AssertionError("a record without connection passed")
+    print("PASS: driven record without connection fails the contract")
+    return 0
+
+
 def run_discovery_contract_tests(my_predbat=None):
     """Run every discovery contract test, returning the number of failures."""
     failures = 0
     failures += test_complete_record_passes()
+    failures += test_driven_record_without_connection_fails()
     failures += test_incomplete_record_fails_with_the_field_named()
     failures += test_capture_records_both_setters_and_restores_them()
     failures += test_agreement_accepts_matching_record_and_skips_exclusions()

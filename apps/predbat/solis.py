@@ -3105,6 +3105,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "solis:{}".format(sn),
+                    connection="cloud",
                     inverter_type="SolisCloud" if drives_it else None,
                     composition="direct",
                     hybrid=solis_machine_hybrid(detail.get("machine")),
