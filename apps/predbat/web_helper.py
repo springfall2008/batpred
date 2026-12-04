@@ -19,6 +19,8 @@ selectors, form controls, code editors (CodeMirror), modals, and responsive
 navigation menus.
 """
 
+from web_money import MONEY_JS
+
 
 def get_refresh_inverter_js():
     """
@@ -7121,8 +7123,12 @@ def get_plan_renderer_js():
     JavaScript renderer for client-side plan table generation from JSON data
     Includes timestamp-based change detection, 5-second polling, error handling, and stale data warnings
     """
-    text = """
+    text = (
+        """
     <script>
+"""
+        + MONEY_JS
+        + """
     // State variables
     let currentView = 'plan';
     // The History view's chosen older day (YYYY-MM-DD), or null for the default yesterday + today
@@ -7565,9 +7571,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCostStr = totals.total_cost >= 0 ?
-                    `${jsonData.currency_symbols[0]}${totals.total_cost.toFixed(2)}` :
-                    `-${jsonData.currency_symbols[0]}${Math.abs(totals.total_cost).toFixed(2)}`;
+                const totalCostStr = pbMoney(jsonData.currency_symbols[0], totals.total_cost * 100) || '';
                 html += `<td bgcolor=#FFFFFF><b>${totalCostStr}</b></td>`;
 
                 // Carbon (if enabled)
@@ -8228,7 +8232,7 @@ def get_plan_renderer_js():
         const summary = jsonData && jsonData.billing_summary;
         if (!summary) return '';
         const major = (jsonData.currency_symbols && jsonData.currency_symbols[0]) || '';
-        const money = value => (value === null || value === undefined) ? '&mdash;' : (value < 0 ? `-${major}${Math.abs(value).toFixed(2)}` : `${major}${value.toFixed(2)}`);
+        const money = value => pbMoney(major, (typeof value === 'number') ? value * 100 : null) || '&mdash;';
         const kwh = pair => (pair && pair[0] !== null && pair[1] !== null) ? `${pair[0]} vs ${pair[1]}` : (pair && pair[1] !== null ? `? vs ${pair[1]}` : '&mdash;');
         const diffColor = summary.diff > 0.005 ? '#b00' : (summary.diff < -0.005 ? '#080' : 'inherit');
         const supplier = summary.supplier ? summary.supplier.charAt(0).toUpperCase() + summary.supplier.slice(1) : 'supplier';
@@ -8423,6 +8427,7 @@ def get_plan_renderer_js():
     }
     </script>
     """
+    )
     return text
 
 
