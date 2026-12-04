@@ -3777,6 +3777,35 @@ def _test_record_gateway_one_aio_section_missing(my_predbat=None):
     return 0
 
 
+def _gateway_capture():
+    """
+    GivTCP's own recorded /readData output for a Gateway fronting two All in Ones (the giv_tcp repository's
+    tests/golden/gateway.json, read cycle 1, MIT licence), with GivTCP_Version filled in and Last_Updated_Time made fresh.
+    """
+    with open("cases/rest_v3_gateway.json", "r") as handle:
+        blob = json.load(handle)
+    blob["Stats"]["Last_Updated_Time"] = datetime.now(timezone.utc).isoformat()
+    return blob
+
+
+def _test_record_from_real_gateway_capture(my_predbat=None):
+    """A real Gateway capture: recognised as a Gateway of two AIOs, reported as composition gateway with both AIO serials, and driven."""
+    _, component = _make_component(rest_urls=["http://gw:6345"])
+    component.rest[0].inverter.rest_data = _gateway_capture()
+    _mark_discovered(component)
+    component.last_answered = {0}
+    run_async(component.publish_data())
+    rest = component.rest[0]
+    assert rest.is_gateway() and rest.gateway_aio_count() == 2, (rest.inverter_type(), rest.gateway_aio_count())
+    assert rest.gateway_aio_serials() == ["CH2414G000", "CH2542G000"], rest.gateway_aio_serials()
+    record = validated_inverters(component.build_discovery())[0]
+    assert record["device_id"] == "givtcp:GW2412G000" and record["inverter_type"] == "GE" and record["composition"] == "gateway", record
+    assert record["serials"] == ["CH2414G000", "CH2542G000"] and record["online"] is True, record
+    assert record["entities"]["charge_rate"]["entity_id"] == "number.predbat_givtcp_0_charge_rate", sorted(record["entities"])
+    print("PASS: real Gateway capture reported as a gateway of two AIOs")
+    return 0
+
+
 def test_givtcp_component(my_predbat=None):
     """
     ======================================================================
@@ -3893,6 +3922,7 @@ def test_givtcp_component(my_predbat=None):
         ("record_gateway_one", _test_record_gateway_one_aio_not_driven, "Gateway with one AIO never driven"),
         ("record_gateway_no_sections", _test_record_gateway_without_aio_sections, "Gateway AIO count from the Gateway"),
         ("record_gateway_one_missing", _test_record_gateway_one_aio_section_missing, "one-AIO Gateway before its AIO section"),
+        ("record_gateway_capture", _test_record_from_real_gateway_capture, "real Gateway capture reported as a gateway"),
         ("legacy_pure", _test_legacy_bindings_is_pure, "_legacy_bindings is pure"),
         ("automatic_opts_in", _test_automatic_opts_in, "automatic_config opts in to the coordinator"),
         ("automatic_off_no_opt_in", _test_automatic_off_does_not_opt_in, "givtcp_automatic off does not opt in"),

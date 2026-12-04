@@ -2159,6 +2159,19 @@ def test_accept_givtcp_with_real_gecloud_checkers_quiet():
     return 0
 
 
+def test_accept_real_gateway_capture():
+    """GivTCP's own recorded Gateway output: one Predbat inverter, driven through the Gateway - alone, and beside GE Cloud's Gateway record."""
+    from tests.test_givtcp_component import _gateway_capture
+
+    base, _, _ = _givtcp_site([_gateway_capture()])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    base, _, lines = _givtcp_site([_gateway_capture()], gecloud_records=[_ge_record("GW2412G000", composition="gateway", serials=["CH2414G000", "CH2542G000"])])
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], (base.args.get("num_inverters"), base.args.get("charge_rate"))
+    assert [l for l in lines if "configured from givtcp" in l], [l for l in lines if "reported by" in l]
+    print("PASS: accept real Gateway capture")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2250,6 +2263,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_template_after_gecloud()
     failures += test_accept_gateway_before_aios_have_charged()
     failures += test_accept_givtcp_with_real_gecloud_checkers_quiet()
+    failures += test_accept_real_gateway_capture()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()
     return failures
