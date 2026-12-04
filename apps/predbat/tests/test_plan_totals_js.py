@@ -28,7 +28,7 @@ def test_plan_totals_js(my_predbat):
 
     start = renderer_js.index("const totalCostStr =")
     expression = renderer_js[start : renderer_js.index(";", start)]
-    if "pbMoney(jsonData.currency_symbols[0], totals.total_cost * 100)" not in expression:
+    if "pbMoney(jsonData.currency_symbols[0], (typeof totals.total_cost === 'number') ? totals.total_cost * 100 : null)" not in expression:
         print("  ERROR: the summary total cost should be formatted with the shared pbMoney helper, got {!r}".format(expression))
         failed = True
     if MONEY_JS not in renderer_js or "(Math.abs(p) / 100).toFixed(2)" not in MONEY_JS:

@@ -211,7 +211,8 @@ function mdSavingClass(pence) { var p = pbMinorUnits(pence); return (p !== null 
 
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
-  // Both savings are adjusted for the battery's change in charge, matching the Home Assistant savings sensors.
+  // Both savings are adjusted for the battery's change in charge, as the savings_yesterday_* sensors are
+  // (savings_total_predbat still sums the unadjusted daily figure).
   var cards = [
     {label:'Cost Today',       value: mdMoney(curr, d.cost_today),           cls: mdCostClass(d.cost_today)},
     {label:'Savings Yesterday (PV+Bat)', value: mdMoney(curr, d.savings_today_pvbat),  cls: mdSavingClass(d.savings_today_pvbat)},

@@ -7500,7 +7500,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCost = row.total_cost ? `${jsonData.currency_symbols[0]}${row.total_cost.toFixed(2)}` : '';
+                const totalCost = row.total_cost ? (pbMoney(jsonData.currency_symbols[0], row.total_cost * 100) || '') : '';
                 html += `<td id=total_cost bgcolor=#FFFFFF${scenarioTitle(jsonData, row, 'total_cost', row.total_cost || 0)}>${totalCost}</td>`;
 
                 // Carbon (conditional)
@@ -7571,7 +7571,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCostStr = pbMoney(jsonData.currency_symbols[0], totals.total_cost * 100) || '';
+                const totalCostStr = pbMoney(jsonData.currency_symbols[0], (typeof totals.total_cost === 'number') ? totals.total_cost * 100 : null) || '';
                 html += `<td bgcolor=#FFFFFF><b>${totalCostStr}</b></td>`;
 
                 // Carbon (if enabled)
@@ -7831,8 +7831,8 @@ def get_plan_renderer_js():
                 const pence = Math.round(value * 100) + 0;
                 return `${pence >= 0 ? '+' : ''}${pence} ${jsonData.currency_symbols[1]}`;
             }
-            // Written as this view's Total column is
-            return `${jsonData.currency_symbols[0]}${Number(value).toFixed(2)}`;
+            // Written as this view's Total column is (unescaped: the caller escapes the whole text)
+            return pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100) || '';
         };
         // The text goes inside a double-quoted attribute, so escape it (a currency symbol could carry a quote)
         const escape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -8234,7 +8234,9 @@ def get_plan_renderer_js():
         const major = (jsonData.currency_symbols && jsonData.currency_symbols[0]) || '';
         const money = value => pbMoney(major, (typeof value === 'number') ? value * 100 : null) || '&mdash;';
         const kwh = pair => (pair && pair[0] !== null && pair[1] !== null) ? `${pair[0]} vs ${pair[1]}` : (pair && pair[1] !== null ? `? vs ${pair[1]}` : '&mdash;');
-        const diffColor = summary.diff > 0.005 ? '#b00' : (summary.diff < -0.005 ? '#080' : 'inherit');
+        // Sign and colour from the whole penny shown, so a difference that rounds to 0.00 is neither + nor coloured
+        const diffPence = pbMinorUnits((typeof summary.diff === 'number') ? summary.diff * 100 : null) || 0;
+        const diffColor = diffPence > 0 ? '#b00' : (diffPence < 0 ? '#080' : 'inherit');
         const supplier = summary.supplier ? summary.supplier.charAt(0).toUpperCase() + summary.supplier.slice(1) : 'supplier';
         let complete = '';
         if (summary.billed_until) {
@@ -8263,7 +8265,7 @@ def get_plan_renderer_js():
             const awarded = hasAward ? ` (${summary.saving_awarded} awarded${worth(summary.saving_awarded_value)}${summary.saving_awarded_pending > 0 ? ', more to come' : ''})` : (summary.saving_awarded_pending > 0 ? ' (not awarded yet)' : '');
             html += tile('Saving session (est.)&sect;', `${summary.saving_points} pts${worth(summary.saving_points_valued ? summary.saving_value : null)}${awarded}`);
         }
-        html += tile('Difference', (summary.diff > 0 ? '+' : '') + money(summary.diff), `color: ${diffColor};`);
+        html += tile('Difference', (diffPence > 0 ? '+' : '') + money(summary.diff), `color: ${diffColor};`);
         html += tile('Import kWh', kwh(summary.import_kwh));
         html += tile('Export kWh', kwh(summary.export_kwh));
         html += tile('Standing charge&Dagger;', `${money(summary.standing_predbat)} vs ${money(summary.standing_billed)}`);

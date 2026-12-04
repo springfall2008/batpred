@@ -71,7 +71,7 @@ def test_metrics_dashboard_cost_colours(my_predbat):
         + "mdSavingClass(220), mdSavingClass(-50), mdSavingClass(0), mdSavingClass(undefined),"
         + "mdMoney('\\u00A3', -0.4), mdCostClass(-0.4), mdSavingClass(-0.3), mdSavingClass(0.3), mdMoney('\\u00A3', NaN),"
         + "mdMoney('\\u00A3', 2.5), mdMoney('\\u00A3', -2.5), mdMoney('\\u00A3', -0.5), mdCostClass(-0.5), mdMoney('\\u00A3', Infinity),"
-        + "mdMoney('<b>&', -100), pbMoney('\\u00A3', null)"
+        + "mdMoney('<b>&', -100), pbMoney('\\u00A3', null), pbMoneyText('<b>', -100)"
         + "]));"
     )
     result = subprocess.run([node, "-e", script], capture_output=True, encoding="utf-8", timeout=30, check=False)
@@ -79,7 +79,7 @@ def test_metrics_dashboard_cost_colours(my_predbat):
         print("ERROR: node failed: {}".format(result.stderr))
         return True
     got = json.loads(result.stdout)
-    expected = ["-£17.75", "£1.26", "—", "md-status-ok", "", "", "", "md-status-ok", "", "", "", "£0.00", "", "", "", "—", "£0.03", "-£0.03", "-£0.01", "md-status-ok", "—", "-&lt;b&gt;&amp;1.00", None]
+    expected = ["-£17.75", "£1.26", "—", "md-status-ok", "", "", "", "md-status-ok", "", "", "", "£0.00", "", "", "", "—", "£0.03", "-£0.03", "-£0.01", "md-status-ok", "—", "-&lt;b&gt;&amp;1.00", None, "-<b>1.00"]
     if got != expected:
         print("ERROR: money helpers returned {} expected {}".format(got, expected))
         failed = True
@@ -94,11 +94,15 @@ def test_plan_page_uses_shared_money_helper(my_predbat):
     if MONEY_JS not in renderer:
         print("ERROR: plan renderer does not include the shared money helpers")
         failed = True
-    for needle in ("pbMoney(jsonData.currency_symbols[0], totals.total_cost * 100)", "pbMoney(major, "):
+    for needle in ("pbMoney(jsonData.currency_symbols[0], (typeof totals.total_cost === 'number') ? totals.total_cost * 100 : null)", "pbMoney(major, "):
         if needle not in renderer:
             print("ERROR: plan renderer does not use {}".format(needle))
             failed = True
-    for stale in ("Math.abs(totals.total_cost).toFixed(2)", "`-${major}${Math.abs(value).toFixed(2)}`"):
+    for needle in ("pbMoney(jsonData.currency_symbols[0], row.total_cost * 100)", "pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100)", "pbMinorUnits((typeof summary.diff === 'number') ? summary.diff * 100 : null)"):
+        if needle not in renderer:
+            print("ERROR: plan renderer does not use {}".format(needle))
+            failed = True
+    for stale in ("Math.abs(totals.total_cost).toFixed(2)", "`-${major}${Math.abs(value).toFixed(2)}`", "row.total_cost.toFixed(2)", "${jsonData.currency_symbols[0]}${Number(value).toFixed(2)}", "summary.diff > 0.005"):
         if stale in renderer:
             print("ERROR: plan renderer still formats money itself: {}".format(stale))
             failed = True
@@ -120,4 +124,6 @@ def test_metrics_publish_adjusted_predbat_saving(my_predbat):
             failed = True
     finally:
         my_predbat.savings_today_predbat, my_predbat.savings_today_predbat_adjusted = saved
+        # The gauges are process-global: put them back too so no later test sees these values
+        my_predbat._emit_snapshot_metrics()
     return failed

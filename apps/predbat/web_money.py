@@ -21,10 +21,15 @@ MONEY_JS = r"""
 function pbMinorUnits(value) { return (typeof value === 'number' && isFinite(value)) ? Math.sign(value) * Math.round(Math.abs(value)) : null; }
 // Escape text for innerHTML.
 function pbEscapeHtml(text) { return String(text).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
-// Signed money to 2dp with the sign before the (escaped) currency symbol: "-$1.23", not "$-1.23". Null for a non-number.
-function pbMoney(symbol, minor) {
+// Signed money to 2dp as plain text, the sign before the currency symbol: "-$1.23", not "$-1.23". Null for a non-number.
+function pbMoneyText(symbol, minor) {
   var p = pbMinorUnits(minor);
   if (p === null) return null;
-  return (p < 0 ? '-' : '') + pbEscapeHtml(symbol) + (Math.abs(p) / 100).toFixed(2);
+  return (p < 0 ? '-' : '') + symbol + (Math.abs(p) / 100).toFixed(2);
+}
+// The same, HTML-escaped for innerHTML.
+function pbMoney(symbol, minor) {
+  var text = pbMoneyText(symbol, minor);
+  return text === null ? null : pbEscapeHtml(text);
 }
 """
