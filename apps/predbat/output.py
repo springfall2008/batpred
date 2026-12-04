@@ -4854,9 +4854,8 @@ class Output:
         else:
             if entity not in self.dashboard_index:
                 self.dashboard_index.append(entity)
-        self.dashboard_values[entity] = {}
-        self.dashboard_values[entity]["state"] = state
-        self.dashboard_values[entity]["attributes"] = attributes
+        # One assignment, so republish_dashboard() on the main thread never sees an entry a component thread has half written
+        self.dashboard_values[entity] = {"state": state, "attributes": attributes}
 
     def republish_dashboard(self):
         """
