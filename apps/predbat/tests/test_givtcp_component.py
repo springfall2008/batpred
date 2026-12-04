@@ -1464,6 +1464,40 @@ def test_battery_scaling_is_auto_configured_from_the_combined_sensor(my_predbat=
     return 0
 
 
+def test_battery_scaling_apps_yaml_value_wins(my_predbat=None):
+    """
+    A battery_scaling written in apps.yaml is kept, through the discovery coordinator (#6520).
+
+    GivTCP reports the gross capacity for some batteries - an All-in-One gives about 16.8 kWh for
+    13.5 kWh usable - and reports no depth of discharge, so the documented fix has long been a
+    hand-set battery_scaling. Discovery pointing the key at its own SoH x DoD sensor threw that away
+    and planned with the gross size. The user's value wins, scalar or per inverter; soc_max is still
+    discovered, and with apps.yaml silent the key is still bound to the combined sensor.
+    """
+    for user_value in (0.85, [0.85]):
+        base, component = _make_component(coordinator=True)
+        _mark_discovered(component)
+        component.rest[0].inverter.rest_data = _capacity_blob(design_kwh=16.8)
+        base.args_from_apps_yaml = {"battery_scaling": copy.deepcopy(user_value)}
+        base.args["battery_scaling"] = copy.deepcopy(user_value)
+        run_async(component.publish_data())
+        run_async(component.automatic_config())
+
+        assert base.args.get("battery_scaling") == user_value, f"the apps.yaml battery_scaling {user_value} must be kept, got {base.args.get('battery_scaling')}"
+        assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], f"soc_max is still discovered, got {base.args.get('soc_max')}"
+        assert "sensor.predbat_givtcp_0_battery_dod_soh" in base.entities, "the combined sensor is still published when apps.yaml wins"
+
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    component.rest[0].inverter.rest_data = _capacity_blob(design_kwh=16.8)
+    base.args_from_apps_yaml = {}
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+    assert base.args.get("battery_scaling") == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"with apps.yaml silent battery_scaling is discovered, got {base.args.get('battery_scaling')}"
+    print("PASS: the apps.yaml battery_scaling wins over discovery")
+    return 0
+
+
 def test_no_design_capacity_falls_back_to_the_reported_one(my_predbat=None):
     """
     Without per-module Battery_Details there is no health figure, so soc_max is still published but
@@ -3917,6 +3951,7 @@ def test_givtcp_component(my_predbat=None):
         ("soh_dod_publish", test_battery_soh_dod_and_combined_scaling_are_published, "soh/dod/combined published"),
         ("dod_override", test_battery_dod_override_is_folded_into_the_scaling, "givtcp_battery_dod override"),
         ("scaling_config", test_battery_scaling_is_auto_configured_from_the_combined_sensor, "battery_scaling auto-configured"),
+        ("scaling_user_wins", test_battery_scaling_apps_yaml_value_wins, "apps.yaml battery_scaling wins (#6520)"),
         ("no_design_cap", test_no_design_capacity_falls_back_to_the_reported_one, "missing design capacity falls back"),
         ("soh_v3_stack", test_battery_soh_reads_the_v3_stacked_layout, "soh read from v3 stacked layout"),
         ("soh_clamp", test_battery_soh_is_clamped_at_full_health, "soh clamped at 1.0"),

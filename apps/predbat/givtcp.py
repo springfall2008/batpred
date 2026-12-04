@@ -292,8 +292,13 @@ GIVTCP_ENERGY_TODAY_FIELDS = {
 # inverter's own reading only fills the key in when apps.yaml is silent. automatic_config() notes
 # when the two disagree so a stale value can be spotted.
 #
+# battery_scaling joins them because GivTCP reports the gross capacity for some batteries (an
+# All-in-One gives about 16.8 kWh for 13.5 kWh usable) and no depth of discharge, so a hand-set
+# battery_scaling has long been the documented correction. Discovery's SoH x DoD sensor only fills
+# the key in when apps.yaml is silent (#6520).
+#
 # Applied per key, so naming one of these by hand does not opt the others out.
-GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit",)
+GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit", "battery_scaling")
 
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
 # reason. check_automatic_config() logs these at Info, never as a warning.

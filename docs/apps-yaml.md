@@ -1800,6 +1800,7 @@ GivTCP does not report DoD, so set this if your battery cannot use its full name
 battery). Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
 `battery_dod_soh`, which `battery_scaling` is pointed at - so the planned battery size is design capacity x SoH x DoD.
 SoH comes from the per-module `Battery_Capacity` vs `Battery_Design_Capacity` the BMS reports under `Battery_Details`.
+A `battery_scaling` you set in `apps.yaml` wins over this: Predbat then plans with your value and ignores the reported SoH and `givtcp_battery_dod`.
 - **battery_calibration** - Optional sensor name reporting whether the battery is currently being calibrated (`on`/`off`).
 A calibration cycle deliberately drives the battery outside its normal SoC range, so while one is running any plan would be
 wrong and Predbat disables itself for that inverter. Leave unset if your inverter does not report this - an absent sensor
@@ -2897,6 +2898,9 @@ so set battery_scaling to 0.8 to report the correct usable capacity figure to Pr
 
 *TIP:* Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
 it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
+Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
+If Predbat talks to GivTCP over REST, the `battery_scaling` you set here is kept; you can instead set **givtcp_battery_dod** to the same figure
+and Predbat will combine it with the battery's reported state of health.
 
 If you are going to chart your battery SoC in Home Assistant then you may want to use **predbat.soc_kw_h0** as your current SoC (as this will be scaled)
 rather than the usual *givtcp_SERIAL_NUMBER_soc* GivTCP entity so everything lines up.
