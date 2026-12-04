@@ -1595,6 +1595,40 @@ def test_build_unread_source_does_not_warn():
     return 0
 
 
+def _fox_pv_source(**options):
+    """A source named fox reporting one PV-only device and no inverter, counting PV-only devices unless options say otherwise."""
+    pv = {"device_id": "fox:pv1111", "hardware_ids": {"serial": "pv1111"}, "entities": {"pv_today": _ro("sensor.fox_pv_today"), "pv_power": _ro("sensor.fox_pv_power")}}
+    return {"name": "fox", "records": [pv], "skip_settings": frozenset(options.get("skip_settings", ())), "keep_user_settings": frozenset(), "include_pv_only": options.get("include_pv_only", True)}
+
+
+def test_replay_pv_only_beside_hand_configured_inverters():
+    """With every inverter configured by hand, a source's PV-only devices still join pv_today and pv_power; nothing else is decided."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today"]
+    apps["pv_power"] = ["sensor.m_pv_power"]
+    bindings, args = _bind(apps, [])
+    bindings, _ = build_bindings(apps, args, [_fox_pv_source()], None)
+    desired = desired_args(bindings, apps, args)
+    assert desired == {"pv_today": ["sensor.m_pv_today", "sensor.fox_pv_today"], "pv_power": ["sensor.m_pv_power", "sensor.fox_pv_power"]}, desired
+    _apply(bindings, apps, args)
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.fox_pv_today"] and args["charge_rate"] == ["number.givtcp_sa9999s999_charge_rate"], args
+    again, _ = build_bindings(apps, args, [_fox_pv_source()], bindings)
+    assert _apply(again, apps, args) == [], "a second pass writes nothing"
+    print("PASS: PV-only devices join hand-configured inverters' PV")
+    return 0
+
+
+def test_replay_pv_only_beside_hand_configured_inverters_skipped():
+    """A source that skips pv_today and pv_power, or does not count PV-only devices, decides nothing beside hand-configured inverters."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today"]
+    for source in (_fox_pv_source(skip_settings={"pv_today", "pv_power"}), _fox_pv_source(include_pv_only=False)):
+        bindings, _ = build_bindings(apps, copy.deepcopy(apps), [source], None)
+        assert desired_args(bindings, apps, copy.deepcopy(apps)) == {}, (source, desired_args(bindings, apps, apps))
+    print("PASS: skipped or uncounted PV-only devices decide nothing")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1653,6 +1687,8 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
     failures += test_build_unread_source_does_not_warn()
+    failures += test_replay_pv_only_beside_hand_configured_inverters()
+    failures += test_replay_pv_only_beside_hand_configured_inverters_skipped()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()

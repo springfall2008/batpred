@@ -519,7 +519,7 @@ def _site_extras(apps_yaml, sources):
         entries = [entry for entry in values[num_inverters:] if entry is not None]
         if setting in ("pv_power", "pv_today"):
             for source in sources:
-                if not source.get("include_pv_only"):
+                if not source.get("include_pv_only") or setting in (source.get("skip_settings") or ()):
                     continue
                 for record in source.get("records") or []:
                     descriptor = _record_entities(record).get(setting)
@@ -743,6 +743,36 @@ def _slot_extras(entries, setting):
     return found
 
 
+def _setting_values(entries, setting, apps_yaml, args, extras):
+    """One decided setting's list: each slot's entry (None left out of a compact one), then for a summed one the slots' extra_entities and the site extras."""
+    values = [_slot_entry(entry, setting, apps_yaml, args) for entry in entries]
+    if setting in COMPACT_SETTINGS:
+        values = [value for value in values if value is not None]
+    if setting in SUMMED_SETTINGS:
+        site_extras = list(extras.get(setting) or [])
+        values += [entity_id for entity_id in _slot_extras(entries, setting) if entity_id not in values and entity_id not in site_extras]
+        values += site_extras
+    return values
+
+
+def _pv_only_beside_manual(entries, apps_yaml, args, extras):
+    """With no discovered slot, only pv_today and pv_power are decided, and only where a source adds PV-only devices to them.
+
+    Every inverter is then configured by hand (or there is none): the hand-written list keeps every entry, and the PV-only
+    devices follow it - Fox solar beside another make's battery written into apps.yaml. Nothing else is decided.
+    """
+    desired = {}
+    num_inverters = max(_num_inverters(apps_yaml), 0)
+    for setting in ("pv_today", "pv_power"):
+        value = apps_yaml.get(setting)
+        user_extras = [entry for entry in (list(value) if isinstance(value, (list, tuple)) else ([] if value is None else [value]))[num_inverters:] if entry is not None]
+        if len(extras.get(setting) or []) > len(user_extras):
+            values = _setting_values(entries, setting, apps_yaml, args, extras)
+            if any(value is not None for value in values):
+                desired[setting] = values
+    return desired
+
+
 def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     """The full value of every arg the bindings decide: {setting: list-or-scalar}, None for a key that should be absent. Pure.
 
@@ -750,7 +780,7 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     settings the bindings carry. Slot-indexed settings are lists as long as the slot count; COMPACT_SETTINGS
     are the slots' entries in slot order with None left out, then each discovered slot's extra_entities in slot
     order, then site extras; pv_power is slot-indexed, then the same extras. A slot's extra entity already in the
-    list (the user named it in apps.yaml, say) is not added again, so it is counted once. A list whose every entry is None is None. With no discovered slot nothing is decided: {}.
+    list (the user named it in apps.yaml, say) is not added again, so it is counted once. A list whose every entry is None is None.
 
     A kept setting (a discovered slot's keep_user_settings) that the snapshot gives as a single value - not a
     list, and not None or absent; 0 and False count - is the user's for the whole key: nothing is decided for
@@ -763,24 +793,21 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     by slot, so rebuilding it from per-slot entries plus the entries past num_inverters would count the user's own
     entries twice whenever num_inverters is below the discovered slot count. Left undecided, args keep it exactly
     as apps.yaml (resolved) had it, as when GE Cloud never wrote a skipped load_today.
+
+    With no discovered slot, only pv_today and pv_power can be decided, where a source counts PV-only devices beside
+    inverters configured by hand (_pv_only_beside_manual()); otherwise nothing is: {}.
     """
     entries = (bindings or {}).get("inverters", [])
-    if not any(entry.get("origin") == "discovered" for entry in entries):
-        return {}
-    site = bindings.get("site") or {}
+    site = (bindings or {}).get("site") or {}
     extras = site.get("extras") or {}
+    if not any(entry.get("origin") == "discovered" for entry in entries):
+        return _pv_only_beside_manual(entries, apps_yaml, args, extras)
     kept = {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("keep_user_settings", ())}
     user_owned = {setting for setting in kept if apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))}
     user_owned |= {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("skip_settings", ()) if setting in SUMMED_SETTINGS}
     desired = {"num_inverters": len(entries)}
     for setting in sorted((BINDING_SETTINGS | {"inverter_type"}) - user_owned):
-        values = [_slot_entry(entry, setting, apps_yaml, args) for entry in entries]
-        if setting in COMPACT_SETTINGS:
-            values = [value for value in values if value is not None]
-        if setting in SUMMED_SETTINGS:
-            site_extras = list(extras.get(setting) or [])
-            values += [entity_id for entity_id in _slot_extras(entries, setting) if entity_id not in values and entity_id not in site_extras]
-            values += site_extras
+        values = _setting_values(entries, setting, apps_yaml, args, extras)
         desired[setting] = values if any(value is not None for value in values) else None
     for name, descriptor in (site.get("settings") or {}).items():
         desired[name] = _descriptor_value(descriptor)

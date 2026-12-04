@@ -2457,13 +2457,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             solar = [serial for serial in self._device_serials() if (self.device_detail.get(serial) or {}).get("hasPV", False) and not (self.device_detail.get(serial) or {}).get("hasBattery", False)]
             if solar and len(solar) == len(self._device_serials()):
                 # Fox solar beside another make's battery: supported, and its PV is counted (_include_pv_only())
-                # The coordinator adds it only to lists it decides, which needs a slot it configured: a battery configured by
-                # hand leaves pv_today and pv_power to apps.yaml
-                self.log(
-                    "Info: Fox API: Fox reports solar only ({} PV device{}, no battery inverter) - its PV is added to pv_today and pv_power when discovery configures your battery inverter; with the battery configured by hand in apps.yaml, list the Fox PV sensors there yourself".format(
-                        len(solar), "" if len(solar) == 1 else "s"
-                    )
-                )
+                self.log("Info: Fox API: Fox reports solar only ({} PV device{}, no battery inverter) - its PV is added to pv_today and pv_power beside your battery inverter".format(len(solar), "" if len(solar) == 1 else "s"))
             else:
                 self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
         options = self._automatic_options()
@@ -2484,8 +2478,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         The first is the previous automatic configuration's rule (#2943): a battery inverter that sees its PV already
         counts it, and on such a site a Fox PV inverter is typically AC coupled and metered on the hybrid's CT2, so
         counting it too would count that generation twice. The second keeps a Fox solar inverter counted beside another
-        manufacturer's battery, where Fox drives no battery and there is nothing to count it twice against - when
-        discovery configures that battery; with it configured by hand the coordinator decides no list to add it to.
+        manufacturer's battery, where Fox drives no battery and there is nothing to count it twice against, whether
+        discovery or apps.yaml configures that battery.
         """
         driven = self._driven_serials()
         with_pv = [serial for serial in driven if (self.device_detail.get(serial) or {}).get("hasPV", False)]

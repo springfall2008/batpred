@@ -198,7 +198,10 @@ discovered slot.
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
   GE Cloud when `ge_cloud_automatic_split_pv` is on; Fox when some Fox battery inverter has no PV of its
-  own, or when Fox has no battery inverter at all. One you already list yourself is counted once. If their component then reports no devices at all, those entries
+  own, or when Fox has no battery inverter at all. One you already list yourself is counted once, and
+  a component that skips `pv_today`/`pv_power` adds none. When every inverter is configured by hand
+  (Fox solar beside another make's battery in `apps.yaml`), these are the only settings discovery
+  writes: your own `pv_today` and `pv_power` lists, with the PV-only devices added after them. If their component then reports no devices at all, those entries
   drop out until its next good report; the inverter slots are kept.
 
 ### Takeover
