@@ -439,6 +439,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
         self.key = key
         self.automatic = automatic
         self.automatic_ignore_pv = automatic_ignore_pv
+        # One warning when automatic configuration has no coordinator to opt in to
+        self.automatic_unavailable_warned = False
+        # check_automatic_config() lines already logged in this process
+        self.automatic_check_logged = set()
         # Maximum age of the real time data before it is re-fetched; settings, production and
         # static data keep their own fixed refresh intervals
         self.realtime_refresh_minutes = fox_poll_minutes(poll_seconds)
@@ -662,21 +666,17 @@ class FoxAPI(ComponentBase, OAuthMixin):
         if first or settings_refresh or production_refresh or realtime_refresh:
             await self.publish_data()
 
+        # Automatic configuration on first run: opt in to the discovery coordinator BEFORE the first report, as
+        # GivTCP's run() does, so the coordinator configures the inverters from that report rather than a cycle later.
+        # It raises nothing: with no device to drive it warns and stays opted in.
+        if first and self.automatic:
+            await self.automatic_config()
+
         # Unconditional, once per cycle and outside any one-shot gate, so a transient failure is
         # retried rather than lost - see ComponentBase.refresh_discovery(), which owns the
         # compare/guard loop, and never raises. Placed after the device poll and publish_data()
         # above so it describes what this cycle actually read.
-        #
-        # Deliberately BEFORE automatic_config() below, as GivTCP's run() does: automatic_config()
-        # raises when no device qualifies as a battery inverter (a battery with no scheduler, say),
-        # and that exception leaves run() every retry. Called after it, the report would never be
-        # filed on exactly the installs whose debug dump most needs to say why. automatic_config()
-        # reads nothing this call writes, so it still runs, and still raises, exactly as before.
         self.refresh_discovery()
-
-        # Automatic configuration on first run
-        if first and self.automatic:
-            await self.automatic_config()
 
         return True
 
@@ -2430,14 +2430,29 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
     async def automatic_config(self):
         """
-        Automatically configure the base args based on the devices found
+        Hand this component's inverters to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        Fox never writes an inverter binding itself any more: it opts in to the coordinator, which binds the entities each
+        record names (and its extra_entities, a metered third-party generator), and check_automatic_config() compares that
+        with _legacy_bindings(). Nothing in apps.yaml wins, as the previous configuration overwrote every key;
+        fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml; PV-only devices are always counted.
+
+        When no device is one Predbat can drive it warns and raises nothing: it stays opted in, so a device whose detail
+        arrives later is configured from that report, and Predbat itself stops only when no source configures any inverter.
+        With no coordinator (a bare base) it logs one warning and configures nothing.
         """
-        bound = self._legacy_bindings()
-        if not bound:
-            raise ValueError("Fox API: No batteries with scheduler found, cannot configure")
-        self.log("Fox API: Found {} batteries".format(bound["num_inverters"]))
-        for key, value in bound.items():
-            self.set_arg(key, value)
+        if not self.automatic:
+            return
+        if not self._driven_serials():
+            self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
+        skip_settings = ("pv_today", "pv_power") if self.automatic_ignore_pv else ()
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=(), include_pv_only=True):
+            self.log("Fox API: discovery configures the inverters from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+        elif not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Fox API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
 
     def _legacy_bindings(self):
         """

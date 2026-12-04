@@ -125,6 +125,8 @@ class MockFoxAPIWithRequests(FoxAPI):
 
         # Track set_arg calls for automatic_config testing
         self.args_set = {}
+        self.automatic_unavailable_warned = False
+        self.automatic_check_logged = set()
 
         # Track method calls for run() testing
         self.method_calls = []
@@ -8281,48 +8283,157 @@ def test_fox_run_reports_discovery_and_survives_a_failure(my_predbat):
     return 0
 
 
-def test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat):
-    """A cycle whose automatic_config() raises still files a report - and still raises exactly as before.
+def test_fox_run_reports_discovery_when_nothing_qualifies(my_predbat):
+    """A first cycle with no device Predbat can drive files its report, warns, and raises nothing.
 
-    With fox_automatic: true and no device automatic_config() can drive (here a battery inverter
-    whose function.scheduler is False), automatic_config() raises ValueError out of run(). run()
-    then never returns True, so ComponentBase.start() keeps retrying it with first=True, and it
-    raises every time. Those are exactly the installs whose debug dump most needs the catalogue to
-    say why - "battery present, no scheduler" - so the report has to be filed BEFORE
-    automatic_config() runs, the placement GivTCP's run() uses for the same reason.
-
-    Discovery is observe-only, so the failure itself must be untouched: the same ValueError, with
-    the same message, still out of run() on every retry. The REAL automatic_config() is bound here
-    (MockFoxAPIWithRunTracking stubs it out) so the failure is the production one, not a stand-in.
+    With fox_automatic: true and a battery inverter whose function.scheduler is False, the previous
+    automatic_config() raised ValueError out of run() on every retry. Now Fox opts in to the coordinator and warns:
+    the record still shows the battery it cannot drive, and Predbat itself stops only when no source configures any
+    inverter. The REAL automatic_config() is bound here (MockFoxAPIWithRunTracking stubs it out).
     """
-    print("**** test_fox_run_reports_discovery_when_automatic_config_fails ****")
+    print("**** test_fox_run_reports_discovery_when_nothing_qualifies ****")
     device_list, device_detail, device_settings = _fox_discovery_devices()
     fox = MockFoxAPIWithRunTracking()
     fox.automatic = True
     fox.automatic_config = FoxAPI.automatic_config.__get__(fox)
+    fox.automatic_unavailable_warned = False
     fox.device_list = [device_list[0]]
     fox.device_detail = {"BATT001": dict(device_detail["BATT001"], function={"scheduler": False})}
     fox.device_settings = {"BATT001": device_settings["BATT001"]}
     reports = []
     fox.report_discovery = lambda report: reports.append(report)
+    fox.allow_automatic_config = lambda **kwargs: True
 
-    # Two start()-style retries: first stays True because run() never returned True
-    for seconds in (0, 120):
-        try:
-            run_async(fox.run(seconds, first=True))
-        except ValueError as error:
-            assert "No batteries with scheduler found" in str(error), error
-        else:
-            raise AssertionError("automatic_config() must still raise out of run() - discovery must not change that")
-
-    assert len(reports) == 1, f"a cycle whose automatic_config() fails must still file a report (and an unchanged one only once), got {len(reports)}"
+    assert run_async(fox.run(0, first=True)) is True
+    assert len(reports) == 1, f"the first cycle must file a report, got {len(reports)}"
     record = reports[0]["inverters"][0]
-    assert record["device_id"] == "fox:BATT001", record
-    assert "battery" in record["functions"], "the report must show the battery automatic_config() could not configure"
-    assert reports[0]["automatic"] is True
-    print("PASS: Fox files its report even on a cycle where automatic_config() fails")
+    assert record["device_id"] == "fox:BATT001" and "battery" in record["functions"] and "inverter_type" not in record, record
+    warns = [line for line in fox.log_messages if line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive")]
+    assert len(warns) == 1, fox.log_messages
+    print("PASS: Fox files its report and warns when nothing qualifies")
     return 0
 
+
+def _fox_opt_in_recorder(fox, answer=True):
+    """Replace allow_automatic_config and refresh_discovery on fox with recorders: (opt-in calls, refresh count list)."""
+    calls = []
+    refreshes = []
+
+    def allow(**kwargs):
+        """Record the opt-in arguments and give the coordinator's answer."""
+        calls.append(kwargs)
+        return answer
+
+    fox.allow_automatic_config = allow
+    fox.refresh_discovery = lambda: refreshes.append(1)
+    fox.automatic_unavailable_warned = False
+    return calls, refreshes
+
+
+def _fox_driven_mock(**detail):
+    """A MockFoxAPIWithRequests driving one battery inverter (BATT001) with fox_automatic on, detail fields replaced."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = MockFoxAPIWithRequests()
+    fox.automatic = True
+    fox.device_list = [device_list[0]]
+    fox.device_detail = {"BATT001": dict(device_detail["BATT001"], **detail)}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    return fox
+
+
+def test_fox_automatic_config_opts_in(my_predbat):
+    """automatic_config() opts in with no skipped or kept settings and PV-only devices counted, files the report, and writes no arg."""
+    print("**** test_fox_automatic_config_opts_in ****")
+    fox = _fox_driven_mock()
+    calls, refreshes = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    assert refreshes == [1], refreshes
+    assert fox.args_set == {}, fox.args_set
+    print("PASS: Fox opts in to the coordinator")
+    return 0
+
+
+def test_fox_automatic_config_ignore_pv_skips_pv(my_predbat):
+    """fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml."""
+    print("**** test_fox_automatic_config_ignore_pv_skips_pv ****")
+    fox = _fox_driven_mock()
+    fox.automatic_ignore_pv = True
+    calls, _ = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    assert calls[0]["skip_settings"] == ("pv_today", "pv_power"), calls
+    print("PASS: fox_automatic_ignore_pv skips the PV settings")
+    return 0
+
+
+def test_fox_automatic_config_nothing_qualifies_warns(my_predbat):
+    """No device Predbat can drive: one Warn, no exception, and still opted in so a later report can configure it."""
+    print("**** test_fox_automatic_config_nothing_qualifies_warns ****")
+    fox = _fox_driven_mock(function={"scheduler": False})
+    calls, refreshes = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    warns = [line for line in fox.log_messages if line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive")]
+    assert len(warns) == 1, fox.log_messages
+    assert len(calls) == 1 and refreshes == [1], (calls, refreshes)
+    print("PASS: nothing qualifies warns and still opts in")
+    return 0
+
+
+def test_fox_automatic_config_without_coordinator(my_predbat):
+    """With no coordinator to opt in to, one Warn says nothing is configured - once, however often it runs."""
+    print("**** test_fox_automatic_config_without_coordinator ****")
+    fox = _fox_driven_mock()
+    _, refreshes = _fox_opt_in_recorder(fox, answer=False)
+    run_async(fox.automatic_config())
+    run_async(fox.automatic_config())
+    line = "Warn: Fox API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+    assert fox.log_messages.count(line) == 1, fox.log_messages
+    assert refreshes == [], refreshes
+    print("PASS: no coordinator warns once")
+    return 0
+
+
+def test_fox_run_opts_in_before_first_report(my_predbat):
+    """run() opts in before its first refresh_discovery(), so the coordinator configures from the first report."""
+    print("**** test_fox_run_opts_in_before_first_report ****")
+    fox = MockFoxAPIWithRunTracking()
+    fox.automatic = True
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    fox.refresh_discovery = lambda: fox.method_calls.append("refresh_discovery")
+    assert run_async(fox.run(0, first=True)) is True
+    assert fox.method_calls.index("automatic_config") < fox.method_calls.index("refresh_discovery"), fox.method_calls
+    print("PASS: Fox opts in before its first report")
+    return 0
+
+
+def _fox_on_coordinator(my_predbat=None, automatic_ignore_pv=False):
+    """A real FoxAPI with fox_automatic on, registered with a real discovery Coordinator (CoordinatorHarness): (base, harness, fox)."""
+    from mock_base import CoordinatorHarness, MockBase
+
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    fox = FoxAPI(base, key="test_key", automatic=True, automatic_ignore_pv=automatic_ignore_pv)
+    fox.component_name = "fox"
+    harness.register("fox", fox)
+    return base, harness, fox
+
+
+def test_fox_detail_arrives_after_first_run(my_predbat):
+    """A first cycle that has the device list but no detail warns; when detail arrives the coordinator configures the inverter."""
+    print("**** test_fox_detail_arrives_after_first_run ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator()
+    fox.device_list = [device_list[0]]
+    run_async(fox.automatic_config())
+    assert any(line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive") for line in harness.log_lines), harness.log_lines
+    assert not base.args.get("inverter_type"), base.args.get("inverter_type")
+    fox.device_detail = {"BATT001": device_detail["BATT001"]}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    fox.refresh_discovery()
+    assert base.args.get("inverter_type") == ["FoxCloud"], base.args.get("inverter_type")
+    assert base.args.get("soc_percent") == ["sensor.predbat_fox_batt001_soc"], base.args.get("soc_percent")
+    print("PASS: Fox is configured once its detail arrives")
+    return 0
 
 def run_fox_api_tests(my_predbat):
     """
@@ -8606,7 +8717,13 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_build_discovery_claims_no_controls_for_a_device_it_does_not_drive(my_predbat)
         failed |= test_fox_build_discovery_returns_none_before_discovery(my_predbat)
         failed |= test_fox_run_reports_discovery_and_survives_a_failure(my_predbat)
-        failed |= test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat)
+        failed |= test_fox_run_reports_discovery_when_nothing_qualifies(my_predbat)
+        failed |= test_fox_automatic_config_opts_in(my_predbat)
+        failed |= test_fox_automatic_config_ignore_pv_skips_pv(my_predbat)
+        failed |= test_fox_automatic_config_nothing_qualifies_warns(my_predbat)
+        failed |= test_fox_automatic_config_without_coordinator(my_predbat)
+        failed |= test_fox_run_opts_in_before_first_report(my_predbat)
+        failed |= test_fox_detail_arrives_after_first_run(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

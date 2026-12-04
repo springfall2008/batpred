@@ -1479,6 +1479,10 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 #### Important notes (fox)
 
 - Requires Fox ESS Cloud account and API key
+- With `fox_automatic: true`, Fox configures its inverters through discovery: the inverter entries in `apps.yaml` are replaced from what Fox reports, as with GE Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)). Each Fox device with a battery, the scheduler and a capacity is one Predbat inverter
+- A Fox device with PV and no battery is always counted in `pv_today` and `pv_power`. Before discovery it was counted only when some battery inverter had no PV of its own
+- A third-party generator a Fox inverter meters (its CT2 readings) is counted alongside the inverter's own PV
+- When no Fox device has a battery, the scheduler and a capacity, Fox logs a warning and configures no inverter. Predbat runs as long as another source, or `apps.yaml`, configures an inverter; otherwise it stops with its own "inverter_type is not set" error
 - With `fox_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: off for an AC1 or AC3, on for an H1, H3 or KH, and left alone for any other model or when the two model fields (`deviceType`, `productType`) disagree (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
 #### Configuration Options (fox)
@@ -1487,7 +1491,7 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
 | `key` | String | Yes | - | `fox_key` | Your Fox ESS API key |
 | `automatic` | Boolean | No | false | `fox_automatic` | Set to `true` to automatically configured Predbat to use the Fox inverter (no manual `apps.yaml` updates required) |
-| `automatic_ignore_pv` | Boolean | No | false | `fox_automatic_ignore_pv` | When `automatic` is enabled, set to `true` to prevent Fox Cloud from overwriting `pv_power` and `pv_today` config. Useful for AC-coupled setups where PV is measured independently and Fox Cloud reports zero/absent PV data |
+| `automatic_ignore_pv` | Boolean | No | false | `fox_automatic_ignore_pv` | When `automatic` is enabled, set to `true` to leave `pv_power` and `pv_today` exactly as `apps.yaml` has them: Fox adds none of its PV entities to them. Useful for AC-coupled setups where PV is measured independently and Fox Cloud reports zero/absent PV data |
 | `poll_seconds` | Integer | No | `300` | `fox_poll_seconds` | How often to fetch live (real time) data such as battery SoC and power flows, in seconds, rounded to the nearest whole minute, minimum 60 and maximum 1800. See [Polling interval](#polling-interval-fox) |
 
 #### Polling interval (fox)
