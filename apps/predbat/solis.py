@@ -653,6 +653,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.parallel_slaves = self.parse_parallel_slaves(parallel_slaves)
         self.parallel_slot_current_max = self.parse_parallel_slot_current_max(parallel_slot_current_max)
         self.parallel_slaves_warned = set()  # Slaves, and masters not in TOU V2 mode, already warned about
+        self.parallel_folded = None  # {slave: master} automatic_config() bound the args with, None until it has (see parallel_fold())
         if self.parallel_slot_current_max is not None and not self.parallel_slaves:
             self.log("Warn: Solis API: solis_parallel_slot_current_max is set but solis_parallel_slaves is not, so it does nothing")
 
@@ -777,10 +778,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
         Predbat plans each inverter of a parallel group at its own rate and sets each one's slots to match,
         but only the master's slot current counts, and the group shares it (issue #5556): writing the
         master's own share alone halves a pair's rate. A slave's current is only added while its slot is
-        enabled in the same direction, as a held or idle slave draws nothing.
+        enabled in the same direction, as a held or idle slave draws nothing. A slave automatic_config() folded
+        into its master adds nothing either: it is not planned, and the master's own current is already the group's.
         """
         total = float(current)
         for slave_sn in self.parallel_group_slaves(inverter_sn):
+            if self.is_folded_parallel_slave(slave_sn):
+                continue
             slave_slot = self.charge_discharge_time_windows.get(slave_sn, {}).get(slot) or {}
             if slave_slot.get(f"{direction}_enable", 0):
                 try:
@@ -797,6 +801,82 @@ class SolisAPI(ComponentBase, OAuthMixin):
         """inverter_sn's own share of a slot current read back from its register: the value less what parallel_slot_current() adds for its slaves, never below 0A."""
         current = float(register_current) if register_current else 0.0
         return max(0.0, current - self.parallel_slot_current(inverter_sn, slot, direction, 0))
+
+    def drives_battery(self, inverter_sn):
+        """automatic_config()'s test for a battery inverter it configures: Solis Cloud does not say "no battery" and batteryHealthSoh parses as a number (0 is a valid reading)."""
+        detail = self.inverter_details.get(inverter_sn, {}) or {}
+        if self._reports_no_battery(detail):
+            return False
+        try:
+            float(detail.get("batteryHealthSoh"))
+        except (ValueError, TypeError):
+            return False
+        return True
+
+    def folded_parallel_slaves(self):
+        """{slave serial: master serial} for each solis_parallel_slaves slave whose master is one of the inverters and a battery inverter automatic_config() drives.
+
+        A parallel pair shares one battery bank, and both inverters report it: the master's battery power is
+        already the whole group's, and the slave adds a partial second reading, so binding both double counts
+        the battery's power, size and charge. automatic_config() leaves a folded slave to its master, which then
+        stands for the whole group. A slave whose master is not found, or has no battery Predbat drives, is not
+        folded, so the battery is never lost altogether. Only a slave that is itself a battery inverter is folded:
+        a PV-only slave is not a share of the bank, and its AC rating is not the hybrid master's to add.
+        """
+        folded = {}
+        for master in self.parallel_slaves:
+            master_sn = self.find_inverter_by_sn(master)
+            if master_sn is None or not self.drives_battery(master_sn):
+                continue
+            for slave_sn in self.parallel_group_slaves(master_sn):
+                if self.drives_battery(slave_sn):
+                    folded[slave_sn] = master_sn
+        return folded
+
+    def parallel_fold(self):
+        """The fold in force: the one automatic_config() bound the args with once it has (a later detail poll cannot undo it), until then the one folded_parallel_slaves() gives now."""
+        return self.parallel_folded if self.parallel_folded is not None else self.folded_parallel_slaves()
+
+    async def latch_parallel_fold(self, folded):
+        """Hold folded as the fold the args were bound with, re-decoding each folded master's slots so its share is the register's whole current, now the group's to plan.
+
+        A master decoded before its slave was folded (its details read later than its registers, say) has the
+        slave's enabled current taken off its share; the next write would then drop the group to that share.
+        """
+        self.parallel_folded = dict(folded)
+        for master_sn in sorted(set(folded.values())):
+            if master_sn in self.schedules_loaded and self.is_tou_v2_mode(master_sn):
+                await self.decode_time_windows_v2(master_sn)
+
+    def is_folded_parallel_slave(self, inverter_sn):
+        """Whether inverter_sn is a parallel slave that automatic_config() folded into its master - only with solis_automatic, as a hand-written apps.yaml binds what it chooses."""
+        return bool(self.automatic) and inverter_sn in self.parallel_fold()
+
+    def folded_slaves_of(self, inverter_sn):
+        """The parallel slaves folded into inverter_sn (see is_folded_parallel_slave()), so it is planned and sized for the whole group - [] unless it is such a master."""
+        if not self.automatic:
+            return []
+        return [slave_sn for slave_sn, master_sn in self.parallel_fold().items() if master_sn == inverter_sn]
+
+    def parallel_group_inverter_size(self, inverter_sn):
+        """inverter_sn's inverterDetail power, plus each folded slave's converted into the master's unit, so a folded master's inverter_size is the group's - None when a member's power is unknown."""
+        members = [inverter_sn] + self.folded_slaves_of(inverter_sn)
+        unit = str(self.inverter_details.get(inverter_sn, {}).get("powerStr") or "kW").strip()
+        scale = {"kw": 1000.0, "w": 1.0}
+        if unit.lower() not in scale:
+            return None
+        total_watts = 0.0
+        for sn in members:
+            detail = self.inverter_details.get(sn, {})
+            member_unit = str(detail.get("powerStr") or "kW").strip().lower()
+            try:
+                power = float(detail.get("power"))
+            except (ValueError, TypeError):
+                return None
+            if member_unit not in scale:
+                return None
+            total_watts += power * scale[member_unit]
+        return round(total_watts / scale[unit.lower()], 3)
 
     # ==================== Authentication Methods ====================
 
@@ -1570,8 +1650,10 @@ class SolisAPI(ComponentBase, OAuthMixin):
         current and any probed ceiling) at get_nominal_voltage(). The raw CID 7224/7226 limits are
         not what a slot can deliver: a 3.6kW inverter reads 100A (4800W) there and keeps 60A (issue
         #5187). None for a direction whose register has not been read, as there is no figure yet.
+        A parallel master with its slaves folded in (folded_slaves_of()) is planned for the whole group, so
+        its limits are the group slot's, the same caps the slot is written with.
         """
-        limits = self.slot_current_limits(inverter_sn)
+        limits = self.slot_current_limits(inverter_sn, group=bool(self.folded_slaves_of(inverter_sn)))
         voltage = self.get_nominal_voltage(inverter_sn)
         return {direction: int(limits[direction] * voltage) if limits[direction + "_register"] is not None else None for direction in ("charge", "discharge")}
 
@@ -2703,15 +2785,36 @@ class SolisAPI(ComponentBase, OAuthMixin):
             if battery_soh is not None:
                 batteries.append(inverter_sn)
 
-        num_inverters = len(batteries)
-        self.log(f"Solis API: Configuring Predbat for {num_inverters} inverter(s) with batteries")
-        if num_inverters == 0:
+        if not batteries:
             # Settled only once every inverter's details have actually been read: a PV-only fleet is
             # a final answer and must not be re-asked every cycle, but details missing because the
             # API is unreachable are exactly what the retry exists for.
             details_read = all(sn in self.inverter_details for sn in self.inverter_sn)
             self.log("Warn: Solis API automatic_config: No inverters with batteries found, skipping configuration{}".format("" if details_read else " - inverter details not read yet, will retry"))
             return details_read
+
+        # A parallel pair shares one battery bank that both inverters report, so a slave in solis_parallel_slaves is left
+        # to its master, which stands for the whole group: the master's battery power is already the group's, and the
+        # slave's would be counted on top, along with a second copy of the bank's size and charge. The slave keeps its
+        # place in the PV totals below, as it can have strings of its own, and is never written to (see run()).
+        folded = self.folded_parallel_slaves()
+        for master, slaves in self.parallel_slaves.items():
+            master_sn = self.find_inverter_by_sn(master)
+            kept = [self.find_inverter_by_sn(slave) for slave in slaves if self.find_inverter_by_sn(slave) in batteries]
+            # Only worth waiting for when the unread detail decides whether a battery slave is folded; otherwise the rest are configured now
+            if master_sn is not None and not self.inverter_details.get(master_sn) and kept:
+                self.log(f"Warn: Solis API automatic_config: parallel master {master_sn} details not read yet, will retry")
+                return False
+            folded_here = [slave_sn for slave_sn, folded_master in folded.items() if folded_master == master_sn]
+            if folded_here:
+                self.log("Solis API: Parallel slave(s) {} share the battery of master {}, configuring the master alone for the group (the slaves' PV still counts)".format(", ".join(folded_here), master_sn))
+                continue
+            if kept:
+                reason = "is not one of the inverters" if master_sn is None else "is not a battery inverter Predbat configures"
+                self.log("Warn: Solis API: solis_parallel_slaves master {} {}, so its slave(s) {} keep their own battery".format(master, reason, ", ".join(kept)))
+        batteries = [sn for sn in batteries if sn not in folded]
+        num_inverters = len(batteries)
+        self.log(f"Solis API: Configuring Predbat for {num_inverters} inverter(s) with batteries")
 
         # Convert SNs to lowercase for entity naming
         devices = [sn.lower() for sn in batteries]
@@ -2722,7 +2825,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         # export stay battery-only deliberately: on a shared-CT site those registers can overlap between
         # inverters, so summing them risks double-counting the house load.
         pv_devices = [sn.lower() for sn in self.inverter_sn]
-        pv_only_devices = [device for device in pv_devices if device not in devices]
+        folded_devices = [sn.lower() for sn in folded]
+        pv_only_devices = [device for device in pv_devices if device not in devices and device not in folded_devices]
         if pv_only_devices:
             self.log("Solis API: Including {} inverter(s) with no battery in the PV totals: {}".format(len(pv_only_devices), ", ".join(pv_only_devices)))
 
@@ -2789,6 +2893,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
         self.set_arg_auto("inverter_limit", [f"sensor.{self.prefix}_solis_{device}_inverter_size" for device in devices])
         self.set_arg_auto("export_limit", [f"number.{self.prefix}_solis_{device}_max_export_power" for device in devices])
 
+        # The control path follows the fold the args were bound with from here on, not each later detail poll
+        await self.latch_parallel_fold(folded)
         self.log("Solis API: Automatic configuration complete")
         return True
 
@@ -2876,8 +2982,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
         Describe the discovered Solis inverters for the discovery catalogue.
 
         Reads only what the component already holds - self.inverter_sn, self.inverter_details,
-        self.cached_values and self.parallel_battery_count - so this adds no API calls and cannot
-        change what Solis does. Reporting is independent of self.automatic.
+        self.cached_values, self.parallel_battery_count and the parallel fold - so this adds no API calls and cannot
+        change what Solis does. Reporting is independent of self.automatic, but for a folded parallel master's
+        inverter_limit, which follows the inverter_size sensor it publishes.
 
         inverter_type "SolisCloud" is set with automatic_config()'s own test for a battery inverter
         it configures, duplicated here rather than shared so the control path is untouched:
@@ -2893,11 +3000,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
         the full entity map (_discovery_entities()) and the reports_soh flag. Any other inverter whose
         detail has been read - PV-only, or a battery automatic_config() declines - carries just its
         pv_today and pv_power (_discovery_pv_entities(), spec D12), because automatic_config() puts it in
-        pv_devices. One whose detail has not been read yet claims nothing at all.
+        pv_devices. One whose detail has not been read yet claims nothing at all. A solis_parallel_slaves slave that
+        automatic_config() folds into its master (folded_parallel_slaves()) is one such declined battery inverter.
 
         Ratings are keyed by Predbat setting name where one exists. inverter_limit is inverterDetail's
         power in powerStr's unit - defaulted to "kW" exactly as publish_entities() does - reported only
-        for a unit this code knows how to convert, never guessed. For a driven inverter,
+        for a unit this code knows how to convert, never guessed; for a parallel master with its slaves
+        folded in it is the group's power, as publish_entities() reports (parallel_group_inverter_size()). For a driven inverter,
         battery_min_soc is the over-discharge SoC register (158) and export_limit the configured export
         cap (_discovery_export_limit()), each only once the register has been read.
 
@@ -2931,6 +3040,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
             return None
 
         inverters = []
+        folded = self.parallel_fold()
         for sn in self.inverter_sn:
             detail = self.inverter_details.get(sn, {}) or {}
             has_battery = bool(detail) and not self._reports_no_battery(detail)
@@ -2939,16 +3049,22 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 reports_soh = True
             except (TypeError, ValueError):
                 reports_soh = False
-            # automatic_config()'s own predicate for an inverter it configures - the source of truth.
-            drives_it = not self._reports_no_battery(detail) and reports_soh
+            # automatic_config()'s own predicate for an inverter it configures - the source of truth. A parallel slave
+            # folded into its master is left to the master, so it is described like a battery inverter it declines.
+            drives_it = not self._reports_no_battery(detail) and reports_soh and sn not in folded
 
             info = {}
             if detail.get("productModel"):
                 info["model"] = str(detail["productModel"])
 
             ratings = {}
+            power = detail.get("power")
+            if self.folded_slaves_of(sn):
+                # A folded parallel master's inverter_size sensor is the group's, so its rating is too (publish_entities())
+                group_power = self.parallel_group_inverter_size(sn)
+                power = group_power if group_power is not None else power
             try:
-                power = float(detail.get("power"))
+                power = float(power)
             except (TypeError, ValueError):
                 power = 0.0
             power_unit = str(detail.get("powerStr", "kW")).strip()
@@ -3489,9 +3605,13 @@ class SolisAPI(ComponentBase, OAuthMixin):
             # Get cached values for this inverter
             values = self.cached_values.get(inverter_sn, {})
 
-            # Inverter size
+            # Inverter size - for a parallel master with its slaves folded in, the group's, as it alone stands for the group
             power = detail.get("power")
             powerStr = detail.get("powerStr", "kW")
+            if self.folded_slaves_of(inverter_sn):
+                group_power = self.parallel_group_inverter_size(inverter_sn)
+                if group_power is not None:
+                    power = group_power
             entity_id = f"sensor.{prefix}_solis_{inverter_sn_lower}_inverter_size"
             self.dashboard_item(
                 entity_id,
@@ -5053,7 +5173,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
     async def clear_read_only_schedules(self):
         """Disable timed charge/export using fresh registers, preserving battery protection limits."""
         async with self.schedule_control_lock():
-            devices = [sn for sn in self.inverters_masters_last() if self.is_battery_inverter(sn)]
+            # A folded parallel slave's schedule is not Predbat's, so the handover leaves it alone too
+            devices = [sn for sn in self.inverters_masters_last() if self.is_battery_inverter(sn) and not self.is_folded_parallel_slave(sn)]
             if not devices:
                 raise SolisAPIError("No battery inverter available for schedule cleanup")
             for sn in devices:
@@ -5175,7 +5296,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
                     self.log(f"Solis API: Inverter {sn} is in Time of Use V2 mode")
                 else:
                     self.log(f"Solis API: Inverter {sn} is in standard Time of Use mode")
-                if self.control_enable and self.get_state_wrapper(f"switch.{self.prefix}_set_read_only", default="off") != "on":
+                # A folded parallel slave is never written to, its master stands for the group (see folded_parallel_slaves())
+                if self.control_enable and self.get_state_wrapper(f"switch.{self.prefix}_set_read_only", default="off") != "on" and not self.is_folded_parallel_slave(sn):
                     # Best effort: it only lowers one setting. Left to raise, a datalogger that refuses the
                     # read (B0600, B0115) aborted every startup attempt, so the inverter was never
                     # configured at all (issue #5177).
@@ -5311,7 +5433,8 @@ class SolisAPI(ComponentBase, OAuthMixin):
             if self.control_enable and not is_readonly:
                 self.read_only_reset_error = ""
                 for sn in self.inverter_sn:
-                    if not self.is_battery_inverter(sn) or self.datalogger_offline(sn):
+                    # A folded parallel slave is not planned, so its schedule is left as it is: the master's slots drive the group
+                    if not self.is_battery_inverter(sn) or self.datalogger_offline(sn) or self.is_folded_parallel_slave(sn):
                         continue
                     await self.reset_charge_windows_if_needed(sn)
                     if not await self.write_time_windows_if_changed(sn):
@@ -5344,7 +5467,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         # writes are allowed. ensure_slot_current_probed() returns at once when nothing is due.
         if first or (seconds % 60 == 0):
             for sn in self.inverter_sn:
-                if not self.datalogger_offline(sn):
+                if not self.datalogger_offline(sn) and not self.is_folded_parallel_slave(sn):
                     await self.ensure_slot_current_probed(sn)
 
         # Return status. A refused control write must not refresh the success timestamp:
