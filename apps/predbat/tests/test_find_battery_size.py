@@ -11,6 +11,7 @@
 from tests.test_infra import TestHAInterface
 from predbat import PredBat
 from inverter import Inverter
+from config import APPS_SCHEMA
 from datetime import timedelta
 from const import BATTERY_SIZE_RETRY_MINUTES
 
@@ -262,6 +263,36 @@ def remove_test_history_data(my_predbat):
         return None
 
     my_predbat.ha_interface.get_history = mock_get_history
+
+
+def estimate_battery_size_for_power_type(my_predbat, inverter_id=0, dc_setting=None, use_battery_size_power=False, battery_loss=0.97, inverter_loss=0.96):
+    """
+    Estimate capacity with a specified power measurement side and source.
+    """
+    setup_predbat(my_predbat)
+    my_predbat.args["inverter_type"] = ["GE", "GE"]
+    my_predbat.args["soc_percent"] = ["sensor.soc_percent", "sensor.soc_percent"]
+    my_predbat.args["soc_max"] = [10.0, 10.0]
+    my_predbat.args["soc_max_nominal"] = [10.0, 10.0]
+    my_predbat.args["battery_power"] = ["sensor.battery_power", "sensor.battery_power"]
+    my_predbat.args["battery_power_invert"] = [False, False]
+    my_predbat.args.pop("battery_size_power", None)
+    if use_battery_size_power:
+        my_predbat.args["battery_power"] = ["sensor.battery_power_no_history", "sensor.battery_power_no_history"]
+        my_predbat.args["battery_size_power"] = ["sensor.battery_power", "sensor.battery_power"]
+    if dc_setting is None:
+        my_predbat.args.pop("battery_size_power_is_dc", None)
+    else:
+        my_predbat.args["battery_size_power_is_dc"] = dc_setting
+    my_predbat.battery_loss = battery_loss
+    my_predbat.inverter_loss = inverter_loss
+    create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0)
+    inv = Inverter(my_predbat, inverter_id)
+    inv.battery_rate_max_charge = 2600 / 60000
+    inv.battery_rate_max_discharge = 2600 / 60000
+    inv.soc_max = 10.0
+    inv.battery_scaling = 1.0
+    return inv.find_battery_size(10.0)
 
 
 def test_find_battery_size_basic(my_predbat):
@@ -2170,6 +2201,73 @@ def test_find_battery_size_prefers_battery_size_power(my_predbat):
     return failed
 
 
+def test_find_battery_size_power_measurement_side(my_predbat):
+    """
+    DC-side capacity estimates omit inverter loss while AC-side behaviour remains unchanged.
+    """
+    print("*** Running test: find_battery_size_power_measurement_side ***")
+    failed = False
+    saved_args = {name: my_predbat.args.get(name) for name in ("inverter_type", "soc_percent", "soc_max", "soc_max_nominal", "battery_power", "battery_power_invert", "battery_size_power", "battery_size_power_is_dc")}
+    saved_losses = (my_predbat.battery_loss, my_predbat.inverter_loss)
+
+    try:
+        expected_schema = {"type": "boolean|boolean_list", "entries": "num_inverters", "single_value_ok": True}
+        if APPS_SCHEMA.get("battery_size_power_is_dc") != expected_schema:
+            print("ERROR: battery_size_power_is_dc schema is {}, expected {}".format(APPS_SCHEMA.get("battery_size_power_is_dc"), expected_schema))
+            failed = True
+
+        ac_default = estimate_battery_size_for_power_type(my_predbat)
+        ac_false = estimate_battery_size_for_power_type(my_predbat, dc_setting=False)
+        dc_true = estimate_battery_size_for_power_type(my_predbat, dc_setting=True)
+        dc_other_inverter_loss = estimate_battery_size_for_power_type(my_predbat, dc_setting=True, inverter_loss=0.80)
+        dc_other_battery_loss = estimate_battery_size_for_power_type(my_predbat, dc_setting=True, battery_loss=0.90)
+        dc_dedicated_sensor = estimate_battery_size_for_power_type(my_predbat, dc_setting=True, use_battery_size_power=True)
+        per_inverter_ac = estimate_battery_size_for_power_type(my_predbat, inverter_id=0, dc_setting=[False, True])
+        per_inverter_dc = estimate_battery_size_for_power_type(my_predbat, inverter_id=1, dc_setting=[False, True])
+
+        if None in (ac_default, ac_false, dc_true, dc_other_inverter_loss, dc_other_battery_loss, dc_dedicated_sensor, per_inverter_ac, per_inverter_dc):
+            print("ERROR: all power measurement side cases should produce capacity estimates")
+            failed = True
+        else:
+            if ac_default != ac_false:
+                print("ERROR: omitted and false DC settings changed AC-side behaviour: {} != {}".format(ac_default, ac_false))
+                failed = True
+            if abs(dc_true - round(ac_false / 0.96, 2)) > 0.02:
+                print("ERROR: DC estimate {} should remove only inverter loss from AC estimate {}".format(dc_true, ac_false))
+                failed = True
+            if dc_true != dc_other_inverter_loss:
+                print("ERROR: changing inverter loss changed a DC estimate: {} != {}".format(dc_true, dc_other_inverter_loss))
+                failed = True
+            if abs(dc_other_battery_loss - round(dc_true * 0.90 / 0.97, 2)) > 0.02:
+                print("ERROR: changing battery loss did not scale the DC estimate: {} from {}".format(dc_other_battery_loss, dc_true))
+                failed = True
+            if dc_true != dc_dedicated_sensor:
+                print("ERROR: DC setting did not apply identically to battery_size_power: {} != {}".format(dc_true, dc_dedicated_sensor))
+                failed = True
+            if per_inverter_ac != ac_false or per_inverter_dc != dc_true:
+                print("ERROR: per-inverter DC settings were not read independently: {}, {} versus {}, {}".format(per_inverter_ac, per_inverter_dc, ac_false, dc_true))
+                failed = True
+
+        if not failed:
+            print("SUCCESS: AC and DC capacity estimates use the expected loss factors")
+    except Exception as e:
+        print("ERROR: test_find_battery_size_power_measurement_side raised exception: {}".format(e))
+        import traceback
+
+        traceback.print_exc()
+        failed = True
+    finally:
+        for name, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(name, None)
+            else:
+                my_predbat.args[name] = value
+        my_predbat.battery_loss, my_predbat.inverter_loss = saved_losses
+        remove_test_history_data(my_predbat)
+
+    return failed
+
+
 def test_battery_size_tracking_stale_nominal_state_ignored(my_predbat):
     """
     With soc_max unset and no measurement in the history, the sensor state is only the nominal it was
@@ -2443,6 +2541,10 @@ def run_find_battery_size_tests(my_predbat):
         return failed
 
     failed |= test_find_battery_size_prefers_battery_size_power(my_predbat)
+    if failed:
+        return failed
+
+    failed |= test_find_battery_size_power_measurement_side(my_predbat)
     if failed:
         return failed
 
