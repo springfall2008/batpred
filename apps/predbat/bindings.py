@@ -100,6 +100,7 @@ BINDING_SETTINGS = frozenset(
         "battery_discharge_today",
         "battery_min_soc",
         "battery_size_power",
+        "battery_size_power_source_is_dc",
         "battery_voltage",
         "schedule_write_button",
         "soc_kw",

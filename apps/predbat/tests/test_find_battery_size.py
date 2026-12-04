@@ -281,9 +281,9 @@ def estimate_battery_size_for_power_type(my_predbat, inverter_id=0, dc_setting=N
         my_predbat.args["battery_power"] = ["sensor.battery_power_no_history", "sensor.battery_power_no_history"]
         my_predbat.args["battery_size_power"] = ["sensor.battery_power", "sensor.battery_power"]
     if dc_setting is None:
-        my_predbat.args.pop("battery_size_power_is_dc", None)
+        my_predbat.args.pop("battery_size_power_source_is_dc", None)
     else:
-        my_predbat.args["battery_size_power_is_dc"] = dc_setting
+        my_predbat.args["battery_size_power_source_is_dc"] = dc_setting
     my_predbat.battery_loss = battery_loss
     my_predbat.inverter_loss = inverter_loss
     create_test_history_data(my_predbat, num_days=2, battery_size_kwh=10.0)
@@ -2207,13 +2207,13 @@ def test_find_battery_size_power_measurement_side(my_predbat):
     """
     print("*** Running test: find_battery_size_power_measurement_side ***")
     failed = False
-    saved_args = {name: my_predbat.args.get(name) for name in ("inverter_type", "soc_percent", "soc_max", "soc_max_nominal", "battery_power", "battery_power_invert", "battery_size_power", "battery_size_power_is_dc")}
+    saved_args = {name: my_predbat.args.get(name) for name in ("inverter_type", "soc_percent", "soc_max", "soc_max_nominal", "battery_power", "battery_power_invert", "battery_size_power", "battery_size_power_source_is_dc")}
     saved_losses = (my_predbat.battery_loss, my_predbat.inverter_loss)
 
     try:
         expected_schema = {"type": "boolean|boolean_list", "entries": "num_inverters", "single_value_ok": True}
-        if APPS_SCHEMA.get("battery_size_power_is_dc") != expected_schema:
-            print("ERROR: battery_size_power_is_dc schema is {}, expected {}".format(APPS_SCHEMA.get("battery_size_power_is_dc"), expected_schema))
+        if APPS_SCHEMA.get("battery_size_power_source_is_dc") != expected_schema:
+            print("ERROR: battery_size_power_source_is_dc schema is {}, expected {}".format(APPS_SCHEMA.get("battery_size_power_source_is_dc"), expected_schema))
             failed = True
 
         ac_default = estimate_battery_size_for_power_type(my_predbat)

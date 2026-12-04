@@ -1130,7 +1130,7 @@ class Inverter(BatteryCurve):
         battery_power_setting = "battery_size_power" if battery_size_power_sensor else "battery_power"
         battery_power_sensor = battery_size_power_sensor or self.base.get_arg("battery_power", indirect=False, index=self.id)
         battery_power_invert = self.base.get_arg("battery_power_invert", False, index=self.id)
-        battery_size_power_is_dc = self.base.get_arg("battery_size_power_is_dc", False, index=self.id)
+        battery_size_power_source_is_dc = self.base.get_arg("battery_size_power_source_is_dc", False, index=self.id)
 
         if (soc_percent_sensor or soc_kw_sensor) and battery_power_sensor:
             if soc_percent_sensor:
@@ -1216,7 +1216,7 @@ class Inverter(BatteryCurve):
             max_power_threshold = max(250, max_charge_power_w * 0.2)
             # DC-side power is measured after AC/DC conversion, so applying inverter_loss again underestimates capacity.
             loss_factor = self.base.battery_loss
-            if not battery_size_power_is_dc:
+            if not battery_size_power_source_is_dc:
                 loss_factor *= self.base.inverter_loss
             size_hint = self.soc_max if self.soc_max and self.soc_max > 0 else 0
             capacity_reference = nominal_capacity if nominal_capacity and nominal_capacity > 0 else 0
@@ -1408,7 +1408,7 @@ class Inverter(BatteryCurve):
                         sum(rejected_battery_sizes.values()),
                         dp2(median_battery_size),
                         battery_power_setting,
-                        "DC" if battery_size_power_is_dc else "AC",
+                        "DC" if battery_size_power_source_is_dc else "AC",
                         loss_factor,
                         rejected_battery_sizes,
                     )

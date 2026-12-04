@@ -1940,6 +1940,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             self.set_arg_auto("battery_size_power", [self._sensor_name(sn, "battery_power_bms") for sn in devices], overwrite=False)
         else:
             self.log("Warn: Sunsynk not every inverter reports BMS current and voltage, so the battery size is estimated from battery_power, which can read several percent high - set soc_max manually in apps.yaml to use a known size")
+        # Both the dedicated BMS sensor and the fallback battery_power sensor are calculated
+        # from current and voltage at the battery, after inverter conversion.
+        self.set_arg_auto("battery_size_power_source_is_dc", [True for _ in devices], overwrite=False)
         if all(self.battery_rate_max(sn) > 0 for sn in driven):
             self.set_arg_auto("battery_rate_max", [self._sensor_name(sn, "battery_rate_max") for sn in devices])
         else:
@@ -2077,6 +2080,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         entities = {
             "soc_percent": sensor("soc", "%"),
             "battery_power": sensor("battery_power", "W"),
+            "battery_size_power_source_is_dc": {"value": True, "access": "r"},
             "grid_power": sensor("grid_power", "W"),
             "load_power": sensor("load_power", "W"),
             "battery_temperature": sensor("temperature", "°C"),
