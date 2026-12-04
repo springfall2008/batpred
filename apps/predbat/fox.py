@@ -2432,6 +2432,23 @@ class FoxAPI(ComponentBase, OAuthMixin):
         """
         Automatically configure the base args based on the devices found
         """
+        bound = self._legacy_bindings()
+        if not bound:
+            raise ValueError("Fox API: No batteries with scheduler found, cannot configure")
+        self.log("Fox API: Found {} batteries".format(bound["num_inverters"]))
+        for key, value in bound.items():
+            self.set_arg(key, value)
+
+    def _legacy_bindings(self):
+        """
+        What the previous automatic configuration bound: {setting: value}, the value it wrote for each key. Pure - writes
+        nothing, logs nothing.
+
+        Kept only so check_automatic_config() can compare against it, as GE Cloud and GivTCP keep theirs; to be removed
+        once discovery is trusted. The body is the one automatic_config() ran before discovery configured Fox, each
+        set_arg(key, value) now bound[key] = value. {} where it raised ValueError: no device is a battery inverter it drives.
+        """
+        bound = {}
 
         batteries = []
         pvs = []
@@ -2470,12 +2487,11 @@ class FoxAPI(ComponentBase, OAuthMixin):
                     pvs.append(sn.lower())
 
         num_inverters = len(batteries)
-        self.log("Fox API: Found {} batteries and {} PVs".format(num_inverters, len(pvs)))
         if not num_inverters:
-            raise ValueError("Fox API: No batteries with scheduler found, cannot configure")
+            return {}
 
-        self.set_arg("inverter_type", ["FoxCloud" for _ in range(num_inverters)])
-        self.set_arg("num_inverters", num_inverters)
+        bound["inverter_type"] = ["FoxCloud" for _ in range(num_inverters)]
+        bound["num_inverters"] = num_inverters
         # inverter_mode is deliberately not wired: the work mode is set per-slot inside the
         # scheduler apply_battery_schedule writes, and that scheduler always covers the whole day,
         # so the device-level work-mode setting never takes effect while Predbat is running.
@@ -2483,46 +2499,47 @@ class FoxAPI(ComponentBase, OAuthMixin):
         # pinning it to SelfUse every cycle (#5022). The select entity is still published, so it
         # stays visible and manually settable. The modbus path is unaffected - it drives the work
         # mode through the service templates in templates/fox.yaml, which never set inverter_mode.
-        self.set_arg("load_today", [f"sensor.{self.prefix}_fox_{device}_loads" for device in batteries])
-        self.set_arg("import_today", [f"sensor.{self.prefix}_fox_{device}_gridconsumption" for device in batteries])
-        self.set_arg("export_today", [f"sensor.{self.prefix}_fox_{device}_feedin" for device in batteries])
+        bound["load_today"] = [f"sensor.{self.prefix}_fox_{device}_loads" for device in batteries]
+        bound["import_today"] = [f"sensor.{self.prefix}_fox_{device}_gridconsumption" for device in batteries]
+        bound["export_today"] = [f"sensor.{self.prefix}_fox_{device}_feedin" for device in batteries]
         if not self.automatic_ignore_pv:
             if not pvs and not third_party:
-                self.set_arg("pv_today", [0])
+                bound["pv_today"] = [0]
             else:
-                self.set_arg("pv_today", [f"sensor.{self.prefix}_fox_{device}_pvenergytotal_today" for device in pvs] + [f"sensor.{self.prefix}_fox_{device}_feedin2" for device in third_party])
-        self.set_arg("battery_rate_max", [f"sensor.{self.prefix}_fox_{device}_battery_rate_max" for device in batteries])
-        self.set_arg("battery_power", [f"sensor.{self.prefix}_fox_{device}_invbatpower" for device in batteries])
-        self.set_arg("grid_power", [f"sensor.{self.prefix}_fox_{device}_meterpower" for device in batteries])
-        self.set_arg("grid_power_invert", [True for device in batteries])
+                bound["pv_today"] = [f"sensor.{self.prefix}_fox_{device}_pvenergytotal_today" for device in pvs] + [f"sensor.{self.prefix}_fox_{device}_feedin2" for device in third_party]
+        bound["battery_rate_max"] = [f"sensor.{self.prefix}_fox_{device}_battery_rate_max" for device in batteries]
+        bound["battery_power"] = [f"sensor.{self.prefix}_fox_{device}_invbatpower" for device in batteries]
+        bound["grid_power"] = [f"sensor.{self.prefix}_fox_{device}_meterpower" for device in batteries]
+        bound["grid_power_invert"] = [True for device in batteries]
         if not self.automatic_ignore_pv:
             if not pvs and not third_party:
-                self.set_arg("pv_power", [0])
+                bound["pv_power"] = [0]
             else:
-                self.set_arg("pv_power", [f"sensor.{self.prefix}_fox_{device}_pvpower" for device in pvs] + [f"sensor.{self.prefix}_fox_{device}_meterpower2" for device in third_party])
-        self.set_arg("load_power", [f"sensor.{self.prefix}_fox_{device}_loadspower" for device in batteries])
-        self.set_arg("soc_percent", [f"sensor.{self.prefix}_fox_{device}_soc" for device in batteries])
-        self.set_arg("soc_max", [f"sensor.{self.prefix}_fox_{device}_battery_capacity" for device in batteries])
-        self.set_arg("reserve", [f"number.{self.prefix}_fox_{device}_battery_schedule_reserve" for device in batteries])
-        self.set_arg("battery_min_soc", [f"sensor.{self.prefix}_fox_{device}_battery_reserve_min" for device in batteries])
-        self.set_arg("charge_start_time", [f"select.{self.prefix}_fox_{device}_battery_schedule_charge_start_time" for device in batteries])
-        self.set_arg("charge_end_time", [f"select.{self.prefix}_fox_{device}_battery_schedule_charge_end_time" for device in batteries])
-        self.set_arg("charge_limit", [f"number.{self.prefix}_fox_{device}_battery_schedule_charge_soc" for device in batteries])
-        self.set_arg("scheduled_charge_enable", [f"switch.{self.prefix}_fox_{device}_battery_schedule_charge_enable" for device in batteries])
-        self.set_arg("charge_rate", [f"number.{self.prefix}_fox_{device}_battery_schedule_charge_power" for device in batteries])
-        self.set_arg("scheduled_discharge_enable", [f"switch.{self.prefix}_fox_{device}_battery_schedule_discharge_enable" for device in batteries])
-        self.set_arg("discharge_target_soc", [f"number.{self.prefix}_fox_{device}_battery_schedule_discharge_soc" for device in batteries])
-        self.set_arg("discharge_start_time", [f"select.{self.prefix}_fox_{device}_battery_schedule_discharge_start_time" for device in batteries])
-        self.set_arg("discharge_end_time", [f"select.{self.prefix}_fox_{device}_battery_schedule_discharge_end_time" for device in batteries])
-        self.set_arg("discharge_rate", [f"number.{self.prefix}_fox_{device}_battery_schedule_discharge_power" for device in batteries])
-        self.set_arg("battery_temperature", [f"sensor.{self.prefix}_fox_{device}_battemperature" for device in batteries])
-        self.set_arg("inverter_limit", [f"sensor.{self.prefix}_fox_{device}_inverter_capacity" for device in batteries])
-        self.set_arg("battery_scaling", [f"sensor.{self.prefix}_fox_{device}_battery_soh" for device in batteries])
-        self.set_arg("schedule_write_button", [f"switch.{self.prefix}_fox_{device}_battery_schedule_charge_write" for device in batteries])
-        self.set_arg("export_limit", [f"number.{self.prefix}_fox_{device}_setting_exportlimit" if hasExportLimit.get(device, False) else 99999 for device in batteries])
+                bound["pv_power"] = [f"sensor.{self.prefix}_fox_{device}_pvpower" for device in pvs] + [f"sensor.{self.prefix}_fox_{device}_meterpower2" for device in third_party]
+        bound["load_power"] = [f"sensor.{self.prefix}_fox_{device}_loadspower" for device in batteries]
+        bound["soc_percent"] = [f"sensor.{self.prefix}_fox_{device}_soc" for device in batteries]
+        bound["soc_max"] = [f"sensor.{self.prefix}_fox_{device}_battery_capacity" for device in batteries]
+        bound["reserve"] = [f"number.{self.prefix}_fox_{device}_battery_schedule_reserve" for device in batteries]
+        bound["battery_min_soc"] = [f"sensor.{self.prefix}_fox_{device}_battery_reserve_min" for device in batteries]
+        bound["charge_start_time"] = [f"select.{self.prefix}_fox_{device}_battery_schedule_charge_start_time" for device in batteries]
+        bound["charge_end_time"] = [f"select.{self.prefix}_fox_{device}_battery_schedule_charge_end_time" for device in batteries]
+        bound["charge_limit"] = [f"number.{self.prefix}_fox_{device}_battery_schedule_charge_soc" for device in batteries]
+        bound["scheduled_charge_enable"] = [f"switch.{self.prefix}_fox_{device}_battery_schedule_charge_enable" for device in batteries]
+        bound["charge_rate"] = [f"number.{self.prefix}_fox_{device}_battery_schedule_charge_power" for device in batteries]
+        bound["scheduled_discharge_enable"] = [f"switch.{self.prefix}_fox_{device}_battery_schedule_discharge_enable" for device in batteries]
+        bound["discharge_target_soc"] = [f"number.{self.prefix}_fox_{device}_battery_schedule_discharge_soc" for device in batteries]
+        bound["discharge_start_time"] = [f"select.{self.prefix}_fox_{device}_battery_schedule_discharge_start_time" for device in batteries]
+        bound["discharge_end_time"] = [f"select.{self.prefix}_fox_{device}_battery_schedule_discharge_end_time" for device in batteries]
+        bound["discharge_rate"] = [f"number.{self.prefix}_fox_{device}_battery_schedule_discharge_power" for device in batteries]
+        bound["battery_temperature"] = [f"sensor.{self.prefix}_fox_{device}_battemperature" for device in batteries]
+        bound["inverter_limit"] = [f"sensor.{self.prefix}_fox_{device}_inverter_capacity" for device in batteries]
+        bound["battery_scaling"] = [f"sensor.{self.prefix}_fox_{device}_battery_soh" for device in batteries]
+        bound["schedule_write_button"] = [f"switch.{self.prefix}_fox_{device}_battery_schedule_charge_write" for device in batteries]
+        bound["export_limit"] = [f"number.{self.prefix}_fox_{device}_setting_exportlimit" if hasExportLimit.get(device, False) else 99999 for device in batteries]
 
         if len(batteries):
-            self.set_arg("battery_temperature_history", f"sensor.{self.prefix}_fox_{batteries[0]}_battemperature")
+            bound["battery_temperature_history"] = f"sensor.{self.prefix}_fox_{batteries[0]}_battemperature"
+        return bound
 
     @staticmethod
     def _device_setting(settings, name):
@@ -2628,6 +2645,17 @@ class FoxAPI(ComponentBase, OAuthMixin):
             entities["battery_temperature_history"] = self._fox_entity(serial, "sensor", "battemperature")
         return entities
 
+    @staticmethod
+    def _drives(detail):
+        """Whether Predbat drives a device with this detail: hasBattery, function.scheduler and a positive numeric capacity - the devices the previous automatic configuration counted as inverters."""
+        detail = detail or {}
+        capacity = detail.get("capacity", 0)
+        return bool(detail.get("hasBattery", False)) and bool((detail.get("function") or {}).get("scheduler", False)) and isinstance(capacity, (int, float)) and capacity > 0
+
+    def _driven_serials(self):
+        """The serials of the devices Predbat drives, as device_list gives them, in device_list order: those build_discovery() reports with inverter_type FoxCloud."""
+        return [device["deviceSN"] for device in self.device_list if device.get("deviceSN") and self._drives(self.device_detail.get(device["deviceSN"]))]
+
     def build_discovery(self):
         """
         Describe the discovered Fox devices for the discovery catalogue.
@@ -2644,9 +2672,9 @@ class FoxAPI(ComponentBase, OAuthMixin):
         inverters: hasBattery AND function.scheduler AND a positive capacity. Any other device,
         a PV-only one or a battery automatic_config() refuses (no scheduler, say), carries no
         inverter_type but still shows its battery in functions, which is precisely what a dump
-        from an install whose auto-config fails needs to show. That predicate is duplicated here
-        rather than shared, because sharing it means changing automatic_config(), a control path;
-        automatic_config() is the source of truth, and a test runs it to pin this copy to it.
+        from an install whose auto-config fails needs to show. That predicate is _drives(), shared
+        with _driven_serials(); a test pins it to the previous automatic configuration's own
+        (_legacy_bindings()).
 
         Only a driven device carries capabilities (FOX_CAPABILITIES, the FoxCloud row's behaviour)
         and its full entities (what automatic_config() binds for it - see _discovery_entities()).
@@ -2711,7 +2739,6 @@ class FoxAPI(ComponentBase, OAuthMixin):
             detail = self.device_detail.get(serial, {}) or {}
             has_battery = bool(detail.get("hasBattery", False))
             has_pv = bool(detail.get("hasPV", False))
-            has_scheduler = bool((detail.get("function") or {}).get("scheduler", False))
             third_party = bool(detail.get("thirdPartyGen", False))
 
             functions = []
@@ -2758,12 +2785,10 @@ class FoxAPI(ComponentBase, OAuthMixin):
                 ratings["battery_capacity_entries"] = len(summed)
                 ratings["battery_capacity_serials"] = len({entry.get("batterySN") for entry in summed if entry.get("batterySN")})
 
-            # automatic_config() is the source of truth for which devices are inverters Predbat
-            # drives: it configures one only when hasBattery, function.scheduler and capacity > 0
-            # all hold. Duplicated here, not shared, so this observer does not touch that control
-            # path; test_fox_build_discovery_sets_inverter_type_only_where_automatic_config_would
-            # runs the real automatic_config() to keep the two in step.
-            drives_it = has_battery and has_scheduler and capacity_is_rating
+            # _drives() is the one test of which devices are inverters Predbat drives, shared with
+            # _driven_serials(); test_fox_build_discovery_sets_inverter_type_only_where_automatic_config_would
+            # keeps it in step with the previous automatic configuration's own (_legacy_bindings())
+            drives_it = self._drives(detail)
             entities = None
             extra_entities = None
             if drives_it:

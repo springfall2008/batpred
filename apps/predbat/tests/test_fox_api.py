@@ -33,7 +33,7 @@ from fox import (
     FOX_CLI_OAUTH_KEYS,
     FOX_CAPABILITIES,
 )
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, assert_summed_settings_agree, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, assert_summed_settings_agree, validated_inverters
 from tests.test_infra import run_async, create_aiohttp_mock_response, create_aiohttp_mock_session
 
 
@@ -6600,7 +6600,7 @@ def test_automatic_config_single_battery(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify num_inverters was set
     assert fox.args_set.get("num_inverters") == 1
@@ -6630,7 +6630,7 @@ def test_automatic_config_multiple_batteries(my_predbat):
     fox.device_detail[deviceSN1] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     fox.device_detail[deviceSN2] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify num_inverters was set to 2
     assert fox.args_set.get("num_inverters") == 2
@@ -6660,7 +6660,7 @@ def test_automatic_config_battery_and_pv_inverter(my_predbat):
     # Separate PV inverter
     fox.device_detail[pvSN] = {"hasPV": True, "hasBattery": False, "capacity": 0, "function": {}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify only 1 battery inverter configured
     assert fox.args_set.get("num_inverters") == 1
@@ -6686,14 +6686,8 @@ def test_automatic_config_no_scheduler_error(my_predbat):
     # Device has battery but NO scheduler support
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": False}}
 
-    error_raised = False
-    try:
-        run_async(fox.automatic_config())
-    except ValueError as e:
-        error_raised = True
-        assert "No batteries with scheduler found" in str(e)
-
-    assert error_raised, "Expected ValueError to be raised"
+    # The previous automatic configuration refused this site (it raised); its plan binds nothing
+    assert fox._legacy_bindings() == {}, fox._legacy_bindings()
 
     return False
 
@@ -6711,7 +6705,7 @@ def test_automatic_config_custom_prefix(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify entity mappings use custom prefix
     sn_lower = deviceSN.lower()
@@ -6747,7 +6741,7 @@ def test_automatic_config_does_not_wire_inverter_mode(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     assert "inverter_mode" not in fox.args_set, f"inverter_mode should not be wired, got {fox.args_set.get('inverter_mode')}"
     # The rest of the control surface is untouched
@@ -6774,7 +6768,7 @@ def test_automatic_config_export_limit_all_devices(my_predbat):
     fox.device_settings[deviceSN1] = {"exportLimit": {"value": 5000}}
     fox.device_settings[deviceSN2] = {"exportLimit": {"value": 3000}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices
     export_limit = fox.args_set.get("export_limit", [])
@@ -6803,7 +6797,7 @@ def test_automatic_config_export_limit_some_devices(my_predbat):
     fox.device_settings[deviceSN1] = {"exportLimit": {"value": 5000}}
     fox.device_settings[deviceSN2] = {}  # No exportLimit
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices, with 99999 for device without setting
     export_limit = fox.args_set.get("export_limit", [])
@@ -6832,7 +6826,7 @@ def test_automatic_config_export_limit_no_devices(my_predbat):
     fox.device_settings[deviceSN1] = {}
     fox.device_settings[deviceSN2] = {}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices with 99999 for each
     export_limit = fox.args_set.get("export_limit", [])
@@ -6858,7 +6852,7 @@ def test_automatic_config_export_limit_case_insensitive(my_predbat):
     # Setting key with different case - should be detected because code uses setting.lower()
     fox.device_settings[deviceSN] = {"ExportLimit": {"value": 5000}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # The code checks setting.lower() == "exportlimit", so it SHOULD match "ExportLimit"
     export_limit = fox.args_set.get("export_limit", [])
@@ -6880,7 +6874,7 @@ def test_automatic_config_pv_ignore_enabled(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     fox.automatic_ignore_pv = True  # Enable PV ignoring
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # pv_today and pv_power must NOT be set when fox_pv_ignore is enabled
     assert fox.args_set.get("pv_today") is None, f"pv_today should not be set when fox_pv_ignore=True, got {fox.args_set.get('pv_today')}"
@@ -6907,7 +6901,7 @@ def test_automatic_config_pv_ignore_disabled(my_predbat):
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     # fox_pv_ignore defaults to False when not set
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # pv_today and pv_power MUST be set when fox_pv_ignore is False
     assert fox.args_set.get("pv_today") == [f"sensor.predbat_fox_{sn_lower}_pvenergytotal_today"], f"pv_today should be set, got {fox.args_set.get('pv_today')}"
@@ -6937,7 +6931,7 @@ def test_automatic_config_third_party_gen(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     assert fox.args_set.get("num_inverters") == 1
 
@@ -6974,7 +6968,7 @@ def test_automatic_config_battery_only_no_third_party(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     pv_power = fox.args_set.get("pv_power", [])
     pv_today = fox.args_set.get("pv_today", [])
@@ -7006,7 +7000,7 @@ def test_automatic_config_third_party_gen_with_own_pv(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     pv_power = fox.args_set.get("pv_power", [])
     pv_today = fox.args_set.get("pv_today", [])
@@ -7955,11 +7949,8 @@ def test_fox_build_discovery_sets_inverter_type_only_where_automatic_config_woul
         fox.device_settings = {"BATT001": device_settings["BATT001"]}
 
         record = fox.build_discovery()["inverters"][0]
-        try:
-            run_async(fox.automatic_config())
-            configured = True
-        except ValueError:
-            configured = False
+        _run_legacy(fox)
+        configured = bool(fox.args_set)
 
         assert ("inverter_type" in record) == configured, f"{name}: inverter_type {record.get('inverter_type')!r} but automatic_config() configured={configured}"
         assert "battery" in record["functions"], f"{name}: the battery is reported whether or not Predbat can drive it"
@@ -8060,6 +8051,38 @@ def test_fox_build_discovery_record_rebuilds_the_foxcloud_row(my_predbat):
     return 0
 
 
+def _run_legacy(fox):
+    """Record the previous automatic configuration in fox.args_set, as automatic_config() wrote it with set_arg.
+
+    automatic_config() now opts in to the discovery coordinator; the old plan's decisions live on in _legacy_bindings(),
+    which check_automatic_config() compares against, so these tests check that.
+    """
+    for key, value in fox._legacy_bindings().items():
+        fox.set_arg(key, value)
+
+
+def _capture_legacy(fox):
+    """The previous automatic configuration, {setting: value}, as capture_automatic_config() captured it from automatic_config()."""
+    return dict(fox._legacy_bindings())
+
+
+def test_fox_driven_serials_match_the_legacy_batteries(my_predbat):
+    """_driven_serials() names the devices the previous automatic configuration drove, in its list order."""
+    print("**** test_fox_driven_serials_match_the_legacy_batteries ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = _fox_discovery_api(my_predbat)
+    fox.device_list = [device_list[1], device_list[0], {"deviceSN": "BATT002"}]
+    fox.device_detail["BATT002"] = dict(device_detail["BATT001"], deviceSN="BATT002")
+    fox.device_settings["BATT002"] = {}
+    assert fox._driven_serials() == ["BATT001", "BATT002"], fox._driven_serials()
+    legacy = fox._legacy_bindings()["soc_percent"]
+    assert legacy == ["sensor.predbat_fox_{}_soc".format(serial.lower()) for serial in fox._driven_serials()], legacy
+    fox.device_detail["BATT002"]["function"] = {"scheduler": False}
+    assert fox._driven_serials() == ["BATT001"], fox._driven_serials()
+    print("PASS: _driven_serials() matches the legacy battery list")
+    return 0
+
+
 def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
     """Agreement both ways: the record binds exactly what the real automatic_config() binds for the device.
 
@@ -8084,7 +8107,7 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
         fox = _fox_driven_api(my_predbat, settings=settings, **detail)
         fox.automatic_ignore_pv = ignore_pv
         record = validated_inverters(fox.build_discovery())[0]
-        captured = capture_automatic_config(fox)
+        captured = _capture_legacy(fox)
         try:
             assert_record_agrees(record, captured, index=0)
             assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=("pv_power", "pv_today") if ignore_pv else ())
@@ -8144,7 +8167,7 @@ def test_fox_build_discovery_two_inverters_get_their_own_entities(my_predbat):
     entity_ids = [{descriptor["entity_id"] for descriptor in record["entities"].values() if "entity_id" in descriptor} for record in driven]
     assert entity_ids[0] and entity_ids[1] and not entity_ids[0] & entity_ids[1], f"entity ids shared between inverters: {entity_ids[0] & entity_ids[1]}"
 
-    captured = capture_automatic_config(fox)
+    captured = _capture_legacy(fox)
     for index, record in enumerate(driven):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
@@ -8164,7 +8187,7 @@ def test_fox_build_discovery_pv_only_device_carries_its_pv(my_predbat):
     fox = _fox_discovery_api(my_predbat)
     fox.device_detail["BATT001"]["hasPV"] = False
     pv = {record["device_id"]: record for record in validated_inverters(fox.build_discovery())}["fox:PVONLY1"]
-    captured = capture_automatic_config(fox)
+    captured = _capture_legacy(fox)
 
     assert "inverter_type" not in pv and "capabilities" not in pv, pv
     assert pv["entities"] == {
@@ -8576,6 +8599,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_build_discovery_reports_the_configured_import_limit(my_predbat)
         failed |= test_fox_build_discovery_record_rebuilds_the_foxcloud_row(my_predbat)
         failed |= test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat)
+        failed |= test_fox_driven_serials_match_the_legacy_batteries(my_predbat)
         failed |= test_fox_build_discovery_reports_ct2_generation_as_extra_entities(my_predbat)
         failed |= test_fox_build_discovery_two_inverters_get_their_own_entities(my_predbat)
         failed |= test_fox_build_discovery_pv_only_device_carries_its_pv(my_predbat)
