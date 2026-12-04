@@ -98,7 +98,11 @@ def test_plan_page_uses_shared_money_helper(my_predbat):
         if needle not in renderer:
             print("ERROR: plan renderer does not use {}".format(needle))
             failed = True
-    for needle in ("pbMoney(jsonData.currency_symbols[0], row.total_cost * 100)", "pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100)", "pbMinorUnits((typeof summary.diff === 'number') ? summary.diff * 100 : null)"):
+    for needle in (
+        "pbMoney(jsonData.currency_symbols[0], (typeof row.total_cost === 'number') ? row.total_cost * 100 : null)",
+        "pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100)",
+        "pbMinorUnits((typeof summary.diff === 'number') ? summary.diff * 100 : null)",
+    ):
         if needle not in renderer:
             print("ERROR: plan renderer does not use {}".format(needle))
             failed = True

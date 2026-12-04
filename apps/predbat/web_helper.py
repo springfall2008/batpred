@@ -7500,7 +7500,7 @@ def get_plan_renderer_js():
                 }
 
                 // Total cost
-                const totalCost = row.total_cost ? (pbMoney(jsonData.currency_symbols[0], row.total_cost * 100) || '') : '';
+                const totalCost = pbMoney(jsonData.currency_symbols[0], (typeof row.total_cost === 'number') ? row.total_cost * 100 : null) || '';
                 html += `<td id=total_cost bgcolor=#FFFFFF${scenarioTitle(jsonData, row, 'total_cost', row.total_cost || 0)}>${totalCost}</td>`;
 
                 // Carbon (conditional)
@@ -7835,7 +7835,7 @@ def get_plan_renderer_js():
             return pbMoneyText(jsonData.currency_symbols[0], Number(value) * 100) || '';
         };
         // The text goes inside a double-quoted attribute, so escape it (a currency symbol could carry a quote)
-        const escape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const escape = pbEscapeHtml;
         const parts = [escape(`Expected ${format(expected)}`)];
         for (const key of keys) {
             const label = (jsonData.scenario_names && jsonData.scenario_names[key]) || `PV${key}`;
