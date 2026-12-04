@@ -2384,6 +2384,81 @@ def test_accept_fox_pv_only_beside_a_hand_configured_battery():
     print("PASS: accept Fox PV-only beside a hand-configured battery")
     return 0
 
+
+def _givenergy_with_fox_solar(kind, fox_first):
+    """
+    A GivEnergy battery (a real GECloudDirect or GivTCPComponent) and Fox solar only (a real FoxAPI with one PV-only device) on
+    one real Coordinator, started in either order: (base, log lines). The real case behind Fox's PV-only rule.
+    """
+    from unittest.mock import AsyncMock
+
+    from fox import FoxAPI
+    from gecloud import GECloudDirect
+    from tests.test_givtcp_component import _make_component
+
+    base, givtcp = _make_component(rest_urls=["http://givtcp0:6345"], automatic=(kind == "givtcp"), coordinator=True)
+    harness = base.components
+    base.args_from_apps_yaml = {}
+    base.apps_yaml_override_warned = set()
+
+    def start_fox():
+        """Start Fox Cloud with its cloud calls stubbed."""
+        fox = FoxAPI(base, key="test_key", automatic=True)
+        fox.component_name = "fox"
+        harness.register("fox", fox)
+        entry, detail = _fox_device("PVONLY002", battery=False, capacity=5)
+        fox.device_list = [entry]
+        fox.device_detail = {"PVONLY002": detail}
+        fox.device_settings = {}
+        for name in ("load_cached_data", "get_device_detail", "get_battery_charging_time", "get_device_history", "get_device_settings", "get_scheduler", "get_schedule_settings_ha", "compute_schedule", "get_device_production_month", "get_real_time_data", "publish_data", "_save_cache"):
+            setattr(fox, name, AsyncMock(return_value=None))
+        fox.get_device_list = AsyncMock(return_value=fox.device_list)
+        assert run_async(fox.run(0, first=True)) is True
+
+    def start_givenergy():
+        """Start the GivEnergy battery's component."""
+        if kind == "givtcp":
+            givtcp.rest[0].read_data = AsyncMock(return_value=_blob("AB123456"))
+            run_async(givtcp.run(seconds=0, first=True))
+            return
+        ge = GECloudDirect(base, ge_cloud_direct=True, api_key="test_api_key", automatic=True)
+        ge.component_name = "gecloud"
+        harness.register("gecloud", ge)
+        devices = {"ems": None, "gateway": None, "battery": ["CE1234G567"], "pv": [], "battery_meters": {"CE1234G567": [1001]}}
+        ge.devices_dict = devices
+        ge.settings = {"CE1234G567": dict(GEC_FULL_REGISTERS)}
+        ge.info = {"CE1234G567": GEC_INFO}
+        run_async(ge.async_automatic_config(devices))
+
+    for start in (start_fox, start_givenergy) if fox_first else (start_givenergy, start_fox):
+        start()
+    return base, harness.log_lines
+
+
+def test_accept_fox_solar_beside_gecloud_battery():
+    """[Fox] A GE Cloud battery and Fox solar only, either started first: one GivEnergy inverter, both PVs counted, no warning from anyone."""
+    for fox_first in (False, True):
+        base, lines = _givenergy_with_fox_solar("gecloud", fox_first)
+        assert base.args["inverter_type"] == ["GEC"] and base.args["num_inverters"] == 1, (fox_first, base.args.get("inverter_type"))
+        assert base.args["pv_today"] == ["sensor.predbat_gecloud_CE1234G567_solar_total", "sensor.predbat_fox_pvonly002_pvenergytotal_today"], (fox_first, base.args["pv_today"])
+        assert base.args["pv_power"] == ["sensor.predbat_gecloud_CE1234G567_solar_power", "sensor.predbat_fox_pvonly002_pvpower"], (fox_first, base.args["pv_power"])
+        assert not [line for line in lines if line.startswith("Warn")], (fox_first, [line for line in lines if line.startswith("Warn")])
+        assert "Info: GECloud: discovery configuration matches the previous automatic configuration" in lines, fox_first
+    print("PASS: accept Fox solar beside a GE Cloud battery")
+    return 0
+
+
+def test_accept_fox_solar_beside_givtcp_battery():
+    """[Fox] A GivTCP battery and Fox solar only, either started first: one GivEnergy inverter, the Fox PV counted after GivTCP's, no warning."""
+    for fox_first in (False, True):
+        base, lines = _givenergy_with_fox_solar("givtcp", fox_first)
+        assert base.args["inverter_type"] == ["GE"] and base.args["num_inverters"] == 1, (fox_first, base.args.get("inverter_type"))
+        assert base.args["pv_power"] == ["sensor.predbat_givtcp_0_pv_power", "sensor.predbat_fox_pvonly002_pvpower"], (fox_first, base.args["pv_power"])
+        assert "sensor.predbat_fox_pvonly002_pvenergytotal_today" in base.args["pv_today"], (fox_first, base.args["pv_today"])
+        assert not [line for line in lines if line.startswith("Warn")], (fox_first, [line for line in lines if line.startswith("Warn")])
+    print("PASS: accept Fox solar beside a GivTCP battery")
+    return 0
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2492,4 +2567,6 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_fox_ct2_with_a_fox_pv_inverter()
     failures += test_accept_fox_leftover_modbus_slot_warns()
     failures += test_accept_fox_pv_only_beside_a_hand_configured_battery()
+    failures += test_accept_fox_solar_beside_gecloud_battery()
+    failures += test_accept_fox_solar_beside_givtcp_battery()
     return failures
