@@ -73,7 +73,8 @@ Solis Cloud's `automatic_config()` still writes `apps.yaml` args itself, which i
 - **The fix.** Solis passes `fallback_user_settings`: every `BINDING_SETTINGS` member its driven record does not bind. That is the option GivTCP uses, and with it the coordinator keeps the user's own value at that slot instead of clearing it.
   - The set is a module constant, `SOLIS_FALLBACK_USER_SETTINGS`, derived from `_discovery_entities()`'s keys, so a setting the record starts binding drops out of it.
   - A test asserts it covers `soc_max`, and that the record and the constant never overlap.
-- **Fox has the same gap, already merged in #6517.** Its record binds no `battery_charge_today`, `battery_discharge_today`, `battery_calibration`, `inverter_mode`, `battery_voltage`, `soc_kw` and others, which a user may have set by hand. *Fixing Fox the same way is Trefor's call: in this PR, or a separate one first.*
+- **Fox had the same gap** after #6517, fixed first in #6518 (Trefor, 4 Dec 2026) with `FOX_FALLBACK_USER_SETTINGS`. Solis builds on that branch.
+- **A single value is inverter 0's.** A single `apps.yaml` value (the template's `soc_max: 7.5`) is kept at slot 0, as Predbat reads it; there is no whole-key special case (Trefor, 4 Dec 2026).
 
 ### Leftover Solis Modbus slots
 
