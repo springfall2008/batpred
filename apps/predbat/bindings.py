@@ -34,6 +34,14 @@ SUMMED_SETTINGS = COMPACT_SETTINGS + ("pv_power",)
 # Each *_invert setting -> the setting whose entity it describes: True at a discovered slot whose record marks that entity invert
 INVERT_SETTINGS = {"battery_power_invert": "battery_power", "grid_power_invert": "grid_power", "load_power_invert": "load_power"}
 
+# How completely a record describes the hardware it drives: a record for an EMS or a Gateway drives the inverters behind it,
+# so a plain (direct) record for one of those inverters can never stand in for it. Anything not listed ranks 0
+COMPOSITION_RANK = {"ems": 2, "gateway": 1}
+
+# Which source drives a device two sources report, among those whose records rank highest: local before cloud, then
+# any record that does not say (validation drops a connection that is neither)
+CONNECTION_ORDER = {"local": 0, "cloud": 1}
+
 # The service API's control keys: not indexed by inverter, so read when detecting a manual slot and never written
 CONTROL_SERVICE_SETTINGS = ("charge_start_service", "charge_stop_service", "discharge_start_service", "discharge_stop_service", "charge_freeze_service", "discharge_freeze_service")
 
@@ -225,10 +233,78 @@ def _discovered_entry(source, record):
         "device_id": record["device_id"],
         "inverter_type": record["inverter_type"],
         "serials": _record_serials(record),
+        "connection": record.get("connection"),
+        "composition": record.get("composition"),
         "settings": settings,
         "skip_settings": sorted(source.get("skip_settings") or ()),
         "keep_user_settings": sorted(source.get("keep_user_settings") or ()),
     }
+
+
+def _item_fields(item):
+    """(source name, device_id, serials, connection, composition) of a grouping item: a fresh (source, record) pair or a retained entry."""
+    if isinstance(item, tuple):
+        source, record = item
+        return source["name"], record["device_id"], _record_serials(record), record.get("connection"), record.get("composition")
+    return item.get("source"), item.get("device_id"), list(item.get("serials") or []), item.get("connection"), item.get("composition")
+
+
+def _group(items):
+    """Split grouping items into groups: items sharing a casefolded serial are linked, transitively; an item with no serial is a group of its own."""
+    parent = list(range(len(items)))
+
+    def find(index):
+        """The representative of index's group."""
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    owner = {}
+    for index, item in enumerate(items):
+        for serial in _item_fields(item)[2]:
+            if serial in owner:
+                parent[find(index)] = find(owner[serial])
+            else:
+                owner[serial] = index
+    groups = {}
+    for index in range(len(items)):
+        groups.setdefault(find(index), []).append(items[index])
+    return [groups[key] for key in sorted(groups)]
+
+
+def _choose(group):
+    """(active, standby) items of one group: the highest-ranked composition, then local before cloud, then source name, decides the active source."""
+    ranked = [(COMPOSITION_RANK.get(_item_fields(item)[4], 0), item) for item in group]
+    top = max(rank for rank, _ in ranked)
+    candidates = sorted({(CONNECTION_ORDER.get(_item_fields(item)[3], 2), _item_fields(item)[0]) for rank, item in ranked if rank == top}, key=lambda key: (key[0], str(key[1])))
+    active_source = candidates[0][1]
+    active = [item for rank, item in ranked if rank == top and _item_fields(item)[0] == active_source]
+    standby = [item for rank, item in ranked if not (rank == top and _item_fields(item)[0] == active_source)]
+    return active, standby
+
+
+def _standby_entries(standby, slots):
+    """The bindings' standby list: each standby item with the source that drives it instead and the slot it shadows, sorted by (source, device_id)."""
+    entries = []
+    placed = [entry for entry in slots if entry["origin"] == "discovered"]
+    for item, active_source in standby:
+        source, device_id, serials, connection, composition = _item_fields(item)
+        sharing = sorted((entry for entry in placed if entry["source"] == active_source and set(entry["serials"]) & set(serials)), key=lambda entry: entry["slot"])
+        active = sharing[0] if sharing else None
+        entries.append(
+            {
+                "source": source,
+                "device_id": device_id,
+                "serials": serials,
+                "connection": connection,
+                "composition": composition,
+                "active_source": active_source,
+                "active_composition": active.get("composition") if active else None,
+                "shadows": active["slot"] if active else None,
+            }
+        )
+    return sorted(entries, key=lambda entry: (str(entry["source"]), str(entry["device_id"])))
 
 
 def _manual_entries(apps_yaml, args, scan_args, candidate_serials):
@@ -382,6 +458,13 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     args as they were before its first replay, so a slot taken over or cleared on one pass matches again on
     the next, however replay has rewritten its live entries. The warnings include one per apps.yaml invert value
     discovery replaces at a discovered slot (_invert_warnings()).
+
+    One device, one slot: the driven records and retained entries that share a serial (casefolded, transitively; see
+    _group()) are one device. Of each group, the records ranking highest by COMPOSITION_RANK are the candidates (a direct
+    record never stands in for an EMS or Gateway one), the candidate source first by CONNECTION_ORDER then by name drives
+    it, and every other record waits on standby: not placed, and listed in bindings["standby"] with the source driving it
+    and the slot it shadows. A record with no serial is a group of its own. A fresh record whose device_id previous did not
+    place keeps the slot previous gave any of its serials, so a device keeps its slot when another source takes it over.
     """
     warnings = []
     previous_entries = [entry for entry in (previous or {}).get("inverters", []) if entry.get("origin") == "discovered"]
@@ -403,6 +486,23 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
                 fresh.append((source, record))
     retained = [copy.deepcopy(entry) for entry in previous_entries if entry.get("source") not in driven_sources]
 
+    # One device, one slot: of the records (and retained entries) that share a serial, one source drives the device and the
+    # rest stand by. A group with a single source loses only what ranks below its top composition
+    standby = []
+    kept = []
+    for group in _group([item for item in fresh] + retained):
+        active, waiting = _choose(group)
+        active_source = _item_fields(active[0])[0]
+        standby.extend((item, active_source) for item in waiting)
+        kept.extend(active)
+    kept_ids = {id(item) for item in kept}
+    fresh = [item for item in fresh if id(item) in kept_ids]
+    retained = [entry for entry in retained if id(entry) in kept_ids]
+    previous_serial_slots = {}
+    for entry in previous_entries:
+        for serial in entry.get("serials") or []:
+            previous_serial_slots.setdefault(serial, entry["slot"])
+
     candidate_serials = sorted({serial for _, record in fresh for serial in _record_serials(record)} | {serial for entry in retained for serial in entry.get("serials", [])})
     slots = _manual_entries(apps_yaml, args, args if scan_args is None else scan_args, candidate_serials)
     slots.extend(_free_entry(index) for index in range(len(slots), MAX_INVERTERS))
@@ -411,8 +511,12 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     placements = []
     for source, record in fresh:
         entry = _discovered_entry(source, record)
+        serial_slots = [previous_serial_slots[serial] for serial in entry["serials"] if serial in previous_serial_slots]
         if record["device_id"] in previous_slots:
             sticky.append((entry, previous_slots[record["device_id"]]))
+        elif serial_slots:
+            # The same device under another source's (or its own earlier) device_id: it keeps that slot
+            sticky.append((entry, min(serial_slots)))
         else:
             placements.append((entry, None))
     _allocate(slots, sorted(sticky, key=lambda item: item[1]) + placements, warnings)
@@ -428,7 +532,7 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
 
     fresh_records = {record["device_id"]: record for _, record in fresh}
     site = {"settings": _site_settings(slots, fresh_records, previous), "extras": _site_extras(apps_yaml, sources)}
-    return {"inverters": slots, "site": site}, warnings
+    return {"inverters": slots, "site": site, "standby": _standby_entries(standby, slots)}, warnings
 
 
 def _invert_warnings(slots, apps_yaml, args):
