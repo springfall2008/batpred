@@ -308,6 +308,9 @@ def _test_predbat_update(my_predbat):
             while is_non_working_day(session_day):
                 session_day += timedelta(days=1)
             start = localize(my_predbat.local_tz, datetime.combine(session_day, datetime.min.time()).replace(hour=17))
+            if start - my_predbat.now_utc > timedelta(days=2, hours=12):
+                # From a Friday, Monday 17:00 is beyond the 3 days ahead that sessions are listed for, so use Monday's first half hour
+                start = localize(my_predbat.local_tz, datetime.combine(session_day, datetime.min.time()))
             joined = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "octopoints_per_kwh": 80, "event_type": "TURN_DOWN"}]
             # An announced (not joined) session three working days ago must exclude that day
             excluded_day = now_local.date() - timedelta(days=1)
