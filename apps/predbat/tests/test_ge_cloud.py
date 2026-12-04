@@ -1282,8 +1282,8 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
             print("ERROR: an unchanged clock reading should not be republished every minute")
             return 1
         # A hold from 10:20 to 11:00, after the reading seen at 10:14 (as 10:13:40), ended by a call answered at 11:01
-        # (a 5xx, or another call that succeeds) while the status poll fails: the hold's 40 minutes stay carried rather
-        # than being read as skew - and only the hold, not the 6 minutes the reading was already old before it
+        # (a 5xx, or another call that succeeds) while the status poll fails: the hold stays carried rather than being
+        # read as skew, from one 5-minute poll before its first refusal (10:15), not from when the reading was seen
         ge_cloud.rate_limit_since = hour + timedelta(minutes=20)
         ge_cloud.rate_limit_until = hour + timedelta(hours=1)
         ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=1)
@@ -1293,7 +1293,7 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
             return 1
         ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=3)
         ge_cloud.publish_status_time_carried()
-        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:53:40Z":
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:58:40Z":
             print("ERROR: after a hold the reading should stay carried by the hold's length, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
             return 1
         # A new reading drops the banked hold
