@@ -2743,9 +2743,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         Whether the battery devices `serials` make a hybrid record, from each one's own model (utils.givenergy_model_is_hybrid).
 
-        A direct or EMS record passes its own device; a gateway record passes the batteries it fronts, since the
-        gateway's own model says nothing about them. False when any is not hybrid, True when every one whose model is
-        known is hybrid, None (the record leaves hybrid out) when no model is known.
+        Used for a direct record, which passes its own device (an "ems" or "gateway" record is never hybrid). False
+        when any is not hybrid, True when every one whose model is known is hybrid, None (the record leaves hybrid
+        out) when no model is known.
         """
         known = []
         for serial in serials:
@@ -2790,9 +2790,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         binds for them under ge_cloud_automatic_split_pv, reported whether or not that is set
         (spec D11, D12).
 
-        Each controlled record reports `hybrid` from the model (_device_hybrid()): its own device's, or for a
-        gateway record the batteries it fronts; the discovery coordinator sets inverter_hybrid from it. PV-only
-        records carry none.
+        Each controlled record reports `hybrid`: an "ems" or "gateway" record is always False (a GivEnergy Gateway
+        fronts All-in-Ones or AC3s and an EMS AC-coupled inverters, none of them hybrid), and a direct record takes
+        it from its own device's model (_device_hybrid()); the discovery coordinator sets inverter_hybrid from it.
+        PV-only records carry none.
 
         Reporting is independent of self.automatic: the catalogue records what hardware GE Cloud
         found, not whether this component wired Predbat's apps.yaml to it - that distinction is
@@ -2841,7 +2842,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     info=info,
                     ratings=ratings,
                     entities=self._device_entities(devices, controlled, index, inverter_type),
-                    hybrid=self._device_hybrid(fronted_serials or [device]),
+                    # A GivEnergy Gateway fronts All-in-Ones or AC3s and an EMS AC-coupled inverters: never hybrid
+                    hybrid=False if composition in ("ems", "gateway") else self._device_hybrid([device]),
                 )
             )
 
