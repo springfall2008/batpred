@@ -200,9 +200,10 @@ discovered slot.
 - **Fallback settings** are ones the component's record may not bind; where it binds none, the value
   you wrote in `apps.yaml` for that slot is kept rather than cleared; a single value (not a list) is
   inverter 0's, so it is kept at slot 0. GivTCP uses this for the pause, charge
-  limit, battery voltage and discharge target controls an inverter may lack; Solis for every per-inverter
-  setting its record never binds (`soc_max`, which you set by hand, `battery_temperature`, `inverter_mode`
-  and others), which its old configuration never touched.
+  limit, battery voltage and discharge target controls an inverter may lack; Fox and Solis for every
+  per-inverter setting their records never bind (Fox's `battery_charge_today`, `battery_discharge_today`,
+  `inverter_mode`, `battery_calibration` and others; Solis's `soc_max`, `battery_temperature`, `inverter_mode`
+  and others), which their old configurations never touched.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
   GE Cloud when `ge_cloud_automatic_split_pv` is on; Solis always (an inverter with no battery, or a folded
   parallel slave); Fox when some Fox battery inverter has no PV of its

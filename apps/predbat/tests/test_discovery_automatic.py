@@ -2460,6 +2460,18 @@ def test_accept_fox_solar_beside_givtcp_battery():
     return 0
 
 
+def test_accept_fox_keeps_hand_set_settings_it_does_not_bind():
+    """[Fox] Settings Fox's record never binds keep the user's apps.yaml values: a list per inverter, and a single value as inverter 0's."""
+    apps_yaml = {"battery_charge_today": ["sensor.my_charge_a", "sensor.my_charge_b"], "inverter_mode": "Eco"}
+    base, fox, lines = _fox_site([_fox_device("FOXA00001"), _fox_device("FOXA00002")], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["FoxCloud", "FoxCloud"], base.args.get("inverter_type")
+    assert base.args.get("battery_charge_today") == ["sensor.my_charge_a", "sensor.my_charge_b"], base.args.get("battery_charge_today")
+    assert base.args.get("inverter_mode") == ["Eco", None], base.args.get("inverter_mode")
+    assert not _checker_warnings(lines, "Fox API"), _checker_warnings(lines, "Fox API")
+    print("PASS: accept Fox keeps hand-set settings it does not bind")
+    return 0
+
+
 def _solis_site(details, apps_yaml=None, pv_load_ignore=False, parallel_slaves=None):
     """
     A real SolisAPI on a MockBase with a real Coordinator (CoordinatorHarness), configured as one run() cycle would: (base, api, log lines).
@@ -2809,6 +2821,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_fox_pv_only_beside_a_hand_configured_battery()
     failures += test_accept_fox_solar_beside_gecloud_battery()
     failures += test_accept_fox_solar_beside_givtcp_battery()
+    failures += test_accept_fox_keeps_hand_set_settings_it_does_not_bind()
     failures += test_accept_solis_one_battery()
     failures += test_accept_solis_two_batteries()
     failures += test_accept_solis_battery_plus_pv_only()
