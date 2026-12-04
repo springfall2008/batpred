@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
-from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings
+from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
 def _rest_data_blob(
@@ -101,7 +101,7 @@ def _run_legacy(component):
     plan's decisions, which live on in _legacy_bindings() for check_automatic_config() to compare against.
     """
     for key, value in component._legacy_bindings().items():
-        component.set_arg_auto(key, value, overwrite=key not in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS)
+        component.set_arg_auto(key, value, overwrite=key not in givtcp_user_wins_keys(getattr(component.base, "args_from_apps_yaml", None)))
 
 
 def _capture_legacy(component):
@@ -1461,6 +1461,163 @@ def test_battery_scaling_is_auto_configured_from_the_combined_sensor(my_predbat=
     assert base.args["battery_scaling"] == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"Expected battery_scaling bound to the combined sensor, got {base.args.get('battery_scaling')}"
     assert base.args["soc_max"] == ["sensor.predbat_givtcp_0_soc_max"]
     print("PASS: battery_scaling is auto-configured from the combined dod/soh sensor")
+    return 0
+
+
+def test_battery_scaling_apps_yaml_value_wins(my_predbat=None):
+    """
+    A battery_scaling written in apps.yaml is kept, through the discovery coordinator (#6520).
+
+    GivTCP reports the gross capacity for some batteries - an All-in-One gives about 16.8 kWh for
+    13.5 kWh usable - and reports no depth of discharge, so the documented fix has long been a
+    hand-set battery_scaling. Discovery pointing the key at its own SoH x DoD sensor threw that away
+    and planned with the gross size. The user's value wins, scalar or per inverter; soc_max is still
+    discovered, and with apps.yaml silent the key is still bound to the combined sensor.
+    """
+    for user_value in (0.85, [0.85]):
+        base, component = _make_component(coordinator=True)
+        _mark_discovered(component)
+        component.rest[0].inverter.rest_data = _capacity_blob(design_kwh=16.8)
+        base.args_from_apps_yaml = {"battery_scaling": copy.deepcopy(user_value)}
+        base.args["battery_scaling"] = copy.deepcopy(user_value)
+        run_async(component.publish_data())
+        run_async(component.automatic_config())
+
+        assert base.args.get("battery_scaling") == user_value, f"the apps.yaml battery_scaling {user_value} must be kept, got {base.args.get('battery_scaling')}"
+        assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], f"soc_max is still discovered, got {base.args.get('soc_max')}"
+        assert "sensor.predbat_givtcp_0_battery_dod_soh" in base.entities, "the combined sensor is still published when apps.yaml wins"
+
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    component.rest[0].inverter.rest_data = _capacity_blob(design_kwh=16.8)
+    base.args_from_apps_yaml = {}
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+    assert base.args.get("battery_scaling") == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"with apps.yaml silent battery_scaling is discovered, got {base.args.get('battery_scaling')}"
+    print("PASS: the apps.yaml battery_scaling wins over discovery")
+    return 0
+
+
+def test_battery_scaling_kept_when_no_health_is_reported(my_predbat=None):
+    """
+    With no per-module capacities the record binds no battery_scaling, and the apps.yaml value must survive (#6520).
+
+    GivTCP reports an All-in-One's battery as HV BCU stacks, without the per-module Battery_Capacity /
+    Battery_Design_Capacity battery_soh() reads, so the record carries no battery_scaling. The coordinator resolves an
+    unbound binding setting at a discovered slot to None, which deleted the user's hand-set value and planned with the
+    gross capacity GivTCP reports.
+    """
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    blob = _capacity_blob(design_kwh=16.8)
+    del blob["Battery_Details"]
+    component.rest[0].inverter.rest_data = blob
+    base.args_from_apps_yaml = {"battery_scaling": 0.8}
+    base.args["battery_scaling"] = 0.8
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+
+    assert base.args.get("battery_scaling") == 0.8, f"the apps.yaml battery_scaling must survive an unbound record, got {base.args.get('battery_scaling')}"
+    assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], f"soc_max is still discovered, got {base.args.get('soc_max')}"
+    print("PASS: the apps.yaml battery_scaling survives when no health is reported")
+    return 0
+
+
+def test_shipped_neutral_battery_scaling_does_not_block_discovery(my_predbat=None):
+    """
+    The battery_scaling: [1.0] older apps.yaml and GivTCP templates ship is no correction, so discovery still binds the combined sensor (PR #6526 review).
+
+    Treating it as the user's value would keep 1.0 on every install made from those files: an inverter reporting its
+    health would lose the SoH derate main binds, and a directly connected All-in-One would never get its usable-capacity
+    default. Checked for both, and for the scalar and string spellings of 1.0.
+    """
+    for user_value in ([1.0], 1.0, "1.0", [1.0, 1.0]):
+        for blob, expected_scaling in ((_capacity_blob(full_ah=180.0, design_ah=200.0), 0.9), (_aio_blob(), 0.8036)):
+            base, component = _make_component(coordinator=True)
+            _mark_discovered(component)
+            component.rest[0].inverter.rest_data = blob
+            base.args_from_apps_yaml = {"battery_scaling": copy.deepcopy(user_value)}
+            base.args["battery_scaling"] = copy.deepcopy(user_value)
+            run_async(component.publish_data())
+            run_async(component.automatic_config())
+
+            assert base.args.get("battery_scaling") == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"apps.yaml {user_value!r}: the neutral value must not block discovery, got {base.args.get('battery_scaling')}"
+            assert base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]["state"] == expected_scaling, base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]
+    print("PASS: the shipped battery_scaling 1.0 does not block discovery")
+    return 0
+
+
+def test_user_wins_keys_treat_only_a_real_correction_as_the_users(my_predbat=None):
+    """givtcp_user_wins_keys() adds battery_scaling only for a value other than 1.0: a number, a list with one such entry, or an entity."""
+    for value in (None, 1.0, "1.0", [1.0], [1.0, 1.0], [], [None]):
+        assert "battery_scaling" not in givtcp_user_wins_keys({"battery_scaling": value}), f"{value!r} is neutral"
+    for value in (0.85, "0.8", [0.85], [1.0, 0.9], "sensor.my_scaling", ["sensor.my_scaling"], True):
+        assert "battery_scaling" in givtcp_user_wins_keys({"battery_scaling": value}), f"{value!r} is the user's"
+    assert givtcp_user_wins_keys(None) == tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS)
+    assert set(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS) <= set(givtcp_user_wins_keys({"battery_scaling": 0.85})), "the fixed keys are always kept"
+    print("PASS: only a real battery_scaling correction is the user's")
+    return 0
+
+
+def _aio_blob(capacity=16.8, device_type_code="8001"):
+    """A directly connected All-in-One as GivTCP 3.6+ reports it: gross capacity, HV stacks (no per-module capacities) and its device type code."""
+    blob = _capacity_blob(design_kwh=capacity)
+    del blob["Battery_Details"]
+    blob["raw"] = {"invertor": {"device_type_code": device_type_code}}
+    return blob
+
+
+def test_all_in_one_is_identified_from_the_device_type_code(my_predbat=None):
+    """
+    Only the 80xx family is a directly connected All-in-One, and only it implies a depth of discharge.
+
+    81xx (HV Gen 3), 82xx (All-in-One hybrid), 83xx (Gen 4), a Gateway (70xx) and a hybrid (20xx) are not; nor is an
+    endpoint with no device type code. The implied DoD is 13.5 kWh usable over the reported capacity, and none when the
+    capacity is missing or already usable.
+    """
+    _, component = _make_component()
+    rest = component.rest[0]
+    for code, expected in (("8001", True), ("8002", True), ("8101", False), ("8201", False), ("8301", False), ("7001", False), ("2003", False), ("", False)):
+        rest.inverter.rest_data = _aio_blob(device_type_code=code)
+        assert rest.is_all_in_one() is expected, f"device type code {code!r}: expected is_all_in_one {expected}"
+    rest.inverter.rest_data = _capacity_blob(design_kwh=16.8)
+    assert rest.is_all_in_one() is False, "no raw block means not identified"
+
+    for capacity, expected in ((16.8, 0.8036), (15.9, 0.8491), (13.5, None), (12.0, None)):
+        rest.inverter.rest_data = _aio_blob(capacity=capacity)
+        assert rest.model_depth_of_discharge() == expected, f"capacity {capacity}: expected {expected}, got {rest.model_depth_of_discharge()}"
+    rest.inverter.rest_data = _aio_blob(device_type_code="8101")
+    assert rest.model_depth_of_discharge() is None, "a non-AIO model implies no depth of discharge"
+    print("PASS: the All-in-One is identified from its device type code")
+    return 0
+
+
+def test_all_in_one_scaling_defaults_to_the_usable_capacity(my_predbat=None):
+    """
+    A directly connected All-in-One plans with 13.5 kWh usable, not the gross figure GivTCP reports (#6520).
+
+    With no state of health reported, the model's depth of discharge alone drives battery_dod_soh, which battery_scaling is
+    bound to when apps.yaml is silent: 16.8 kWh x 0.8036 = 13.5 kWh. givtcp_battery_dod still overrides the model figure,
+    and no battery_soh sensor is published for a health that was never reported.
+    """
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    component.rest[0].inverter.rest_data = _aio_blob()
+    base.args_from_apps_yaml = {}
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod"]["state"] == 0.8036, base.entities["sensor.predbat_givtcp_0_battery_dod"]
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]["state"] == 0.8036, base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]
+    assert "sensor.predbat_givtcp_0_battery_soh" not in base.entities, "no SoH sensor without a reported health"
+    assert base.args.get("battery_scaling") == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"battery_scaling bound to the combined sensor, got {base.args.get('battery_scaling')}"
+    assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], base.args.get("soc_max")
+
+    base.args["givtcp_battery_dod"] = 0.9
+    run_async(component.publish_data())
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod"]["state"] == 0.9, "givtcp_battery_dod overrides the model figure"
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]["state"] == 0.9
+    print("PASS: an All-in-One's scaling defaults to its usable capacity")
     return 0
 
 
@@ -3917,6 +4074,12 @@ def test_givtcp_component(my_predbat=None):
         ("soh_dod_publish", test_battery_soh_dod_and_combined_scaling_are_published, "soh/dod/combined published"),
         ("dod_override", test_battery_dod_override_is_folded_into_the_scaling, "givtcp_battery_dod override"),
         ("scaling_config", test_battery_scaling_is_auto_configured_from_the_combined_sensor, "battery_scaling auto-configured"),
+        ("scaling_user_wins", test_battery_scaling_apps_yaml_value_wins, "apps.yaml battery_scaling wins (#6520)"),
+        ("scaling_kept_no_soh", test_battery_scaling_kept_when_no_health_is_reported, "apps.yaml battery_scaling survives with no SoH (#6520)"),
+        ("scaling_neutral_default", test_shipped_neutral_battery_scaling_does_not_block_discovery, "shipped battery_scaling 1.0 does not block discovery"),
+        ("user_wins_keys", test_user_wins_keys_treat_only_a_real_correction_as_the_users, "only a real battery_scaling correction is the user's"),
+        ("aio_identified",test_all_in_one_is_identified_from_the_device_type_code, "All-in-One identified from its device type code"),
+        ("aio_usable_scaling", test_all_in_one_scaling_defaults_to_the_usable_capacity, "All-in-One scaling defaults to 13.5 kWh usable (#6520)"),
         ("no_design_cap", test_no_design_capacity_falls_back_to_the_reported_one, "missing design capacity falls back"),
         ("soh_v3_stack", test_battery_soh_reads_the_v3_stacked_layout, "soh read from v3 stacked layout"),
         ("soh_clamp", test_battery_soh_is_clamped_at_full_health, "soh clamped at 1.0"),
