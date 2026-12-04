@@ -1172,6 +1172,8 @@ class GivTCPComponent(ComponentBase):
         def differs(setting, where, actual, expected, slot=None):
             """Classify and log one difference."""
             reason = GIVTCP_KNOWN_DIFFERENCES.get(setting)
+            if reason is None and setting in GIVTCP_RECORD_DUMMIED_KEYS:
+                reason = "inverter.py replaces it with a dummy for GE, so the discovery record leaves it out"
             if reason is None and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS and slot is not None and (slot_value(apps_yaml.get(setting), slot) is not None or (apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple)))):
                 reason = "the user's apps.yaml value for the slot is kept"
             if reason is not None:

@@ -3652,6 +3652,17 @@ def _test_checker_unexpected_is_warn(my_predbat=None):
     return 0
 
 
+def _test_checker_dummied_is_info(my_predbat=None):
+    """A setting the record leaves out because inverter.py dummies it for GE (scheduled_discharge_enable) is Info, not a Warn."""
+    base, component, logs = _checker_component()
+    assert "scheduled_discharge_enable" in component._legacy_bindings(), sorted(component._legacy_bindings())
+    base.args["scheduled_discharge_enable"] = [None]
+    assert component.check_automatic_config([0]) == [], logs
+    assert [line for line in logs if line.startswith("Info: GivTCP: discovery differs on scheduled_discharge_enable (inverter.py replaces it with a dummy for GE")], logs
+    print("PASS: GivTCP checker dummied setting is Info")
+    return 0
+
+
 def _test_checker_never_raises(my_predbat=None):
     """A failure inside the checker is one Info line and []."""
     _, component, logs = _checker_component()
@@ -3789,6 +3800,7 @@ def test_givtcp_component(my_predbat=None):
         ("checker_known", _test_checker_known_difference_is_info, "checker: known difference is Info"),
         ("checker_warn", _test_checker_unexpected_is_warn, "checker: unexpected difference is Warn"),
         ("checker_never_raises", _test_checker_never_raises, "checker never raises"),
+        ("checker_dummied", _test_checker_dummied_is_info, "checker: dummied setting is Info"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),
         ("discovery_rate_max", test_build_discovery_uses_device_rate_max, "build_discovery uses the per-device rate max"),
         ("discovery_only_discovered", test_build_discovery_only_discovered_endpoints, "build_discovery reports only discovered endpoints"),
