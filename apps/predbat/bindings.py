@@ -550,8 +550,10 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
         serial_slots = [previous_serial_slots[serial] for serial in entry["serials"] if serial in previous_serial_slots]
         if record["device_id"] in previous_slots:
             sticky.append((entry, previous_slots[record["device_id"]]))
-        elif serial_slots:
-            # The same device under another source's (or its own earlier) device_id: it keeps that slot
+        elif serial_slots and not any(slot["origin"] == "manual" and _matches(slot, entry) for slot in slots):
+            # The same device under another source's (or its own earlier) device_id: it keeps that slot. Not when a manual
+            # slot names it (its givtcp_rest URL, say): that slot is pinned, so the device takes it over and the old slot
+            # is released and compacted, rather than the manual slot being cleared into a hole below it
             sticky.append((entry, min(serial_slots)))
         else:
             placements.append((entry, None))

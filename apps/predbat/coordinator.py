@@ -436,6 +436,9 @@ def standby_line(entry, bindings):
     shared = sorted(set(entry.get("serials") or []) & set(active.get("serials") or []))
     serial = shared[0] if shared else (entry.get("serials") or [entry.get("device_id")])[0]
     slot = "-" if entry.get("shadows") is None else entry["shadows"]
+    if entry.get("source") == entry.get("active_source"):
+        # One component reporting a device both on its own and behind its EMS or Gateway: the EMS or Gateway drives it
+        return "Coordinator: inverter slot {}: {} is reported by {} on its own and behind its {} - configured through the {}".format(slot, serial, entry["source"], entry.get("active_composition") or "gateway", entry.get("active_composition") or "gateway")
     # A record that gives no composition is a direct one (inverter_record() leaves an unset field out)
     if (entry.get("composition") or "direct") == (entry.get("active_composition") or "direct"):
         return "Coordinator: inverter slot {}: {} is reported by {} ({}) and {} ({}) - configured from {}".format(

@@ -641,6 +641,14 @@ class GivTCPComponent(ComponentBase):
         # this cycle's report is built over the fleet publish_data() actually published for, so it
         # is unchanged and files nothing; the next cycle republishes the grown fleet first, and the
         # report that finally fires sees real entities.
+        #
+        # On the first cycle with data, opt in to the coordinator first (automatic_config() files the report itself once
+        # it has): a report filed before the opt-in would let another component's configure pass in between see GivTCP
+        # as a component that configures inverters itself, and log that it is not supported.
+        if not self.automatic_config_done:
+            await self.automatic_config()
+            self.configured_for = list(self.discovered)
+            self.automatic_config_done = True
         self.refresh_discovery()
 
         if rediscover:
@@ -1159,6 +1167,9 @@ class GivTCPComponent(ComponentBase):
         warnings = []
         known = []
         slots = {}
+        # An inverter another source configures (standby) is not compared, and while any is, neither are the site totals
+        # and site settings it would have fed: the source driving it binds those (as GE Cloud's checker does)
+        any_standby = any(self._device_id(n) in standby for n in self.discovered)
         for n in sorted(self.discovered):
             device_id = self._device_id(n)
             slot = slot_of.get(device_id)
@@ -1194,6 +1205,8 @@ class GivTCPComponent(ComponentBase):
             if setting == "num_inverters" or setting in skipped:
                 continue
             live = args.get(setting)
+            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+                continue
             if setting in SITE_SETTINGS or not isinstance(value, list):
                 if live != value:
                     differs(setting, setting, live, value)
@@ -1357,10 +1370,11 @@ class GivTCPComponent(ComponentBase):
 
         Every record is connection "local", online while its endpoint answered the last poll with data GivTCP read no more
         than ONLINE_MAX_AGE ago, and carries its givtcp_rest URL as hardware_ids.rest_url, which is how discovery
-        recognises the apps.yaml slot naming that endpoint. A Gateway endpoint fronting two or more AIOs is composition
-        "gateway" with the AIO serials in serials, as GE Cloud reports a Gateway; one fronting a single AIO cannot control
-        it, so it is reported with no inverter_type (never driven) and, when no endpoint here reads that AIO, one warning
-        says to add the AIO's own endpoint.
+        recognises the apps.yaml slot naming that endpoint. A Gateway endpoint is composition "gateway" with the AIO
+        serials GivTCP lists in serials, as GE Cloud reports a Gateway (GivTCP lists an AIO only once it has charged that
+        day, so the list can be short). One that says it fronts a single AIO (Parallel_Total_AIO_Number 1) cannot control
+        it, so it is reported with no inverter_type (never driven) and, when no endpoint here can be that AIO, one warning
+        says to add the AIO's own endpoint. A Gateway that does not give its AIO count is driven as a Gateway.
         """
         inverters = []
         now = self.now_utc_exact
@@ -1378,8 +1392,11 @@ class GivTCPComponent(ComponentBase):
             aios = rest.gateway_aio_serials()
             if self._gateway_not_driven(n):
                 # A Gateway with one AIO behind it cannot control it: the AIO's own endpoint must drive it, so this
-                # record is reported but never driven (no inverter_type)
-                if not {aio.casefold() for aio in aios} & endpoint_serials and rest.inverter.rest_api not in self.gateway_warned:
+                # record is reported but never driven (no inverter_type). Before the AIO is listed (it has not charged
+                # today) its serial is unknown, and any other endpoint here may be it
+                others = [m for m in self.discovered if m != n]
+                aio_read_here = bool({aio.casefold() for aio in aios} & endpoint_serials) if aios else bool(others)
+                if not aio_read_here and rest.inverter.rest_api not in self.gateway_warned:
                     self.gateway_warned.add(rest.inverter.rest_api)
                     self.log("Warn: GivTCP: the Gateway at {} has one AIO ({}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest".format(rest.inverter.rest_api, aios[0] if aios else "unknown"))
                 inverters.append(inverter_record(device_id, connection="local", online=online, composition="gateway", control=False, serials=aios, hardware_ids=hardware_ids))
@@ -1425,8 +1442,8 @@ class GivTCPComponent(ComponentBase):
                     connection="local",
                     online=online,
                     inverter_type="GE",
-                    composition="gateway" if len(aios) >= 2 else "direct",
-                    serials=aios if len(aios) >= 2 else None,
+                    composition="gateway" if rest.is_gateway() else "direct",
+                    serials=aios if rest.is_gateway() else None,
                     functions=["solar", "battery"],
                     capabilities=dict(GIVTCP_CAPABILITIES),
                     flags=flags,
@@ -1441,9 +1458,8 @@ class GivTCPComponent(ComponentBase):
         return {"automatic": self.automatic, "inverters": inverters}
 
     def _gateway_not_driven(self, n):
-        """Whether endpoint n is a Gateway with fewer than two AIOs behind it, which cannot control them and is never driven."""
-        rest = self.rest[n]
-        return rest.inverter_type().strip().lower() == "gateway" and len(rest.gateway_aio_serials()) < 2
+        """Whether endpoint n is a Gateway that says it fronts exactly one AIO, which it cannot control: never driven. A Gateway whose count is unknown is driven, as before."""
+        return self.rest[n].gateway_aio_count() == 1
 
     def _known_serial(self, n):
         """Endpoint n's serial number from its last read, or None before GivTCP has reported one."""

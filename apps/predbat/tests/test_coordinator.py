@@ -1298,6 +1298,18 @@ def test_online_must_be_bool():
     return 0
 
 
+def test_standby_line_within_one_source():
+    """An AIO endpoint behind the same component's Gateway endpoint: the line says the Gateway drives it, not that the source cannot."""
+    from coordinator import standby_line
+
+    bindings = {"inverters": [{"slot": 0, "origin": "discovered", "source": "givtcp", "device_id": "givtcp:GW000001", "serials": ["aa111111", "bb222222", "gw000001"], "connection": "local", "composition": "gateway"}]}
+    entry = {"source": "givtcp", "device_id": "givtcp:AA111111", "serials": ["aa111111"], "connection": "local", "composition": "direct", "active_source": "givtcp", "active_composition": "gateway", "shadows": 0}
+    line = standby_line(entry, bindings)
+    assert line == "Coordinator: inverter slot 0: aa111111 is reported by givtcp on its own and behind its gateway - configured through the gateway", line
+    print("PASS: standby line within one source")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
@@ -1305,6 +1317,7 @@ def test_coordinator_all(my_predbat=None):
     failures += test_connection_kept_when_valid()
     failures += test_connection_invalid_dropped_and_logged()
     failures += test_online_must_be_bool()
+    failures += test_standby_line_within_one_source()
     failures += test_published_catalogue_keeps_account_ids_readable()
     failures += test_published_catalogue_keeps_long_digit_runs_readable()
     failures += test_published_catalogue_keeps_location_readable()

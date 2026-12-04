@@ -439,21 +439,36 @@ class GivTCPRest:
             return None
         return parsed if parsed.tzinfo is not None else None
 
+    def is_gateway(self):
+        """Whether this endpoint is a GivEnergy Gateway: its Invertor_Type (from the detail block) is Gateway."""
+        return self.inverter_type().strip().lower() == "gateway"
+
+    def gateway_aio_count(self):
+        """
+        How many AIOs a Gateway endpoint says it fronts (Parallel_Total_AIO_Number), or None when it is not a Gateway or does not say.
+
+        GivTCP's processGatewayInfo() always writes this in the Gateway's detail block, whereas an AIO's own section under
+        Inverters only appears once that AIO has charged that day, so the count is read here and not from those sections.
+        """
+        if not self.is_gateway():
+            return None
+        try:
+            count = int(self.inverter_details().get("Parallel_Total_AIO_Number"))
+        except (TypeError, ValueError):
+            return None
+        return count if count >= 0 else None
+
     def gateway_aio_serials(self):
         """
-        The serials of the AIOs behind a GivEnergy Gateway endpoint, in AIO order; [] for any other device or before the first read.
+        The serials of the AIOs behind a GivEnergy Gateway endpoint that GivTCP lists, in AIO order; [] for any other device or before the first read.
 
-        GivTCP serves a Gateway in the inverter layout with its AIOs under Inverters.AIO_<n>.AIO_<n>_Serial_Number
-        (GivTCP's processGatewayInfo()). The Gateway is recognised by its Invertor_Type, or by that AIO section when the
-        detail block cannot be found.
+        GivTCP lists an AIO under Inverters.AIO_<n>.AIO_<n>_Serial_Number (its processGatewayInfo()) only once that AIO has
+        charged that day, so this can be shorter than gateway_aio_count(), or empty.
         """
         rest_data = self.inverter.rest_data
-        if not rest_data:
+        if not rest_data or not self.is_gateway():
             return []
         aios = rest_data.get("Inverters") if isinstance(rest_data.get("Inverters"), dict) else {}
-        is_gateway = self.inverter_type().strip().lower() == "gateway" or (not self.inverter_type() and any(str(key).startswith("AIO_") for key in aios))
-        if not is_gateway:
-            return []
         serials = []
         for key in sorted((key for key in aios if str(key).startswith("AIO_")), key=lambda key: int(key[4:]) if key[4:].isdigit() else 0):
             entry = aios[key] if isinstance(aios[key], dict) else {}

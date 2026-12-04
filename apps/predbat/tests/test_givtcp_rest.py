@@ -827,6 +827,15 @@ def test_last_updated_and_gateway_aio_serials(my_predbat=None):
     assert client.gateway_aio_serials() == ["AA111111", "BB222222"], client.gateway_aio_serials()
     state.rest_data = {"Invertor_Details": {"Invertor_Type": "All_in_one"}, "Inverters": {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}}}
     assert client.gateway_aio_serials() == [], client.gateway_aio_serials()
+    # The AIO count comes from the Gateway's own details, which GivTCP always writes; the AIO sections only appear once
+    # each AIO has charged that day (GivTCP processGatewayInfo())
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "Gateway", "Parallel_Total_AIO_Number": 2}}
+    assert client.is_gateway() and client.gateway_aio_count() == 2 and client.gateway_aio_serials() == [], (client.gateway_aio_count(), client.gateway_aio_serials())
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "Gateway"}}
+    assert client.is_gateway() and client.gateway_aio_count() is None
+    # Without the Gateway type an AIO section says nothing: no fallback guesses a Gateway from it
+    state.rest_data = {"Inverters": {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}}}
+    assert not client.is_gateway() and client.gateway_aio_serials() == [] and client.gateway_aio_count() is None
     state.rest_data = None
     assert client.gateway_aio_serials() == []
     print("PASS: last_updated and gateway_aio_serials")

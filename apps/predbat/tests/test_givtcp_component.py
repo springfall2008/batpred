@@ -3429,14 +3429,24 @@ def test_build_discovery_temperature_history_mixed_fleet(my_predbat=None):
     return 0
 
 
-def _aged_blob(minutes_old, serial="AB123456", invertor_type=None, aios=None):
-    """A v3 readData blob whose data GivTCP read minutes_old minutes ago, for serial; invertor_type and aios (AIO serials) describe a Gateway."""
+def _aged_blob(minutes_old, serial="AB123456", invertor_type=None, aios=None, aio_count="aios", listed=None):
+    """
+    A v3 readData blob whose data GivTCP read minutes_old minutes ago, for serial; invertor_type and aios (AIO serials) describe a Gateway.
+
+    aio_count is the Gateway's Parallel_Total_AIO_Number (len(aios) by default, None to leave it out); listed is how many
+    of the AIOs have an Inverters section (all by default) - GivTCP writes one only once that AIO has charged today.
+    """
     blob = _rest_data_blob(version="3.0.4")
     blob["Stats"]["Last_Updated_Time"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes_old)).isoformat()
     blob["raw"] = {"invertor": {"serial_number": serial}}
     blob[serial] = {"Invertor_Type": invertor_type or "All_in_one"}
     if aios is not None:
-        blob["Inverters"] = {"AIO_{}".format(n + 1): {"AIO_{}_Serial_Number".format(n + 1): aio} for n, aio in enumerate(aios)}
+        count = len(aios) if aio_count == "aios" else aio_count
+        if count is not None:
+            blob[serial]["Parallel_Total_AIO_Number"] = count
+        shown = aios if listed is None else aios[:listed]
+        if shown:
+            blob["Inverters"] = {"AIO_{}".format(n + 1): {"AIO_{}_Serial_Number".format(n + 1): aio} for n, aio in enumerate(shown)}
     return blob
 
 
@@ -3514,16 +3524,19 @@ class _RecordingCoordinator:
         """No calls yet."""
         self.allowed = []
         self.reports = []
+        self.calls = []
         self.slot_map = {}
 
     def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False):
         """Record the opt-in and accept it."""
         self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
+        self.calls.append("allow")
         return True
 
     def report(self, name, report):
         """Record a filed report."""
         self.reports.append((name, report))
+        self.calls.append("report")
 
     def standby_records(self, source):
         """Nothing on standby."""
@@ -3663,6 +3676,35 @@ def _test_checker_dummied_is_info(my_predbat=None):
     return 0
 
 
+def _test_checker_standby_skips_site(my_predbat=None):
+    """With GivTCP's inverter on standby (GE Cloud drives it behind an EMS), the site totals and site settings the old plan bound are not compared."""
+    base, component, logs = _checker_component()
+    legacy = dict(component._legacy_bindings())
+    legacy["battery_temperature_history"] = "sensor.predbat_givtcp_0_battery_temperature"
+    legacy["load_today"] = ["sensor.predbat_givtcp_0_load_today"]
+    component._legacy_bindings = lambda: legacy
+    component.discovery_slot_map = lambda: {}
+    component.discovery_standby = lambda: [{"source": "givtcp", "device_id": component._device_id(0), "active_source": "gecloud"}]
+    base.args["battery_temperature_history"] = "sensor.predbat_gecloud_x_battery_temperature"
+    base.args["load_today"] = ["sensor.predbat_gecloud_x_consumption_derived_today"]
+    assert component.check_automatic_config([None]) == [], logs
+    assert not [line for line in logs if line.startswith("Warn:")], logs
+    print("PASS: GivTCP checker skips site totals while on standby")
+    return 0
+
+
+def _test_run_opts_in_before_reporting(my_predbat=None):
+    """The first cycle opts in before it files a report, so no pass in between sees GivTCP as a component configuring itself."""
+    base, component = _make_component()
+    component.component_name = "givtcp"
+    coordinator = _with_recording_coordinator(base)
+    component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob(version="3.0.4"))
+    run_async(component.run(seconds=0, first=True))
+    assert coordinator.calls and coordinator.calls[0] == "allow", coordinator.calls
+    print("PASS: GivTCP opts in before its first report")
+    return 0
+
+
 def _test_checker_never_raises(my_predbat=None):
     """A failure inside the checker is one Info line and []."""
     _, component, logs = _checker_component()
@@ -3675,6 +3717,49 @@ def _test_checker_never_raises(my_predbat=None):
     assert component.check_automatic_config([0]) == []
     assert logs == ["Info: GivTCP: could not compare the discovery configuration with the previous automatic configuration: boom"], logs
     print("PASS: GivTCP checker never raises")
+    return 0
+
+
+def _test_record_gateway_without_aio_sections(my_predbat=None):
+    """A Gateway's AIO count comes from Parallel_Total_AIO_Number: two AIOs with no (or one) AIO section is still driven as a gateway; an unknown count is too, and nothing warns."""
+    for listed in (0, 1):
+        _, component = _make_component(rest_urls=["http://gw:6345"])
+        component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111", "BB222222"], listed=listed)
+        _mark_discovered(component)
+        logs = []
+        component.log = logs.append
+        record = component.build_discovery()["inverters"][0]
+        assert record.get("inverter_type") == "GE" and record["composition"] == "gateway", (listed, record)
+        assert not [line for line in logs if "cannot control it" in line], logs
+    _, component = _make_component(rest_urls=["http://gw:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111"], aio_count=None)
+    _mark_discovered(component)
+    record = component.build_discovery()["inverters"][0]
+    assert record.get("inverter_type") == "GE" and record["composition"] == "gateway", record
+    print("PASS: Gateway AIO count read from the Gateway, not from the AIO sections")
+    return 0
+
+
+def _test_record_gateway_one_aio_section_missing(my_predbat=None):
+    """A Gateway that says it has one AIO is never driven even before that AIO's section appears; the warning names it as unknown only when no other endpoint could be the AIO."""
+    _, component = _make_component(rest_urls=["http://gw:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111"], listed=0)
+    _mark_discovered(component)
+    logs = []
+    component.log = logs.append
+    record = component.build_discovery()["inverters"][0]
+    assert "inverter_type" not in record and record["control"] is False, record
+    assert logs == ["Warn: GivTCP: the Gateway at http://gw:6345 has one AIO (unknown) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest"], logs
+
+    _, component = _make_component(rest_urls=["http://gw:6345", "http://aio:6345"])
+    component.rest[0].inverter.rest_data = _aged_blob(1, serial="GW000001", invertor_type="Gateway", aios=["AA111111"], listed=0)
+    component.rest[1].inverter.rest_data = _aged_blob(1, serial="AA111111")
+    _mark_discovered(component)
+    logs = []
+    component.log = logs.append
+    records = component.build_discovery()["inverters"]
+    assert [r.get("inverter_type") for r in records] == [None, "GE"] and not [line for line in logs if "cannot control it" in line], (records, logs)
+    print("PASS: one-AIO Gateway not driven before its AIO section appears")
     return 0
 
 
@@ -3792,6 +3877,8 @@ def test_givtcp_component(my_predbat=None):
         ("record_offline", _test_record_offline_when_stale, "record offline when stale or unanswered"),
         ("record_gateway_two", _test_record_gateway_two_aios, "Gateway with two AIOs reported as a gateway"),
         ("record_gateway_one", _test_record_gateway_one_aio_not_driven, "Gateway with one AIO never driven"),
+        ("record_gateway_no_sections", _test_record_gateway_without_aio_sections, "Gateway AIO count from the Gateway"),
+        ("record_gateway_one_missing", _test_record_gateway_one_aio_section_missing, "one-AIO Gateway before its AIO section"),
         ("legacy_pure", _test_legacy_bindings_is_pure, "_legacy_bindings is pure"),
         ("automatic_opts_in", _test_automatic_opts_in, "automatic_config opts in to the coordinator"),
         ("automatic_off_no_opt_in", _test_automatic_off_does_not_opt_in, "givtcp_automatic off does not opt in"),
@@ -3801,6 +3888,8 @@ def test_givtcp_component(my_predbat=None):
         ("checker_warn", _test_checker_unexpected_is_warn, "checker: unexpected difference is Warn"),
         ("checker_never_raises", _test_checker_never_raises, "checker never raises"),
         ("checker_dummied", _test_checker_dummied_is_info, "checker: dummied setting is Info"),
+        ("checker_standby_site", _test_checker_standby_skips_site, "checker: standby skips site totals"),
+        ("run_opt_in_first", _test_run_opts_in_before_reporting, "opts in before its first report"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),
         ("discovery_rate_max", test_build_discovery_uses_device_rate_max, "build_discovery uses the per-device rate max"),
         ("discovery_only_discovered", test_build_discovery_only_discovered_endpoints, "build_discovery reports only discovered endpoints"),

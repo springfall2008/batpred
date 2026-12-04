@@ -1399,6 +1399,33 @@ def test_manual_slot_other_url_untouched():
     return 0
 
 
+def test_manual_url_beats_serial_stickiness():
+    """GE Cloud placed first beside a REST-only template slot; GivTCP then reports that inverter: it takes the template slot by URL, GE Cloud's slot is released, no slot is left empty."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_rate": ["number.givtcp_{geserial}_charge_rate"]}
+    givtcp = _group_record("local", "givtcp:AB123456", "AB123456")
+    givtcp["hardware_ids"]["rest_url"] = "http://h:6345"
+    gecloud = _group_record("cloud", "gecloud:AB123456", "AB123456")
+    first, _ = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_group_source("gecloud", gecloud)], None)
+    assert [(e["slot"], e["origin"]) for e in first["inverters"]] == [(0, "manual"), (1, "discovered")], first["inverters"]
+    second, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_group_source("gecloud", gecloud), _group_source("givtcp", givtcp)], first)
+    assert [(e["slot"], e["origin"], e["source"]) for e in second["inverters"]] == [(0, "discovered", "givtcp")], second["inverters"]
+    assert not [w for w in warnings if "stop on it" in w], warnings
+
+    two = {"num_inverters": 2, "inverter_type": ["GE", "GE"], "givtcp_rest": ["http://a:6345", "http://b:6345"]}
+    records = []
+    for serial, url in (("AA111111", "http://a:6345"), ("BB222222", "http://b:6345")):
+        record = _group_record("local", "givtcp:" + serial, serial)
+        record["hardware_ids"]["rest_url"] = url
+        records.append(record)
+    cloud = [_group_record("cloud", "gecloud:AA111111", "AA111111"), _group_record("cloud", "gecloud:BB222222", "BB222222")]
+    first, _ = build_bindings(two, copy.deepcopy(two), [_group_source("gecloud", *cloud)], None)
+    second, warnings = build_bindings(two, copy.deepcopy(two), [_group_source("gecloud", *cloud), _group_source("givtcp", *records)], first)
+    assert [(e["slot"], e["source"], e["device_id"]) for e in second["inverters"]] == [(0, "givtcp", "givtcp:AA111111"), (1, "givtcp", "givtcp:BB222222")], second["inverters"]
+    assert not [w for w in warnings if "stop on it" in w], warnings
+    print("PASS: a manual URL match beats serial stickiness")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1418,6 +1445,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_group_serial_arrives_joins_group()
     failures += test_manual_slot_taken_over_by_url()
     failures += test_manual_slot_other_url_untouched()
+    failures += test_manual_url_beats_serial_stickiness()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()
