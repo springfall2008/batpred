@@ -1473,6 +1473,162 @@ def test_fallback_user_setting_reads_the_baseline_not_live_args():
     return 0
 
 
+def _rec_extras(serial, entities, extras):
+    """A GE Cloud-shaped driven record with extra_entities {setting: [entity_id, ...]} as read-only descriptors."""
+    record = _rec(serial, entities)
+    record["extra_entities"] = {setting: [_ro(entity_id) for entity_id in ids] for setting, ids in extras.items()}
+    return record
+
+
+def test_build_extra_entities_on_entry():
+    """A record's extra_entities reach its slot entry as entity ids; a record without them adds no key."""
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    b, _ = build_bindings({}, {}, [_src([record, _rec("b11111")])], None)
+    assert b["inverters"][0]["extra_entities"] == {"pv_today": ["sensor.a_feedin2"]}, b["inverters"][0]
+    assert "extra_entities" not in b["inverters"][1], b["inverters"][1]
+    print("PASS: extra_entities on the slot entry")
+    return 0
+
+
+def test_replay_extra_entities_order():
+    """A summed list is the slot entries, then each slot's extras, then the user's extras, then PV-only devices."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.extra_pv_today"]
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    b, args = _bind(apps, [record, pv], include_pv_only=True)
+    _apply(b, apps, args)
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.a_pv_today", "sensor.a_feedin2", "sensor.extra_pv_today", "sensor.pv1111_pv_today"], args["pv_today"]
+    print("PASS: extra_entities order in a summed list")
+    return 0
+
+
+def test_replay_extra_entities_pv_power_after_slots():
+    """pv_power stays indexed by slot: a slot's extras follow the last slot."""
+    a = _rec_extras("a11111", {"pv_power": _ro("sensor.a_pv_power")}, {"pv_power": ["sensor.a_meterpower2"]})
+    b11 = _rec("b11111", {"pv_power": _ro("sensor.b_pv_power")})
+    b, args = _bind({}, [a, b11])
+    _apply(b, {}, args)
+    assert args["pv_power"] == ["sensor.a_pv_power", "sensor.b_pv_power", "sensor.a_meterpower2"], args["pv_power"]
+    print("PASS: extra_entities follow pv_power's slots")
+    return 0
+
+
+def test_replay_extra_entities_deduplicated():
+    """An extra the user already lists in apps.yaml is counted once."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.a_feedin2"]
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    b, args = _bind(apps, [record])
+    _apply(b, apps, args)
+    assert args["pv_today"].count("sensor.a_feedin2") == 1, args["pv_today"]
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.a_pv_today", "sensor.a_feedin2"], args["pv_today"]
+    print("PASS: extra_entities deduplicated")
+    return 0
+
+
+def test_replay_extra_entities_skipped():
+    """A skipped summed setting is the user's whole key: no extras are added to it."""
+    apps = {"pv_today": ["sensor.user_pv_today"], "pv_power": ["sensor.user_pv_power"]}
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today"), "pv_power": _ro("sensor.a_pv_power")}, {"pv_today": ["sensor.a_feedin2"], "pv_power": ["sensor.a_meterpower2"]})
+    b, args = _bind(apps, [record], skip_settings={"pv_today", "pv_power"})
+    desired = desired_args(b, apps, args)
+    assert "pv_today" not in desired and "pv_power" not in desired, desired
+    _apply(b, apps, args)
+    assert args["pv_today"] == ["sensor.user_pv_today"] and args["pv_power"] == ["sensor.user_pv_power"], args
+    print("PASS: extra_entities not added to a skipped setting")
+    return 0
+
+
+def test_build_extra_entities_standby_and_retained():
+    """A record on standby adds no extras; a retained entry keeps writing them."""
+    cloud = _group_record("cloud", "gecloud:AB123456", "AB123456")
+    cloud["extra_entities"] = {"pv_today": [_ro("sensor.cloud_feedin2")]}
+    local = _group_record("local", "givtcp:ab123456", "ab123456")
+    bindings, _ = build_bindings({}, {}, [_group_source("gecloud", cloud), _group_source("givtcp", local)], None)
+    assert "sensor.cloud_feedin2" not in (desired_args(bindings, {}, {}).get("pv_today") or []), desired_args(bindings, {}, {})
+    record = _rec_extras("a11111", {"pv_today": _ro("sensor.a_pv_today")}, {"pv_today": ["sensor.a_feedin2"]})
+    first, _ = build_bindings({}, {}, [_src([record])], None)
+    again, _ = build_bindings({}, {}, [], first)
+    assert desired_args(again, {}, {})["pv_today"] == ["sensor.a_pv_today", "sensor.a_feedin2"], desired_args(again, {}, {})
+    print("PASS: extra_entities skipped on standby, kept when retained")
+    return 0
+
+
+def test_build_pv_only_not_counted_twice():
+    """A PV-only device's entity the user already lists as an extra is counted once."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today", "sensor.pv1111_pv_today"]
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_rec("a11111"), pv], include_pv_only=True)], None)
+    assert b["site"]["extras"] == {"pv_today": ["sensor.pv1111_pv_today"]}, b["site"]
+    print("PASS: PV-only entity the user lists is counted once")
+    return 0
+
+
+def test_build_pv_only_source_does_not_warn():
+    """A source whose only records are PV-only devices it counts is not warned about, unless it is losing slots it had."""
+    pv = _rec("pv1111", {"pv_today": _ro("sensor.pv1111_pv_today")}, inverter_type=None)
+    pv["device_id"] = "fox:pv1111"
+    fox = {"name": "fox", "records": [pv], "skip_settings": frozenset(), "keep_user_settings": frozenset(), "include_pv_only": True}
+    b, w = build_bindings({}, {}, [_src([_rec("a11111")]), fox], None)
+    assert w == [], w
+    assert b["site"]["extras"] == {"pv_today": ["sensor.pv1111_pv_today"]}, b["site"]
+    battery = _rec("b11111")
+    battery["device_id"] = "fox:b11111"
+    first, _ = build_bindings({}, {}, [dict(fox, records=[battery, pv])], None)
+    _, w = build_bindings({}, {}, [fox], first)
+    assert w == ["fox reported no inverter to configure - keeping its existing slots"], w
+    print("PASS: a PV-only source is not warned about")
+    return 0
+
+
+def test_build_unread_source_does_not_warn():
+    """A source whose records carry no entities yet (its devices' detail not read) and that never had a slot is not warned about; an empty report still is."""
+    unread = {"device_id": "fox:x11111", "hardware_ids": {"serial": "x11111"}}
+    fox = {"name": "fox", "records": [unread], "skip_settings": frozenset(), "keep_user_settings": frozenset(), "include_pv_only": True}
+    _, w = build_bindings({}, {}, [fox], None)
+    assert w == [], w
+    _, w = build_bindings({}, {}, [dict(fox, records=[])], None)
+    assert w == ["fox reported no inverter to configure - keeping its existing slots"], w
+    print("PASS: a source with nothing read yet is not warned about")
+    return 0
+
+
+def _fox_pv_source(**options):
+    """A source named fox reporting one PV-only device and no inverter, counting PV-only devices unless options say otherwise."""
+    pv = {"device_id": "fox:pv1111", "hardware_ids": {"serial": "pv1111"}, "entities": {"pv_today": _ro("sensor.fox_pv_today"), "pv_power": _ro("sensor.fox_pv_power")}}
+    return {"name": "fox", "records": [pv], "skip_settings": frozenset(options.get("skip_settings", ())), "keep_user_settings": frozenset(), "include_pv_only": options.get("include_pv_only", True)}
+
+
+def test_replay_pv_only_beside_hand_configured_inverters():
+    """With every inverter configured by hand, a source's PV-only devices still join pv_today and pv_power; nothing else is decided."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today"]
+    apps["pv_power"] = ["sensor.m_pv_power"]
+    bindings, args = _bind(apps, [])
+    bindings, _ = build_bindings(apps, args, [_fox_pv_source()], None)
+    desired = desired_args(bindings, apps, args)
+    assert desired == {"pv_today": ["sensor.m_pv_today", "sensor.fox_pv_today"], "pv_power": ["sensor.m_pv_power", "sensor.fox_pv_power"]}, desired
+    _apply(bindings, apps, args)
+    assert args["pv_today"] == ["sensor.m_pv_today", "sensor.fox_pv_today"] and args["charge_rate"] == ["number.givtcp_sa9999s999_charge_rate"], args
+    again, _ = build_bindings(apps, args, [_fox_pv_source()], bindings)
+    assert _apply(again, apps, args) == [], "a second pass writes nothing"
+    print("PASS: PV-only devices join hand-configured inverters' PV")
+    return 0
+
+
+def test_replay_pv_only_beside_hand_configured_inverters_skipped():
+    """A source that skips pv_today and pv_power, or does not count PV-only devices, decides nothing beside hand-configured inverters."""
+    apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
+    apps["pv_today"] = ["sensor.m_pv_today"]
+    for source in (_fox_pv_source(skip_settings={"pv_today", "pv_power"}), _fox_pv_source(include_pv_only=False)):
+        bindings, _ = build_bindings(apps, copy.deepcopy(apps), [source], None)
+        assert desired_args(bindings, apps, copy.deepcopy(apps)) == {}, (source, desired_args(bindings, apps, apps))
+    print("PASS: skipped or uncounted PV-only devices decide nothing")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1522,6 +1678,17 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_site_setting()
     failures += test_build_pv_only()
     failures += test_build_user_extras()
+    failures += test_build_extra_entities_on_entry()
+    failures += test_replay_extra_entities_order()
+    failures += test_replay_extra_entities_pv_power_after_slots()
+    failures += test_replay_extra_entities_deduplicated()
+    failures += test_replay_extra_entities_skipped()
+    failures += test_build_extra_entities_standby_and_retained()
+    failures += test_build_pv_only_not_counted_twice()
+    failures += test_build_pv_only_source_does_not_warn()
+    failures += test_build_unread_source_does_not_warn()
+    failures += test_replay_pv_only_beside_hand_configured_inverters()
+    failures += test_replay_pv_only_beside_hand_configured_inverters_skipped()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()

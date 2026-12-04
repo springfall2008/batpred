@@ -4,7 +4,7 @@
 
 from coordinator import CAPABILITY_KEYS
 from config import INVERTER_DEF
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, dummied_settings, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_summed_settings_agree, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, dummied_settings, validated_inverters
 
 
 def _sunsynk_like_record():
@@ -226,6 +226,28 @@ def test_driven_record_without_connection_fails():
     return 0
 
 
+def test_summed_agree_counts_extras():
+    """A record's own PV plus its extra_entities must account for every entity automatic_config() summed."""
+    record = {"device_id": "fox:A", "inverter_type": "FoxCloud", "entities": {"pv_today": {"entity_id": "sensor.a_pv_today", "access": "r"}}, "extra_entities": {"pv_today": [{"entity_id": "sensor.a_feedin2", "access": "r"}]}}
+    assert_summed_settings_agree([record], {"pv_today": ["sensor.a_pv_today", "sensor.a_feedin2"]})
+    try:
+        assert_summed_settings_agree([record], {"pv_today": ["sensor.a_pv_today"]})
+    except AssertionError as error:
+        assert "pv_today" in str(error) and "sensor.a_feedin2" in str(error), str(error)
+    else:
+        raise AssertionError("a record naming an extra automatic_config() did not sum passed")
+    print("PASS: summed settings agree counts extras")
+    return 0
+
+
+def test_summed_agree_ignores_zero_stand_ins():
+    """A [0] stand-in against a record's value-0 descriptor agrees: neither adds anything."""
+    record = {"device_id": "fox:A", "inverter_type": "FoxCloud", "entities": {"pv_today": {"value": 0, "access": "r"}}}
+    assert_summed_settings_agree([record], {"pv_today": [0]})
+    print("PASS: summed settings agree ignores zero stand-ins")
+    return 0
+
+
 def run_discovery_contract_tests(my_predbat=None):
     """Run every discovery contract test, returning the number of failures."""
     failures = 0
@@ -235,6 +257,8 @@ def run_discovery_contract_tests(my_predbat=None):
     failures += test_capture_records_both_setters_and_restores_them()
     failures += test_agreement_accepts_matching_record_and_skips_exclusions()
     failures += test_agreement_names_each_disagreement()
+    failures += test_summed_agree_counts_extras()
+    failures += test_summed_agree_ignores_zero_stand_ins()
     failures += test_dummied_settings_follow_the_row()
     failures += test_validated_inverters_refuses_a_dropped_record()
     failures += test_named_exception_is_skipped_and_must_still_differ()

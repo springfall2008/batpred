@@ -131,9 +131,10 @@ happened to run first - the catalogue observes them, it does not resolve them:
 ## Automatic configuration
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
-it configures their inverters from their inverter records. Only **GE Cloud** (`ge_cloud_automatic`)
-does so far, and it no longer writes any inverter setting itself. Every other component with an
-automatic option still configures itself as before, and running one of them alongside GE Cloud is not
+it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
+**GivTCP** (`givtcp_automatic`) and **Fox Cloud** (`fox_automatic`) do so far, and none of them writes
+any inverter setting itself. Every other component with an
+automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
 
@@ -178,21 +179,29 @@ Where a setting is not tied to one inverter the lists are written the way the ol
 configuration wrote them. `load_today`, `import_today`, `export_today` and `pv_today` are summed
 whatever their length, so they hold each slot's entry in slot order with unbound slots left out
 (one entry on a shared CT clamp or behind an EMS). `pv_power` stays indexed by slot, with `0` for a
-slot that binds nothing. Entries you put past your own `num_inverters` in any of these are your
-extras and are kept, after the slots' entries; with `ge_cloud_automatic_split_pv` the PV-only
-devices' entries follow them. `battery_temperature_history` is set once, from the lowest-numbered
+slot that binds nothing. An inverter whose record names more entities for one of these
+(`extra_entities`, such as a third-party generator it meters) has them added straight after the
+slots' entries, in slot order. Entries you put past your own `num_inverters` in any of these are your
+extras and are kept after those; the PV-only devices' entries follow them, for a component that
+counts PV-only devices (GE Cloud with `ge_cloud_automatic_split_pv`). An entity already in the list,
+because you listed it yourself, say, is not added a second time. `battery_temperature_history` is set once, from the lowest-numbered
 discovered slot.
 
 ### Options a component passes
 
 - **Skipped settings** are left exactly as `apps.yaml` has them: GE Cloud skips `load_today` when
-  `ge_cloud_load_today_ignore` is set. A skipped summed setting such as `load_today` is left alone as a
+  `ge_cloud_load_today_ignore` is set, and Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
+  is set. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
-- **PV-only devices** contribute their `pv_power` and `pv_today` only when GE Cloud's
-  `ge_cloud_automatic_split_pv` is on. If their component then reports no devices at all, those entries
+- **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
+  GE Cloud when `ge_cloud_automatic_split_pv` is on; Fox when some Fox battery inverter has no PV of its
+  own, or when Fox has no battery inverter at all. One you already list yourself is counted once, and
+  a component that skips `pv_today`/`pv_power` adds none. When every inverter is configured by hand
+  (Fox solar beside another make's battery in `apps.yaml`), these are the only settings discovery
+  writes: your own `pv_today` and `pv_power` lists, with the PV-only devices added after them. If their component then reports no devices at all, those entries
   drop out until its next good report; the inverter slots are kept.
 
 ### Takeover
@@ -403,6 +412,15 @@ configuration would have configured but discovery gave no slot is a `Warn: GEClo
 inverter N (<serial>) no slot ...` line. Anything else is a `Warn: GECloud: discovery set ...`
 line, and worth a bug report.
 
+Fox Cloud does the same, logging `Fox API: discovery configuration matches the previous automatic
+configuration` when they agree and a `Warn: Fox API: discovery ...` line for each difference. It
+compares `pv_today`, `pv_power` and the energy totals by what they count rather than their order:
+everything the old configuration counted must still be there, and an entity listed twice is a
+warning because it would be counted twice. Entries beyond the old configuration's, such as your own
+extras or another component's inverters, are not differences. It also warns about an inverter you
+configured by hand as `FoxESS` or `FoxCloud` beside the ones discovery configures, which is usually
+the same inverter left over from the Fox Modbus template.
+
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component
@@ -464,6 +482,7 @@ small set of **containers**, each declaring the *type* of value it accepts:
 | `ratings` | Numbers and booleans, keyed by Predbat's setting name where one exists (`inverter_limit`, `export_limit`, `import_limit`, `battery_rate_max`, `soc_max`, `battery_min_soc`) |
 | `coverage` | A number/boolean, or a list of lowercase tokens |
 | `entities` | An entity descriptor: `access` (`rw` or `r`, required), exactly one of `entity_id` or a fixed `value`, and typed fields such as `domain`, `unit`, `format`, `min`/`max`, `invert` |
+| `extra_entities` | Inverter records only. For a summed setting (`load_today`, `import_today`, `export_today`, `pv_today`, `pv_power`), a list of entity descriptors, each with an `entity_id`: more entities to count in that setting wherever the inverter is configured, beside the one `entities` binds. Fox uses it for a third-party generator the inverter meters. A list with any entry that does not fit is dropped whole |
 | `capabilities` | `true`/`false` for the seven behaviour keys of an inverter definition (`support_charge_freeze`, `support_discharge_freeze`, `support_feedin_first`, `can_span_midnight`, `charge_discharge_with_rate`, `charge_control_immediate`, `target_soc_used_for_discharge`) and the optional `reserve_above_soc_charges_from_grid`, `reserve_full_only_above_80` and `reserve_via_discharge_rate`; and a positive whole number of minutes for `min_export_minutes` |
 | `account_ids` | Any scalar: an identifier that names your account or site rather than hardware (an MPAN, an account number, a site id) |
 | `functions` / `flags` / `effects` | Lists of short lowercase tokens |
