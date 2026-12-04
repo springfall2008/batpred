@@ -426,6 +426,9 @@ def test_ge_cloud(my_predbat=None):
         ("opt_in_options_follow_config", _test_opt_in_options_follow_config, "opt-in options follow ge_cloud_load_today_ignore and ge_cloud_automatic_split_pv"),
         ("switch_on_control_registers", _test_switch_on_configures_before_control_registers, "args configured by the coordinator before the control registers are read"),
         ("checker_clean", _test_checker_clean, "check_automatic_config: matching args"),
+        ("status_fresh", _test_status_fresh, "status_fresh follows the status time"),
+        ("discovery_online", _test_discovery_online, "record online follows the status time"),
+        ("checker_standby", _test_checker_standby_is_info, "check_automatic_config: standby inverter is Info"),
         ("checker_reports_difference", _test_checker_reports_difference, "check_automatic_config: a differing slot is a warning"),
         ("checker_slot_offset", _test_checker_slot_offset, "check_automatic_config: compares at the coordinator's slot"),
         ("checker_known_difference", _test_checker_known_difference_is_info, "check_automatic_config: a known difference is Info"),
@@ -8748,6 +8751,42 @@ def _test_switch_on_configures_before_control_registers(my_predbat):
     if not failed:
         print("PASS: the report is filed on opting in, so the control registers are read from configured args")
     return failed
+
+
+def _test_status_fresh(my_predbat):
+    """status_fresh(): a status time within ONLINE_MAX_AGE of now is fresh; older, missing or unparsable is not."""
+    from gecloud import status_fresh
+
+    now = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+    assert status_fresh({"time": "2026-12-04T08:55:00Z"}, now) is True
+    assert status_fresh({"time": "2026-12-04T08:49:00Z"}, now) is False
+    assert status_fresh({"time": "garbage"}, now) is False and status_fresh({}, now) is False and status_fresh(None, now) is False
+    print("PASS: status_fresh follows the status time")
+    return 0
+
+
+def _test_discovery_online(my_predbat):
+    """A record's online follows its device's status time."""
+    devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {"battery001": [1001]}}
+    ge = _record_component(devices, {"battery001": dict(GEC_FULL_REGISTERS)}, info={"battery001": GEC_INFO})
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is True
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is False
+    print("PASS: GE Cloud record online follows the status time")
+    return 0
+
+
+def _test_checker_standby_is_info(my_predbat):
+    """An inverter another source configures (standby) is one Info line, not the no-slot warning, and nothing is compared."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    ge.discovery_standby = lambda: [{"source": "gecloud", "device_id": "gecloud:battery001", "active_source": "givtcp"}]
+    result = ge.check_automatic_config([None])
+    assert result == [], result
+    assert "Info: GECloud: inverter 0 (battery001) is configured from givtcp, which reports the same inverter" in ge.log_messages, ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    print("PASS: the checker accepts a standby inverter")
+    return 0
 
 
 def _test_checker_clean(my_predbat):

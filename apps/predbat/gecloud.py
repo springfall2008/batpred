@@ -27,7 +27,7 @@ import random
 from urllib.parse import urlsplit
 from component_base import ComponentBase, writes
 from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
-from coordinator import charger_with_stub_car, inverter_record
+from coordinator import ONLINE_MAX_AGE, charger_with_stub_car, inverter_record
 from mock_base import CoordinatorHarness, MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin
 
@@ -386,6 +386,19 @@ GE_CLOUD_CLOCK_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 
 # The whole inverter configuration: what the command-line review prints and compares, old against new
 GE_CLOUD_CONFIGURATION_SETTINGS = ("num_inverters", "inverter_type") + tuple(sorted(BINDING_SETTINGS | SITE_SETTINGS))
+
+
+def status_fresh(status, now):
+    """Whether a device's last status (async_get_inverter_status()) is fresh: its time no older than ONLINE_MAX_AGE before now; False when missing or unparsable."""
+    if not isinstance(status, dict) or not isinstance(status.get("time"), str):
+        return False
+    try:
+        stamp = datetime.fromisoformat(status["time"].replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        return False
+    return now - stamp <= ONLINE_MAX_AGE
 
 
 def apply_legacy_bindings(bound, args, apps_yaml):
@@ -2376,7 +2389,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         the slot of each of this component's driven records in report order (None for one given no slot),
         so legacy logical inverter i is compared with args at slots[i]. A legacy logical inverter given no slot
         (slots[i] None, or slots too short) is one Warn line of its own and its per-slot entries are not
-        compared. Per-slot lists are compared entry by entry, a legacy None meaning every one of this
+        compared. A legacy logical inverter another source configures (on the coordinator's standby list,
+        discovery_standby()) is one Info line naming that source; it is not compared, and while any inverter is on
+        standby neither are the site totals and site settings it would have fed. Per-slot lists are compared entry by entry, a legacy None meaning every one of this
         component's slots is None or absent; SUMMED_SETTINGS by order (the legacy entries, None left out,
         appear in the arg's list in the same order); scalars and SITE_SETTINGS directly; num_inverters not at
         all. A skipped setting is never compared: the legacy plan leaves load_today out exactly when
@@ -2417,8 +2432,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         legacy_types = legacy.get("inverter_type") or []
         warnings = []
         known = []
+        # Inverters another source reports and configures (the coordinator's standby): nothing of this component's is bound
+        # for them, so their slot and the site totals they would have fed are not compared
+        standby = {entry.get("device_id"): entry.get("active_source") for entry in self.discovery_standby()}
+        standby_indexes = set()
 
         for index, device in enumerate(facts["batteries"]):
+            active = standby.get("gecloud:{}".format(device))
+            if active is not None:
+                standby_indexes.add(index)
+                self._log_check_once("Info: GECloud: inverter {} ({}) is configured from {}, which reports the same inverter".format(index, device, active))
+                continue
             if slot_value(slots, index) is None:
                 line = "Warn: GECloud: discovery gave inverter {} ({}) no slot, the previous automatic configuration would configure it".format(index, device)
                 warnings.append(line)
@@ -2455,6 +2479,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     entries = live if isinstance(live, (list, tuple)) else [live]
                     if any(entry is not None for position, entry in enumerate(entries) if position not in slots):
                         differs(setting, setting, live, None)
+            elif standby_indexes and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+                continue
             elif setting in SITE_SETTINGS or not isinstance(value, list):
                 if live != value:
                     differs(setting, setting, live, value)
@@ -2804,6 +2830,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 inverter_record(
                     "gecloud:{}".format(device),
                     connection="cloud",
+                    online=status_fresh(self.status.get(device), self.now_utc_exact),
                     inverter_type=inverter_type,
                     composition=composition,
                     measures_meter=self._meter_cross_link(devices, device),
