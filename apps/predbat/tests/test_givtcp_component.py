@@ -6,6 +6,7 @@ inverter status/controls as HA entities and points Inverter's standard
 apps.yaml entity keys at them via automatic_config().
 """
 
+import copy
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -13,8 +14,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
-from mock_base import MockBase
-from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES
+from mock_base import CoordinatorHarness, MockBase
+from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings
 
 
 def _rest_data_blob(
@@ -67,7 +68,7 @@ def _rest_data_blob(
     }
 
 
-def _make_component(rest_urls="http://givtcp:6345", automatic=True):
+def _make_component(rest_urls="http://givtcp:6345", automatic=True, coordinator=False):
     """
     A GivTCPComponent whose REST clients count their retry waits rather than taking them.
 
@@ -81,11 +82,31 @@ def _make_component(rest_urls="http://givtcp:6345", automatic=True):
     pacing still can. This mirrors test_givtcp_rest.py's own _client helper.
     """
     base = MockBase()
+    # coordinator: a real discovery Coordinator (CoordinatorHarness), so automatic_config() configures args as it does in Predbat
+    harness = CoordinatorHarness(base) if coordinator else None
     component = GivTCPComponent(base, rest_urls=rest_urls, automatic=automatic)
+    if harness is not None:
+        component.component_name = "givtcp"
+        harness.register("givtcp", component)
     for rest in component.rest:
         rest.inverter.slept = []
         rest.sleep = AsyncMock(side_effect=rest.inverter.slept.append)
     return base, component
+
+
+def _run_legacy(component):
+    """Write the previous automatic configuration into args as automatic_config() used to, through set_arg_auto with its overwrite rule.
+
+    automatic_config() now opts in to the discovery coordinator and writes nothing itself; these tests check the old
+    plan's decisions, which live on in _legacy_bindings() for check_automatic_config() to compare against.
+    """
+    for key, value in component._legacy_bindings().items():
+        component.set_arg_auto(key, value, overwrite=key not in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS)
+
+
+def _capture_legacy(component):
+    """The previous automatic configuration, {setting: value}, as capture_automatic_config() captured it from automatic_config()."""
+    return dict(component._legacy_bindings())
 
 
 def _set_v3(rest, is_v3=True):
@@ -201,7 +222,7 @@ def test_automatic_config_single_inverter(my_predbat=None):
     # publish first: the schedule switches are only claimed where GivTCP actually reported them
     component.rest[0].inverter.rest_data = _rest_data_blob()
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["num_inverters"] == 1, f"Expected num_inverters 1, got {base.args['num_inverters']}"
     assert base.args["inverter_type"] == ["GE"], f"Expected inverter_type ['GE'], got {base.args['inverter_type']}"
@@ -217,7 +238,7 @@ def test_automatic_config_two_inverters(my_predbat=None):
     """automatic_config() produces one indexed entity per inverter, in order, for multi-inverter setups."""
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     _mark_discovered(component)
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["num_inverters"] == 2, f"Expected num_inverters 2, got {base.args['num_inverters']}"
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"]
@@ -514,13 +535,13 @@ def test_automatic_config_pause_keys_need_v3_everywhere(my_predbat=None):
     # entity its GivTCP can never accept a write for
     _set_v3(component.rest[0], True)
     _set_v3(component.rest[1], False)
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "pause_mode" not in base.args, f"Expected pause_mode left unconfigured on a mixed fleet, got {base.args.get('pause_mode')}"
     # inverter_mode is not version gated, so it is still claimed
     assert "inverter_mode" in base.args, "Expected inverter_mode to be auto-configured regardless of version"
 
     _set_v3(component.rest[1], True)
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args.get("pause_mode") == ["select.predbat_givtcp_0_pause_mode", "select.predbat_givtcp_1_pause_mode"], f"Expected pause_mode configured for both, got {base.args.get('pause_mode')}"
 
     print("PASS: pause keys are auto-configured only when every inverter is v3")
@@ -729,7 +750,7 @@ def test_unknown_inverter_index_write_logged_not_crashed(my_predbat=None):
 
 def test_run_first_call_polls_and_configures(my_predbat=None):
     """The first run() call reads status, publishes it, and runs automatic_config() exactly once."""
-    base, component = _make_component()
+    base, component = _make_component(coordinator=True)
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
@@ -790,7 +811,7 @@ def test_run_reports_failure_until_data_arrives(my_predbat=None):
     worst - let automatic_config() run once against entities that were never published, replacing
     the user's working apps.yaml entity config with unavailable ones.
     """
-    base, component = _make_component()
+    base, component = _make_component(coordinator=True)
     component.rest[0].read_data = AsyncMock(return_value=None)
 
     result = run_async(component.run(seconds=0, first=True))
@@ -818,7 +839,7 @@ def test_automatic_config_respects_power_ignore(my_predbat=None):
     base, component = _make_component()
     _mark_discovered(component)
     base.args["givtcp_rest_power_ignore"] = True
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert "pv_power" not in base.args, "pv_power must be left to the user when power_ignore is set"
     assert "battery_power" not in base.args, "battery_power must be left to the user when power_ignore is set"
@@ -837,7 +858,7 @@ def test_automatic_config_uses_soc_kw_not_percent(my_predbat=None):
     """
     base, component = _make_component()
     _mark_discovered(component)
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["soc_kw"] == ["sensor.predbat_givtcp_0_soc_kw"], f"Expected soc_kw to be bound, got {base.args.get('soc_kw')}"
     assert "soc_percent" not in base.args, "soc_percent must not be bound - it would take precedence and lose precision"
@@ -853,7 +874,7 @@ def test_automatic_config_counts_discovered_inverters_not_configured_urls(my_pre
     over-provisioning every other per-inverter key in that template uses. Counting the list would
     build Inverter(id=1) against a host that does not exist and plan against a phantom battery.
     """
-    base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
+    base, component = _make_component(coordinator=True, rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob())
     component.rest[1].read_data = AsyncMock(return_value=None)
 
@@ -875,11 +896,13 @@ def test_automatic_config_keeps_the_live_endpoint_in_its_own_slot(my_predbat=Non
     (inverter_limit_charge and the like) applying to the wrong inverter (#5209). Entity ids stay
     pinned to the REST endpoint index too, because _parse_entity feeds self.rest[n] on every write.
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     base, component = _make_component(rest_urls=["http://dead:6345", "http://givtcp1:6345"])
     component.rest[0].read_data = AsyncMock(return_value=None)
     component.rest[1].read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
     assert base.args["num_inverters"] == 2, f"Expected num_inverters 2, got {base.args.get('num_inverters')}"
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], f"Expected each slot to carry its own endpoint's index, got {base.args.get('charge_rate')}"
 
@@ -893,7 +916,7 @@ def test_automatic_config_keeps_the_live_endpoint_in_its_own_slot(my_predbat=Non
 def test_automatic_config_skipped_when_nothing_was_discovered(my_predbat=None):
     """automatic_config() must claim nothing at all when no endpoint answered."""
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert "num_inverters" not in base.args, f"Expected no config with nothing discovered, got num_inverters={base.args.get('num_inverters')}"
     assert "charge_rate" not in base.args, "Expected the user's own apps.yaml keys left untouched"
@@ -932,6 +955,7 @@ def test_pause_keys_gated_on_discovered_inverters_only(my_predbat=None):
     An endpoint that never answered has rest_v3 False by default, so counting it would withhold
     pause control from a fleet whose live inverters are all v3.
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://dead:6345"])
     live = _rest_data_blob()
     live["Stats"] = {"GivTCP_Version": "3.2.1"}
@@ -939,6 +963,7 @@ def test_pause_keys_gated_on_discovered_inverters_only(my_predbat=None):
     component.rest[1].read_data = AsyncMock(return_value=None)
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
     assert base.args.get("pause_mode") == ["select.predbat_givtcp_0_pause_mode"], f"Expected pause claimed for the live v3 inverter, got {base.args.get('pause_mode')}"
     print("PASS: the v3 pause gate ignores endpoints that were never discovered")
     return 0
@@ -951,16 +976,19 @@ def test_rediscovery_picks_up_an_inverter_that_was_down_at_startup(my_predbat=No
     automatic_config() only ever ran once, so before this a GivTCP restart or a network blip
     during Predbat startup cost the user that inverter until they restarted Predbat.
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob())
     component.rest[1].read_data = AsyncMock(return_value=None)
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
     assert base.args["num_inverters"] == 1, f"Expected 1 inverter at startup, got {base.args.get('num_inverters')}"
 
     # the second inverter comes back, and the hourly re-probe finds it
     component.rest[1].read_data = AsyncMock(return_value=_rest_data_blob())
     run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
+    _run_legacy(component)
 
     assert component.discovered == [0, 1], f"Expected both endpoints discovered, got {component.discovered}"
     assert base.args["num_inverters"] == 2, f"Expected automatic_config re-run for 2 inverters, got {base.args.get('num_inverters')}"
@@ -981,11 +1009,13 @@ def test_rediscovery_keeps_inverter_identity_by_endpoint(my_predbat=None):
     inverter 1 - a permanent rotation. Every per-inverter setting that is not auto-configured
     (inverter_limit_charge and the like) then applied to the wrong physical inverter (#5209).
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     base, component = _make_component(rest_urls=["http://dead:6345", "http://givtcp1:6345"])
     component.rest[0].read_data = AsyncMock(return_value=None)
     component.rest[1].read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
     assert component.discovered == [1], f"Expected only endpoint 1 discovered, got {component.discovered}"
     # Endpoint 1 stays in slot 1; slot 0 is endpoint 0's own, waiting for it to answer
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], f"Expected slot n to be endpoint n at startup, got {base.args.get('charge_rate')}"
@@ -993,6 +1023,7 @@ def test_rediscovery_keeps_inverter_identity_by_endpoint(my_predbat=None):
 
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob())
     run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
+    _run_legacy(component)
 
     assert sorted(component.discovered) == [0, 1], f"Expected both endpoints discovered, got {component.discovered}"
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], f"Expected slot n to stay endpoint n after re-probe, got {base.args.get('charge_rate')}"
@@ -1011,6 +1042,7 @@ def test_leading_endpoint_down_does_not_shift_the_fleet(my_predbat=None):
     what apps.yaml configured for it, and a claimed key the user never configured still comes out
     one entry per inverter rather than short (the reporter's "battery_calibration expected 3").
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     failed = False
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345", "http://givtcp2:6345"])
     apps_yaml = {
@@ -1025,6 +1057,7 @@ def test_leading_endpoint_down_does_not_shift_the_fleet(my_predbat=None):
     component.rest[2].read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
 
     if base.args.get("num_inverters") != 3:
         print("ERROR: expected num_inverters 3, got {}".format(base.args.get("num_inverters")))
@@ -1042,6 +1075,7 @@ def test_leading_endpoint_down_does_not_shift_the_fleet(my_predbat=None):
     # Endpoint 0 comes back and is adopted on the hourly re-probe - nothing rotates
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob())
     run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
+    _run_legacy(component)
 
     if base.args.get("charge_rate") != ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate", "number.predbat_givtcp_2_charge_rate"]:
         print("ERROR: expected slot n to be endpoint n after recovery, got {}".format(base.args.get("charge_rate")))
@@ -1054,60 +1088,35 @@ def test_leading_endpoint_down_does_not_shift_the_fleet(my_predbat=None):
 
 def test_gated_claim_is_handed_back_when_a_late_endpoint_lacks_the_capability(my_predbat=None):
     """
-    A capability-gated claim made while a gap endpoint was down is undone if that endpoint lacks it.
+    A capability-gated key leaves the previous automatic configuration once a late endpoint lacks the capability.
 
-    At startup only v3 endpoint 1 answered, so pause_mode and discharge_target_soc pass their
-    all-v3 gates and gap slot 0 is bound to endpoint 0's own entities. When endpoint 0 is adopted
-    on re-probe and turns out to be v2, those entities will never be published, so the keys have
-    to go back to what apps.yaml had for them rather than keep pointing slot 0 at nothing.
+    At startup only v3 endpoint 1 answered, so pause_mode and discharge_target_soc pass their all-v3 gates. When endpoint 0
+    is adopted on re-probe and turns out to be v2, _legacy_bindings() no longer claims them; the always-claimed keys stay.
+    (The old run handed the key back to apps.yaml itself; the coordinator now rebuilds every pass, so nothing is handed back.)
     """
-    failed = False
-    base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
-    apps_yaml = {"discharge_target_soc": ["number.inv0_discharge_target", "number.inv1_discharge_target"]}
-    base.args_from_apps_yaml = dict(apps_yaml)
-    base.apps_yaml_override_warned = set()
-    base.args.update(apps_yaml)
+    _, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     component.rest[0].read_data = AsyncMock(return_value=None)
     component.rest[1].read_data = AsyncMock(return_value=_rest_data_blob(version="3.0.4"))
-
     run_async(component.run(seconds=0, first=True))
-    if base.args.get("pause_mode") != ["select.predbat_givtcp_0_pause_mode", "select.predbat_givtcp_1_pause_mode"]:
-        print("ERROR: expected pause_mode claimed for both slots at startup, got {}".format(base.args.get("pause_mode")))
-        failed = True
-    if base.args.get("discharge_target_soc") != ["number.inv0_discharge_target", "number.predbat_givtcp_1_discharge_target_soc"]:
-        print("ERROR: expected discharge_target_soc claimed for endpoint 1 only, got {}".format(base.args.get("discharge_target_soc")))
-        failed = True
+    legacy = _capture_legacy(component)
+    assert legacy.get("pause_mode") == ["select.predbat_givtcp_0_pause_mode", "select.predbat_givtcp_1_pause_mode"], legacy.get("pause_mode")
 
-    # Endpoint 0 answers on re-probe, but runs GivTCP v2
     component.rest[0].read_data = AsyncMock(return_value=_rest_data_blob(version="2.4.0"))
     run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
-
-    if sorted(component.discovered) != [0, 1]:
-        print("ERROR: expected both endpoints discovered, got {}".format(component.discovered))
-        failed = True
-    if "pause_mode" in base.args:
-        print("ERROR: expected pause_mode handed back (nothing configured), got {}".format(base.args.get("pause_mode")))
-        failed = True
-    if base.args.get("discharge_target_soc") != apps_yaml["discharge_target_soc"]:
-        print("ERROR: expected discharge_target_soc handed back to apps.yaml, got {}".format(base.args.get("discharge_target_soc")))
-        failed = True
-    if base.args.get("charge_rate") != ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"]:
-        print("ERROR: expected the always-claimed keys to stay claimed, got {}".format(base.args.get("charge_rate")))
-        failed = True
-
-    if not failed:
-        print("PASS: a gated claim is handed back when a late endpoint lacks the capability")
-    return 1 if failed else 0
-
+    assert sorted(component.discovered) == [0, 1], component.discovered
+    legacy = _capture_legacy(component)
+    assert "pause_mode" not in legacy and "discharge_target_soc" not in legacy, sorted(legacy)
+    assert legacy.get("charge_rate") == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], legacy.get("charge_rate")
+    print("PASS: a gated key leaves the old plan when a late endpoint lacks the capability")
+    return 0
 
 def test_gap_and_tail_slots_are_logged_separately(my_predbat=None):
     """
-    A gap slot is reported as bound to its own endpoint, a slot past the last endpoint as left alone.
+    An endpoint below the last one that answered is named once as not configured until it answers; nothing is said about slots past it.
 
-    The two are handled differently by _per_endpoint_values(), and one combined "leaving inverter(s)
-    ... as configured" line misdescribed the gap slots, which get their endpoint's own entities.
+    Discovery numbers GivTCP's inverters as it finds them, so an unanswered endpoint no longer keeps a slot of its own (the
+    previous automatic configuration bound it to its future entities, #5209).
     """
-    failed = False
     base, component = _make_component(rest_urls=["http://dead:6345", "http://givtcp1:6345"])
     base.args["num_inverters"] = 3
     messages = []
@@ -1116,20 +1125,13 @@ def test_gap_and_tail_slots_are_logged_separately(my_predbat=None):
     component.rest[1].read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
+    run_async(component.automatic_config())
 
     gap = [m for m in messages if m.startswith("Warn: GivTCP: no inverter has answered yet")]
-    tail = [m for m in messages if "leaving inverter(s)" in m]
-    if len(gap) != 1 or "http://dead:6345" not in gap[0] or "inverter(s) 0 keep their own slot" not in gap[0]:
-        print("ERROR: expected one warning naming gap slot 0 and its URL, got {}".format(gap))
-        failed = True
-    if len(tail) != 1 or not tail[0].endswith("leaving inverter(s) 2 as configured"):
-        print("ERROR: expected the tail line to name only inverter 2, got {}".format(tail))
-        failed = True
-
-    if not failed:
-        print("PASS: gap and tail slots are logged separately")
-    return 1 if failed else 0
-
+    assert gap == ["Warn: GivTCP: no inverter has answered yet at http://dead:6345 - it is not configured until it answers"], gap
+    assert not [m for m in messages if "leaving inverter(s)" in m], messages
+    print("PASS: an unanswered endpoint is named once")
+    return 0
 
 def test_rediscovery_never_drops_an_inverter_that_stops_answering(my_predbat=None):
     """
@@ -1139,16 +1141,19 @@ def test_rediscovery_never_drops_an_inverter_that_stops_answering(my_predbat=Non
     real battery uncontrolled at whatever settings it last had, then thrash when it returned.
     Leaving it in place makes Inverter.__init__ fail loudly instead.
     """
+    # The previous automatic configuration's numbering (#5209), which check_automatic_config() still compares against
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     for rest in component.rest:
         rest.read_data = AsyncMock(return_value=_rest_data_blob())
 
     run_async(component.run(seconds=0, first=True))
+    _run_legacy(component)
     assert component.discovered == [0, 1] and base.args["num_inverters"] == 2
 
     # inverter 1 goes offline and stays offline across a re-probe boundary
     component.rest[1].read_data = AsyncMock(return_value=None)
     run_async(component.run(seconds=GIVTCP_REDISCOVER_SECONDS, first=False))
+    _run_legacy(component)
 
     assert component.discovered == [0, 1], f"A discovered inverter must never be dropped, got {component.discovered}"
     assert base.args["num_inverters"] == 2, f"num_inverters must not shrink, got {base.args.get('num_inverters')}"
@@ -1322,7 +1327,7 @@ def test_charge_limit_enable_is_auto_configured(my_predbat=None):
     base, component = _make_component()
     _mark_discovered(component)
     component.rest[0].inverter.rest_data = _rest_data_blob()
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["charge_limit_enable"] == ["switch.predbat_givtcp_0_charge_limit_enable"], f"Expected charge_limit_enable claimed, got {base.args.get('charge_limit_enable')}"
     print("PASS: charge_limit_enable is auto-configured so Inverter enables the target")
@@ -1363,7 +1368,7 @@ def test_charge_limit_enable_withheld_when_the_register_is_absent(my_predbat=Non
     run_async(component.publish_data())
     assert "switch.predbat_givtcp_0_charge_limit_enable" not in base.entities, "No enable switch should be published when the register is not reported"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "charge_limit_enable" not in base.args, f"charge_limit_enable must be left to the user, got {base.args.get('charge_limit_enable')}"
     # the rest of the config is unaffected
     assert base.args["charge_limit"] == ["number.predbat_givtcp_0_charge_limit"]
@@ -1451,7 +1456,7 @@ def test_battery_scaling_is_auto_configured_from_the_combined_sensor(my_predbat=
     _mark_discovered(component)
     component.rest[0].inverter.rest_data = _capacity_blob()
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["battery_scaling"] == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"Expected battery_scaling bound to the combined sensor, got {base.args.get('battery_scaling')}"
     assert base.args["soc_max"] == ["sensor.predbat_givtcp_0_soc_max"]
@@ -1475,7 +1480,7 @@ def test_no_design_capacity_falls_back_to_the_reported_one(my_predbat=None):
     assert base.entities["sensor.predbat_givtcp_0_soc_max"]["state"] == 9.5232, "soc_max is still the design capacity"
     assert "sensor.predbat_givtcp_0_battery_soh" not in base.entities, "No SoH without per-module capacities"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "battery_scaling" not in base.args, f"battery_scaling must be left to the user, got {base.args.get('battery_scaling')}"
     print("PASS: a missing per-module capacity claims no scaling")
     return 0
@@ -1594,7 +1599,7 @@ def test_discovery_keys_are_only_claimed_when_actually_published(my_predbat=None
     run_async(component.publish_data())
     assert "sensor.predbat_givtcp_0_soc_max" not in base.entities, "fixture should publish no soc_max"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args["soc_max"] == [12.0], f"soc_max must be left as the user configured it, got {base.args.get('soc_max')}"
     assert "inverter_time" not in base.args, f"inverter_time must not be claimed unpublished, got {base.args.get('inverter_time')}"
     # battery_calibration is the exception: in_calibration() returns a definite False when GivTCP
@@ -1612,7 +1617,7 @@ def test_discovery_keys_still_claimed_when_reported(my_predbat=None):
     base, component = _rest_from_fixture("cases/rest_v2.json")
     _mark_discovered(component)
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["soc_max"] == ["sensor.predbat_givtcp_0_soc_max"], f"Expected soc_max claimed, got {base.args.get('soc_max')}"
     assert base.args["inverter_limit"] == ["sensor.predbat_givtcp_0_inverter_limit"]
@@ -1680,7 +1685,7 @@ def test_discharge_target_not_published_on_v2(my_predbat=None):
     assert "number.predbat_givtcp_0_discharge_target_soc" not in base.entities, "v2 must not publish a discharge target control"
 
     _mark_discovered(component)
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "discharge_target_soc" not in base.args, f"v2 must not claim discharge_target_soc, got {base.args.get('discharge_target_soc')}"
     print("PASS: no discharge target control on GivTCP v2")
     return 0
@@ -1695,7 +1700,7 @@ def test_discharge_target_still_published_on_v3(my_predbat=None):
     assert "number.predbat_givtcp_0_discharge_target_soc" in base.entities, "v3 should publish the discharge target control"
 
     _mark_discovered(component)
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args["discharge_target_soc"] == ["number.predbat_givtcp_0_discharge_target_soc"]
     print("PASS: the discharge target control is still published on GivTCP v3")
     return 0
@@ -1710,7 +1715,7 @@ def test_discharge_target_needs_v3_on_every_inverter(my_predbat=None):
     _set_v3(component.rest[0], True)
     _set_v3(component.rest[1], False)
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "discharge_target_soc" not in base.args, f"a mixed fleet must not claim discharge_target_soc, got {base.args.get('discharge_target_soc')}"
     print("PASS: discharge target needs v3 on every inverter")
     return 0
@@ -1779,14 +1784,14 @@ def test_discharge_target_not_claimed_for_unsupported_models(my_predbat=None):
     """
     component, record = _v3_capture_record(invertor_type=None)
     assert "discharge_target_soc" not in record["entities"], "the Gen2 capture must not list a discharge target entity"
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     assert "discharge_target_soc" not in captured, "an unsupported model must not have discharge_target_soc claimed, got {}".format(captured.get("discharge_target_soc"))
     assert_record_agrees(record, captured, index=0)
 
     # a model that does have the register is still claimed, as the relabelled capture shows
     component, record = _v3_capture_record()
     assert "discharge_target_soc" in record["entities"], "a supported model must list the discharge target entity"
-    assert "discharge_target_soc" in capture_automatic_config(component), "a supported model must have discharge_target_soc claimed"
+    assert "discharge_target_soc" in _capture_legacy(component), "a supported model must have discharge_target_soc claimed"
     print("PASS: discharge_target_soc is claimed only for models that have the register")
     return 0
 
@@ -1879,7 +1884,7 @@ def test_battery_voltage_not_published_or_claimed_on_v2(my_predbat=None):
     # the other power sensors are unaffected
     assert "sensor.predbat_givtcp_0_battery_power" in base.entities
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "battery_voltage" not in base.args, f"v2 must leave battery_voltage to the user, got {base.args.get('battery_voltage')}"
     assert base.args["battery_power"] == ["sensor.predbat_givtcp_0_battery_power"], "other power keys are still claimed"
     print("PASS: no battery voltage published or claimed on GivTCP v2")
@@ -1896,7 +1901,7 @@ def test_battery_voltage_published_and_claimed_on_v3(my_predbat=None):
     run_async(component.publish_data())
     assert base.entities["sensor.predbat_givtcp_0_battery_voltage"]["state"] == 51.2
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args["battery_voltage"] == ["sensor.predbat_givtcp_0_battery_voltage"]
     print("PASS: battery voltage is published and claimed on GivTCP v3")
     return 0
@@ -1967,7 +1972,7 @@ def test_missing_schedule_flag_is_not_published_as_off(my_predbat=None):
     assert "switch.predbat_givtcp_0_scheduled_charge_enable" not in base.entities, "an unknown schedule flag must not publish as off"
     assert base.entities["switch.predbat_givtcp_0_scheduled_discharge_enable"]["state"] == "off", "the reported one is still published"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert "scheduled_charge_enable" not in base.args, f"an unpublished switch must not be claimed, got {base.args.get('scheduled_charge_enable')}"
     assert base.args["scheduled_discharge_enable"] == ["switch.predbat_givtcp_0_scheduled_discharge_enable"]
     print("PASS: an unreported schedule flag is not published as a fabricated off")
@@ -2087,7 +2092,7 @@ def test_pause_keys_not_auto_configured_without_pause_support(my_predbat=None):
     component.rest[0].inverter.rest_data = _rest_data_without_pause()
     _set_v3(component.rest[0], True)
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     for key in ("pause_mode", "pause_start_time", "pause_end_time"):
         if key in base.args:
@@ -2114,7 +2119,7 @@ def test_pause_mode_kept_when_only_the_time_window_is_missing(my_predbat=None):
     _set_v3(component.rest[0], True)
 
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     if base.entities.get("select.predbat_givtcp_0_pause_mode", {}).get("state") != "Disabled":
         print("ERROR: pause_mode was dropped even though the inverter reports it")
@@ -2150,7 +2155,7 @@ def test_pause_gate_needs_pause_support_on_every_inverter(my_predbat=None):
     for rest in component.rest:
         _set_v3(rest, True)
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     if "pause_mode" in base.args:
         print("ERROR: claimed pause_mode when inverter 1 reports no pause support")
         failed = True
@@ -2158,7 +2163,7 @@ def test_pause_gate_needs_pause_support_on_every_inverter(my_predbat=None):
     # Once both report it, the keys are claimed as before
     component.rest[1].inverter.rest_data = _rest_data_blob()
     _set_v3(component.rest[1], True)
-    run_async(component.automatic_config())
+    _run_legacy(component)
     if base.args.get("pause_start_time") != ["select.predbat_givtcp_0_pause_start_time", "select.predbat_givtcp_1_pause_start_time"]:
         print("ERROR: pause_start_time not configured for a fully-capable fleet, got {}".format(base.args.get("pause_start_time")))
         failed = True
@@ -2284,7 +2289,7 @@ def test_energy_today_sensors_are_published_and_claimed(my_predbat=None):
         base, component = _rest_from_fixture(fixture)
         _mark_discovered(component)
         run_async(component.publish_data())
-        run_async(component.automatic_config())
+        _run_legacy(component)
 
         for key in ("load_today", "import_today", "export_today", "pv_today"):
             entity_id = "sensor.predbat_givtcp_0_" + key
@@ -2327,7 +2332,7 @@ def test_energy_today_keys_not_claimed_when_unreported(my_predbat=None):
     component.rest[0].inverter.rest_data = blob
 
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     for key in ("load_today", "import_today", "export_today", "pv_today"):
         if "sensor.predbat_givtcp_0_" + key in base.entities:
@@ -2375,7 +2380,7 @@ def test_automatic_config_keeps_a_manually_configured_inverter(my_predbat=None):
     base.args.update(apps_yaml)
 
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     if base.args.get("num_inverters") != 2:
         print("ERROR: num_inverters was shrunk to {} - the manually configured inverter is dropped from the fleet".format(base.args.get("num_inverters")))
@@ -2426,7 +2431,7 @@ def test_automatic_config_leaves_the_undiscovered_slot_untouched(my_predbat=None
     base.args.update({"num_inverters": 2, "inverter_type": ["GE", "GS"], "charge_rate": ["number.givtcp_charge_rate", "number.solis_charge_rate"]})
 
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     if base.args.get("charge_rate") != ["number.predbat_givtcp_0_charge_rate", "number.solis_charge_rate"]:
         print("ERROR: expected the live args entry for inverter 1 to be kept, got {}".format(base.args.get("charge_rate")))
@@ -2457,7 +2462,7 @@ def test_automatic_config_still_grows_the_fleet(my_predbat=None):
     base.apps_yaml_override_warned = set()
     base.args["num_inverters"] = 1
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     if base.args.get("num_inverters") != 2:
         print("ERROR: expected num_inverters to grow to 2, got {}".format(base.args.get("num_inverters")))
@@ -2499,8 +2504,8 @@ def test_automatic_config_can_be_turned_off(my_predbat=None):
         print("ERROR: entities were not published with givtcp_automatic off")
         failed = True
 
-    # And with it on, the same fixture does configure
-    base, component = _make_component()
+    # And with it on, the same fixture does configure, through the discovery coordinator
+    base, component = _make_component(coordinator=True)
     _mark_discovered(component)
     component.rest[0].inverter.rest_data = _rest_data_blob()
     run_async(component.publish_data())
@@ -2536,7 +2541,7 @@ def test_energy_today_keys_keep_the_users_own_sensors(my_predbat=None):
     base.args["load_today"] = ["sensor.givtcp_load_energy_today_kwh"]
 
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     if base.args.get("load_today") != ["sensor.givtcp_load_energy_today_kwh"]:
         print("ERROR: the user's own load_today sensor was replaced by {}".format(base.args.get("load_today")))
@@ -2583,7 +2588,7 @@ def test_extra_energy_figures_are_published_but_not_claimed(my_predbat=None):
         base, component = _rest_from_fixture(fixture)
         _mark_discovered(component)
         run_async(component.publish_data())
-        run_async(component.automatic_config())
+        _run_legacy(component)
 
         for key in totals:
             entity_id = "sensor.predbat_givtcp_0_" + key
@@ -2883,7 +2888,7 @@ def test_build_discovery_record_rebuilds_the_ge_row(my_predbat=None):
 def test_build_discovery_record_agrees_with_automatic_config(my_predbat=None):
     """Agreement: every setting automatic_config() binds for the device is in the record, bound to the same entity."""
     component, record = _v3_capture_record()
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     # automatic_config() still claims it, but the GE row dummies it (has_discharge_enable_time False)
     assert "scheduled_discharge_enable" in captured and "scheduled_discharge_enable" not in record["entities"]
     assert_record_agrees(record, captured, index=0)
@@ -2905,7 +2910,7 @@ def test_build_discovery_two_inverters_get_their_own_entities(my_predbat=None):
     assert first and set(first) == set(second), (sorted(first), sorted(second))
     for name in first:
         assert first[name]["entity_id"] != second[name]["entity_id"], name
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     for index, record in enumerate(records):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
@@ -2948,7 +2953,7 @@ def test_build_discovery_power_ignore_keeps_the_power_entities(my_predbat=None):
     record = validated_inverters(component.build_discovery())[0]
     for name in power_keys:
         assert record["entities"][name]["entity_id"] == "sensor.predbat_givtcp_0_{}".format(name), name
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     assert not any(name in captured for name in power_keys), sorted(captured)
     assert_record_agrees(record, captured, index=0)
     assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=power_keys)
@@ -2971,7 +2976,7 @@ def test_build_discovery_mixed_fleet_is_described_per_device(my_predbat=None):
     _mark_discovered(component)
     run_async(component.publish_data())
     v3_record, v2_record = validated_inverters(component.build_discovery())
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     assert not any(name in captured for name in v3_only), sorted(captured)
     for name in v3_only:
         assert v3_record["entities"][name]["entity_id"] == "{}.predbat_givtcp_0_{}".format(GIVTCP_CONTROLS[name][0], name), name
@@ -3004,7 +3009,7 @@ def test_build_discovery_soc_max_rating_only_when_givtcp_reports_it(my_predbat=N
     record = validated_inverters(component.build_discovery())[0]
     assert record["entities"]["soc_max"]["entity_id"] == "sensor.predbat_givtcp_0_soc_max"
     assert "soc_max" not in record.get("ratings", {}), record.get("ratings")
-    assert_record_agrees(record, capture_automatic_config(component), index=0)
+    assert_record_agrees(record, _capture_legacy(component), index=0)
 
     blob["Invertor_Details"] = {"Battery_Capacity_kWh": 9.52}
     run_async(component.publish_data())
@@ -3184,7 +3189,7 @@ def test_export_limit_zero_is_a_real_zero(my_predbat=None):
     assert entity_id in base.entities, "a zero export limit must still be published"
     assert base.entities[entity_id]["state"] == 0, f"expected 0, got {base.entities[entity_id]['state']}"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args.get("export_limit") == [entity_id], f"a zero export limit should still be auto-configured, got {base.args.get('export_limit')}"
     print("PASS: a zero export limit is published and claimed as a real zero")
     return 0
@@ -3197,7 +3202,7 @@ def test_export_limit_not_published_or_claimed_when_unreported(my_predbat=None):
     run_async(component.publish_data())
     assert "sensor.predbat_givtcp_0_export_limit" not in base.entities, "export_limit must not be published when GivTCP does not report it"
 
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args.get("export_limit") == [5000], f"export_limit must be left as configured, got {base.args.get('export_limit')}"
     print("PASS: an unreported export limit is neither published nor claimed")
     return 0
@@ -3209,7 +3214,7 @@ def test_export_limit_auto_configured_when_apps_yaml_is_silent(my_predbat=None):
     base.args_from_apps_yaml = {}
     base.apps_yaml_override_warned = set()
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args.get("export_limit") == ["sensor.predbat_givtcp_0_export_limit"], f"got {base.args.get('export_limit')}"
     print("PASS: export_limit is auto-configured when apps.yaml does not set it")
     return 0
@@ -3229,6 +3234,8 @@ def test_export_limit_apps_yaml_value_wins(my_predbat=None):
     base.args["export_limit"] = [3600]
     messages = _capture_logs(component)
     run_async(component.publish_data())
+    _run_legacy(component)
+    # The mismatch note is automatic_config()'s own, not part of the previous configuration's plan
     run_async(component.automatic_config())
 
     assert base.args.get("export_limit") == [3600], f"the apps.yaml export_limit must be kept, got {base.args.get('export_limit')}"
@@ -3248,7 +3255,7 @@ def test_export_limit_no_mismatch_note_when_values_agree(my_predbat=None):
     base.args["export_limit"] = [3600]
     messages = _capture_logs(component)
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args.get("export_limit") == [3600]
     notes = [m for m in messages if "export_limit" in m and "reports" in m]
@@ -3279,6 +3286,7 @@ def test_export_limit_mismatch_noted_in_a_mixed_fleet(my_predbat=None):
     base.args["export_limit"] = [3600, 5000]
     messages = _capture_logs(component)
     run_async(component.publish_data())
+    _run_legacy(component)
     run_async(component.automatic_config())
 
     assert base.args.get("export_limit") == [3600, 5000], f"an unclaimed export_limit must be left as configured, got {base.args.get('export_limit')}"
@@ -3288,6 +3296,7 @@ def test_export_limit_mismatch_noted_in_a_mixed_fleet(my_predbat=None):
     assert "remove export_limit" not in notes[0], f"removing the line would leave every inverter unlimited, so the note must not advise it: {notes[0]}"
     assert "6000" in notes[0].split("-", 1)[1], f"the advice should name the figure to set: {notes[0]}"
 
+    _run_legacy(component)
     run_async(component.automatic_config())
     notes = [m for m in messages if "export_limit" in m and "reports" in m]
     assert len(notes) == 1, f"the note must not repeat on the next pass, got {notes}"
@@ -3323,7 +3332,7 @@ def test_battery_temperature_history_follows_battery_temperature(my_predbat=None
     _with_template_temperature_history(base)
     _mark_discovered(component)
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["battery_temperature"] == ["sensor.predbat_givtcp_0_battery_temperature"], base.args.get("battery_temperature")
     assert base.args["battery_temperature_history"] == "sensor.predbat_givtcp_0_battery_temperature", base.args.get("battery_temperature_history")
@@ -3339,7 +3348,7 @@ def test_battery_temperature_history_left_alone_when_unreported(my_predbat=None)
     component.rest[0].inverter.rest_data = _rest_data_blob()
     run_async(component.publish_data())
     assert "sensor.predbat_givtcp_0_battery_temperature" not in base.entities, "fixture should publish no battery temperature"
-    run_async(component.automatic_config())
+    _run_legacy(component)
 
     assert base.args["battery_temperature_history"] == TEMPLATE_TEMPERATURE_HISTORY, base.args.get("battery_temperature_history")
     print("PASS: battery_temperature_history left to apps.yaml when no temperature is reported")
@@ -3351,21 +3360,22 @@ def test_battery_temperature_history_from_the_first_answering_endpoint(my_predba
     With endpoint 0 down, history comes from endpoint 1, the lowest that answered - not slot 0's unpublished sensor.
 
     When endpoint 0 is then adopted without a temperature, battery_temperature loses its fleet-wide
-    claim and the history is handed back to apps.yaml with it.
+    claim and the previous configuration no longer claims the history either.
     """
     base, component = _make_component(rest_urls=["http://givtcp0:6345", "http://givtcp1:6345"])
     _with_template_temperature_history(base)
     _with_temperature_capture(component, 1)
     _mark_discovered(component, [1])
     run_async(component.publish_data())
-    run_async(component.automatic_config())
+    _run_legacy(component)
     assert base.args["battery_temperature_history"] == "sensor.predbat_givtcp_1_battery_temperature", base.args.get("battery_temperature_history")
 
     component.rest[0].inverter.rest_data = _rest_data_blob()
     _mark_discovered(component, [0, 1])
     run_async(component.publish_data())
-    run_async(component.automatic_config())
-    assert base.args["battery_temperature_history"] == TEMPLATE_TEMPERATURE_HISTORY, base.args.get("battery_temperature_history")
+    _run_legacy(component)
+    # The previous configuration handed it back to apps.yaml itself; its plan now simply no longer claims it
+    assert "battery_temperature_history" not in _capture_legacy(component), _capture_legacy(component).get("battery_temperature_history")
     print("PASS: history from the first answering endpoint, handed back when the claim lapses")
     return 0
 
@@ -3380,7 +3390,7 @@ def test_build_discovery_temperature_history_on_the_first_record_only(my_predbat
     first, second = validated_inverters(component.build_discovery())
     assert first["entities"]["battery_temperature_history"]["entity_id"] == "sensor.predbat_givtcp_0_battery_temperature", first["entities"].get("battery_temperature_history")
     assert "battery_temperature_history" not in second["entities"], sorted(second["entities"])
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     assert captured["battery_temperature_history"] == "sensor.predbat_givtcp_0_battery_temperature", captured.get("battery_temperature_history")
     for index, record in enumerate((first, second)):
         assert_record_agrees(record, captured, index=index)
@@ -3407,7 +3417,7 @@ def test_build_discovery_temperature_history_mixed_fleet(my_predbat=None):
     _mark_discovered(component)
     run_async(component.publish_data())
     with_temperature, without_temperature = validated_inverters(component.build_discovery())
-    captured = capture_automatic_config(component)
+    captured = _capture_legacy(component)
     assert not any(name in captured for name in temperature_keys), sorted(captured)
     assert with_temperature["entities"]["battery_temperature_history"]["entity_id"] == "sensor.predbat_givtcp_0_battery_temperature", with_temperature["entities"].get("battery_temperature_history")
     assert not any(name in without_temperature["entities"] for name in temperature_keys), sorted(without_temperature["entities"])
@@ -3494,6 +3504,166 @@ def _test_record_gateway_one_aio_not_driven(my_predbat=None):
     assert [r.get("inverter_type") for r in records] == [None, "GE"], records
     assert not [line for line in logs if "cannot control it" in line], logs
     print("PASS: GivTCP Gateway with one AIO is never driven")
+    return 0
+
+
+class _RecordingCoordinator:
+    """A coordinator stand-in that records allow_automatic() and report() calls."""
+
+    def __init__(self):
+        """No calls yet."""
+        self.allowed = []
+        self.reports = []
+        self.slot_map = {}
+
+    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False):
+        """Record the opt-in and accept it."""
+        self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
+        return True
+
+    def report(self, name, report):
+        """Record a filed report."""
+        self.reports.append((name, report))
+
+    def standby_records(self, source):
+        """Nothing on standby."""
+        return []
+
+
+def _with_recording_coordinator(base):
+    """Give base a components registry whose coordinator records calls; return the coordinator."""
+    coordinator = _RecordingCoordinator()
+    base.components = MagicMock()
+    base.components.coordinator = coordinator
+    return coordinator
+
+
+def _ready_component(**kwargs):
+    """A single-endpoint component with v3 data published and discovery settled."""
+    base, component = _make_component(**kwargs)
+    component.component_name = "givtcp"
+    component.rest[0].inverter.rest_data = _rest_data_blob(version="3.0.4")
+    _mark_discovered(component)
+    component.last_answered = {0}
+    run_async(component.publish_data())
+    return base, component
+
+
+def _test_legacy_bindings_is_pure(my_predbat=None):
+    """_legacy_bindings() writes and logs nothing, and gives the same plan twice; apply_givtcp_legacy_bindings() writes what _run_legacy() writes."""
+    base, component = _ready_component()
+    logs = []
+    component.log = logs.append
+    before = copy.deepcopy(base.args)
+    first = component._legacy_bindings()
+    assert component._legacy_bindings() == first and base.args == before and logs == [], (base.args, logs)
+    assert first["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"] and first["num_inverters"] == 1, first
+    applied = apply_givtcp_legacy_bindings(first, base.args, base.args_from_apps_yaml)
+    _run_legacy(component)
+    assert applied == base.args, (applied, base.args)
+    print("PASS: _legacy_bindings is pure")
+    return 0
+
+
+def _test_automatic_opts_in(my_predbat=None):
+    """automatic_config() opts in with the user-wins keys kept and files a report; power_ignore skips the power and voltage keys."""
+    base, component = _ready_component()
+    coordinator = _with_recording_coordinator(base)
+    run_async(component.automatic_config())
+    assert coordinator.allowed == [("givtcp", (), tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS), False)], coordinator.allowed
+    assert [name for name, _ in coordinator.reports] == ["givtcp"], coordinator.reports
+    assert "charge_rate" not in base.args, "GivTCP must not write a binding itself"
+
+    base, component = _ready_component()
+    coordinator = _with_recording_coordinator(base)
+    base.args["givtcp_rest_power_ignore"] = True
+    run_async(component.automatic_config())
+    assert set(coordinator.allowed[0][1]) == {"battery_power", "pv_power", "grid_power", "load_power", "battery_voltage"}, coordinator.allowed
+    print("PASS: automatic_config opts in to the coordinator")
+    return 0
+
+
+def _test_automatic_off_does_not_opt_in(my_predbat=None):
+    """givtcp_automatic off: no opt-in, the existing Info line."""
+    base, component = _ready_component(automatic=False)
+    coordinator = _with_recording_coordinator(base)
+    logs = []
+    component.log = logs.append
+    run_async(component.automatic_config())
+    assert coordinator.allowed == [] and "Info: GivTCP: givtcp_automatic is off - publishing entities but leaving apps.yaml to you" in logs, (coordinator.allowed, logs)
+    print("PASS: givtcp_automatic off does not opt in")
+    return 0
+
+
+def _test_no_coordinator_warns_once(my_predbat=None):
+    """With no coordinator, one warning over two runs and no args written."""
+    base, component = _ready_component()
+    logs = []
+    component.log = logs.append
+    before = copy.deepcopy(base.args)
+    run_async(component.automatic_config())
+    run_async(component.automatic_config())
+    line = "Warn: GivTCP: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+    assert logs.count(line) == 1 and base.args == before, (logs, base.args)
+    print("PASS: no coordinator warns once and configures nothing")
+    return 0
+
+
+def _checker_component():
+    """A ready component whose args hold the previous plan, its one endpoint at slot 0, and its log captured."""
+    base, component = _ready_component()
+    base.args = apply_givtcp_legacy_bindings(component._legacy_bindings(), base.args, base.args_from_apps_yaml)
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    component.discovery_standby = lambda: []
+    logs = []
+    component.log = logs.append
+    return base, component, logs
+
+
+def _test_checker_matches(my_predbat=None):
+    """Args exactly as the previous plan: no Warn, one matches line."""
+    _, component, logs = _checker_component()
+    assert component.check_automatic_config([0]) == []
+    assert logs == ["GivTCP: discovery configuration matches the previous automatic configuration"], logs
+    print("PASS: GivTCP checker matches")
+    return 0
+
+
+def _test_checker_known_difference_is_info(my_predbat=None):
+    """A known difference (fleet gated in the old plan) is Info with its reason, not a Warn."""
+    base, component, logs = _checker_component()
+    assert "charge_limit_enable" in component._legacy_bindings(), sorted(component._legacy_bindings())
+    base.args["charge_limit_enable"] = [None]
+    assert component.check_automatic_config([0]) == []
+    assert [line for line in logs if line.startswith("Info: GivTCP: discovery differs on charge_limit_enable (the previous automatic configuration binds it only when every inverter supports it")], logs
+    print("PASS: GivTCP checker known difference is Info")
+    return 0
+
+
+def _test_checker_unexpected_is_warn(my_predbat=None):
+    """Any other difference is one Warn line, returned and logged once."""
+    base, component, logs = _checker_component()
+    base.args["charge_rate"] = ["number.other"]
+    line = "Warn: GivTCP: discovery set charge_rate[0] to number.other, the previous automatic configuration would set number.predbat_givtcp_0_charge_rate"
+    assert component.check_automatic_config([0]) == [line]
+    component.check_automatic_config([0])
+    assert logs.count(line) == 1, logs
+    print("PASS: GivTCP checker unexpected difference is Warn")
+    return 0
+
+
+def _test_checker_never_raises(my_predbat=None):
+    """A failure inside the checker is one Info line and []."""
+    _, component, logs = _checker_component()
+
+    def boom():
+        """Fail as a broken plan would."""
+        raise ValueError("boom")
+
+    component._legacy_bindings = boom
+    assert component.check_automatic_config([0]) == []
+    assert logs == ["Info: GivTCP: could not compare the discovery configuration with the previous automatic configuration: boom"], logs
+    print("PASS: GivTCP checker never raises")
     return 0
 
 
@@ -3611,6 +3781,14 @@ def test_givtcp_component(my_predbat=None):
         ("record_offline", _test_record_offline_when_stale, "record offline when stale or unanswered"),
         ("record_gateway_two", _test_record_gateway_two_aios, "Gateway with two AIOs reported as a gateway"),
         ("record_gateway_one", _test_record_gateway_one_aio_not_driven, "Gateway with one AIO never driven"),
+        ("legacy_pure", _test_legacy_bindings_is_pure, "_legacy_bindings is pure"),
+        ("automatic_opts_in", _test_automatic_opts_in, "automatic_config opts in to the coordinator"),
+        ("automatic_off_no_opt_in", _test_automatic_off_does_not_opt_in, "givtcp_automatic off does not opt in"),
+        ("no_coordinator", _test_no_coordinator_warns_once, "no coordinator warns once"),
+        ("checker_matches", _test_checker_matches, "checker: matching args"),
+        ("checker_known", _test_checker_known_difference_is_info, "checker: known difference is Info"),
+        ("checker_warn", _test_checker_unexpected_is_warn, "checker: unexpected difference is Warn"),
+        ("checker_never_raises", _test_checker_never_raises, "checker never raises"),
         ("discovery_hybrid", test_build_discovery_reports_hybrid_from_the_inverter_type, "build_discovery reports hybrid from Invertor_Type"),
         ("discovery_rate_max", test_build_discovery_uses_device_rate_max, "build_discovery uses the per-device rate max"),
         ("discovery_only_discovered", test_build_discovery_only_discovered_endpoints, "build_discovery reports only discovered endpoints"),
