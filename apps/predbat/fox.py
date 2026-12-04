@@ -2457,7 +2457,13 @@ class FoxAPI(ComponentBase, OAuthMixin):
             solar = [serial for serial in self._device_serials() if (self.device_detail.get(serial) or {}).get("hasPV", False) and not (self.device_detail.get(serial) or {}).get("hasBattery", False)]
             if solar and len(solar) == len(self._device_serials()):
                 # Fox solar beside another make's battery: supported, and its PV is counted (_include_pv_only())
-                self.log("Info: Fox API: Fox reports solar only ({} PV device{}, no battery inverter) - its PV is counted beside the inverters other sources configure".format(len(solar), "" if len(solar) == 1 else "s"))
+                # The coordinator adds it only to lists it decides, which needs a slot it configured: a battery configured by
+                # hand leaves pv_today and pv_power to apps.yaml
+                self.log(
+                    "Info: Fox API: Fox reports solar only ({} PV device{}, no battery inverter) - its PV is added to pv_today and pv_power when discovery configures your battery inverter; with the battery configured by hand in apps.yaml, list the Fox PV sensors there yourself".format(
+                        len(solar), "" if len(solar) == 1 else "s"
+                    )
+                )
             else:
                 self.log("Warn: Fox API: no device is a battery inverter Predbat can drive (it needs a battery, the scheduler and a capacity) - Fox configures no inverter")
         options = self._automatic_options()
@@ -2478,7 +2484,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         The first is the previous automatic configuration's rule (#2943): a battery inverter that sees its PV already
         counts it, and on such a site a Fox PV inverter is typically AC coupled and metered on the hybrid's CT2, so
         counting it too would count that generation twice. The second keeps a Fox solar inverter counted beside another
-        manufacturer's battery, where Fox drives no battery and there is nothing to count it twice against.
+        manufacturer's battery, where Fox drives no battery and there is nothing to count it twice against - when
+        discovery configures that battery; with it configured by hand the coordinator decides no list to add it to.
         """
         driven = self._driven_serials()
         with_pv = [serial for serial in driven if (self.device_detail.get(serial) or {}).get("hasPV", False)]
@@ -2703,7 +2710,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
     def _device_setting(settings, name):
         """
         The device's setting entry called name, or None. Matched case-insensitively, as
-        automatic_config() matches ExportLimit when it sets hasExportLimit.
+        _legacy_bindings() matches ExportLimit when it sets hasExportLimit.
         """
         for key, entry in settings.items():
             if str(key).lower() == name.lower():
@@ -2721,16 +2728,16 @@ class FoxAPI(ComponentBase, OAuthMixin):
     def _fox_entity(self, serial, entity_domain, suffix, access="r", **extra):
         """
         One discovery descriptor for an entity Fox publishes for this device, its id formed exactly as
-        automatic_config() forms its per-device list element (f"<domain>.{self.prefix}_fox_{sn.lower()}_<suffix>").
+        _legacy_bindings() forms its per-device list element (f"<domain>.{self.prefix}_fox_{sn.lower()}_<suffix>").
         extra holds descriptor fields (domain, format, unit, invert).
         """
         return dict({"entity_id": f"{entity_domain}.{self.prefix}_fox_{serial.lower()}_{suffix}", "access": access}, **extra)
 
     def _discovery_pv_entities(self, serial, has_pv, third_party):
         """
-        pv_today and pv_power for one device, as automatic_config() binds them for it: the device's own
+        pv_today and pv_power for one device, as _legacy_bindings() binds them for it: the device's own
         PV sensors when it has PV, otherwise a metered third-party generator's, otherwise 0 - the [0]
-        stand-in automatic_config() sets when nothing on the site has PV.
+        stand-in _legacy_bindings() sets when nothing on the site has PV.
 
         fox_automatic_ignore_pv is the user's opt-out, not a fact about the device, so it does not
         remove them (spec D11); the coordinator applies it.
@@ -2746,7 +2753,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         The record's extra_entities for one driven device: its metered third-party generator's pv_today and pv_power when
         the device also has PV of its own, else None.
 
-        automatic_config() sums both for such a device - its own PV and the generator - but a record binds one entity per
+        _legacy_bindings() sums both for such a device - its own PV and the generator - but a record binds one entity per
         setting, and entities holds the device's own PV (_discovery_pv_entities()). The generator goes here, and the
         coordinator adds it to the summed lists wherever the device has a slot. A device whose only generation is the
         third-party one already has it in entities.
@@ -2758,15 +2765,15 @@ class FoxAPI(ComponentBase, OAuthMixin):
     def _discovery_entities(self, serial, has_pv, third_party, has_export_limit, first):
         """
         The discovery record's entities for one inverter Fox drives: one descriptor per setting
-        automatic_config() binds for it, each entity id formed as automatic_config() forms it (see
-        _fox_entity()), so the agreement tests that run the real automatic_config() pin the two together.
+        _legacy_bindings() binds for it, each entity id formed as _legacy_bindings() forms it (see
+        _fox_entity()), so the agreement tests that compare the record with _legacy_bindings() pin the two together.
 
         access is "rw" for the settings Predbat writes (the schedule, reserve and the write
         button) and "r" for what it only reads. grid_power_invert becomes invert on grid_power.
-        export_limit is automatic_config()'s 99999 ("no cap") stand-in when the device has no
+        export_limit is _legacy_bindings()'s 99999 ("no cap") stand-in when the device has no
         ExportLimit setting. PV is _discovery_pv_entities().
 
-        battery_temperature_history is a single site-wide entity automatic_config() binds to the
+        battery_temperature_history is a single site-wide entity _legacy_bindings() binds to the
         first driven device's sensor, so only that device's record (first) carries it (spec D15).
         """
         time_select = {"domain": "select", "format": "HH:MM:SS"}
@@ -2822,7 +2829,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         """
         Describe the discovered Fox devices for the discovery catalogue.
 
-        Reads only what automatic_config() already gathers - self.device_list, self.device_detail
+        Reads only what Fox's run() already gathers - self.device_list, self.device_detail
         and self.device_settings - so this adds no API calls and cannot change what Fox does.
         Reporting is independent of self.automatic: the catalogue records what hardware is there,
         not whether this component wired apps.yaml to it, which is what the report's own
@@ -2830,21 +2837,21 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
         functions says what a device physically has ("solar", "battery"); inverter_type says
         whether Predbat would drive it. inverter_type is "FoxCloud" - the INVERTER_DEF key
-        automatic_config() itself writes - on exactly the devices automatic_config() counts as
+        _legacy_bindings() itself binds - on exactly the devices _legacy_bindings() counts as
         inverters: hasBattery AND function.scheduler AND a positive capacity. Any other device,
-        a PV-only one or a battery automatic_config() refuses (no scheduler, say), carries no
+        a PV-only one or a battery _legacy_bindings() refuses (no scheduler, say), carries no
         inverter_type but still shows its battery in functions, which is precisely what a dump
         from an install whose auto-config fails needs to show. That predicate is _drives(), shared
         with _driven_serials(); a test pins it to the previous automatic configuration's own
         (_legacy_bindings()).
 
         Only a driven device carries capabilities (FOX_CAPABILITIES, the FoxCloud row's behaviour)
-        and its full entities (what automatic_config() binds for it - see _discovery_entities()).
-        automatic_config() builds its per-device lists over the driven devices in device_list
+        and its full entities (what _legacy_bindings() binds for it - see _discovery_entities()).
+        _legacy_bindings() builds its per-device lists over the driven devices in device_list
         order, so the Nth driven record here is index N of those lists. A PV-only device (hasPV,
-        no battery - the devices automatic_config() takes as PV sources) carries just its
+        no battery - the devices _legacy_bindings() takes as PV sources) carries just its
         pv_power and pv_today (spec D12), so its generation is not lost when the coordinator
-        configures from records. Any other device - a battery automatic_config() refuses, or one
+        configures from records. Any other device - a battery _legacy_bindings() refuses, or one
         whose detail has not been read yet - claims no entities.
 
         A third-party generator this inverter meters is topology, not something the inverter can

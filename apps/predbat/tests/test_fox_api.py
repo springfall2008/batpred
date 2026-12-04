@@ -8428,6 +8428,7 @@ def test_fox_detail_arrives_after_first_run(my_predbat):
     fox.device_list = [device_list[0]]
     run_async(fox.automatic_config())
     assert any(line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive") for line in harness.log_lines), harness.log_lines
+    assert not [line for line in harness.log_lines if "fox reported no inverter to configure" in line], "one transient, one warning: Fox's own"
     assert not base.args.get("inverter_type"), base.args.get("inverter_type")
     fox.device_detail = {"BATT001": device_detail["BATT001"]}
     fox.device_settings = {"BATT001": device_settings["BATT001"]}
@@ -8597,7 +8598,10 @@ def test_fox_automatic_config_solar_only_is_info(my_predbat):
     calls, _ = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
     assert not [line for line in fox.log_messages if line.startswith("Warn:")], fox.log_messages
-    assert "Info: Fox API: Fox reports solar only (1 PV device, no battery inverter) - its PV is counted beside the inverters other sources configure" in fox.log_messages, fox.log_messages
+    assert (
+        "Info: Fox API: Fox reports solar only (1 PV device, no battery inverter) - its PV is added to pv_today and pv_power when discovery configures your battery inverter; with the battery configured by hand in apps.yaml, list the Fox PV sensors there yourself"
+        in fox.log_messages
+    ), fox.log_messages
     assert calls and calls[0]["include_pv_only"] is True, calls
     print("PASS: Fox solar only is Info")
     return 0

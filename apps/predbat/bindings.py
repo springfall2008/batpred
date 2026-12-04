@@ -578,9 +578,12 @@ def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: d
     for source in sorted(sources, key=lambda item: item["name"]):
         driven = [record for record in source.get("records") or [] if _is_driven(record)]
         if not driven:
-            # Not worth a warning from a source that only counts PV-only devices and never had a slot (Fox solar beside
-            # another make's battery): there are no slots to keep, and its PV is counted
-            if source["name"] in {entry.get("source") for entry in previous_entries} or not _counts_pv_only(source):
+            # Not worth a warning from a source that never had a slot and either only counts PV-only devices (Fox solar
+            # beside another make's battery) or has reported devices it has not read yet (no record carries entities, as
+            # on a first cycle whose detail read failed): there are no slots to keep, and the component says why itself
+            records = source.get("records") or []
+            unread = bool(records) and not any(_record_entities(record) for record in records)
+            if source["name"] in {entry.get("source") for entry in previous_entries} or not (_counts_pv_only(source) or unread):
                 warnings.append("{} reported no inverter to configure - keeping its existing slots".format(source["name"]))
             continue
         driven_sources.add(source["name"])

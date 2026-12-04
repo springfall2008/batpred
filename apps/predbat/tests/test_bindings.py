@@ -1583,6 +1583,18 @@ def test_build_pv_only_source_does_not_warn():
     return 0
 
 
+def test_build_unread_source_does_not_warn():
+    """A source whose records carry no entities yet (its devices' detail not read) and that never had a slot is not warned about; an empty report still is."""
+    unread = {"device_id": "fox:x11111", "hardware_ids": {"serial": "x11111"}}
+    fox = {"name": "fox", "records": [unread], "skip_settings": frozenset(), "keep_user_settings": frozenset(), "include_pv_only": True}
+    _, w = build_bindings({}, {}, [fox], None)
+    assert w == [], w
+    _, w = build_bindings({}, {}, [dict(fox, records=[])], None)
+    assert w == ["fox reported no inverter to configure - keeping its existing slots"], w
+    print("PASS: a source with nothing read yet is not warned about")
+    return 0
+
+
 def test_bindings_all(my_predbat=None):
     """Run every bindings test, returning the number of failures."""
     failures = 0
@@ -1640,6 +1652,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
+    failures += test_build_unread_source_does_not_warn()
     failures += test_build_summed_from_apps_yaml()
     failures += test_build_manual_settings_shape()
     failures += test_build_record_without_serial_or_entities()

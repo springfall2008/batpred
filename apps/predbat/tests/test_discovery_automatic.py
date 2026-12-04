@@ -2371,6 +2371,17 @@ def test_accept_fox_leftover_modbus_slot_warns():
     print("PASS: accept Fox leftover Modbus slot warns")
     return 0
 
+
+def test_accept_fox_pv_only_beside_a_hand_configured_battery():
+    """[Fox] Fox solar beside a battery configured by hand: discovery decides nothing, so pv_today stays the user's, and Fox says to list its PV."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_ab1234g567_battery_charge_rate"], "pv_today": ["sensor.givtcp_ab1234g567_pv_energy_today_kwh"]}
+    base, fox, lines = _fox_site([_fox_device("PVONLY002", battery=False, capacity=5)], apps_yaml=apps_yaml)
+    assert base.args["pv_today"] == ["sensor.givtcp_ab1234g567_pv_energy_today_kwh"], base.args["pv_today"]
+    assert [line for line in lines if line.startswith("Info: Fox API: Fox reports solar only") and "list the Fox PV sensors there yourself" in line], lines
+    assert not [line for line in lines if line.startswith("Warn: Fox API") or "fox reported no inverter" in line], lines
+    print("PASS: accept Fox PV-only beside a hand-configured battery")
+    return 0
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2478,4 +2489,5 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_fox_pv_only_with_gecloud_battery()
     failures += test_accept_fox_ct2_with_a_fox_pv_inverter()
     failures += test_accept_fox_leftover_modbus_slot_warns()
+    failures += test_accept_fox_pv_only_beside_a_hand_configured_battery()
     return failures
