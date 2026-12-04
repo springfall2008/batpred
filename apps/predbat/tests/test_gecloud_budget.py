@@ -41,6 +41,10 @@ DEFAULT_SCENARIO_IDS = (0, 5, 9, 17, 19)
 BUDGET_LOG_PATH = "gecloud_api_budget_log.jsonl"
 
 
+# The status poll the cadence tests run at: 15 minutes, as the docs advise on a personal API key (the default is 5)
+POLL_15 = {"ge_cloud_status_poll_minutes": 15}
+
+
 def _fake(soc_percent=50.0):
     """Build a fake cloud on a fixed simulated clock."""
     clock_time = datetime(2026, 11, 6, 0, 0, tzinfo=timezone.utc)
@@ -422,7 +426,7 @@ def test_cold_start_reads_everything_once(scenario):
 def test_device_info_daily(scenario):
     """Device info (battery size, rates, model) is fetched at start-up and then once a day; status and meter every 15 minutes."""
     failed = False
-    harness = _started(scenario)
+    harness = _started(scenario, args=POLL_15)
     failed |= _expect(sum(1 for call in harness.startup_calls if call.category == "device_info") == 1, "start-up should fetch device info once")
     calls = _polled(harness, 1, 24 * 60 + 15)
     info = [call.sim_time.strftime("%H:%M") for call in calls if call.category == "device_info"]
@@ -589,8 +593,9 @@ def run_gecloud_budget_harness_tests(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
 
-    # The first simulated hour, on a fresh harness
-    short = GECloudBudgetHarness(scenario)
+    # The first simulated hour, on a fresh harness, at a 15-minute status poll (the default is 5, as the plan runs;
+    # 15 is what the docs advise on a personal API key)
+    short = GECloudBudgetHarness(scenario, extra_args=POLL_15)
     day = short.simulate_day(last_minute=60, poll_until=60)
     for test in (test_short_day_cadence, test_fetch_makes_no_calls, test_call_log_round_trip, test_sweep_reason_names_branch, test_no_write_retry_loop):
         if test(day):
@@ -601,7 +606,7 @@ def run_gecloud_budget_harness_tests(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
 
-    tail_day = GECloudBudgetHarness(scenario).simulate_day(last_minute=60, poll_until=75)
+    tail_day = GECloudBudgetHarness(scenario, extra_args=POLL_15).simulate_day(last_minute=60, poll_until=75)
     if test_day_tail_polls(tail_day):
         print("ERROR: test_day_tail_polls failed")
         failed = True

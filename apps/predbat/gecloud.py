@@ -17,7 +17,7 @@ import aiohttp
 import pytz
 from datetime import timedelta, datetime, timezone
 from utils import str2time, dp1, dp2, dp4
-from const import GE_CLOUD_STATUS_POLL_MINUTES, GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED
+from const import GE_CLOUD_STATUS_POLL_MINUTES, GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED, PREDICT_STEP
 from car_charger_control import CarChargerControl, parse_control_setting
 from predbat_metrics import record_api_call
 import asyncio
@@ -84,10 +84,11 @@ CONTROL_FAILURE_FOLLOW_UP_SECONDS = 30 * 60
 # as a slot changed behind Predbat's back silently overrides the EMS (#5103), so they are read with the
 # control registers.
 # How often the inverter status, meter and EV charger data are polled by default (ge_cloud_status_poll_minutes
-# overrides it). GivEnergy's daily allowance of about 333 calls (#6471) is less than half what polling every
-# 5 minutes uses, so the default is 15 minutes. The interval must divide a 30-minute slot, and polls are made
-# by the clock, one minute before each interval boundary (:14, :29, :44 and :59 at 15 minutes), so the plan
-# at each slot boundary starts from a reading about a minute old.
+# overrides it). The default is 5 minutes, as the plan runs. GivEnergy's daily allowance for a personal API key
+# (#6471, about 333 calls) is less than half what that uses, so the docs advise 15 or 30 minutes on a personal key;
+# a partner (OAuth) connection is not limited the same way. The interval must divide a 30-minute slot, and polls
+# are made by the clock, one minute before each interval boundary (:04, :09, ... at 5 minutes; :14, :29, :44 and
+# :59 at 15), so the plan at each slot boundary starts from a reading about a minute old.
 STATUS_POLL_SECONDS = GE_CLOUD_STATUS_POLL_MINUTES * 60
 STATUS_POLL_MINUTES_ALLOWED = GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED
 # How long past a poll interval the inverter clock reading is carried forward - see status_time_to_publish()
@@ -4344,15 +4345,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     def note_load_reading(self):
         """
         Tell Predbat when the house load from GE Cloud was last refreshed, for the Octopus Intelligent low-load test
-        (see dynamic_load_car_load_age()): with status polled every 15 minutes, a load window with no newer reading in
+        (see dynamic_load_car_load_age()): with status polled every 15 or 30 minutes, a load window with no newer reading in
         it would read a car that has started charging as not charging (#6471).
 
         The time is the oldest of the devices' latest complete readings (a new status time and a fresh meter), leaving
         out devices that have stopped reporting - a PV inverter asleep at night, an offline inverter - so one of them
         cannot hold the time back for good. Past two poll intervals plus STATUS_TIME_CARRY_MARGIN_SECONDS Predbat
-        counts GE Cloud as stopped. Nothing is recorded when the house load is not taken from GE Cloud.
+        counts GE Cloud as stopped. Nothing is recorded when the house load is not taken from GE Cloud, or when status is
+        polled as often as the plan runs (every PREDICT_STEP minutes, the default): then each plan has a reading from its
+        own window, and the reading's own status time, which can lag a few minutes, would hold the test back for nothing.
         """
-        if not self.inverter_monitor or not self.load_from_gecloud():
+        if not self.inverter_monitor or not self.load_from_gecloud() or self.status_poll_seconds <= PREDICT_STEP * 60:
             self.base.load_reading_at.pop("gecloud", None)
             return
         max_age_seconds = 2 * self.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS

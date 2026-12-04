@@ -531,7 +531,7 @@ class Plan:
         How the house load the low-load test judges compares with its window (the PREDICT_STEP minutes up to
         minutes_now): "fresh", "awaiting" or "down".
 
-        A cloud inverter that is polled less often than the plan runs (GE Cloud, every 15 minutes by default, #6471)
+        A cloud inverter that is polled less often than the plan runs (GE Cloud with ge_cloud_status_poll_minutes above 5, #6471)
         records in load_reading_at, as (read_at, max_age_seconds), when its latest complete load reading was taken.
         Until one taken after the window began arrives ("awaiting"), the load_today counter is flat across the window
         and the live load is the reading from before it, so a car that started charging since would read as not

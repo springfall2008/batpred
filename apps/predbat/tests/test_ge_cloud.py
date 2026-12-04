@@ -1261,10 +1261,13 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
 def _test_note_load_reading(my_predbat):
     """Each complete status poll tells Predbat when the house load was last read, for the Octopus Intelligent low-load
     test (#6471): dated by the inverter's own clock within limits, only for a new status with a fresh meter, the oldest
-    device still reporting, and not when the house load is taken from elsewhere."""
+    device still reporting, and not when the house load is taken from elsewhere or status is polled as often as the
+    plan runs."""
 
     async def test():
         ge_cloud = MockGECloudDirect()
+        # Polled less often than the plan runs, where the guard applies (the 5-minute default is checked at the end)
+        ge_cloud.status_poll_seconds = 15 * 60
         ge_cloud.device_list = ["inv001", "inv002"]
         ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
         hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
@@ -1352,6 +1355,20 @@ def _test_note_load_reading(my_predbat):
         got = await poll(90)
         if got is not None:
             print("ERROR: nothing should be recorded when load_today is not from GE Cloud, got {}".format(got))
+            return 1
+        # Polled every 5 minutes, as the plan runs: each plan has a reading from its own window, so nothing is recorded
+        # and an old entry is dropped
+        ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
+        times.update(inv001="2026-12-01T11:44:40Z", inv002="2026-12-01T11:44:50Z")
+        got = await poll(105)
+        if got is None:
+            print("ERROR: at 15 minutes a reading should be recorded again before the 5-minute check")
+            return 1
+        ge_cloud.status_poll_seconds = 5 * 60
+        times.update(inv001="2026-12-01T11:49:40Z", inv002="2026-12-01T11:49:50Z")
+        got = await poll(110)
+        if got is not None:
+            print("ERROR: nothing should be recorded when status is polled every 5 minutes, got {}".format(got))
             return 1
         return 0
 
@@ -1678,7 +1695,7 @@ def _test_status_poll_due_drift_tail(my_predbat):
 def _test_status_poll_minutes(my_predbat):
     """ge_cloud_status_poll_minutes sets the status poll interval (default 15) to one that divides a 30-minute slot; anything else logs and keeps the default."""
     logs = []
-    cases = [(None, 900, False), (5, 300, False), (15, 900, False), ("10", 600, False), (30, 1800, False), (20, STATUS_POLL_SECONDS, True), (0, STATUS_POLL_SECONDS, True), (2.5, STATUS_POLL_SECONDS, True), ("x", STATUS_POLL_SECONDS, True)]
+    cases = [(None, 300, False), (5, 300, False), (15, 900, False), ("10", 600, False), (30, 1800, False), (20, STATUS_POLL_SECONDS, True), (0, STATUS_POLL_SECONDS, True), (2.5, STATUS_POLL_SECONDS, True), ("x", STATUS_POLL_SECONDS, True)]
     for minutes, expected, warned in cases:
         logs.clear()
         got = status_poll_seconds_from(minutes, logs.append)

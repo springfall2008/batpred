@@ -614,8 +614,9 @@ class Execute:
             mode, start_minutes, end_minutes, target_percent = slot
             slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
             slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
-            # An inverter read less often than every minute (GE Cloud, #6471) is given until a reading taken after the command
-            grace_s = max(GRACE_S, inverter.inv_reading_interval_s + 60) if inverter.inv_reading_interval_s else GRACE_S
+            # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
+            # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
+            grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
             monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
 
     def expected_battery_rates(self, inverter):

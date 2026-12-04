@@ -2455,13 +2455,13 @@ def test_reading_interval_from_poll_setting(test_name, my_predbat):
     saved_components = my_predbat.components
     # (inverter type, poll setting the component started with, setting now in args, expected interval in seconds)
     cases = [
-        ("GEC", None, None, 15 * 60),
+        ("GEC", None, None, 5 * 60),
         ("GEC", 30, 30, 30 * 60),
         ("GEC", "30", "30", 30 * 60),
         ("GEE", 5, 5, 5 * 60),
         # Values the component rejects: the inverter must not read them its own way
-        ("GEC", 20, 20, 15 * 60),
-        ("GEC", 5.5, 5.5, 15 * 60),
+        ("GEC", 20, 20, 5 * 60),
+        ("GEC", 5.5, 5.5, 5 * 60),
         # Changed in args after the component started: the component still polls at its old interval
         ("GEC", 30, 5, 30 * 60),
         ("GE", 30, 30, None),
@@ -2484,8 +2484,8 @@ def test_reading_interval_from_poll_setting(test_name, my_predbat):
         my_predbat.args["inverter_type"] = ["GEC"]
         my_predbat.args["ge_cloud_status_poll_minutes"] = 30
         inv = Inverter(my_predbat, 0, quiet=True)
-        if inv.inv_reading_interval_s != 15 * 60:
-            print("ERROR: GE Cloud not running: inv_reading_interval_s should be the 15-minute default, got {}".format(inv.inv_reading_interval_s))
+        if inv.inv_reading_interval_s != 5 * 60:
+            print("ERROR: GE Cloud not running: inv_reading_interval_s should be the 5-minute default, got {}".format(inv.inv_reading_interval_s))
             failed = True
 
         # A persisted inverter follows the component once it is running, and drops the interval when its type changes

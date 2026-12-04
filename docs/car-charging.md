@@ -843,7 +843,7 @@ Octopus only confirms a dispatch as completed some time after it has run, typica
 Until then Predbat keeps the dispatch rate on each half hour the dispatch ran in, unless the check above cancelled it, so today's cost does not jump up after each half hour of charging and fall back later.
 A half hour Octopus has still not confirmed after 90 minutes goes back to your normal rate.
 If Octopus withdraws a dispatch in the half hour it started in, before the car has been seen charging in it, that half hour goes back to your normal rate at the next update once the car shows it is not charging (**car_charging_now**, or the house load when the car is inside the CT clamp), as Octopus will not bill it cheap.
-With the house load from GE Cloud this waits for a load reading taken after the car stopped, so it can take up to one `ge_cloud_status_poll_minutes` interval longer.
+With the house load from GE Cloud and `ge_cloud_status_poll_minutes` above 5, this waits for a load reading taken after the car stopped, so it can take up to one poll interval longer.
 At 30 minutes the reading falls in the next half hour, so without a **car_charging_now** sensor the withdrawn half hour stays at the dispatch rate until the 90-minute limit above.
 
 With the Octopus component, Predbat also reads what Octopus says the device is doing:

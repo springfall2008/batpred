@@ -787,14 +787,14 @@ straight away when Predbat leaves read only mode, and when a control failure sho
 (at most once every 4 hours, plus once more 30 minutes later if a slot is still failing). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
 to `true` to read every register every 10 minutes instead, as older versions did, at the cost of many more API calls.
 
-- **ge_cloud_status_poll_minutes** - Optional, defaults to 15. How often, in minutes, Predbat reads the inverter's live status
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often, in minutes, Predbat reads the inverter's live status
 (SoC, battery, grid, load and solar power), its meter and the EV charger: one of 5, 10, 15 or 30, so that a reading is taken one
 minute before every half-hour slot starts. GivEnergy gives each account a daily API allowance (see
-[GivEnergy API allowance](components.md#givenergy-api-allowance-gecloud)); at 15 minutes one inverter uses about 260-300 calls a day,
-at 30 minutes about 160-200. **The default fits the paid allowance for a single inverter only**: use 30 with **ge_cloud_data**
-(about 50 calls a day more), a GivEnergy EV charger (three calls a poll, about 290 a day at 15 minutes), an EMS, more than one
-inverter, or other tools calling the GivEnergy API with your key.
-5 minutes (about 700 calls a day) is more than the paid allowance.
+[GivEnergy API allowance](components.md#givenergy-api-allowance-gecloud)) for personal API keys. **With a personal API key, set
+this**: the default of 5 minutes (about 700 calls a day for one inverter) is about twice the paid allowance. Use 15 for a single
+inverter (about 260-300 calls a day), or 30 (about 160-200) with **ge_cloud_data** (about 50 calls a day more), a GivEnergy EV
+charger (three calls a poll, about 290 a day at 15 minutes), an EMS, more than one inverter, or other tools calling the
+GivEnergy API with your key. A partner connection set up by Predbat.com does not use a personal key.
 
 - **ge_cloud_evc_direct** - Optional, defaults to false. Set it to `true`, in place of **ge_cloud_direct**, when your inverter is
 controlled by something else, such as GivTCP or the GivEnergy app, and you only want GE Cloud for your EV charger.
@@ -1458,7 +1458,7 @@ the controls of your inverter inside home assistant.
 - **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it
 - **ge_cloud_poll_settings** - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed
-- **ge_cloud_status_poll_minutes** - Optional, defaults to 15. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS or more than one inverter, to stay within GivEnergy's daily allowance
 - **ge_cloud_evc_direct** - Set to true instead of **ge_cloud_direct** to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone
 
 #### GivEnergy partner connection (Predbat.com)
