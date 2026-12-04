@@ -13,7 +13,19 @@ from unittest.mock import MagicMock, patch, AsyncMock
 import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
-from teslemetry import TeslemetryAPI, OPERATION_MODES, OPTIONS_TIME_FULL, DEFAULT_SCHEDULE, FORCED_ASSERT_SECONDS, SITE_INFO_RECHECK_SECONDS, SITE_INFO_BOOT_RECHECK_SECONDS, SIGNAL_BASE_TIER, HOLD_STATE_MAX_AGE_SECONDS, HOLD_STATE_REFRESH_SECONDS
+from teslemetry import (
+    TeslemetryAPI,
+    OPERATION_MODES,
+    OPTIONS_TIME_FULL,
+    DEFAULT_SCHEDULE,
+    FORCED_ASSERT_SECONDS,
+    EXPORT_RULES,
+    SITE_INFO_RECHECK_SECONDS,
+    SITE_INFO_BOOT_RECHECK_SECONDS,
+    SIGNAL_BASE_TIER,
+    HOLD_STATE_MAX_AGE_SECONDS,
+    HOLD_STATE_REFRESH_SECONDS,
+)
 
 
 class FakeStorage:
@@ -2775,8 +2787,8 @@ def test_teslemetry_battery_export_rechecked_until_permitted():
     assert api.dashboard_items[sensor]["state"] == "on"
 
 
-def test_teslemetry_battery_export_not_rechecked_with_an_override():
-    """teslemetry_battery_export: false is the user's choice, so no site_info re-read can undo it."""
+def test_teslemetry_battery_export_override_survives_the_site_info_recheck():
+    """teslemetry_battery_export: false is the user's choice: site_info is still re-read, but the re-read cannot undo it."""
     path = "/api/1/energy_sites/123456/site_info"
     api, calls = _make_run_api_with_fetch_capture()
     api.fetch_site_info = TeslemetryAPI.fetch_site_info.__get__(api)
@@ -2788,37 +2800,50 @@ def test_teslemetry_battery_export_not_rechecked_with_an_override():
     assert api.battery_export_permitted is False
 
 
-def _site_info_with_device_settings(reserve=None, mode=None):
-    """SITE_INFO with the device's backup_reserve_percent and/or default_real_mode replaced."""
+def _site_info_with_device_settings(reserve=None, mode=None, export_rule=None, grid_charging=None):
+    """SITE_INFO with the device's backup reserve, mode, export rule and/or grid charging replaced."""
     site_info = copy.deepcopy(SITE_INFO)
     if reserve is not None:
         site_info["response"]["backup_reserve_percent"] = reserve
     if mode is not None:
         site_info["response"]["default_real_mode"] = mode
+    components = site_info["response"].setdefault("components", {})
+    if export_rule is not None:
+        components["customer_preferred_export_rule"] = export_rule
+    if grid_charging is not None:
+        components["disallow_charge_from_grid_with_solar_installed"] = not grid_charging
     return site_info
 
 
 def _device_drift_warnings(api):
     """Return the logged warnings about a device setting changed outside Predbat."""
-    return [message for message in api.log_messages if message.startswith("Warn:") and "changed outside this Predbat process" in message]
+    return [message for message in api.log_messages if message.startswith("Warn:") and "but Predbat last set" in message]
 
 
 def _booted_recheck_api():
     """A run()-driveable API that has booted and asserted its tuple, with the request log cleared.
 
-    The site_info mock is set to the reserve and mode Predbat has just written, so a recheck that reads it
-    finds the device agreeing with Predbat. The two-hourly forced re-assert is pushed out of the way, so any
-    command a test sees comes from a recheck. Returns (api, reserve, mode).
+    The site_info mock is set to the reserve, mode, export rule and grid charging Predbat has just written, so a
+    recheck that reads it finds the device agreeing with Predbat. The two-hourly forced re-assert is pushed out of
+    the way, so any command a test sees comes from a recheck. Returns (api, reserve, mode).
     """
     api = _make_forced_assert_api()
     run_async(api.run(seconds=0, first=True))
     api._last_forced_assert = 10 * FORCED_ASSERT_SECONDS
     reserve = api._last_sent["backup_reserve"]
     mode = api._last_sent["operation_mode"]
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=reserve, mode=mode)
+    api._device_settings = {"export_rule": api._last_sent["export_rule"], "grid_charging": api._last_sent["grid_charging"]}
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=reserve, mode=mode)
     api.requests_made.clear()
     api.log_messages.clear()
     return api, reserve, mode
+
+
+def _device_site_info(api, **changes):
+    """site_info for a booted recheck api: the export rule and grid charging Predbat sent, plus the given changes."""
+    settings = dict(api._device_settings)
+    settings.update(changes)
+    return _site_info_with_device_settings(**settings)
 
 
 def _site_info_reads(api):
@@ -2836,7 +2861,7 @@ def test_teslemetry_recheck_resends_a_reserve_changed_outside_predbat():
     """
     api, reserve, mode = _booted_recheck_api()
     stale = reserve + 32
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=stale, mode=mode)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=stale, mode=mode)
     # Not due yet: nothing is read, so nothing is corrected
     run_async(api.run(seconds=SITE_INFO_BOOT_RECHECK_SECONDS - 60, first=False))
     assert _site_info_reads(api) == 0
@@ -2859,7 +2884,7 @@ def test_teslemetry_recheck_hourly_after_the_boot_recheck():
     run_async(api.run(seconds=boot, first=False))
     assert _site_info_reads(api) == 1
     stale = reserve + 32
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=stale, mode=mode)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=stale, mode=mode)
     for seconds in range(boot + 60, boot + SITE_INFO_RECHECK_SECONDS, 60):
         run_async(api.run(seconds=seconds, first=False))
     assert _site_info_reads(api) == 1
@@ -2873,11 +2898,53 @@ def test_teslemetry_recheck_resends_a_mode_changed_outside_predbat():
     """The same recheck corrects the operation mode, which the outgoing process can also have written."""
     api, reserve, mode = _booted_recheck_api()
     other = next(option for option in OPERATION_MODES if option != mode)
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=reserve, mode=other)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=reserve, mode=other)
     run_async(api.run(seconds=SITE_INFO_BOOT_RECHECK_SECONDS, first=False))
     assert _control_posts(api) == ["operation"]
     assert api._last_sent["operation_mode"] == mode
     assert len(_device_drift_warnings(api)) == 1
+
+
+def test_teslemetry_recheck_resends_an_export_rule_changed_outside_predbat():
+    """The recheck corrects the export rule too: an outgoing process's idle pv_only written after this one's battery_ok
+    would otherwise be deduped away every cycle and hold the export window at solar only until the forced re-assert."""
+    api, reserve, mode = _booted_recheck_api()
+    sent = api._last_sent["export_rule"]
+    other = next(rule for rule in EXPORT_RULES if rule != sent)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=reserve, mode=mode, export_rule=other)
+    run_async(api.run(seconds=SITE_INFO_BOOT_RECHECK_SECONDS, first=False))
+    assert _control_posts(api) == ["grid_import_export"]
+    posts = [request[2] for request in api.requests_made if request[0] == "POST" and request[1].endswith("/grid_import_export")]
+    assert posts[-1]["customer_preferred_export_rule"] == sent
+    assert api._last_sent["export_rule"] == sent
+    warnings = _device_drift_warnings(api)
+    assert len(warnings) == 1 and "export rule on the Powerwall is {} but Predbat last set {}".format(other, sent) in warnings[0]
+
+
+def test_teslemetry_recheck_resends_grid_charging_changed_outside_predbat():
+    """The recheck corrects the grid-charging permission, read from disallow_charge_from_grid_with_solar_installed."""
+    api, reserve, mode = _booted_recheck_api()
+    sent = api._last_sent["grid_charging"]
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=reserve, mode=mode, grid_charging=not sent)
+    run_async(api.run(seconds=SITE_INFO_BOOT_RECHECK_SECONDS, first=False))
+    assert _control_posts(api) == ["grid_import_export"]
+    posts = [request[2] for request in api.requests_made if request[0] == "POST" and request[1].endswith("/grid_import_export")]
+    assert posts[-1]["disallow_charge_from_grid_with_solar_installed"] is (not sent)
+    assert api._last_sent["grid_charging"] == sent
+    assert len(_device_drift_warnings(api)) == 1
+
+
+def test_teslemetry_recheck_ignores_missing_or_unknown_export_fields():
+    """A site_info without the export fields, or with a rule Predbat does not know, leaves the cache alone and sends nothing."""
+    api, reserve, mode = _booted_recheck_api()
+    site_info = _device_site_info(api, reserve=reserve, mode=mode)
+    site_info["response"]["components"].pop("disallow_charge_from_grid_with_solar_installed", None)
+    site_info["response"]["components"]["customer_preferred_export_rule"] = "something_new"
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = site_info
+    run_async(api.run(seconds=SITE_INFO_BOOT_RECHECK_SECONDS, first=False))
+    assert _site_info_reads(api) == 1
+    assert _control_posts(api) == []
+    assert _device_drift_warnings(api) == []
 
 
 def test_teslemetry_recheck_matching_device_sends_nothing():
@@ -2900,7 +2967,7 @@ def test_teslemetry_recheck_does_not_resend_every_time_to_a_device_that_ignores_
     api, reserve, mode = _booted_recheck_api()
     boot, hour = SITE_INFO_BOOT_RECHECK_SECONDS, SITE_INFO_RECHECK_SECONDS
     stale = reserve + 32
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=stale, mode=mode)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=stale, mode=mode)
     run_async(api.run(seconds=boot, first=False))
     assert _control_posts(api) == ["backup"]
     # The device still shows the same value after the re-send: no second command and no second warning
@@ -2911,9 +2978,9 @@ def test_teslemetry_recheck_does_not_resend_every_time_to_a_device_that_ignores_
     assert _control_posts(api) == []
     assert len(_device_drift_warnings(api)) == 1
     # The device takes Predbat's value, then is changed again: that is a new change, so it is re-sent
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=reserve, mode=mode)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=reserve, mode=mode)
     run_async(api.run(seconds=boot + 3 * hour, first=False))
-    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _site_info_with_device_settings(reserve=stale, mode=mode)
+    api.mock_responses["/api/1/energy_sites/123456/site_info"] = _device_site_info(api, reserve=stale, mode=mode)
     run_async(api.run(seconds=boot + 4 * hour, first=False))
     assert _control_posts(api) == ["backup"]
     assert len(_device_drift_warnings(api)) == 2
@@ -4036,10 +4103,13 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_battery_export_permitted_from_net_meter_mode()
     test_teslemetry_battery_export_override_from_apps_yaml()
     test_teslemetry_battery_export_rechecked_until_permitted()
-    test_teslemetry_battery_export_not_rechecked_with_an_override()
+    test_teslemetry_battery_export_override_survives_the_site_info_recheck()
     test_teslemetry_recheck_resends_a_reserve_changed_outside_predbat()
     test_teslemetry_recheck_hourly_after_the_boot_recheck()
     test_teslemetry_recheck_resends_a_mode_changed_outside_predbat()
+    test_teslemetry_recheck_resends_an_export_rule_changed_outside_predbat()
+    test_teslemetry_recheck_resends_grid_charging_changed_outside_predbat()
+    test_teslemetry_recheck_ignores_missing_or_unknown_export_fields()
     test_teslemetry_recheck_matching_device_sends_nothing()
     test_teslemetry_recheck_does_not_resend_every_time_to_a_device_that_ignores_it()
     test_teslemetry_boot_read_logs_no_drift()
