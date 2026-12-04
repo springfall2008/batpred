@@ -4,7 +4,7 @@
 
 import copy
 
-from bindings import BINDING_SETTINGS, MAX_INVERTERS, build_bindings, desired_args, manual_slots, replay_bindings, slot_map, slot_serials
+from bindings import BINDING_SETTINGS, MAX_INVERTERS, WRITTEN_TUNING, build_bindings, desired_args, manual_slots, replay_bindings, slot_map, slot_serials
 
 
 def test_manual_slot_type_and_control():
@@ -92,11 +92,12 @@ def test_slot_serials_skip_summed_settings():
 def test_binding_settings_leave_tuning_alone():
     """No user tuning setting is owned by the bindings, so the coordinator never clears one.
 
-    Whether it writes one a record binds (tests/discovery_contract.py REPORTED_TUNING) is decided when the component binding it is converted.
+    The ones a record may bind (WRITTEN_TUNING) are written where the user gives none, never cleared (test_replay_written_tuning_*).
     """
     tuning = {"inverter_battery_rate_min", "inverter_limit_charge", "inverter_limit_discharge", "inverter_limit_export", "inverter_limit_override", "battery_export_permitted", "soc_max_fallback", "inverter_reserve_max"}
     assert not tuning & BINDING_SETTINGS, sorted(tuning & BINDING_SETTINGS)
     assert "givtcp_rest" not in BINDING_SETTINGS and "inverter_mode" in BINDING_SETTINGS
+    assert WRITTEN_TUNING <= tuning and not WRITTEN_TUNING & BINDING_SETTINGS, sorted(WRITTEN_TUNING)
     print("PASS: binding settings leave tuning alone")
     return 0
 
@@ -592,6 +593,62 @@ def _assert_settled(results, start, warnings_each=()):
     """Every pass from index start on wrote nothing and warned about nothing but warnings_each (a takeover warns on every pass)."""
     for bindings, warnings, written in results[start:]:
         assert written == [] and warnings == list(warnings_each), (warnings, written)
+
+
+def _capped(serial):
+    """A record for serial whose entities bind charge_rate and its charge power cap."""
+    return _rec(serial, {"charge_rate": _rw("number.{}_rate".format(serial)), "inverter_limit_charge": _ro("sensor.{}_charge_max".format(serial))})
+
+
+def test_replay_written_tuning_from_the_record():
+    """A cap a record binds, with apps.yaml silent, is written from the record at its slot."""
+    b, args = _bind({}, [_capped("a11111")])
+    assert desired_args(b, {}, args)["inverter_limit_charge"] == ["sensor.a11111_charge_max"], desired_args(b, {}, args)
+    _apply(b, {}, args)
+    assert args["inverter_limit_charge"] == ["sensor.a11111_charge_max"], args
+    print("PASS: replay written tuning from the record")
+    return 0
+
+
+def test_replay_written_tuning_user_wins():
+    """A cap apps.yaml gives a slot is the slot's own value; a single value is inverter 0's; a slot the user leaves empty takes the record's."""
+    for given in ([3000], 3000):
+        apps = {"inverter_limit_charge": given}
+        b, args = _bind(apps, [_capped("a11111")])
+        _apply(b, apps, args)
+        assert args["inverter_limit_charge"] == [3000], (given, args)
+    apps = {"num_inverters": 2, "inverter_limit_charge": [3000]}
+    b, args = _bind(apps, [_capped("a11111"), _capped("b11111")])
+    _apply(b, apps, args)
+    assert args["inverter_limit_charge"] == [3000, "sensor.b11111_charge_max"], args
+    print("PASS: replay written tuning, user wins")
+    return 0
+
+
+def test_replay_written_tuning_left_alone_when_no_record_binds_it():
+    """No record binds the cap: it is not decided, so apps.yaml's value survives. A manual slot beside a binding record keeps its live entry."""
+    apps = {"inverter_limit_charge": [2500]}
+    b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})])
+    assert "inverter_limit_charge" not in desired_args(b, apps, args), desired_args(b, apps, args)
+    _apply(b, apps, args)
+    assert args["inverter_limit_charge"] == [2500], args
+    apps = dict(_manual_apps("number.givtcp_sa9999s999_charge_rate"), inverter_limit_charge=[2000])
+    apps["num_inverters"] = 2
+    b, args = _bind(apps, [_capped("a11111")])
+    _apply(b, apps, args)
+    assert [entry["origin"] for entry in b["inverters"]] == ["manual", "discovered"], b["inverters"]
+    assert args["inverter_limit_charge"] == [2000, "sensor.a11111_charge_max"], args
+    print("PASS: replay written tuning left alone when no record binds it")
+    return 0
+
+
+def test_replay_written_tuning_moves_with_its_inverter():
+    """Compaction moves b11111 from slot 1 to slot 0, and its record's cap goes with it."""
+    results, args = _phase_passes({}, [[_src([_capped("a11111"), _capped("b11111")])], [_src([_capped("b11111")])]])
+    assert _layout(results[1][0]) == [("discovered", "gecloud:b11111", 0)], _layout(results[1][0])
+    assert args["inverter_limit_charge"] == ["sensor.b11111_charge_max"], args
+    print("PASS: replay written tuning moves with its inverter")
+    return 0
 
 
 def test_compact_two_first_released():
@@ -1703,6 +1760,10 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_clear_entry_whole_value()
     failures += test_replay_shortens_long_list()
     failures += test_replay_tuning_untouched()
+    failures += test_replay_written_tuning_from_the_record()
+    failures += test_replay_written_tuning_user_wins()
+    failures += test_replay_written_tuning_left_alone_when_no_record_binds_it()
+    failures += test_replay_written_tuning_moves_with_its_inverter()
     failures += test_replay_skip_setting()
     failures += test_replay_skip_summed_whole_key()
     failures += test_replay_keep_user_setting()

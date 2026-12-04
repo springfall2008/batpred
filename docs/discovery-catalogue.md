@@ -163,8 +163,8 @@ keeping its order, so no empty slot is left below one in use, and each move is l
 Coordinator: Inverter slot N moved to slot M: <component> inverter <device_id> closes the gap left by a
 device that is no longer reported`. A slot you configured by hand is **pinned**: it never moves, and
 neither does a discovered inverter that took one over by serial; the moving inverters fill in around
-them. Per-inverter tuning lists that discovery does not write (such as `inverter_limit_charge`) stay at
-their indexes, so an inverter that moves down picks up the entry of the one that has gone - as the old
+them. Per-inverter tuning lists that discovery does not write (such as `inverter_battery_rate_min`, or
+`inverter_limit_charge` where no record names it) stay at their indexes, so an inverter that moves down picks up the entry of the one that has gone - as the old
 automatic configuration, which always rebuilt from slot 0, did. The same holds for a kept setting's
 `apps.yaml` entries (`inverter_mode` and `export_limit`): they stay at their indexes, so an inverter that
 moves down takes the entry you wrote for the inverter that was in its new slot, as the old automatic
@@ -203,6 +203,16 @@ discovered slot.
   (Fox solar beside another make's battery in `apps.yaml`), these are the only settings discovery
   writes: your own `pv_today` and `pv_power` lists, with the PV-only devices added after them. If their component then reports no devices at all, those entries
   drop out until its next good report; the inverter slots are kept.
+
+### Tuning a record names
+
+Some records name an inverter's own limits as well as its entities: Solis Cloud's give each inverter's
+charge and discharge power caps (`inverter_limit_charge`, `inverter_limit_discharge`), and others may
+give `battery_export_permitted` or `soc_max_fallback`. Discovery writes one of these only where some
+record names it, and only at a slot you gave no value for it in `apps.yaml`: your own value always wins
+(a single value counts as the first inverter's), and a slot you configured by hand keeps what it has. It
+is never cleared: when no record names it any more, it stays as it is. A cap discovery wrote moves with its
+inverter when the slots compact.
 
 ### Takeover
 

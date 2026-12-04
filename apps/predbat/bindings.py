@@ -109,6 +109,11 @@ BINDING_SETTINGS = frozenset(
 )
 
 
+# User tuning a record may name (Solis's slot power caps, say). These stay out of BINDING_SETTINGS, so they are never
+# cleared and never mark a slot manual; desired_args() writes one only where some discovered record binds it, and only
+# at a slot apps.yaml gives no value (a single value is inverter 0's). A manual slot keeps its live entry.
+WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge", "inverter_limit_discharge", "soc_max_fallback"})
+
 @lru_cache(maxsize=None)
 def modify_settings() -> tuple[str, ...]:
     """The APPS_SCHEMA settings Predbat writes to, sorted: a bound entity on one of these gives a slot a control method.
@@ -773,6 +778,29 @@ def _pv_only_beside_manual(entries, apps_yaml, args, extras):
     return desired
 
 
+def _bound_tuning(entries):
+    """The WRITTEN_TUNING members some discovered slot's record binds (a descriptor that is not a user fallback)."""
+    found = set()
+    for entry in entries:
+        if entry.get("origin") != "discovered":
+            continue
+        for setting in WRITTEN_TUNING:
+            descriptor = entry["settings"].get(setting)
+            if isinstance(descriptor, dict) and not descriptor.get("user_fallback"):
+                found.add(setting)
+    return found
+
+
+def _tuning_entry(entry, setting, apps_yaml, args):
+    """One slot's entry for a written tuning setting: a discovered slot keeps the user's value where apps.yaml gives one, else takes its record's; a manual slot keeps its live entry."""
+    if entry.get("origin") == "discovered":
+        kept = dict(entry, keep_user_settings=tuple(entry.get("keep_user_settings", ())) + (setting,))
+        return _discovered_value(kept, setting, apps_yaml, args)
+    if entry.get("origin") == "manual":
+        return slot_value(args.get(setting), entry["slot"])
+    return None
+
+
 def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     """The full value of every arg the bindings decide: {setting: list-or-scalar}, None for a key that should be absent. Pure.
 
@@ -794,6 +822,11 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     entries twice whenever num_inverters is below the discovered slot count. Left undecided, args keep it exactly
     as apps.yaml (resolved) had it, as when GE Cloud never wrote a skipped load_today.
 
+    A WRITTEN_TUNING member is decided only when some discovered slot's record binds it. Each slot's entry follows
+    the kept-setting rule whatever the source's options: the user's own value wherever apps.yaml gives the slot one (a
+    single value is inverter 0's), else the record's; a manual slot keeps its live entry. It is never cleared: when no
+    entry has a value, or no record binds it, args keep whatever they hold.
+
     With no discovered slot, only pv_today and pv_power can be decided, where a source counts PV-only devices beside
     inverters configured by hand (_pv_only_beside_manual()); otherwise nothing is: {}.
     """
@@ -809,6 +842,10 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     for setting in sorted((BINDING_SETTINGS | {"inverter_type"}) - user_owned):
         values = _setting_values(entries, setting, apps_yaml, args, extras)
         desired[setting] = values if any(value is not None for value in values) else None
+    for setting in sorted(_bound_tuning(entries)):
+        values = [_tuning_entry(entry, setting, apps_yaml, args) for entry in entries]
+        if any(value is not None for value in values):
+            desired[setting] = values
     for name, descriptor in (site.get("settings") or {}).items():
         desired[name] = _descriptor_value(descriptor)
     return desired
