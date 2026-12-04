@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>LoadML Training Benchmark and predbat-load-ml Board Implementation Plan - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "LoadML Training Benchmark and predbat-load-ml Board Implementation Plan";
+        var mkdocs_page_input_path = "superpowers/plans/2026-11-27-load-ml-benchmark.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">LoadML Training Benchmark and predbat-load-ml Board Implementation Plan</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="loadml-training-benchmark-and-predbat-load-ml-board-implementation-plan">LoadML Training Benchmark and predbat-load-ml Board Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Build <code>coverage/load_ml_benchmark &lt;tree&gt; &lt;out dir&gt;</code>, which times LoadML's first initial training in the memory benchmark's offline frozen-clock container and digests the resulting forecast, plus the <code>boards/predbat-load-ml</code> board that cuts that time and peak RSS by 25% each with the forecast unchanged at dp2.</p>
+<p><strong>Architecture:</strong> <code>export_fixture.py --load-ml</code> writes a second git-ignored fixture (28 days of database plus the live <code>predbat_ml_history.npz</code>, with LoadML switched on). A new shell wrapper takes a machine-wide lock, then runs the memory benchmark's own image and <code>container_run.sh</code> with <code>BENCH_DRIVER=/bench/load_ml_driver.py</code>. The driver patches <code>LoadMLComponent.run</code> on the class before Predbat starts. It meters every tick up to and including the first one that trains, and writes <code>result.json</code>. The board files mirror <code>boards/predbat-memory/</code>.</p>
+<p><strong>Tech Stack:</strong> Python 3.13 stdlib (<code>unittest</code>, <code>fcntl</code>, <code>cProfile</code>, <code>hashlib</code>), bash, Docker (the existing pinned <code>python:3.13-slim-bookworm</code> image), NumPy/OpenBLAS inside the container.</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-27-load-ml-benchmark-design.md</code>. Read it first; this plan records only the decisions it leaves open.</p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Contract: <code>coverage/load_ml_benchmark [--tracemalloc|--profile] &lt;tree&gt; &lt;out dir&gt;</code>, run from the main checkout. It exits 0 when <code>result.json</code> was written. <code>result.json</code> has <code>ok</code> (bool), <code>training_seconds</code>, <code>training_cpu_seconds</code>, <code>training_tick_seconds</code>, <code>rss_before_mb</code>, <code>peak_rss_mb</code>, <code>rss_after_mb</code> (floats), <code>forecast_digest</code> (str), <code>val_mae</code> (float or null), <code>epochs_trained</code> (int), <code>peak_method</code> (<code>"clear_refs"</code> or <code>"sampler"</code>), <code>queued_seconds</code> (float) and <code>problems</code> (list).</li>
+<li>The memory benchmark's behaviour, invocation and tests are unchanged. Any shared-file change is default-off.</li>
+<li>Container: <code>--network none --cpus 4 --memory 3g</code>, with <code>OPENBLAS_NUM_THREADS=4</code>, <code>OMP_NUM_THREADS=4</code> and <code>MKL_NUM_THREADS=4</code>. The wall clock is frozen at the fixture's T0.</li>
+<li>One benchmark run per machine at a time. The lock is <code>${LOAD_ML_BENCHMARK_LOCK:-/tmp/predbat-load-ml-benchmark.lock}</code>.</li>
+<li>The fixture lives at <code>${LOAD_ML_BENCHMARK_DATA:-coverage/load_ml_benchmark_data}</code>. It is git-ignored and never committed. It has no <code>predbat_ml_model.npz</code>.</li>
+<li><code>forecast_digest</code> = sha256 of <code>json.dumps({str(minute): dp2(value)}, sort_keys=True)</code> over the component's <code>current_predictions</code>, where <code>dp2</code> is <code>round(value, 2)</code>.</li>
+<li>Goal figures, copied verbatim from the spec. Pass when all of these hold:</li>
+<li><code>training_seconds</code> and the absolute <code>peak_rss_mb</code> are each at least 25% below main's;</li>
+<li><code>rss_after_mb</code> is no more than 10% above main's;</li>
+<li>the digest and <code>epochs_trained</code> are equal to main's, and <code>val_mae</code> is equal at 4 dp.</li>
+</ul>
+<p><code>measure.py</code> uses 3 interleaved rounds and medians, with a <code>[measure]</code> timeout of 180 min. Claims are 120 min, the worker timeout is 150 min, there are 2 open intents and 20 intents in all.
+- Nothing from the live system goes into git, tests or board memories. Tests use synthetic data only.
+- Repo rules:
+  - 100% docstrings (<code>interrogate</code>), British English (cspell), line length 250 and <code>lower_case_with_underscores</code>.
+  - The copyright header comes first in every new file.
+  - Run GitNexus <code>impact</code> before editing an existing symbol, and <code>detect_changes()</code> before each commit.
+  - Pre-commit runs from the repo root, after <code>git add</code> (it skips untracked files).
+- Run unit tests as <code>python3 -m unittest discover -s &lt;dir&gt; -v &gt; &lt;scratch&gt;/&lt;name&gt;.log 2&gt;&amp;1</code> and read the log. Never pipe test output straight into grep.</p>
+<h2 id="review-focus">Review Focus</h2>
+<ul>
+<li><strong>A shared-file change alters the memory benchmark.</strong> <code>container_run.sh</code> gains an optional driver-arguments variable, and the memory benchmark's <code>docker run</code> line must be byte-for-byte the same when it is unset. This is pinned by a test in Task 1, which greps the memory wrapper for no new <code>-e</code> flags, and by the memory benchmark's existing <code>test_wrapper.py</code> passing.</li>
+<li><strong>The compressed npz trips the export's byte scans.</strong> <code>find_leaks</code> and <code>find_personal_data</code> search raw file bytes, and deflated float arrays can match a postcode or token regex by chance. The npz must be left out of both byte scans and its <code>metadata_json</code> text scanned instead. This is pinned in Task 2.</li>
+<li><strong>Training fails or is refused.</strong> If val_mae is over the threshold, the status is not <code>active</code>, or <code>initial_training_done</code> never becomes true, the run must end with <code>ok: false</code> and a named problem, never a hang. The training-wait timeout (default 1800 s) is pinned in Task 3.</li>
+<li><strong>A dead lock holder.</strong> Killing a run (or the board runner killing a timed-out worker) must not block the next run. <code>fcntl.flock</code> is released by the kernel when the process dies. This is pinned in Task 1 by a test that kills a holder.</li>
+<li><strong>The digest varies between two runs of main.</strong> Thread scheduling, dict order or the clock could cause it. The driver sorts keys and rounds the values. Task 4 runs main twice and stops if the digests differ.</li>
+</ul>
+<hr />
+<h3 id="task-1-benchmark-lock-and-wrapper">Task 1: Benchmark lock and wrapper</h3>
+<p><strong>Files:</strong>
+- Create: <code>coverage/memory_benchmark_tools/bench_lock.py</code>, <code>coverage/memory_benchmark_tools/test_bench_lock.py</code>, <code>coverage/load_ml_benchmark</code>, <code>coverage/memory_benchmark_tools/test_load_ml_wrapper.py</code>
+- Modify: <code>coverage/memory_benchmark_tools/container_run.sh</code> (add <code>${BENCH_DRIVER_ARGS:-}</code> after the existing driver arguments; nothing else), <code>.gitignore</code> (add <code>coverage/load_ml_benchmark_data/</code> and <code>coverage/load_ml_benchmark_runs/</code> under the memory benchmark's block)</p>
+<p><strong>Interfaces:</strong>
+- Produces:
+  - <code>bench_lock.held(path: str, notify=print) -&gt; ContextManager[float]</code>. It takes an exclusive <code>fcntl.flock</code> on <code>path</code>, creating the file if needed. If the lock is busy it calls <code>notify("Waiting for the benchmark lock at &lt;path&gt; ...")</code> once, then blocks. It yields the seconds it waited.
+  - <code>bench_lock.main(argv: list[str]) -&gt; int</code>. Usage: <code>bench_lock.py &lt;lock path&gt; -- &lt;command...&gt;</code>. It runs the command under <code>held()</code> with <code>BENCH_QUEUED_SECONDS=&lt;waited, 1 dp&gt;</code> added to its environment, and returns the command's exit code. It returns 2 on a usage error.
+  - <code>coverage/load_ml_benchmark [--tracemalloc|--profile] &lt;tree&gt; &lt;out dir&gt;</code>. It mirrors <code>coverage/memory_benchmark</code>'s checks, messages, output clean-up (which also removes <code>profile.txt</code> and <code>forecast.json</code>), image naming, tree copy and scratch fixture.
+    - <code>docker run</code> runs under <code>python3 "$TOOLS/bench_lock.py" "$LOCK" -- docker run ...</code>.
+    - It adds <code>-e BENCH_DRIVER=/bench/load_ml_driver.py -e BENCH_QUEUED_SECONDS -e OPENBLAS_NUM_THREADS=4 -e OMP_NUM_THREADS=4 -e MKL_NUM_THREADS=4</code>.
+    - <code>--profile</code> sets <code>-e BENCH_DRIVER_ARGS=--profile</code>.
+    - <code>BENCH_TIMEOUT</code> defaults to 3600 here.
+    - With no fixture it prints the <code>export_fixture.py --load-ml --days 28</code> command.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests.</strong></li>
+<li><code>test_bench_lock.py</code>:<ul>
+<li><code>test_held_yields_zero_when_free</code>;</li>
+<li><code>test_second_holder_waits_and_is_told</code> (a child process holds the lock for 1 s; <code>held</code> notifies once and yields at least 0.9);</li>
+<li><code>test_a_killed_holder_does_not_block</code> (start a child that takes the lock and sleeps 60 s, SIGKILL it, then <code>held</code> yields under 1 s);</li>
+<li><code>test_main_passes_queued_seconds_and_exit_code</code> (<code>main([lock, "--", sys.executable, "-c", "import os,sys; sys.exit(0 if os.environ['BENCH_QUEUED_SECONDS']=='0.0' else 5)"])</code> returns 0, and a command exiting 3 returns 3);</li>
+<li><code>test_main_usage_error_returns_2</code>.</li>
+</ul>
+</li>
+<li><code>test_load_ml_wrapper.py</code>, modelled on <code>test_wrapper.py</code> with <code>LOAD_ML_BENCHMARK_DATA</code>:<ul>
+<li><code>test_without_a_fixture_exits_2_and_names_the_load_ml_export</code>, whose output contains <code>--load-ml</code>;</li>
+<li><code>test_rejects_a_missing_tree</code>;</li>
+<li><code>test_needs_two_arguments</code>;</li>
+<li><code>test_takes_profile_or_tracemalloc_before_the_tree</code>;</li>
+<li><code>test_clears_every_output_of_an_earlier_run</code>, with a fake <code>docker</code> on PATH as <code>test_wrapper.py</code> does; this includes <code>profile.txt</code> and <code>forecast.json</code>;</li>
+<li><code>test_runs_docker_under_the_lock_with_blas_pinned</code>: the fake <code>docker</code> records its argv and env. Assert that <code>BENCH_DRIVER=/bench/load_ml_driver.py</code> and <code>OPENBLAS_NUM_THREADS=4</code> are in the argv, and that <code>BENCH_QUEUED_SECONDS</code> is set in the fake's environment;</li>
+<li><code>test_memory_benchmark_is_unchanged</code>: <code>coverage/memory_benchmark</code> contains neither <code>bench_lock</code> nor <code>BENCH_DRIVER_ARGS</code>.</li>
+</ul>
+</li>
+<li>[ ] <strong>Step 2: Run both test files and confirm they fail.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>bench_lock.py</code>, the <code>container_run.sh</code> passthrough, the wrapper (<code>chmod +x</code>) and the <code>.gitignore</code> lines.</li>
+<li>[ ] <strong>Step 4: Run <code>coverage/memory_benchmark_tools</code> in full</strong> (including the memory benchmark's existing <code>test_wrapper.py</code>) and confirm everything passes.</li>
+<li>[ ] <strong>Step 5: <code>git add</code>, run pre-commit from the repo root, then commit</strong> <code>feat(boards): a locked wrapper for the LoadML training benchmark</code>.</li>
+</ul>
+<hr />
+<h3 id="task-2-export_fixturepy-load-ml">Task 2: <code>export_fixture.py --load-ml</code></h3>
+<p><strong>Files:</strong>
+- Modify: <code>coverage/memory_benchmark_tools/export_fixture.py</code> (<code>main</code>, <code>export</code>, <code>_export_from</code>, <code>build_apps_yaml</code>), <code>coverage/memory_benchmark_tools/scrub.py</code> (<code>find_leaks</code>, <code>find_personal_data</code>, <code>_files</code>)
+- Test: <code>coverage/memory_benchmark_tools/test_export_fixture.py</code>, <code>coverage/memory_benchmark_tools/test_scrub.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:
+  - <code>ML_HISTORY = "predbat_ml_history.npz"</code>.
+  - <code>LOAD_ML_SETTINGS = {"load_ml_enable": True, "load_ml_source": True}</code>.
+  - <code>build_apps_yaml(template, live_args, forecast_config, totals, sizing, load_ml=False)</code> applies <code>LOAD_ML_SETTINGS</code> after the template when <code>load_ml</code> is set.
+  - <code>copy_ml_history(live: Path, out: Path, t0: datetime) -&gt; dict</code> copies <code>live/ML_HISTORY</code> to <code>out/ML_HISTORY</code> and returns <code>{"npz_sha256": str, "npz_saved_utc": str}</code>. It raises <code>ValueError</code> naming both times when <code>saved_utc &gt; t0</code>, and <code>FileNotFoundError</code> when the file is missing.
+  - <code>export(..., load_ml=False)</code> copies the npz first, before the DB snapshot, so the two are from the same moment, and merges its dict into the manifest. It never writes <code>predbat_ml_model.npz</code>.
+  - The CLI gets <code>--load-ml</code>. The CLI default <code>--days</code> stays 7; the docs and the wrapper message say to pass <code>--days 28</code>.
+  - The scrub byte scans skip <code>*.npz</code> files. <code>export</code> checks the npz's <code>metadata_json</code> string with <code>find_leaks</code>/<code>personal_data_kinds</code> logic, through a new <code>scrub.scan_text(text, secrets, tokens) -&gt; list[str]</code> (the kinds and leaks found, by kind only).</p>
+<ul>
+<li>[ ] <strong>Step 1: Run GitNexus <code>impact</code> upstream on <code>build_apps_yaml</code>, <code>export</code>, <code>_export_from</code>, <code>find_leaks</code> and <code>find_personal_data</code>.</strong> Report the blast radius.</li>
+<li>[ ] <strong>Step 2: Write failing tests</strong> (synthetic npz built with <code>np.savez_compressed</code> and a metadata dict like the component's).</li>
+<li><code>test_build_apps_yaml_switches_load_ml_on_only_when_asked</code>: the default keeps <code>load_ml_enable: False</code>; <code>load_ml=True</code> gives <code>True</code>/<code>True</code>.</li>
+<li><code>test_copy_ml_history_records_sha_and_saved_time</code>.</li>
+<li><code>test_copy_ml_history_refuses_a_history_saved_after_t0</code>.</li>
+<li><code>test_export_fixture_cli_with_load_ml_end_to_end</code>: extend the existing synthetic end-to-end. The fixture has the npz and no model file, the manifest has <code>npz_sha256</code> and <code>npz_saved_utc</code>, and <code>apps.yaml</code> has LoadML on.</li>
+<li><code>test_byte_scans_skip_npz_files</code>: an <code>.npz</code> whose bytes contain a secret is not reported by <code>find_leaks</code>, while a <code>.json</code> holding the same secret is.</li>
+<li><code>test_export_refuses_a_secret_in_the_npz_metadata</code>.</li>
+<li>[ ] <strong>Step 3: Run them and confirm they fail.</strong></li>
+<li>[ ] <strong>Step 4: Implement.</strong></li>
+<li>[ ] <strong>Step 5: Run the whole tools suite and confirm it passes</strong>, so the memory export's behaviour is unchanged.</li>
+<li>[ ] <strong>Step 6: Run <code>detect_changes()</code>, <code>git add</code>, run pre-commit, then commit</strong> <code>feat(boards): export a LoadML training fixture with the live npz history</code>.</li>
+</ul>
+<hr />
+<h3 id="task-3-the-training-driver">Task 3: The training driver</h3>
+<p><strong>Files:</strong>
+- Create: <code>coverage/memory_benchmark_tools/load_ml_driver.py</code>, <code>coverage/memory_benchmark_tools/test_load_ml_driver.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes, from <code>driver.py</code> by import (do not copy): <code>check_log</code>, <code>ALLOWED_WARNINGS</code>, <code>BENIGN_WARNINGS</code>, <code>read_status_kb</code>, <code>write_module_report</code>, <code>wait_ready</code>, <code>finish_profile</code>, <code>READY_COMPONENTS</code>.
+- Produces, in <code>load_ml_driver.py</code>:
+  - <code>forecast_digest(predictions: dict) -&gt; str</code> and <code>dp2_forecast(predictions: dict) -&gt; dict[str, float]</code>.
+  - <code>LOAD_ML_BENIGN_WARNINGS: dict[str, str]</code>, the substring and the reason. It starts empty; Task 4 fills it from a real run.
+  - <code>check_load_ml_log(text) -&gt; list[str]</code>, which is <code>check_log(text, ALLOWED_WARNINGS, {**BENIGN_WARNINGS, **LOAD_ML_BENIGN_WARNINGS})</code>.
+  - <code>reset_peak(clear_refs="/proc/self/clear_refs") -&gt; bool</code>, which writes <code>"5"</code> and returns False on <code>OSError</code>.
+  - <code>class PeakSampler(read_rss, interval=0.05)</code>, with <code>start()</code>, <code>stop() -&gt; int</code> (peak kB) and a daemon thread.
+  - <code>class TickMeter(wall=time.monotonic, cpu=time.process_time, read_rss=..., reset=reset_peak, read_hwm=..., sampler_factory=PeakSampler, profiler=None)</code>:
+    - <code>begin()</code>: on the first call it records <code>rss_before_kb</code>, resets the peak (or starts the sampler, and sets <code>peak_method</code>), then starts the tick's wall and CPU clocks and enables <code>profiler</code> if one is set.
+    - <code>end(trained: bool)</code>: adds to <code>wall_seconds</code> and <code>cpu_seconds</code>. When <code>trained</code> it sets <code>training_tick_seconds</code>, <code>peak_kb</code>, <code>rss_after_kb</code> and <code>done = True</code>, and sets the <code>finished</code> <code>threading.Event</code>.
+    - <code>begin</code>/<code>end</code> are no-ops once <code>done</code>.
+  - <code>instrument(component_class, meter) -&gt; Callable[[], None]</code>. It replaces <code>component_class.run</code> with <code>async def run(self, seconds, first)</code>, which calls <code>meter.begin()</code>, awaits the original, then calls <code>meter.end(trained=bool(self.initial_training_done))</code> in a <code>finally</code>. It returns a function that restores the original.
+  - <code>build_result(meter, component, problems: list[str], queued_seconds: float) -&gt; dict</code>. This gives the contract fields, with MB to 1 dp, seconds to 2 dp, and <code>val_mae</code> from <code>component.predictor.validation_mae</code>. <code>ok</code> is false, with a problem added, when any of these is true: problems exist; the meter is not <code>done</code> ("training never completed"); <code>component.model_status != "active"</code>; or the forecast is empty.
+  - <code>run(out: Path, timeout: float, profile: bool) -&gt; dict</code> instruments <code>load_ml_component.LoadMLComponent</code> before <code>predbat.PredBat()</code> is built.
+    - It calls <code>initialize()</code>, then <code>wait_ready</code>, then waits on <code>meter.finished</code> up to <code>timeout</code>; a timeout adds "training did not finish within <n> s".
+    - It writes <code>forecast.json</code> (the dp2 forecast) and <code>modules.txt</code>.
+    - With profile, it writes <code>profile.txt</code>: the top 40 by <code>cumulative</code> and by <code>tottime</code>, from <code>pstats</code>. It sets <code>result["profiled"] = True</code>.
+    - Then it calls <code>finish_profile</code>.
+  - <code>main(argv)</code> accepts <code>--out</code>, <code>--cycles</code> (accepted and ignored: <code>container_run.sh</code> always passes it), <code>--timeout</code> (default 1800), <code>--tracemalloc</code> and <code>--profile</code>. <code>--tracemalloc</code> calls <code>tracemalloc.start(1)</code> before Predbat is imported, as <code>driver.main</code> does. It writes <code>result.json</code> (on an exception, <code>ok: false</code> with zero figures and an empty digest, as <code>driver.main</code> does) and exits with <code>os._exit(0)</code>. <code>queued_seconds</code> comes from <code>float(os.environ.get("BENCH_QUEUED_SECONDS", 0))</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> (no Predbat import; fake clocks and a fake component class).</li>
+<li><code>test_forecast_digest_rounds_to_dp2_and_ignores_key_order</code>: two dicts differing by 0.001 in one value (both rounding to the same 2 dp), in different insertion orders, give the same digest; a 0.01 change gives a different one.</li>
+<li><code>test_tick_meter_sums_ticks_and_skips_the_gap</code>: fake wall 0→10 (tick 1), 70→370 (tick 2, trained). The result is <code>wall_seconds == 310</code> and <code>training_tick_seconds == 300</code>.</li>
+<li><code>test_tick_meter_resets_the_peak_once_before_the_first_tick</code>.</li>
+<li><code>test_tick_meter_falls_back_to_the_sampler_when_reset_fails</code>: <code>peak_method == "sampler"</code>.</li>
+<li><code>test_tick_meter_ignores_ticks_after_training</code>.</li>
+<li><code>test_instrument_wraps_and_restores_run</code>: an <code>asyncio.run</code> of a fake component's <code>run</code> passes through its return value and records the tick. <code>restore()</code> puts back the original, and <code>end</code> still runs when <code>run</code> raises.</li>
+<li><code>test_build_result_ok_only_when_trained_active_and_forecast_present</code>: four cases, each giving a named problem.</li>
+<li><code>test_check_load_ml_log_reuses_the_memory_rules</code>: an <code>Error:</code> line is flagged, and a listed Octopus warning is not.</li>
+<li><code>test_main_accepts_cycles_profile_tracemalloc_and_timeout</code>: <code>parse_args</code>.</li>
+<li><code>test_reset_peak_returns_false_when_clear_refs_is_missing</code>: point it at a non-existent path.</li>
+<li>[ ] <strong>Step 2: Run them and confirm they fail.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>load_ml_driver.py</code>.</li>
+<li>[ ] <strong>Step 4: Run the tools suite and confirm it passes.</strong></li>
+<li>[ ] <strong>Step 5: <code>git add</code>, run pre-commit, then commit</strong> <code>feat(boards): the LoadML training benchmark driver</code>.</li>
+</ul>
+<hr />
+<h3 id="task-4-fixture-first-real-runs-and-baseline-check">Task 4: Fixture, first real runs and baseline check</h3>
+<p>Tasks 1-3 must be merged into the branch first. This task changes only benign-warning entries and docs.</p>
+<p><strong>Files:</strong>
+- Modify: <code>coverage/memory_benchmark_tools/load_ml_driver.py</code> (<code>LOAD_ML_BENIGN_WARNINGS</code>, only as the real log requires, each entry with its reason) and <code>coverage/memory_benchmark_tools/test_load_ml_driver.py</code>
+- Record (not committed): the figures from Steps 3-4 under <code>coverage/load_ml_benchmark_runs/</code>, for Task 5's README</p>
+<ul>
+<li>[ ] <strong>Step 1: Build the fixture</strong> from the main checkout (read-only on the live side):
+  <code>python3 coverage/memory_benchmark_tools/export_fixture.py --load-ml --days 28 --live &lt;add-on config dir&gt; --out coverage/load_ml_benchmark_data</code>
+  Expected: <code>Fixture written to ...</code>, with no leak or personal-data refusal. Never write the real live path into a committed file.</li>
+<li>[ ] <strong>Step 2: Check the training inputs.</strong> Confirm the fixture's <code>apps.yaml</code> points <code>load_today</code>, <code>pv_today</code> and <code>load_power</code> at entities with 28 days of rows in the fixture DB. Query the DB with <code>sqlite3</code>: count the rows per entity. If any is missing, fix <code>fixture_db.build_remap</code> under Task 2's TDD steps, and say so in the report.</li>
+<li>[ ] <strong>Step 3: Run main twice:</strong> <code>coverage/load_ml_benchmark &lt;main checkout&gt; coverage/load_ml_benchmark_runs/main-1</code>, then <code>main-2</code>. Expected: both have <code>ok: true</code>, the same <code>forecast_digest</code>, <code>epochs_trained</code> and <code>val_mae</code>, and <code>training_seconds</code> within about 5% of each other. Read <code>predbat.log</code> for warnings. For each harmless one, add a <code>LOAD_ML_BENIGN_WARNINGS</code> entry with its reason under TDD (a test line per entry, as <code>test_benign_warnings_each_carry_a_reason</code> does), and re-run. <strong>If the digests differ, stop and report the two runs: don't loosen the rule.</strong></li>
+<li>[ ] <strong>Step 4: Run once with <code>--profile</code>.</strong> Record the share of <code>training_seconds</code> in NumPy/BLAS kernels (<code>numpy</code> and <code>_multiarray_umath</code> frames with high <code>tottime</code>) for the README. If that share is over 75%, flag it to the maintainer before Task 5's board file is finalised (spec stop rule).</li>
+<li>[ ] <strong>Step 5: Commit</strong> any benign-warning entries: <code>fix(boards): name LoadML's harmless offline warnings in the training benchmark</code>.</li>
+</ul>
+<hr />
+<h3 id="task-5-the-predbat-load-ml-board">Task 5: The predbat-load-ml board</h3>
+<p><strong>Files:</strong>
+- Create: <code>boards/predbat-load-ml/board.toml</code>, <code>boards/predbat-load-ml/measure.py</code>, <code>boards/predbat-load-ml/test_measure.py</code>, <code>boards/predbat-load-ml/README.md</code>
+- Modify: <code>.pre-commit-config.yaml</code> (hook <code>board-predbat-load-ml-tests</code> after <code>board-predbat-memory-tests</code>, entry <code>python -m unittest discover -s boards/predbat-load-ml</code>, <code>files: ^boards/predbat-load-ml/</code>), <code>.cspell/custom-dictionary-workspace.txt</code> (as needed)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: the Task 1 wrapper contract and the <code>result.json</code> fields from the Global Constraints.
+- Produces, in <code>measure.py</code>:
+  - <code>TIME_CUT = 0.25</code>, <code>PEAK_CUT = 0.25</code>, <code>AFTER_RISE = 0.10</code>, <code>ROUNDS = 3</code> and <code>BENCHMARK = Path("coverage/load_ml_benchmark")</code>.
+  - <code>load_result(path) -&gt; dict</code>. It checks the types of every contract field. A non-finite or negative figure is a <code>HarnessError</code>, and so is <code>profiled</code> or <code>tracemalloc</code>.
+  - <code>verdict(base_runs, candidate_runs) -&gt; (bool, list[str])</code>. A base that disagrees with itself on the digest, <code>epochs_trained</code> or 4 dp <code>val_mae</code> raises <code>HarnessError</code>.
+  - <code>main() -&gt; int</code> (0 pass, 1 fail, 2 harness error), with the same worktree handling as predbat-memory's <code>measure.py</code>.</p>
+<p><code>measure.py</code> is self-contained: copy predbat-memory's <code>_git</code>, <code>_run_benchmark</code> and <code>main</code> shape, don't import across boards.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests</strong> in <code>test_measure.py</code>.</li>
+<li><code>TestVerdict</code>:<ul>
+<li><code>test_passes_with_both_cuts_and_same_training</code>;</li>
+<li><code>test_fails_when_only_time_is_cut</code>;</li>
+<li><code>test_fails_when_only_peak_is_cut</code>;</li>
+<li><code>test_fails_when_the_digest_differs_whatever_the_saving</code>;</li>
+<li><code>test_fails_when_epochs_differ</code>;</li>
+<li><code>test_val_mae_compares_at_four_dp</code> (0.01844 against 0.01843 fails; 0.018432 against 0.018434 passes);</li>
+<li><code>test_retained_rss_up_to_ten_percent_higher_passes</code>;</li>
+<li><code>test_retained_rss_more_than_ten_percent_higher_fails</code>;</li>
+<li><code>test_a_run_not_ok_fails</code>;</li>
+<li><code>test_uses_medians</code>;</li>
+<li><code>test_a_base_disagreeing_with_itself_is_a_harness_error</code>.</li>
+</ul>
+</li>
+<li><code>TestLoadResult</code>: the predbat-memory set, adapted to these fields, plus <code>test_rejects_a_cprofile_run</code>.</li>
+<li><code>TestMain</code>: missing candidate, and missing benchmark.</li>
+<li><code>TestBoardFile</code>: copy predbat-memory's matcher helpers and checks, with paths changed to <code>board-loadml-*</code>, <code>coverage/load_ml_benchmark</code> and <code>/tmp/predbat-board/load-ml/</code>. Add:<ul>
+<li><code>test_the_benchmark_and_its_profile_mode_are_allowed</code>;</li>
+<li><code>test_the_rules_forbid_training_less</code> (the rules text names epochs, patience, curriculum, learning rate, network size, history length, holdout and diagnostics);</li>
+<li><code>test_the_rules_carry_the_stop_rule</code>;</li>
+<li><code>test_limits_match_the_spec</code> (<code>max_open_intents == 2</code>, <code>max_intents == 20</code>, <code>claim_minutes == 120</code>, <code>[measure] timeout_minutes == 180</code>, <code>worker_timeout_minutes == 150</code>).</li>
+</ul>
+</li>
+<li>[ ] <strong>Step 2: Run them and confirm they fail.</strong></li>
+<li>[ ] <strong>Step 3: Write <code>board.toml</code>.</strong></li>
+<li>The goal and done-when are copied from the spec's "The board's goal" section.</li>
+<li>The rules are predbat-memory's rules, rewritten with the spec's "The board's rules" differences: the baseline intent, one-pair evidence, same work faster, in and out of bounds, the stop rule, and the paths and prefixes. The Evidence header lines are <code>Commit:</code>, <code>Built on:</code>, <code>Tree contains:</code>, <code>Time: &lt;s&gt; against main &lt;s&gt; (&lt;%&gt;)</code>, <code>Peak: &lt;MB&gt; against main &lt;MB&gt; (&lt;%&gt;)</code>, <code>After (limit +10%): ...</code>, and <code>Training: digest/epochs/val_mae equal|differ</code>. The rules quote the fixture path only as <code>coverage/load_ml_benchmark_data</code>.</li>
+<li><code>[lead]</code> is opus, every 20 min, with ideas_model <code>fable</code>. The workers are opus and sonnet.</li>
+<li><code>[permissions]</code> is predbat-memory's list with the benchmark and worktree patterns swapped.</li>
+<li>[ ] <strong>Step 4: Write <code>measure.py</code> and <code>README.md</code>.</strong> The README is modelled on predbat-memory's. It covers how the board runs, the fixture command (with the <code>--days 28 --load-ml</code> flags and a placeholder <code>&lt;add-on config dir&gt;</code>), Task 4's baseline figures (machine, two runs of main, profile share) and the lock.</li>
+<li>[ ] <strong>Step 5: Run <code>boards/predbat-load-ml</code> tests and the tools suite, and confirm they pass.</strong> Then run <code>~/agent-memory-supabase/runner/board-runner status boards/predbat-load-ml/board.toml</code>; expect it to load the file without error and report no state yet.</li>
+<li>[ ] <strong>Step 6: Run a dry measurement:</strong> <code>BOARD_CANDIDATE=main python3 boards/predbat-load-ml/measure.py &gt; &lt;scratch&gt;/measure-main.log 2&gt;&amp;1</code> from the main checkout. Expect exit 1 (a clean fail with no cut), all digests equal, and no HARNESS ERROR.</li>
+<li>[ ] <strong>Step 7: <code>git add</code>, run <code>./run_pre_commit</code> from <code>coverage/</code>, then commit</strong> <code>feat(boards): the predbat-load-ml board for LoadML training time and peak memory</code>.</li>
+</ul>
+<hr />
+<h3 id="task-6-wrap-up">Task 6: Wrap-up</h3>
+<ul>
+<li>[ ] <strong>Step 1: Run <code>detect_changes({scope: "compare", base_ref: "main"})</code>.</strong> Confirm that only the files above are changed, and no <code>apps/predbat</code> symbol.</li>
+<li>[ ] <strong>Step 2: Update the shared-memory status memory <code>ba87936c</code></strong> with the branch head, the baseline figures and the next action: "PR, then the maintainer starts the board". Keep <code>status:open</code> until a PR exists.</li>
+<li>[ ] <strong>Step 3: Report to the maintainer.</strong> Include the baseline (two runs of main), the profile share, the dry-measure output, and whether the stop rule looks likely to fire. Don't push or open a PR unless asked.</li>
+</ul>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

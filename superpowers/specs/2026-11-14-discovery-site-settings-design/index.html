@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>Discovery: hybrid, inverter serials, GE Cloud Data and the invert settings - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Discovery: hybrid, inverter serials, GE Cloud Data and the invert settings";
+        var mkdocs_page_input_path = "superpowers/specs/2026-11-14-discovery-site-settings-design.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">Discovery: hybrid, inverter serials, GE Cloud Data and the invert settings</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="discovery-hybrid-inverter-serials-ge-cloud-data-and-the-invert-settings">Discovery: hybrid, inverter serials, GE Cloud Data and the invert settings</h1>
+<p>Status: approved by Trefor, 14 Nov 2026. Addendum to
+<code>2026-11-14-discovery-automatic-inverter-config-design.md</code>, on the same branch (PR #6188).</p>
+<h2 id="why">Why</h2>
+<p>After the first slice, GE Cloud's <code>async_automatic_config()</code> still configures three things itself, outside
+discovery: the <code>inverter_hybrid</code> switch (from the inverter model), the GE Cloud Data component (turned off behind
+an EMS, restored when the EMS leaves) and <code>ge_cloud_serial</code>. Replay also ignores the <code>invert</code> flag records already
+carry on their entity descriptors, which components such as Fox, Solis, SolaX and Teslemetry depend on. Trefor's
+decisions, 14 Nov 2026:</p>
+<ul>
+<li>Every inverter component publishes to discovery whether its inverter is hybrid, when it knows. Discovery turns
+  <code>inverter_hybrid</code> off when at least one inverter is confirmed not hybrid, and on when one or more are confirmed
+  hybrid and none is confirmed not hybrid. PV-only inverters do not count, for now.</li>
+<li>GivTCP decides hybrid with the same model-name rule as GE Cloud.</li>
+<li>The GE Cloud Data change behind an EMS is a hack: take it out of GE Cloud. The GE Cloud Data component refuses to
+  run behind an EMS itself; it is cloud data logic, not discovery.</li>
+<li>Each inverter's serial is posted to discovery (it already is); <code>ge_cloud_serial</code> should not need setting by GE Cloud.</li>
+<li>Discovery sets each <code>*_invert</code> setting true or false as the inverter requires.</li>
+</ul>
+<h2 id="1-hybrid">1. Hybrid</h2>
+<h3 id="record-field">Record field</h3>
+<p>Inverter records gain one structural field, <code>hybrid</code>: <code>True</code> (the inverter is a hybrid - PV on its own DC inputs),
+<code>False</code> (it is not - AC coupled, or a battery-only unit) or left out when the component cannot tell. It is a
+keyword parameter of <code>inverter_record()</code>, validated as a bool (anything else is dropped and logged, as for other
+structural fields), and documented in <code>docs/discovery-catalogue.md</code>.</p>
+<h3 id="who-reports-what">Who reports what</h3>
+<p>Each component states only what it has evidence for. The builder confirms each against the component's code and
+tests, and records any component that turns out to have no evidence as "unknown".</p>
+<p>Revised 14 Nov 2026, during the build: the table below is what was built, replacing the planned one. The changes are
+that the GivEnergy rule also treats any spelling of all-in-one as not hybrid and a coordinator's own model as unknown;
+AlphaESS holds its last decided verdict; Teslemetry reports <code>False</code> for an unknown model; Solis, Fox and Growatt
+turned out to have model evidence.</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Evidence</th>
+<th>hybrid</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GE Cloud</td>
+<td>device model (<code>utils.givenergy_model_is_hybrid()</code>); a gateway or EMS record uses the models of the units it fronts</td>
+<td><code>False</code> for a model containing <code>ac</code> or <code>aio</code>, or any spelling of all-in-one; unknown for no model, or a coordinator's own model (<code>gateway</code>, or <code>ems</code> as a whole word); else <code>True</code></td>
+</tr>
+<tr>
+<td>GivTCP</td>
+<td>its readable <code>Invertor_Type</code></td>
+<td>the same rule as GE Cloud (Trefor)</td>
+</tr>
+<tr>
+<td>Gateway</td>
+<td><code>inv.model</code>; a gateway or EMS record uses the fronted units' models</td>
+<td>the same rule; unknown on firmware that reports no model</td>
+</tr>
+<tr>
+<td>AlphaESS</td>
+<td><code>detect_ac_coupled(sn)</code></td>
+<td><code>not detect_ac_coupled(sn)</code>, holding the last decided verdict per serial (kept in the ratings cache), so an undecided reading never changes the record</td>
+</tr>
+<tr>
+<td>Sigenergy</td>
+<td><code>detect_ac_coupled(system_id)</code>, from the lifetime totals</td>
+<td><code>False</code> when AC coupled, <code>True</code> when the totals show native PV, unknown while undecided (<code>None if ac_coupled is None else not ac_coupled</code>)</td>
+</tr>
+<tr>
+<td>Teslemetry</td>
+<td><code>teslemetry_hybrid</code>, then the model</td>
+<td>the override when set; else <code>True</code> for a Powerwall 3, else <code>False</code> - including an unknown model (GH#5275)</td>
+</tr>
+<tr>
+<td>Hanchu</td>
+<td>the AC-coupled field (<code>bypMeterSwitch</code>)</td>
+<td><code>False</code> when it says AC coupled, else <code>True</code> if the field is present</td>
+</tr>
+<tr>
+<td>Enphase</td>
+<td>AC batteries (<code>hasEncharge</code> / <code>hasAcb</code>)</td>
+<td><code>False</code> (AC coupled) when the site reports them, else unknown</td>
+</tr>
+<tr>
+<td>SolaX</td>
+<td>model code table</td>
+<td><code>False</code> for the AC models (X1-AC, A1-AC-G2), <code>True</code> for the Hybrid/HYB models, unknown otherwise</td>
+</tr>
+<tr>
+<td>Solis</td>
+<td><code>machine</code></td>
+<td><code>True</code> for EH and RHI, <code>False</code> for EA and RAI, unknown otherwise</td>
+</tr>
+<tr>
+<td>Fox</td>
+<td><code>deviceType</code> / <code>productType</code></td>
+<td><code>False</code> for AC1/AC3, <code>True</code> for H1/H3/KH, unknown otherwise or when the two disagree</td>
+</tr>
+<tr>
+<td>Growatt</td>
+<td><code>model</code></td>
+<td><code>True</code> for SPH, <code>False</code> for SPA, unknown otherwise</td>
+</tr>
+<tr>
+<td>Deye, Sunsynk</td>
+<td>none (their code says they cannot tell)</td>
+<td>unknown</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-rule">The rule</h3>
+<p>The coordinator works out the site value from the inverter records of every reporting component whose report
+carries <code>automatic: true</code> (my call: a component the user has not asked to configure automatically does not change
+Predbat's settings, as today), counting only driven records (those with an <code>inverter_type</code>; PV-only records do not
+count):</p>
+<ul>
+<li>any record <code>hybrid: False</code> -&gt; <code>inverter_hybrid</code> off;</li>
+<li>otherwise any record <code>hybrid: True</code> -&gt; on;</li>
+<li>otherwise (nothing known) -&gt; left as it is.</li>
+</ul>
+<p>It applies the rule whenever a report changes, whether or not the component has opted in to slot configuration,
+and writes only when the value differs from the current setting, through the same path a component uses today
+(<code>set_state_external</code> on Predbat's HA interface, which updates the setting the planner reads). That call is async
+and <code>configure()</code> is synchronous and may run on a component's thread, so the write is scheduled, never awaited
+inline; it never raises and never blocks a configure pass. Each change is logged once, naming the deciding
+records, for example <code>"Coordinator: inverter_hybrid set off - gecloud:fd2445g166 reports it is not a hybrid inverter"</code>.</p>
+<p>The five components' own <code>inverter_hybrid</code> writes (GE Cloud, AlphaESS, Sigenergy, Teslemetry, Gateway) are removed:
+discovery is the one writer.</p>
+<h2 id="2-ge-cloud-data-behind-an-ems-and-ge_cloud_serial">2. GE Cloud Data behind an EMS, and <code>ge_cloud_serial</code></h2>
+<p>Today GE Cloud sets <code>ge_cloud_serial</code> (to its first battery, or to the EMS) and, behind an EMS, sets <code>ge_cloud_data</code>
+to false, restoring the user's value when the EMS leaves. <code>ge_cloud_serial</code> has one reader: the GE Cloud Data
+component (<code>GECloudData</code>), which takes it on its first run as the serial whose history it downloads.</p>
+<ul>
+<li>GE Cloud no longer sets <code>ge_cloud_serial</code> or <code>ge_cloud_data</code>; the <code>ems_disabled_ge_cloud_data</code> /
+  <code>ge_cloud_data_before_ems</code> state goes.</li>
+<li><code>GECloudData</code> takes its serial from the user's <code>ge_cloud_serial</code> when set, otherwise from discovery: the GE Cloud
+  inverter record in the lowest slot - its first fronted battery (<code>serials[0]</code>) for a gateway record, else its own
+  <code>hardware_ids.serial</code> - which matches today's first battery. It resolves the serial when it needs one rather than
+  once at start-up, so a GE Cloud report that lands after <code>GECloudData</code> starts is still picked up.</li>
+<li><code>GECloudData</code> refuses to run while GE Cloud's records say the site is behind an EMS (<code>composition: "ems"</code>),
+  logging once, and resumes by itself when the EMS is no longer reported. The user's <code>ge_cloud_data</code> value is never
+  changed.</li>
+<li><code>GECloudData</code> reads discovery through a small read-only coordinator accessor (for example
+  <code>Coordinator.inverter_records(source)</code>), not through args.</li>
+<li>Gateway's own <code>ge_cloud_data</code> / <code>ge_cloud_direct</code> writes are left for its conversion.</li>
+</ul>
+<h2 id="3-the-invert-settings">3. The invert settings</h2>
+<p><code>inverter.py</code> reads <code>battery_power_invert</code>, <code>grid_power_invert</code> and <code>load_power_invert</code> per inverter, defaulting to
+false. The coordinator now owns them for every discovered slot: each is <code>True</code> where that slot's record marks the
+matching entity (<code>battery_power</code>, <code>grid_power</code>, <code>load_power</code>) <code>invert: true</code>, otherwise <code>False</code>. Manual slots are
+never written. They become binding settings, written per slot like the others, kept compact with the slot count.</p>
+<p>For GE Cloud this writes an explicit <code>[False]</code> (or one <code>False</code> per inverter) where the old configuration left the
+key unset, which <code>inverter.py</code> reads the same. The acceptance comparison treats an unset invert setting as equal to
+all-false; nothing else is normalised. Components not yet converted keep writing their own invert settings.</p>
+<h2 id="testing">Testing</h2>
+<ul>
+<li>Each component: a test that its record reports <code>hybrid</code> as the table says (each evidence case, and unknown), and
+  that it no longer writes <code>inverter_hybrid</code> itself.</li>
+<li>Coordinator: the rule (one false among trues -&gt; off; all known true -&gt; on; nothing known -&gt; untouched; PV-only
+  ignored; a non-automatic report ignored; write only on change; never raises), including the scheduled write
+  against a stub HA interface.</li>
+<li>GE Cloud Data: serial from apps.yaml, from a direct record, from a gateway record; refuses behind an EMS and
+  resumes after; picks up a report that lands after it started.</li>
+<li>Invert: per-slot replay of each flag; manual slots untouched; GE Cloud acceptance scenarios unchanged apart from
+  the stated normalisation; a fixture record with <code>invert</code> true writes <code>True</code> at its slot.</li>
+<li>GE Cloud acceptance tests and the golden test keep passing; the checker treats the invert settings as matching
+  when the legacy plan leaves them unset.</li>
+</ul>
+<h2 id="not-in-this-piece">Not in this piece</h2>
+<p>Gateway's <code>ge_cloud_data</code> / <code>ge_cloud_direct</code> writes; converting other components' slot configuration; PV-only
+inverters counting towards hybrid; a read-only option for the GE Cloud command-line run.</p>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

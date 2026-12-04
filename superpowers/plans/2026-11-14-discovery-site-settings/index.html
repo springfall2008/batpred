@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>Discovery: hybrid, GE Cloud Data serial and EMS, invert settings - Implementation Plan - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Discovery: hybrid, GE Cloud Data serial and EMS, invert settings - Implementation Plan";
+        var mkdocs_page_input_path = "superpowers/plans/2026-11-14-discovery-site-settings.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">Discovery: hybrid, GE Cloud Data serial and EMS, invert settings - Implementation Plan</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="discovery-hybrid-ge-cloud-data-serial-and-ems-invert-settings-implementation-plan">Discovery: hybrid, GE Cloud Data serial and EMS, invert settings - Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Move GE Cloud's remaining non-slot configuration out of the component: every inverter component reports whether it is hybrid and discovery sets <code>inverter_hybrid</code>; GE Cloud Data finds its serial from discovery and declines to run behind an EMS; discovery writes the <code>*_invert</code> settings per slot.</p>
+<p><strong>Architecture:</strong> One new structural record field (<code>hybrid</code>) and a site-wide rule in <code>Coordinator</code> that runs on every changed report from an automatic component, writing <code>inverter_hybrid</code> through the existing <code>set_state_external</code> path, scheduled rather than awaited. <code>GECloudData</code> reads GE Cloud's records through a read-only coordinator accessor. The invert settings become binding settings whose per-slot value <code>bindings.py</code> derives from the record's entity descriptors.</p>
+<p><strong>Tech Stack:</strong> Python 3, the repo's own test runner (<code>coverage/run_all</code>, <code>TEST_REGISTRY</code> in <code>apps/predbat/unit_test.py</code>), no new dependencies.</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-14-discovery-site-settings-design.md</code> (addendum to <code>2026-11-14-discovery-automatic-inverter-config-design.md</code>). Read both; the addendum is binding.</p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Work in <code>/Users/treforsouthwell/batpred3</code> on branch <code>feat/discovery-automatic-config</code> (PR #6188). The checkout holds the maintainer's own uncommitted changes to <code>CLAUDE.md</code>, <code>AGENTS.md</code> and four <code>.claude/skills/gitnexus/*/SKILL.md</code> files: never stage, commit, revert or edit them. Stage files by name only. Do not push.</li>
+<li>The first commit adds this plan and the addendum spec.</li>
+<li>Tests from <code>coverage/</code>, always to a file: <code>./run_all --test &lt;name&gt; &gt; out_&lt;name&gt;.txt 2&gt;&amp;1; echo exit=$?</code>. A pass is exit=0 and a final <code>**** All tests passed</code> line; passing runs print <code>Traceback</code>/<code>Error:</code> lines from failure-path tests.</li>
+<li>GitNexus <code>impact</code> before editing an existing function (report HIGH/CRITICAL; carry on only with the change the task names); <code>detect_changes</code> before each commit.</li>
+<li>Every function and class needs a docstring. British English in comments, docs and log text. Line length up to 250. Tests restore any shared state they change.</li>
+<li><code>bindings.py</code> stays pure and importable on its own; <code>test_modules_import_standalone</code> keeps passing.</li>
+<li><code>configure()</code>, the hybrid rule and the checker never raise and never call <code>non_fatal_error_occurred()</code> or <code>record_status(..., had_errors=True)</code>.</li>
+<li>Components read configuration through <code>self.get_arg()</code> and <code>ComponentBase</code> helpers, never <code>self.base.&lt;attr&gt;</code> from a component module.</li>
+<li>The GE Cloud acceptance tests and the golden test keep passing; the API-call budget test stays byte-identical.</li>
+<li>Commit messages end with <code>Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;</code>.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<ol>
+<li><strong>The write has not landed before the next pass.</strong> <code>set_state_external</code> is scheduled, so a second report can arrive while the switch still reads the old value; expect one scheduled write, not two. Task 1, <code>test_hybrid_write_not_repeated_while_pending</code>.</li>
+<li><strong>A component the user configures by hand.</strong> A report with <code>automatic: false</code> that has <code>hybrid: False</code> must not turn the switch off. Task 1, <code>test_hybrid_ignores_non_automatic_report</code>.</li>
+<li><strong>GE Cloud Data starts before GE Cloud has reported.</strong> It must pick the serial up later, not give up for the run. Task 5, <code>test_cloud_data_serial_arrives_late</code>.</li>
+<li><strong>An EMS appears or leaves mid-run.</strong> GE Cloud Data stops and resumes by itself, and the user's <code>ge_cloud_data</code> is never written. Task 5, <code>test_cloud_data_ems_comes_and_goes</code>.</li>
+<li><strong>A mixed manual and discovered fleet.</strong> Invert settings at a manual slot are never written, including when the manual slot sits between two discovered ones. Task 6, <code>test_replay_invert_leaves_manual_slot</code>.</li>
+</ol>
+<hr />
+<h3 id="task-1-the-hybrid-record-field-and-the-coordinators-site-rule">Task 1: The <code>hybrid</code> record field and the coordinator's site rule</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/coordinator.py</code> (<code>SECTION_SPEC["inverters"]["structural"]</code> about line 118; <code>inverter_record()</code> about line 845; <code>Coordinator.report()</code>, <code>configure()</code>; new methods)
+- Modify: <code>apps/predbat/component_base.py</code> (new helper beside <code>report_discovery</code>)
+- Test: <code>apps/predbat/tests/test_coordinator.py</code> (record field) and <code>apps/predbat/tests/test_discovery_automatic.py</code> (the rule)
+- Docs: <code>docs/discovery-catalogue.md</code> (the inverter record section: the new field; the automatic configuration section: the hybrid rule)</p>
+<p><strong>Interfaces:</strong>
+- Produces:
+  - <code>inverter_record(..., hybrid=None, ...)</code>: keyword-only; kept when a bool (<code>False</code> is kept), omitted when None.
+  - <code>Coordinator.apply_hybrid()</code>: works out the site value and schedules the write; called from <code>report()</code> on every changed cleaned report (any component, opted in or not) and from <code>configure()</code>.
+  - <code>Coordinator.hybrid_decision() -&gt; tuple[bool | None, list[str]]</code>: pure over the stored reports; the value (True / False / None for "leave alone") and the deciding <code>device_id</code>s.
+  - <code>Coordinator.inverter_records(source) -&gt; list[dict]</code>: a deep copy of that source's validated inverter records in report order (used by Task 5).
+  - <code>ComponentBase.discovery_inverter_records(source) -&gt; list[dict]</code>: wrapper returning <code>[]</code> without a coordinator (or with no <code>base</code>), like <code>report_discovery()</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong></li>
+</ul>
+<pre><code class="language-python"># test_coordinator.py
+def test_inverter_record_hybrid():
+    assert inverter_record(&quot;x:1&quot;, hybrid=False)[&quot;hybrid&quot;] is False
+    assert inverter_record(&quot;x:1&quot;, hybrid=True)[&quot;hybrid&quot;] is True
+    assert &quot;hybrid&quot; not in inverter_record(&quot;x:1&quot;)
+    # validate_report keeps a bool and drops anything else, logging once
+    # validate_report({&quot;inverters&quot;: [{&quot;device_id&quot;: &quot;x:1&quot;, &quot;hybrid&quot;: &quot;no&quot;}]}, ...) -&gt; no &quot;hybrid&quot; key, a &quot;dropped&quot; log line
+
+# test_discovery_automatic.py, with the existing _Base/_Components stubs; base gets ha_interface = a stub recording set_state_external calls,
+# and a get_arg returning args.get(...) with &quot;inverter_hybrid&quot; starting True
+def test_hybrid_one_false_turns_off():          # gecloud a hybrid True, alphaess b hybrid False, both automatic -&gt; one write (&quot;switch.predbat_inverter_hybrid&quot;, False)
+def test_hybrid_all_true_turns_on():            # current False, records True and True -&gt; one write True
+def test_hybrid_nothing_known_untouched():      # records without hybrid -&gt; no write
+def test_hybrid_ignores_pv_only():              # a PV-only record (no inverter_type) with hybrid False -&gt; ignored
+def test_hybrid_ignores_non_automatic_report(): # Review Focus 2: report automatic False with hybrid False -&gt; no write
+def test_hybrid_no_write_when_unchanged():      # current value already equals the decision -&gt; no write
+def test_hybrid_write_not_repeated_while_pending():  # Review Focus 1: two changed reports before the stub applies the first write -&gt; one write
+def test_hybrid_runs_without_opt_in():          # a component that never called allow_automatic() still drives the rule
+def test_hybrid_never_raises():                 # ha_interface.set_state_external raising -&gt; no exception, one Warn line
+def test_hybrid_log_line():                     # exactly &quot;Coordinator: inverter_hybrid set off - gecloud:a reports it is not a hybrid inverter&quot;
+                                                # and for on: &quot;Coordinator: inverter_hybrid set on - gecloud:a, gecloud:b report they are hybrid inverters&quot;
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify they fail.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement.</strong></p>
+</li>
+<li>Add <code>"hybrid"</code> to the inverters' structural fields and <code>hybrid=None</code> to <code>inverter_record()</code>. Validation keeps a bool structural value already; make a non-bool <code>hybrid</code> drop with a log line (it is the only structural field that must be a bool).</li>
+<li><code>hybrid_decision()</code>: over every stored report whose cleaned <code>automatic</code> is true, every inverter record with an <code>inverter_type</code>: any <code>hybrid is False</code> -&gt; <code>(False, those device_ids)</code>; else any <code>hybrid is True</code> -&gt; <code>(True, those device_ids)</code>; else <code>(None, [])</code>.</li>
+<li><code>apply_hybrid()</code>: compare the decision with the current value (<code>self.base.get_arg("inverter_hybrid", True)</code>) and with a pending value it keeps itself; when it differs from both, record it as pending and schedule <code>self.base.ha_interface.set_state_external("switch.{prefix}_inverter_hybrid", value)</code> without awaiting. Scheduling: run the coroutine on Predbat's event loop when <code>self.base</code> exposes one (look at how <code>ha.py</code> / <code>hass.py</code> run coroutines from other threads, for example <code>asyncio.run_coroutine_threadsafe</code> against the main loop, or <code>base.create_task</code>), falling back to running it to completion only when there is no running loop at all (the command-line harness). Clear the pending value once the current value equals it. Log the exact line on scheduling. Wrapped so it never raises: an exception logs <code>"Warn: Coordinator: could not set inverter_hybrid: {e}"</code>.</li>
+<li>On a thin base (no <code>ha_interface</code>, no <code>get_arg</code>, no <code>prefix</code>) it does nothing.</li>
+<li>
+<p><code>report()</code>: after storing, call <code>apply_hybrid()</code> when the cleaned report changed, outside the reports lock (the same place it calls <code>configure()</code>), regardless of opt-in.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run <code>coordinator</code>, <code>discovery_automatic</code>, <code>discovery_catalogue</code> (its observe-only test must still pass: it checks args, and nothing there reports <code>hybrid</code>), then commit.</strong> <code>git commit -m "feat(discovery): inverter records report hybrid and discovery sets inverter_hybrid"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-2-ge-cloud-givtcp-and-gateway-report-hybrid-from-the-model">Task 2: GE Cloud, GivTCP and Gateway report hybrid from the model</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/utils.py</code> (one shared function), <code>apps/predbat/gecloud.py</code> (<code>build_discovery</code>, <code>async_automatic_config</code> hybrid block about lines 1898-1913), <code>apps/predbat/givtcp.py</code> (its <code>build_discovery</code>), <code>apps/predbat/gateway.py</code> (its <code>build_discovery</code>, and the hybrid block about lines 2708-2723)
+- Test: <code>apps/predbat/tests/test_ge_cloud.py</code>, <code>tests/test_givtcp_component.py</code>, <code>tests/test_gateway.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>inverter_record(..., hybrid=...)</code> from Task 1.
+- Produces: <code>utils.givenergy_model_is_hybrid(model) -&gt; bool | None</code>: <code>None</code> for an empty or non-string model; <code>False</code> when the lower-cased model contains <code>ac</code>, <code>aio</code> or <code>all-in-one</code> (exactly the existing GE Cloud and Gateway test); else <code>True</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests.</strong> <code>givenergy_model_is_hybrid("GIV-HY5.0") is True</code>, <code>("GIV-AC3.0") is False</code>, <code>("GIV-AIO") is False</code>, <code>("All-in-One") is False</code>, <code>("") is None</code>, <code>(None) is None</code>. GE Cloud: a record per driven device carries <code>hybrid</code> from that device's own model (<code>self.info[device]["info"]["model"]</code>; for a gateway record, False if any fronted battery's model is not hybrid, True if all known are hybrid, else omitted); a PV-only record carries no <code>hybrid</code>; <code>async_automatic_config()</code> no longer calls <code>set_state_external</code> (assert the mock's call list) and no longer logs "Detected inverter model". GivTCP: the record carries <code>hybrid</code> from the inverter's model or type with the same function (find where <code>givtcp.py</code> holds the model/type - <code>raw.invertor.model</code> can be a numeric code, so use the readable type/model string; if only a numeric code is available for a given inverter, omit <code>hybrid</code>). Gateway: records carry <code>hybrid</code> from <code>inv.model</code>; the <code>set_state_wrapper(hybrid_entity, ...)</code> write and its log line are gone.</li>
+<li>[ ] <strong>Step 2: Run to verify they fail.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong>, replacing the two inline model tests with the shared function.</li>
+<li>[ ] <strong>Step 4: Update the golden test for GE Cloud</strong>: its <code>hybrid</code> expectation is now the record's <code>hybrid</code> field (same values as the captured switch value), not a <code>set_state_external</code> call. Expected values do not change.</li>
+<li>[ ] <strong>Step 5: Run <code>ge_cloud</code>, <code>givtcp_component</code>, <code>gateway</code>, <code>discovery_contract</code>, <code>discovery_automatic</code>; commit.</strong> <code>git commit -m "feat(discovery): GE Cloud, GivTCP and Gateway report hybrid from the inverter model"</code></li>
+</ul>
+<hr />
+<h3 id="task-3-alphaess-sigenergy-teslemetry-and-hanchu-report-hybrid">Task 3: AlphaESS, Sigenergy, Teslemetry and Hanchu report hybrid</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/alphaess.py</code> (<code>apply_hybrid_verdict</code> about line 770 and its caller; <code>build_discovery</code>), <code>apps/predbat/sigenergy.py</code> (<code>apply_hybrid_verdict</code> about line 1134; <code>build_discovery</code>), <code>apps/predbat/teslemetry.py</code> (the hybrid block about lines 1228-1247; <code>build_discovery</code>), <code>apps/predbat/hanchu.py</code> (<code>build_discovery</code>)
+- Test: each component's existing test module (<code>test_alphaess_api.py</code>, <code>test_sigenergy.py</code>, <code>test_teslemetry.py</code>, <code>test_hanchu_publish.py</code> or whichever holds its discovery tests)</p>
+<p><strong>Interfaces:</strong> consumes <code>inverter_record(..., hybrid=...)</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests.</strong></li>
+<li>AlphaESS and Sigenergy: each record's <code>hybrid</code> is <code>not detect_ac_coupled(serial)</code> when that returns True/False, omitted when None; <code>apply_hybrid_verdict</code> no longer writes <code>inverter_hybrid</code> (remove it and its call if nothing else remains in it).</li>
+<li>Teslemetry: the record's <code>hybrid</code> is exactly the value the current code writes, including <code>teslemetry_hybrid</code> overriding either way and <code>False</code> when the Powerwall model is unknown (ruling, below); the <code>set_state_external</code> write and its log line are gone (keep the reason in a docstring).</li>
+<li>Hanchu: <code>hybrid</code> False when <code>HANCHU_AC_COUPLED_FIELD</code> says AC coupled (value 1), True when the field is present with another value, omitted when absent. Read where Hanchu already reads that field (about line 636) and keep the value it needs for the record.</li>
+<li>[ ] <strong>Step 2-4: Run to fail, implement, run the four modules plus <code>discovery_contract</code>; commit.</strong> <code>git commit -m "feat(discovery): AlphaESS, Sigenergy, Teslemetry and Hanchu report hybrid"</code></li>
+</ul>
+<p>Ruling (plan author, 14 Nov 2026): the design table says Teslemetry reports "unknown when the model is unknown", but its current code deliberately turns hybrid off then (an AC-coupled Powerwall is the common case, and hybrid on would invent clipping, GH#5275). Teslemetry reports <code>False</code> in that case so the behaviour does not change. Cost if wrong: a Powerwall 3 whose model is not reported is treated as AC coupled, as today.</p>
+<hr />
+<h3 id="task-4-enphase-solax-solis-and-growatt-report-hybrid-where-they-can-confirm-the-rest">Task 4: Enphase, SolaX, Solis and Growatt report hybrid where they can; confirm the rest</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/enphase.py</code>, <code>apps/predbat/solax.py</code>, <code>apps/predbat/solis.py</code>, <code>apps/predbat/growatt.py</code> (their <code>build_discovery</code>)
+- Test: each component's test module
+- Read only: <code>deye.py</code>, <code>sunsynk.py</code>, <code>fox.py</code></p>
+<ul>
+<li>[ ] <strong>Step 1: For each of the four, find the evidence the design names, and write a failing test per case.</strong></li>
+<li>Enphase: <code>False</code> when the site reports AC batteries (<code>hasAcb</code>, or IQ Battery / Encharge storage - read how <code>enphase.py</code> already reads the site flags near line 1442); omitted otherwise.</li>
+<li>SolaX: from its model code table (about lines 253-262): <code>False</code> for <code>X1-AC</code>; <code>True</code> for the codes whose name contains <code>Hybrid</code> (and <code>A1-Hybrid</code>); omitted for the rest.</li>
+<li>Solis: from its model naming (about line 275): <code>True</code> for the hybrid and storage ranges the code already recognises (EH/EA/RHI/RAI); omitted otherwise.</li>
+<li>Growatt: only if its API data carries a device type that distinguishes hybrid (SPH) from AC-coupled (SPA); if it does not, omit and say so in the report.</li>
+<li>[ ] <strong>Step 2: Confirm Deye, Sunsynk and Fox report no <code>hybrid</code></strong> (their code states they cannot tell); add one assertion each to their existing record tests that <code>"hybrid" not in record</code>.</li>
+<li>[ ] <strong>Step 3-4: Implement, run the seven modules plus <code>discovery_contract</code>; commit.</strong> <code>git commit -m "feat(discovery): Enphase, SolaX, Solis and Growatt report hybrid where their data says"</code></li>
+</ul>
+<hr />
+<h3 id="task-5-ge-cloud-data-takes-its-serial-from-discovery-and-declines-behind-an-ems">Task 5: GE Cloud Data takes its serial from discovery and declines behind an EMS</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/gecloud.py</code> (<code>GECloudData.run()</code> about line 4170 and <code>download_ge_data()</code> about line 4288; <code>GECloudDirect.async_automatic_config()</code> about lines 1873-1896 and <code>initialize()</code> about lines 862-863)
+- Test: <code>apps/predbat/tests/test_ge_cloud.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>ComponentBase.discovery_inverter_records("gecloud")</code> from Task 1.
+- Produces: <code>GECloudData.resolve_serial() -&gt; str | None</code>; <code>GECloudData.behind_ems() -&gt; bool</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests.</strong></li>
+</ul>
+<pre><code class="language-python">def test_cloud_data_serial_from_apps_yaml():    # ge_cloud_serial set by the user wins over discovery
+def test_cloud_data_serial_from_record():       # no ge_cloud_serial; gecloud direct record &quot;gecloud:ce1111g111&quot; -&gt; &quot;ce1111g111&quot;
+def test_cloud_data_serial_from_gateway():      # gateway record with serials [&quot;b1&quot;, &quot;b2&quot;] -&gt; &quot;b1&quot;
+def test_cloud_data_serial_lowest_slot():       # two records, coordinator slot_map puts gecloud:b at 0 -&gt; b's serial
+def test_cloud_data_serial_arrives_late():      # Review Focus 3: first run with no record -&gt; no download, no error status, the existing &quot;ge_cloud_serial is not set&quot; error not logged every cycle; a record arrives -&gt; the next cycle downloads
+def test_cloud_data_ems_comes_and_goes():       # Review Focus 4: records with composition &quot;ems&quot; -&gt; run() skips the download, logs once &quot;GECloud: GE Cloud Data is not used behind a GivEnergy EMS - skipping the history download&quot;; EMS no longer reported -&gt; downloads resume; ge_cloud_data never written
+def test_gecloud_sets_neither():                # async_automatic_config() with and without an EMS writes neither ge_cloud_serial nor ge_cloud_data
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify they fail.</strong></li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li><code>GECloudData.resolve_serial()</code>: the user's value (<code>self.get_arg(self.ge_cloud_serial_config_item, default="")</code>, as now) when non-empty; else the GE Cloud record in the lowest slot (use <code>self.base.components.coordinator.slot_map</code> through a small <code>ComponentBase</code> helper if you need the slot order, else report order), <code>serials[0]</code> for a record that has structural <code>serials</code>, else <code>hardware_ids["serial"]</code>; else None. Called before each download, not only on the first run.</li>
+<li><code>GECloudData.behind_ems()</code>: any GE Cloud record with <code>composition == "ems"</code>.</li>
+<li><code>run()</code>: keep the <code>ge_cloud_data</code> check; then skip (logging once per EMS episode) while <code>behind_ems()</code>; then download with <code>resolve_serial()</code>. With no serial yet, skip quietly until one appears; log the existing error only when there is neither a user value nor any GE Cloud report after the first 10 minutes.</li>
+<li><code>GECloudDirect</code>: delete the <code>ge_cloud_serial</code> writes, the EMS <code>ge_cloud_data</code> block and the <code>ems_disabled_ge_cloud_data</code> / <code>ge_cloud_data_before_ems</code> state (constructor and <code>MockGECloudDirect</code>). Keep the "EMS detected, using EMS for control" log line.</li>
+<li>Rework the existing tests that asserted the old writes (for example <code>test_ge_cloud.py</code> about line 7977 and the "restores ge_cloud_data" test) onto the new behaviour; do not weaken them.</li>
+<li>[ ] <strong>Step 4: Run <code>ge_cloud</code>, <code>discovery_automatic</code>, <code>gecloud_budget_harness</code> and <code>gecloud_api_budget</code> (the slow one, by name; it must stay byte-identical - if the call log changes because the download starts later or earlier, report it with the diff rather than editing the expectation); commit.</strong> <code>git commit -m "feat(gecloud): GE Cloud Data finds its serial from discovery and declines behind an EMS"</code></li>
+</ul>
+<hr />
+<h3 id="task-6-discovery-writes-the-invert-settings-per-slot">Task 6: Discovery writes the invert settings per slot</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code> (<code>BINDING_SETTINGS</code>, <code>desired_args</code> / <code>_discovered_value</code>), <code>apps/predbat/tests/test_discovery_automatic.py</code> (<code>compare_configuration</code>)
+- Test: <code>apps/predbat/tests/test_bindings.py</code>, <code>apps/predbat/tests/test_discovery_automatic.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>bindings.INVERT_SETTINGS = {"battery_power_invert": "battery_power", "grid_power_invert": "grid_power", "load_power_invert": "load_power"}</code>; the three names join <code>BINDING_SETTINGS</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests.</strong></li>
+</ul>
+<pre><code class="language-python">def test_replay_invert_from_descriptor():       # discovered slot whose grid_power descriptor has invert True -&gt; grid_power_invert[slot] is True; battery/load False
+def test_replay_invert_defaults_false():        # no invert on any descriptor -&gt; all three written False at the slot
+def test_replay_invert_leaves_manual_slot():    # Review Focus 5: [discovered, manual, discovered]; manual's live invert entries untouched, no write at index 1
+def test_replay_invert_idempotent():            # a second replay writes nothing
+def test_invert_not_scanned_for_serials():      # bool values never reach slot_serials
+</code></pre>
+<p>In the acceptance harness, <code>compare_configuration</code> treats an unset invert setting as equal to all-False and nothing else; add one acceptance assertion that a GE Cloud run writes <code>[False]</code> for each of the three on one battery.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify they fail.</strong></li>
+<li>[ ] <strong>Step 3: Implement</strong>: for a discovered slot, <code>INVERT_SETTINGS</code> member value = <code>bool(record entity descriptor for its partner setting .get("invert", False))</code>; manual slots keep live args as for every other non-summed setting; the three are slot-indexed lists. Check <code>test_discovery_contract</code>'s ownership check still passes (the invert names are not entity keys, so nothing should change).</li>
+<li>[ ] <strong>Step 4: Run <code>bindings</code>, <code>discovery_automatic</code>, <code>ge_cloud</code>, <code>discovery_contract</code>; commit.</strong> <code>git commit -m "feat(discovery): discovery writes the invert settings from each slot's record"</code></li>
+</ul>
+<hr />
+<h3 id="task-7-review-output-docs-and-full-verification">Task 7: Review output, docs and full verification</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/gecloud.py</code> (<code>discovery_review_lines()</code>), <code>docs/discovery-catalogue.md</code>, <code>docs/components.md</code>, <code>tools/debug-journal.md</code>
+- Test: <code>apps/predbat/tests/test_ge_cloud.py</code> (<code>_test_discovery_review_lines</code>)</p>
+<ul>
+<li>[ ] <strong>Step 1:</strong> <code>discovery_review_lines()</code> gains a "Site settings" section after "Inverter configuration": <code>inverter_hybrid: on|off|unchanged (&lt;deciding device ids&gt;)</code> from <code>hybrid_decision()</code>. Extend its unit test.</li>
+<li>[ ] <strong>Step 2:</strong> Docs: <code>docs/discovery-catalogue.md</code> - the <code>hybrid</code> field and who reports it (the design's table as built), the site rule, that GE Cloud Data takes its serial from discovery and declines behind an EMS, and the invert settings. <code>docs/components.md</code> - GE Cloud no longer sets <code>ge_cloud_serial</code> or changes <code>ge_cloud_data</code>; each component that reports hybrid no longer sets the switch itself. Debug journal: one entry that <code>inverter_hybrid</code> is written by the coordinator, scheduled, so a test reading the switch straight after a report must let the scheduled write run.</li>
+<li>[ ] <strong>Step 3:</strong> From <code>coverage/</code>: <code>./run_pre_commit</code> (all hooks plus the quick suite), then the full suite once (<code>./run_all &gt; out_full.txt 2&gt;&amp;1; echo exit=$?</code>, in the background; about 21 minutes). Expected: both pass.</li>
+<li>[ ] <strong>Step 4:</strong> <code>detect_changes({scope: "compare", base_ref: "origin/feat/discovery-automatic-config"})</code>; list the changed symbols in the report. Commit. <code>git commit -m "docs(discovery): hybrid, GE Cloud Data serial and invert settings"</code></li>
+</ul>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

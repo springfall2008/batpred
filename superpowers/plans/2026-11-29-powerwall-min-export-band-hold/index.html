@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>Powerwall Minimum Export Length and Band-Hold Penalty Implementation Plan - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Powerwall Minimum Export Length and Band-Hold Penalty Implementation Plan";
+        var mkdocs_page_input_path = "superpowers/plans/2026-11-29-powerwall-min-export-band-hold.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">Powerwall Minimum Export Length and Band-Hold Penalty Implementation Plan</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="powerwall-minimum-export-length-and-band-hold-penalty-implementation-plan">Powerwall Minimum Export Length and Band-Hold Penalty Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Stop the optimiser planning Powerwall exports shorter than 10 minutes (#6434) and loss-making holds in the 81-96% band (#6423).</p>
+<p><strong>Architecture:</strong> A per-inverter-type <code>min_export_minutes</code> (fleet maximum) floors the export-window trim loop in <code>Plan.optimise_export</code>. A fleet flag <code>inverter_reserve_full_only_above_80</code> makes the prediction add the band hold's unmodelled round-trip loss to <code>metric_keep</code>, in both <code>prediction.py</code> and the C++ kernel. <code>cost</code>, imports and the SoC trace are unchanged.</p>
+<p><strong>Tech Stack:</strong> Python 3, C++ prediction kernel via ctypes (<code>prediction_kernel.py</code> / <code>prediction_kernel.cpp</code>), Predbat test runner (<code>coverage/run_all</code>).</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-29-powerwall-min-export-band-hold-design.md</code></p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Behaviour on every non-Tesla inverter is unchanged (defaults: <code>min_export_minutes</code> 5, band flag False).</li>
+<li>TESLA <code>min_export_minutes</code> = 10, applied with TBC control on or off.</li>
+<li>Band = hold percent &gt; 80 and &lt; 97 (<code>SIGNAL_HOLD_ROUND_UP_PERCENT</code>); 80 and below, and 97 and above, add nothing.</li>
+<li>Penalty goes into <code>metric_keep</code> only; <code>cost</code>, <code>import_kwh_battery</code>, <code>import_kwh_house</code>, <code>export_kwh</code>, SoC unchanged.</li>
+<li>Fleet flag is True when <strong>any</strong> inverter has <code>inv_reserve_full_only_above_80</code>; fleet minimum is the <strong>max</strong> over inverters.</li>
+<li>Kernel change bumps <code>KERNEL_ABI_VERSION</code>/<code>PK_ABI_VERSION</code> (14 -&gt; 15, struct grows) and <code>KERNEL_PARITY_REVISION</code>/<code>PK_PARITY_REVISION</code> (24 -&gt; 25).</li>
+<li>No apps.yaml/config item; <code>high_rate_export_*</code> sensors and <code>fetch.scan_export_windows</code> untouched.</li>
+<li><code>$SCRATCH</code> is the session scratchpad directory. Repo rules: 100% docstrings, British spelling (cspell), <code>impact</code> before editing each symbol, <code>detect_changes</code> before each commit, tests saved to a file then grepped.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<ol>
+<li>An export already running (<code>isExporting</code>, window started in the past) with under 10 minutes left must not be cut off: the length test is <code>end - start</code> of the trial, not time remaining. Pinned in Task 1.</li>
+<li>A scanned export window shorter than the minimum must still evaluate the IDLE option and come out IDLE, not raise or be left as an unevaluated default. Pinned in Task 1.</li>
+<li>A freeze charge (<code>charge_limit == reserve</code> with <code>set_charge_freeze</code>) above 80% is also a band hold on the device and must be penalised. Pinned in Task 2.</li>
+<li>During a band hold with PV exceeding load, no penalty (nothing blocked). Pinned in Task 2.</li>
+<li>A fleet with the flag off (GE) must produce bit-identical <code>metric_keep</code> to main; parity sweep must randomise the new flag. Pinned in Tasks 2 and 3.</li>
+</ol>
+<hr />
+<h3 id="task-1-minimum-export-window-length">Task 1: Minimum export window length</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/config.py</code> (TESLA row of <code>INVERTER_DEF</code>, ~line 2292)
+- Modify: <code>apps/predbat/teslemetry.py</code> (<code>TESLA_CAPABILITIES</code>, ~line 88)
+- Modify: <code>apps/predbat/coordinator.py</code> (<code>OPTIONAL_CAPABILITY_DEFAULTS</code>, line 52, and the validation near line 742-770 if it assumes booleans)
+- Modify: <code>apps/predbat/inverter.py</code> (~line 621, next to <code>inv_reserve_full_only_above_80</code>)
+- Modify: <code>apps/predbat/execute.py</code> (fleet loop ~1771-1889 in <code>fetch_inverter_data</code>)
+- Modify: <code>apps/predbat/predbat.py</code> (defaults ~line 839)
+- Modify: <code>apps/predbat/plan.py</code> (<code>optimise_export</code>, trim loop at line 3578)
+- Create: <code>apps/predbat/tests/test_min_export_length.py</code>
+- Modify: <code>apps/predbat/unit_test.py</code> (import + <code>TEST_REGISTRY</code> entry, quick suite)</p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>inverter.inv_min_export_minutes: int</code> (default 5); <code>PredBat.min_export_minutes: int</code> (fleet max, rounded up to a multiple of 5, default 5); <code>INVERTER_DEF["TESLA"]["min_export_minutes"] = 10</code>; <code>TESLA_CAPABILITIES["min_export_minutes"] = 10</code>; <code>OPTIONAL_CAPABILITY_DEFAULTS["min_export_minutes"] = 5</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>tests/test_min_export_length.py</code>, reusing <code>setup_stubbed_window</code>/<code>_Sim</code> from <code>tests/test_export_gate_nominal.py</code> but with a stub <code>launch</code> that records <code>(export_mode_of(limit), start)</code> for every call and returns a winning <code>_Sim(cost=-100)</code> for TARGET options:</li>
+<li><code>test_tesla_tries_no_export_under_minimum</code>: <code>min_export_minutes = 10</code>, 30-min window; assert every recorded TARGET trial has <code>window["end"] - start &gt;= 10</code>, and a trial with length 10 exists.</li>
+<li><code>test_default_still_tries_five_minutes</code>: <code>min_export_minutes = 5</code>; assert a TARGET trial with <code>end - start == 5</code> exists.</li>
+<li><code>test_short_window_stays_idle</code>: 5-minute window, <code>min_export_minutes = 10</code>; assert no TARGET trial is recorded, at least one IDLE trial is, and <code>chosen()</code> is <code>EXPORT_MODE_IDLE</code>.</li>
+<li><code>test_running_export_not_cut</code>: <code>isExporting = True</code>, window start = <code>minutes_now - 25</code>, end = <code>minutes_now + 5</code>, <code>min_export_minutes = 10</code>; assert the full-window TARGET trial is recorded and chosen.</li>
+<li><code>test_fleet_min_export_is_max</code>: two <code>reset_inverter</code>-style inverters, one with <code>inv_min_export_minutes = 10</code>, one 5 (or 7 to check rounding to 10); after the fleet aggregation assert <code>my_predbat.min_export_minutes == 10</code>. Use whichever existing test helper builds a two-inverter fleet through <code>fetch_inverter_data</code> (search <code>tests/</code> for <code>num_inverters = 2</code>).</li>
+<li><code>test_tesla_definition</code>: <code>INVERTER_DEF["TESLA"]["min_export_minutes"] == 10</code>, <code>TESLA_CAPABILITIES["min_export_minutes"] == 10</code>, and <code>INVERTER_DEF["GE"].get("min_export_minutes", 5) == 5</code>.</li>
+<li>
+<p>Export <code>run_min_export_length_tests(my_predbat) -&gt; bool</code> (True on failure), register as <code>("min_export_length", run_min_export_length_tests, "Minimum export window length per inverter type (#6434)", False)</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify failure</strong>
+  Run (from <code>coverage/</code>): <code>./run_all --test min_export_length &gt; $SCRATCH/min_export.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/min_export.txt</code>
+  Expected: failures (attribute missing / 5-minute trial present).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong></p>
+</li>
+<li><code>inverter.py</code>: <code>self.inv_min_export_minutes = int(INVERTER_DEF[self.inverter_type].get("min_export_minutes", 5))</code>.</li>
+<li><code>execute.py</code> fleet loop: track <code>min_export_minutes = max(min_export_minutes, inverter.inv_min_export_minutes)</code> starting at 5; after the loop publish <code>self.min_export_minutes = int(math.ceil(min_export_minutes / 5.0) * 5)</code>. <code>predbat.py</code> default <code>self.min_export_minutes = 5</code>.</li>
+<li><code>plan.py</code> <code>optimise_export</code>: per loop option, <code>min_len = self.min_export_minutes if loop_mode == EXPORT_MODE_TARGET else 5</code>; <code>loop_start = window["end"] - min_len</code>. IDLE/FREEZE keep 5 so a short window still evaluates IDLE. Update the comment to cite #6434.</li>
+<li>
+<p>Add the TESLA row/capability/default entries; if coordinator validation of <code>capabilities</code> only accepts booleans, accept an int for <code>min_export_minutes</code> and add a coordinator test asserting a TESLA discovery record rebuilds the row with 10.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify pass</strong>, then the neighbours that exercise <code>optimise_export</code> and discovery:
+  <code>./run_all --test min_export_length --test export_gate_nominal --test export_commitment --test coordinator --test teslemetry &gt; $SCRATCH/t1.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/t1.txt</code>
+  Expected: all pass. (Check <code>./run_all --list</code> for the exact coordinator/teslemetry test names.)</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> (after <code>detect_changes</code>): <code>feat(plan): minimum export window length per inverter type, 10 minutes for Powerwall (#6434)</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-2-band-hold-loss-penalty-in-the-python-prediction">Task 2: Band-hold loss penalty in the Python prediction</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/execute.py</code> (fleet loop: <code>inverter_reserve_full_only_above_80</code>)
+- Modify: <code>apps/predbat/predbat.py</code> (default False)
+- Modify: <code>apps/predbat/prediction.py</code> (<code>__init__</code> ~line 217; hold detection ~line 916; ECO branch draw clamp ~line 1290)
+- Create: <code>apps/predbat/tests/test_band_hold_penalty.py</code>
+- Modify: <code>apps/predbat/unit_test.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>inverter.inv_reserve_full_only_above_80</code> (existing).
+- Produces: <code>PredBat.inverter_reserve_full_only_above_80: bool</code> and <code>Prediction.inverter_reserve_full_only_above_80: bool</code>; module constants in <code>prediction.py</code>: <code>BAND_HOLD_MIN_PERCENT = 80</code>, <code>BAND_HOLD_ROUND_UP_PERCENT = 97</code> (exclusive bounds, mirroring <code>teslemetry.SIGNAL_MAX_SETTABLE_RESERVE</code> / <code>SIGNAL_HOLD_ROUND_UP_PERCENT</code> - add a test asserting they match, rather than importing teslemetry into prediction).</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>tests/test_band_hold_penalty.py</code>. Build a <code>Prediction</code> directly (see <code>tests/test_kernel_parity.py</code> <code>make_step_data</code> and <code>run_edge_case_tests</code> for how scalars, <code>load_minutes_step</code>, <code>pv_forecast_minute_step</code> and flat rates are set) with <code>prediction_kernel_enable = False</code>, <code>set_reserve_enable = True</code>, <code>soc_max = 10</code>, <code>soc_kw = 9.3</code>, one charge window covering 120 minutes with limit 93%, constant load 0.5 kW, PV 0, flat import 30.8p:</li>
+<li><code>test_band_hold_penalised</code>: with flag True, <code>metric_keep</code> exceeds the flag-False run by <code>blocked_ac * (1 / (inverter_loss**2 * battery_loss * battery_loss_discharge) - 1) * 30.8</code> within 1e-3, where <code>blocked_ac</code> is the house load the hold moved to the grid over the window (compute it from the flag-False run's <code>import_kwh_house</code> difference against a no-load run, or from 0.5 kW x 2 h when losses are 1.0 — pick the 1.0-loss form for the exact case and a second case with <code>inverter_loss = 0.96, battery_loss = battery_loss_discharge = 0.95</code> asserting only "strictly greater and cost equal").</li>
+<li><code>test_band_hold_cost_unchanged</code>: <code>cost</code>, <code>import_kwh_house</code>, <code>import_kwh_battery</code>, final <code>soc</code> identical between flag True and False.</li>
+<li><code>test_hold_at_80_and_97_not_penalised</code>: limits 80% and 97% (soc_kw 8.0 / 9.7) give identical <code>metric_keep</code> with the flag on and off.</li>
+<li><code>test_freeze_charge_in_band_penalised</code>: <code>set_charge_freeze = True</code>, charge limit equal to reserve percent, <code>soc_kw = 9.0</code>; flag True gives a higher <code>metric_keep</code>.</li>
+<li><code>test_pv_covering_load_no_penalty</code>: PV 1.0 kW, load 0.5 kW, 93% hold: <code>metric_keep</code> identical flag on/off.</li>
+<li><code>test_band_constants_match_teslemetry</code>: <code>prediction.BAND_HOLD_MIN_PERCENT == teslemetry.SIGNAL_MAX_SETTABLE_RESERVE</code> and <code>BAND_HOLD_ROUND_UP_PERCENT == teslemetry.SIGNAL_HOLD_ROUND_UP_PERCENT</code>.</li>
+<li><code>test_fleet_flag_any</code>: two-inverter fleet, one with <code>inv_reserve_full_only_above_80</code> True -&gt; <code>my_predbat.inverter_reserve_full_only_above_80</code> True; both False -&gt; False.</li>
+<li>
+<p>Register <code>("band_hold_penalty", run_band_hold_penalty_tests, "Powerwall 81-96% hold costs its grid top-up losses in metric_keep (#6423)", False)</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify failure</strong>
+  <code>./run_all --test band_hold_penalty &gt; $SCRATCH/band.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/band.txt</code>
+  Expected: FAIL (attribute missing / metric_keep equal).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement in <code>prediction.py</code></strong></p>
+</li>
+<li>Copy the flag in <code>__init__</code> from <code>base</code>.</li>
+<li>Per step, at the existing hold detection (<code>if set_reserve_enable and (soc &gt;= charge_limit_n): reserve_expected = ...</code>), also set <code>band_hold = self.inverter_reserve_full_only_above_80 and BAND_HOLD_MIN_PERCENT &lt; calc_percent_limit(charge_limit_n, soc_max) &lt; BAND_HOLD_ROUND_UP_PERCENT</code>; reset <code>band_hold = False</code> each step where <code>reserve_expected = reserve</code> is reset (~line 832). Use whatever variables the loop already caches (e.g. hoist <code>self.inverter_reserve_full_only_above_80</code> into a local before the loop, as the other flags are).</li>
+<li>In the ECO branch where <code>diff &gt; 0</code>: <code>battery_draw = min(diff, discharge_rate_now_curve_step, inverter_limit, battery_to_min)</code>. When <code>band_hold</code>, compute <code>unclamped = min(diff, discharge_rate_now_curve_step, inverter_limit)</code> and <code>blocked = unclamped - battery_draw</code>; if <code>blocked &gt; 0</code> add <code>blocked * inverter_loss * (1.0 / (inverter_loss * inverter_loss * battery_loss * battery_loss_discharge) - 1.0) * import_rate</code> to <code>metric_keep</code>. Precompute the loss factor once before the loop.</li>
+<li>
+<p>Only the ECO branch is affected; the force-charge branch is not entered while <code>soc &gt;= charge_limit_n</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify pass</strong>
+  <code>./run_all --test band_hold_penalty &gt; $SCRATCH/band.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/band.txt</code>
+  Expected: PASS. Kernel parity will now fail when the flag is True - expected until Task 3; Task 2 tests run with the kernel disabled.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> (after <code>detect_changes</code>): <code>feat(prediction): cost a Powerwall 81-96% hold's grid top-up losses in metric_keep (#6423)</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-3-mirror-the-penalty-in-the-c-kernel">Task 3: Mirror the penalty in the C++ kernel</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/prediction_kernel.cpp</code> (context struct ~line 385; hold detection ~line 1151; ECO draw clamp; <code>PK_ABI_VERSION</code> line 69 -&gt; 15; <code>PK_PARITY_REVISION</code> line 94 -&gt; 25)
+- Modify: <code>apps/predbat/prediction_kernel.py</code> (<code>PkContext._fields_</code> ~line 142, assignment ~line 913, <code>KERNEL_ABI_VERSION</code> line 38 -&gt; 15, <code>KERNEL_PARITY_REVISION</code> line 41 -&gt; 25)
+- Modify: <code>apps/predbat/tests/test_kernel_parity.py</code> (attribute list ~line 104; randomiser ~line 263; edge cases ~line 640)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>Prediction.inverter_reserve_full_only_above_80</code> (Task 2).
+- Produces: <code>PkContext.inverter_reserve_full_only_above_80: int32</code>, placed directly after <code>inverter_support_feedin_first</code> in both the ctypes struct and the C++ struct.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing parity cases</strong></li>
+<li>Add <code>"inverter_reserve_full_only_above_80"</code> to the saved/compared attribute list.</li>
+<li>Randomise it without consuming a new RNG draw (as <code>inverter_support_feedin_first</code> does), e.g. <code>(round(my_predbat.battery_loss_discharge * 1000) % 2) == 0</code>.</li>
+<li>
+<p>Add edge cases <code>band_hold_93</code> (flag on, <code>soc_kw</code> at 93% of <code>soc_max</code>, <code>[93.0]</code> limit over <code>full_window</code>, load 0.5, <code>set_reserve_enable</code> True), <code>band_hold_freeze</code> (flag on, <code>set_charge_freeze</code> True, soc 90%), and <code>band_hold_flag_off</code> (same as <code>band_hold_93</code>, flag off).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify failure</strong>
+  <code>./run_all --test kernel_parity &gt; $SCRATCH/parity.txt 2&gt;&amp;1; grep -n "FAIL\|mismatch\|Error\|passed\|failed" $SCRATCH/parity.txt</code>
+  Expected: mismatch on the band cases (or ABI/revision mismatch once the Python constants are bumped first).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong> the same <code>band_hold</code> flag and blocked-draw penalty in <code>prediction_kernel.cpp</code>, with the loss factor precomputed once per run, bump both ABI and parity constants, rebuild with <code>apps/predbat/build_kernel.sh</code> (see the stale-binary trap in <code>tools/debug-journal.md</code>).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify pass</strong>
+  <code>./run_all --test kernel_parity --test band_hold_penalty &gt; $SCRATCH/parity.txt 2&gt;&amp;1; grep -n "FAIL\|mismatch\|Error\|passed\|failed" $SCRATCH/parity.txt</code>
+  Expected: PASS.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> (after <code>detect_changes</code>): <code>feat(kernel): mirror the band-hold penalty in the C++ prediction kernel (#6423)</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-4-optimiser-level-check-and-full-suite">Task 4: Optimiser-level check and full suite</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/tests/test_band_hold_penalty.py</code>
+- Modify: <code>docs/inverter-setup.md</code> or the Tesla page under <code>docs/</code> (one paragraph each for the 10-minute export floor and the band-hold penalty; find the Powerwall section with <code>grep -rn "Powerwall" docs/*.md</code>)</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the marginal-hold optimiser test</strong> <code>test_marginal_band_hold_planned_only_when_flag_off</code>, the acceptance test for #6423. One scenario, planned twice through the real optimiser (<code>create_predbat()</code>, then the same calculate-plan entry point an existing whole-plan test uses, e.g. in <code>tests/test_optimise_levels.py</code>), differing <strong>only</strong> in <code>inverter_reserve_full_only_above_80</code>:</li>
+<li>Scenario: <code>soc_max = 10</code>, <code>soc_kw = 9.3</code> (93%), <code>set_reserve_enable = True</code>, constant house load 0.5 kW, PV 0; import 30.8p from now until a 16:00-18:00 window, export 34p in that window and 0p elsewhere; one charge window spanning now to 16:00 (the hold candidate) and the 16:00-18:00 export window; <code>metric_battery_cycle = 0</code>, <code>metric_min_improvement = 0</code>, <code>metric_min_improvement_export = 0</code>, PV10/PV90 weights 0, <code>best_soc_keep = 0</code>, losses <code>battery_loss = battery_loss_discharge = 0.97</code>, <code>inverter_loss = 0.97</code>.</li>
+<li>Why it is marginal: holding saves roughly <code>34 x 0.97 - 30.8 ~ 2.2p</code> per kWh moved to the evening, while the band-hold penalty is roughly <code>30.8 x (1/0.97^4 - 1) ~ 4.0p</code> per kWh of house load held. The hold wins with the flag off and loses with it on.</li>
+<li>Flag <strong>off</strong>: assert the chosen plan holds - the day charge window is kept with a limit in 81-96% (<code>calc_percent_limit(charge_limit_best[0], soc_max)</code>), i.e. a <code>HoldChrg</code> through the day.</li>
+<li>Flag <strong>on</strong>: assert the day window is not held in the band - it is removed, or its limit is &lt;= 80 or &gt;= 97.</li>
+<li>Both runs: assert the scenario's rates and load are identical (build the scenario in one helper called twice), so the flag is the only difference.</li>
+<li>
+<p>If the flag-off run does not choose the hold, adjust the export rate within the margin (keep <code>export x 0.97 - 30.8</code> positive and below the penalty) until it does; do not weaken either assertion.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run it</strong>: <code>./run_all --test band_hold_penalty &gt; $SCRATCH/band.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/band.txt</code>. Expected: PASS with Tasks 2-3 in place. Red check: with the penalty line in <code>prediction.py</code> (and the kernel) temporarily disabled, the flag-on assertion must FAIL. Do this by copying the file aside, not with <code>git stash</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Docs</strong> paragraph(s) as above, British spelling.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Full quick suite and pre-commit</strong>
+  <code>./run_all --quick &gt; $SCRATCH/quick.txt 2&gt;&amp;1; grep -n "FAIL\|Error\|passed\|failed" $SCRATCH/quick.txt</code> then <code>./run_pre_commit</code> from the repo root (and <code>git add</code> new files first - pre-commit skips untracked files).
+  Expected: all pass, including <code>debug_cases</code> goldens (no Tesla case should exist; if one does and moves, inspect the diff before accepting).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> (after <code>detect_changes({scope: "compare", base_ref: "main"})</code>): <code>test: optimiser rejects a marginal Powerwall band hold; docs (#6423, #6434)</code></p>
+</li>
+</ul>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

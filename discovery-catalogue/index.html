@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Discovery Catalogue - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Discovery Catalogue";
+        var mkdocs_page_input_path = "discovery-catalogue.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" href="#">Discovery Catalogue</a>
+    <ul class="current">
+    <li class="toctree-l2"><a class="reference internal" href="#what-it-is">What it is</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#where-to-find-it">Where to find it</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#what-each-section-describes">What each section describes</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#conflicts">Conflicts</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#automatic-configuration">Automatic configuration</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#slots">Slots</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#options-a-component-passes">Options a component passes</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#takeover">Takeover</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#a-slot-with-no-inverter_type">A slot with no inverter_type</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#one-inverter-two-components">One inverter, two components</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#the-bindings-in-the-catalogue">The bindings in the catalogue</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#the-hybrid-setting">The hybrid setting</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#the-invert-settings">The invert settings</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#ge-cloud-data-and-ge_cloud_serial">GE Cloud Data and ge_cloud_serial</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#checking-it-against-the-old-configuration">Checking it against the old configuration</a>
+    </li>
+        </ul>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#what-is-and-is-not-redacted">What is, and is not, redacted</a>
+    </li>
+    <li class="toctree-l2"><a class="reference internal" href="#for-developers-the-report-schema">For developers: the report schema</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#the-container-model-and-why-it-is-typed">The container model, and why it is typed</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#inverter-records-and-inverter-definitions">Inverter records and inverter definitions</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#writing-a-reporter">Writing a reporter</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Installing & configuring Predbat</li>
+      <li class="breadcrumb-item active">Discovery Catalogue</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="discovery-catalogue">Discovery Catalogue</h1>
+<h2 id="what-it-is">What it is</h2>
+<p>The discovery catalogue is a single document describing the hardware and accounts Predbat's
+components have actually found on your installation - inverters, EV chargers, cars, electricity
+meters and solar forecast providers - built once at startup from what each component reports about
+itself.</p>
+<p>It exists because a real installation is rarely as simple as one inverter and one tariff: several
+components can each see part of the same physical setup (a GivEnergy inverter visible through both
+GivTCP and GE Cloud, say), or claim the same car slot, and today those situations are resolved
+silently by whichever component happens to run first. The catalogue does not change that behaviour</p>
+<ul>
+<li><strong>nothing about it writes to your configuration, or changes anything Predbat does</strong>, except for the
+inverters of a component that hands their configuration to it (see <a href="#automatic-configuration">Automatic configuration</a>). It only
+makes what was already happening visible, so a maintainer reading a bug report can see the whole
+picture at a glance instead of reconstructing it from log lines, and so a genuine ambiguity (two
+components both claiming the same inverter) is recorded as an observation rather than staying an
+invisible coincidence of startup order.</li>
+</ul>
+<h2 id="where-to-find-it">Where to find it</h2>
+<p><strong>The Discovery page in the web UI.</strong> The quickest way to look: open <strong>Discovery</strong> in the Predbat
+web interface. It shows the per-section record counts, any conflicts, a status for every component,
+and a card per record, with the entity map collapsed behind a toggle and the whole document
+available at the bottom in the same YAML form a debug dump carries.</p>
+<p><strong>The Components page.</strong> To look at one component, click the ⓘ button on its card (or its
+<strong>Discovery</strong> line). The pop-up shows an at-a-glance summary of each device that component
+reported, with the full record folded beneath it. The summary is built from the record's own
+fields, so anything a reporter adds later appears there without a change to the page.</p>
+<p>The page shows <strong>what a bug report would contain</strong> by default: everything the components reported,
+with email addresses removed. "Show raw values" (<code>?raw=1</code>) switches to the document as reported, email addresses included. The
+raw view is labelled on screen and is <strong>not safe to share</strong>: Predbat's web interface has no
+authentication of its own, so treat raw mode the way you already treat the Apps page.</p>
+<p><strong>A debug dump.</strong> Every <code>predbat_debug.yaml</code> (written to <code>debug/</code> when
+<code>switch.predbat_debug_enable</code> is on, and what you normally attach to a bug report) carries the full
+catalogue under a top-level <code>discovery:</code> key. This is the complete document, in the form described
+below: no passwords, keys or email addresses, but every identifier readable.</p>
+<p><strong><code>sensor.predbat_discovery</code>.</strong> This entity carries a summary rather than the full document: its
+state is the total number of records found, and its attributes carry <code>schema_version</code>, <code>generated</code>,
+a per-section count, a status for every component Predbat knows about, and any conflicts observed
+(see below). The full per-section data - which inverter has which entities, and so on - is
+deliberately <strong>not</strong> in the entity's attributes; Home Assistant's recorder writes every attribute
+change to disk, and the full catalogue is tens of kilobytes even on a modest install. Read the debug
+dump for the complete picture.</p>
+<p>The latest report from each component is kept - a new one replaces that component's previous
+report rather than adding to it - and the catalogue is re-assembled fresh each time
+it is actually read. A debug dump always reflects the latest state, including anything reported
+<em>after</em> Predbat started - a rediscovered inverter, a changed tariff, a newly-discovered forecast
+site, a retry that succeeded on a later cycle - not only what was known at the "discovery barrier"
+(the point straight after every component has started or timed out). <code>sensor.predbat_discovery</code> is
+different: its summary is <em>published</em> only once, at that same discovery barrier, and does not
+refresh itself afterwards even though the underlying document it was built from keeps moving -
+restart Predbat, or read a fresh debug dump, to see anything reported later than startup.</p>
+<h2 id="what-each-section-describes">What each section describes</h2>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>What it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>inverters</code></td>
+<td>Battery inverters and PV-only devices - type, composition (direct/gateway/EMS), which functions it serves (<code>solar</code>, <code>battery</code>), its behaviour (<code>capabilities</code>), its fixed ratings under Predbat's own setting names, and every setting Predbat's automatic configuration binds for it (<code>entities</code>)</td>
+</tr>
+<tr>
+<td><code>chargers</code></td>
+<td>EV chargers, cross-linked to the cars they serve</td>
+</tr>
+<tr>
+<td><code>cars</code></td>
+<td>Electric vehicles, cross-linked to the charger that charges them</td>
+</tr>
+<tr>
+<td><code>meters</code></td>
+<td>Electricity (and gas) supply points, each with a direction (<code>import</code>/<code>export</code>) and, where known, a nested tariff record</td>
+</tr>
+<tr>
+<td><code>forecasts</code></td>
+<td>Forecast services and what each one covers: solar providers (Solcast, forecast.solar, Open-Meteo, or your own HA sensors), the carbon intensity forecast for your postcode district, and the Open-Meteo temperature forecast the ML load model reads</td>
+</tr>
+<tr>
+<td><code>programmes</code></td>
+<td>Flexibility enrolments (a VPP, a saving session, a free-electricity event) that emit events and may constrain Predbat, cross-linked to the meter they apply to</td>
+</tr>
+</tbody>
+</table>
+<p>Deye and Sunsynk cannot tell a PV-only inverter from a hybrid: their APIs give no signal, and
+their automatic configuration treats every discovered inverter as a battery inverter. Their
+records follow that configuration - <code>solar</code> and <code>battery</code> on every inverter - rather than
+evidence about the hardware, and Solis's <code>solar</code> works the same way, since every Solis inverter
+is configured as a PV source. A PV-only unit that has been configured as a battery inverter will
+usually show it in its record: <code>battery</code> among its functions, but no <code>battery_capacity_ah</code> rating
+and no <code>soc_max</code> entity.</p>
+<p>Three reporters populate <code>programmes</code>. Octopus reports a joined Saving Sessions campaign as a
+<code>saving_session</code> programme, and a <code>free_electricity</code> programme once the account has had a Free
+Electricity session (that campaign has no joined flag, so a session is the only evidence). Kraken
+reports an EDF account enrolled in Flextras as a <code>free_electricity</code> programme. Each of these links
+its <code>meter</code> to the account's import meter. Axle reports its VPP enrolment
+as a <code>vpp</code> programme with the effects it has on Predbat: <code>rate_override</code> always, plus
+<code>forces_read_only</code> when <code>axle_control</code> is on. Axle cannot tell which supply point it is enrolled on,
+so its record names no <code>meter</code>. On other installs the section is present as an empty list rather
+than missing from the document.</p>
+<p>A charger integration that knows nothing about the vehicle it charges still reports a car, marked
+<code>flags: ["stub"]</code>, because Predbat indexes cars rather than chargers. A car without that flag is a
+vehicle the integration actually described (Ohme can, when the account names one).</p>
+<p>Every record carries a <code>source</code> field naming the component that reported it, a <code>device_id</code> unique
+within that component, and whichever typed containers below the component chose to populate. Two
+extra top-level sections describe the fleet as a whole rather than any one device:</p>
+<ul>
+<li>
+<p><strong><code>components</code></strong> - a status (<code>ok</code>, <code>no_report</code>, <code>not_started</code> or <code>load_error</code>) for each component
+  that either reported, or was expected to and did not. A component that should be describing your
+  hardware but is not shows up as clearly as one that is. <code>load_error</code> says only <em>that</em> the
+  component failed to start; the reason is an arbitrary exception message, which is free text this
+  document deliberately does not carry - look in the Predbat log, which records it in full
+  alongside a traceback.</p>
+<p>Two kinds of component are deliberately left out, because their silence carries no
+information: one you never configured (its absence is its status - the full registry is in
+<code>components.py</code>), and one that is running fine but has no reporter at all. Most components are
+in that second group - <code>web</code>, <code>ha</code>, <code>chat</code> and the rest are not
+hardware sources and will never report. Listing them all made the map thirty-odd entries of
+which a handful said anything, and buried the case that matters: a component that <em>can</em> report
+and did not
+- <strong><code>observations</code></strong> - things noticed about the assembled picture rather than about any one
+  component: <code>conflicts</code> (see below), <code>resulting_config</code>, the handful of apps.yaml keys
+  (<code>num_inverters</code>, <code>num_cars</code>, <code>inverter_type</code>) discovery can be compared against, and, once
+  automatic configuration has run, <code>bindings</code> (see
+  <a href="#automatic-configuration">Automatic configuration</a>)</p>
+</li>
+</ul>
+<h3 id="conflicts">Conflicts</h3>
+<p><code>observations.conflicts</code> records situations that today resolve silently by whichever component
+happened to run first - the catalogue observes them, it does not resolve them:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Fires when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>duplicate_serial</code></td>
+<td>Two components claim the same hardware serial - including a serial a gateway record fronts on behalf of the batteries behind it, not only the serial identifying the record itself</td>
+</tr>
+<tr>
+<td><code>multiple_inverter_sources</code></td>
+<td>More than one component reports an inverter record at all (e.g. both GivTCP and GE Cloud)</td>
+</tr>
+<tr>
+<td><code>multiple_import_meters</code></td>
+<td>More than one component reports an import meter</td>
+</tr>
+<tr>
+<td><code>contested_car_slots</code></td>
+<td>A car is reported by a component that reports no charger, alongside a component that reports both a charger and a car - two components with a different idea of what should occupy a car slot</td>
+</tr>
+</tbody>
+</table>
+<h2 id="automatic-configuration">Automatic configuration</h2>
+<p>Discovery is more than an observer for the components that hand their inverter configuration to it:
+it configures their inverters from their inverter records. Only <strong>GE Cloud</strong> (<code>ge_cloud_automatic</code>)
+does so far, and it no longer writes any inverter setting itself. Every other component with an
+automatic option still configures itself as before, and running one of them alongside GE Cloud is not
+supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
+here runs, except the site-wide <code>inverter_hybrid</code> rule (see <a href="#the-hybrid-setting">The hybrid setting</a>).</p>
+<h3 id="slots">Slots</h3>
+<p>Each inverter Predbat drives is a <strong>slot</strong>: index <code>N</code> of every per-inverter list in <code>apps.yaml</code>
+(<code>inverter_type</code>, <code>charge_rate</code>, <code>soc_percent</code>, ...). Slots are given out in this order:</p>
+<ol>
+<li><strong>Manual slots first.</strong> For each index below the <code>num_inverters</code> you wrote in <code>apps.yaml</code>
+   (default 1), the slot is yours when <code>apps.yaml</code> gives it both an <code>inverter_type</code> and a way to
+   control it (an entity on a setting Predbat writes, a <code>givtcp_rest</code> URL, or a control service).
+   Discovery never writes to a manual slot, unless it takes it over, or clears it because it names
+   the same serial as another manual slot discovery took over (see Takeover below).</li>
+<li><strong>Then the discovered inverters</strong>, components in name order and records in report order, each
+   taking the lowest free slot.</li>
+<li><strong>At most four slots.</strong> An inverter with no slot left is not configured, and a warning says so.</li>
+</ol>
+<p>A slot is <strong>sticky</strong>: once an inverter has one it keeps it while the fleet stays the same, so a second
+inverter found later is added in the next free slot and the first is not rewritten. A slot is released
+only when its component reports again, still with at least one inverter, but no longer with that one; a
+component that stops, or reports no inverter at all, keeps its inverters configured - though they can
+still move down when an inverter below them is released.</p>
+<p>When an inverter is released the slots <strong>compact</strong>: each discovered inverter above the gap moves down,
+keeping its order, so no empty slot is left below one in use, and each move is logged as <code>Warn:
+Coordinator: Inverter slot N moved to slot M: &lt;component&gt; inverter &lt;device_id&gt; closes the gap left by a
+device that is no longer reported</code>. A slot you configured by hand is <strong>pinned</strong>: it never moves, and
+neither does a discovered inverter that took one over by serial; the moving inverters fill in around
+them. Per-inverter tuning lists that discovery does not write (such as <code>inverter_limit_charge</code>) stay at
+their indexes, so an inverter that moves down picks up the entry of the one that has gone - as the old
+automatic configuration, which always rebuilt from slot 0, did. The same holds for a kept setting's
+<code>apps.yaml</code> entries (<code>inverter_mode</code> and <code>export_limit</code>): they stay at their indexes, so an inverter that
+moves down takes the entry you wrote for the inverter that was in its new slot, as the old automatic
+configuration did when it kept your whole value.</p>
+<p>Within its slot an inverter's bindings follow every change in its component's report, so a register that
+appears or disappears rebinds that slot while Predbat runs, where the old automatic configuration bound
+once. Only differences are written: a pass with nothing new writes nothing and logs nothing, and each slot
+it does change is logged as <code>Coordinator: inverter slot N configured from &lt;component&gt; (&lt;device_id&gt;)</code>.</p>
+<p>Where a setting is not tied to one inverter the lists are written the way the old automatic
+configuration wrote them. <code>load_today</code>, <code>import_today</code>, <code>export_today</code> and <code>pv_today</code> are summed
+whatever their length, so they hold each slot's entry in slot order with unbound slots left out
+(one entry on a shared CT clamp or behind an EMS). <code>pv_power</code> stays indexed by slot, with <code>0</code> for a
+slot that binds nothing. Entries you put past your own <code>num_inverters</code> in any of these are your
+extras and are kept, after the slots' entries; with <code>ge_cloud_automatic_split_pv</code> the PV-only
+devices' entries follow them. <code>battery_temperature_history</code> is set once, from the lowest-numbered
+discovered slot.</p>
+<h3 id="options-a-component-passes">Options a component passes</h3>
+<ul>
+<li><strong>Skipped settings</strong> are left exactly as <code>apps.yaml</code> has them: GE Cloud skips <code>load_today</code> when
+  <code>ge_cloud_load_today_ignore</code> is set. A skipped summed setting such as <code>load_today</code> is left alone as a
+  whole - no slot's entry, extra or PV-only device is added to it, whatever your <code>num_inverters</code>.</li>
+<li><strong>Kept settings</strong> yield to a value you wrote in <code>apps.yaml</code> for that slot: for GE Cloud,
+  <code>inverter_mode</code> and <code>export_limit</code>, the same keys the old configuration never overwrote. A single value
+  (not a list) for one of them in <code>apps.yaml</code> is kept as it is, for every inverter.</li>
+<li><strong>PV-only devices</strong> contribute their <code>pv_power</code> and <code>pv_today</code> only when GE Cloud's
+  <code>ge_cloud_automatic_split_pv</code> is on. If their component then reports no devices at all, those entries
+  drop out until its next good report; the inverter slots are kept.</li>
+</ul>
+<h3 id="takeover">Takeover</h3>
+<p>A manual slot whose entities name a discovered inverter's serial (casefolded, six characters or more,
+found in any per-inverter entry of that slot, or in <code>ge_cloud_serial</code> for slot 0) is the same
+inverter configured twice. Entries are read as Predbat reads them, with <code>{geserial}</code>-style templates
+filled in from your other settings, so the template's <code>sensor.ge_inverter_{geserial}_...</code> entities name
+the serial you set in <code>geserial</code>. A template naming a <code>re:</code> pattern that has not matched yet when
+discovery first runs is not filled in. Your settings are read only that once, so it cannot name a serial
+until Predbat next starts with the pattern already matched. Discovery takes the slot over and says so:</p>
+<pre><code class="language-text">Warn: Coordinator: Inverter slot 0: gecloud inverter ce1234g567 is also configured manually in apps.yaml - discovery is taking over this slot
+</code></pre>
+<p>A GivTCP inverter also takes over the manual slot whose <code>givtcp_rest</code> entry is its own endpoint URL (compared without
+surrounding spaces or a trailing <code>/</code>). On a REST-only install the template's <code>{geserial}</code> entities never resolve, so the URL is
+the only thing naming the inverter:</p>
+<pre><code class="language-text">Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 is also configured manually in apps.yaml - discovery is taking over this slot
+</code></pre>
+<p>So an install still carrying the <code>givenergy_cloud.yaml</code> template bindings for its own serial ends up
+configured exactly as one with no template at all - except for a kept setting such as
+<code>inverter_mode</code>, where your value stays. Any other manual slot naming the same serial is cleared,
+with its own warning. The serials are looked for in your settings as they were before discovery first
+wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
+that shares no serial with a discovered one is never changed.</p>
+<h3 id="a-slot-with-no-inverter_type">A slot with no inverter_type</h3>
+<p>A slot with controls but no <code>inverter_type</code> is not a manual slot: it is free, and a discovered
+inverter can take it. If one is left empty below a configured inverter, the coordinator warns:</p>
+<pre><code class="language-text">Warn: Coordinator: Inverter slot 1 is empty below a configured inverter - it has no inverter_type and Predbat will stop on it
+</code></pre>
+<p>Predbat no longer assumes <code>GE</code> for a missing <code>inverter_type</code>, so that slot stops the cycle with
+<code>inverter_type is not set in apps.yaml</code>, or, while an inverter component is still starting,
+<code>inverter_type is not set yet - waiting for &lt;component&gt; to configure this inverter</code>.</p>
+<p>When a device that held a slot is no longer reported - for example GE Cloud dropping a device that has
+been silent for more than five days - the slots compact (see Slots above), so discovery leaves no hole of
+its own. The one empty slot that can remain is your own: an <code>apps.yaml</code> slot with no <code>inverter_type</code>
+below a slot you configured by hand, once the inverter discovery placed there has gone. It gets the
+warning and errors above; give it an <code>inverter_type</code> or remove it.</p>
+<h3 id="one-inverter-two-components">One inverter, two components</h3>
+<p>When two components that discovery configures report the same inverter - records sharing a serial, or a Gateway record and the
+inverters behind it - discovery configures it once, from one of them:</p>
+<ul>
+<li>A record that describes how the hardware is driven more completely wins: an EMS record over a Gateway record over a plain
+  inverter record, since driving the inverters behind an EMS or Gateway directly would fight it.</li>
+<li>Then the local connection (<code>connection: local</code>, GivTCP) over the cloud (GE Cloud).</li>
+</ul>
+<p>The other records wait on standby: they are not configured, and they are listed under <code>observations.bindings.standby</code> with the
+source configuring that inverter instead and the slot it uses. The log says so once:</p>
+<pre><code class="language-text">Coordinator: inverter slot 0: ce1234g567 is reported by givtcp (local) and gecloud (cloud) - configured from givtcp
+Coordinator: inverter slot 0: ce1234g567 is reported by givtcp as direct but by gecloud as ems - configured from gecloud, givtcp cannot drive it as ems yet
+</code></pre>
+<p>An inverter keeps its slot when the source configuring it changes. GivTCP records carry their endpoint URL as
+<code>hardware_ids.rest_url</code>, which is how a manual <code>givtcp_rest</code> slot is matched.</p>
+<h3 id="the-bindings-in-the-catalogue">The bindings in the catalogue</h3>
+<p>The result of each pass is in the catalogue as <code>observations.bindings</code>, and every inverter record that
+has a slot carries a <code>slot</code> field (abridged here):</p>
+<pre><code class="language-yaml">observations:
+  bindings:
+    inverters:                  # the index in this list is the slot
+      - slot: 0
+        origin: manual          # manual | discovered | free
+        inverter_type: SolisCloud
+        settings: {charge_rate: {entity_id: number.solis_charge}}
+      - slot: 1
+        origin: discovered
+        source: gecloud
+        device_id: gecloud:ce1234g567
+        inverter_type: GEC
+        serials: [ce1234g567]
+        settings: {charge_rate: {entity_id: number.predbat_gecloud_ce1234g567_battery_charge_power, access: rw}}
+    site:
+      settings: {battery_temperature_history: {entity_id: sensor.predbat_gecloud_ce1234g567_battery_temperature, access: r}}
+      extras: {}                # summed-setting entries that belong to no slot
+</code></pre>
+<h3 id="the-hybrid-setting">The hybrid setting</h3>
+<p>Predbat's <code>inverter_hybrid</code> switch says whether your inverters are hybrids (PV on the inverter's own DC
+inputs) rather than AC coupled. Discovery sets it from the inverter records' <code>hybrid</code> field, counting
+only components whose automatic configuration is on (their report carries <code>automatic: true</code>) and only
+the inverters they drive (records with an <code>inverter_type</code>; PV-only devices do not count):</p>
+<ul>
+<li>any inverter reported as not hybrid (<code>hybrid: false</code>) turns the switch <strong>off</strong>;</li>
+<li>otherwise, any inverter reported as hybrid (<code>hybrid: true</code>) turns it <strong>on</strong>;</li>
+<li>otherwise, when no inverter says either way, the switch is left as it is.</li>
+</ul>
+<p><a href="../apps-yaml/#inverter_hybrid_override"><code>inverter_hybrid_override</code></a> in <code>apps.yaml</code> comes first: a single value holds the switch
+at that value and the records are not read, and a per-inverter list replaces the verdict of the inverter in each slot it gives
+<code>true</code> or <code>false</code> for (named <code>inverter_hybrid_override[&lt;slot&gt;]</code> in the log), including an inverter you configured by hand, before
+the rule above runs.</p>
+<p>The rule runs whenever a component's report changes, whether or not that component hands its slots to
+discovery, and it writes only when the switch differs from its result. A change is logged once, naming
+the inverters that decided it:</p>
+<pre><code class="language-text">Coordinator: inverter_hybrid set off - gecloud:fd2445g166 reports it is not a hybrid inverter
+</code></pre>
+<p>If you turn the switch back yourself, the next change in a report sets it again (including after every restart,
+since each restart files a fresh report).
+An inverter whose report stops giving <code>hybrid</code> keeps the last value it gave while its component still reports it,
+so a reply that briefly lacks the model does not flip the switch; an inverter that leaves the report no longer counts.
+A write that fails is logged as <code>Warn: Coordinator: could not set inverter_hybrid: &lt;reason&gt;</code> and tried again on the next
+change.</p>
+<p>Discovery is the only writer: the components that used to set <code>inverter_hybrid</code> themselves (GE Cloud,
+Gateway, AlphaESS, Sigenergy and Teslemetry) no longer do. Each component reports <code>hybrid</code> only from
+evidence it has:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Evidence</th>
+<th><code>hybrid</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GE Cloud, GivTCP, Gateway</td>
+<td>the GivEnergy model name (GE Cloud's device model, GivTCP's <code>Invertor_Type</code>, the Gateway's <code>inv.model</code>). An <code>ems</code> or <code>gateway</code> record - GE Cloud's or the Gateway hub's - is always <code>false</code>, since a GivEnergy Gateway fronts All-in-Ones or AC3s and an EMS AC-coupled inverters; a directly connected unit is judged from its own model</td>
+<td><code>true</code> for a model containing <code>hybrid</code> (checked first); otherwise <code>false</code> for a model containing <code>ac</code> or <code>aio</code>, or any spelling of all-in-one, and <code>true</code> for an <code>HY</code> model token such as <code>GIV-HY5.0</code>, <code>GIV-3HY-11</code> or <code>ALPS HY-6.0-GL</code>; unknown otherwise - no model, a coordinator's own model (<code>gateway</code>, or <code>ems</code> as a whole word), a PV-only unit, a Polar (not supported), or a name that is not a model class (for example a Gateway hub reporting its network-scan name, <code>GivEnergy WJ2330G027</code>), so the switch keeps your value</td>
+</tr>
+<tr>
+<td>AlphaESS</td>
+<td>its AC-coupled detection, per serial</td>
+<td><code>false</code> when AC coupled, <code>true</code> when hybrid; the last decided verdict is held (and cached with the ratings), so an undecided reading never changes it</td>
+</tr>
+<tr>
+<td>Sigenergy</td>
+<td>its AC-coupled detection from the lifetime totals, per system</td>
+<td><code>false</code> when they show PV only from a third-party inverter, <code>true</code> when they show PV on the Sigenergy inverter's own strings; unknown while undecided (no PV history yet)</td>
+</tr>
+<tr>
+<td>Teslemetry</td>
+<td><code>teslemetry_hybrid</code>, then the model</td>
+<td>your <code>teslemetry_hybrid</code> when set; otherwise <code>true</code> for a Powerwall 3 and <code>false</code> for anything else, including an unknown model</td>
+</tr>
+<tr>
+<td>Hanchu</td>
+<td>the AC-coupled field (<code>bypMeterSwitch</code>)</td>
+<td><code>false</code> when it says AC coupled, else <code>true</code> when the field is present</td>
+</tr>
+<tr>
+<td>Enphase</td>
+<td>AC batteries</td>
+<td><code>false</code> when the site reports AC batteries (<code>hasEncharge</code> / <code>hasAcb</code>); unknown otherwise</td>
+</tr>
+<tr>
+<td>SolaX</td>
+<td>the residential model code (a commercial unit's code says nothing)</td>
+<td><code>false</code> for the AC models (X1-AC, A1-AC-G2), <code>true</code> for the Hybrid models; unknown otherwise</td>
+</tr>
+<tr>
+<td>Solis</td>
+<td>the <code>machine</code> range</td>
+<td><code>true</code> for EH and RHI, <code>false</code> for EA and RAI; unknown otherwise</td>
+</tr>
+<tr>
+<td>Fox</td>
+<td><code>deviceType</code> / <code>productType</code></td>
+<td><code>false</code> for AC1 and AC3, <code>true</code> for H1, H3 and KH; unknown otherwise, or when the two disagree</td>
+</tr>
+<tr>
+<td>Growatt</td>
+<td>the device model</td>
+<td><code>true</code> for SPH, <code>false</code> for SPA; unknown otherwise</td>
+</tr>
+<tr>
+<td>Deye, Sunsynk</td>
+<td>none - their APIs give no signal</td>
+<td>unknown</td>
+</tr>
+</tbody>
+</table>
+<p>A component counts only while its automatic configuration is on, so with GE Cloud, GivTCP, Hanchu,
+Enphase, SolaX, Solis, Fox or Growatt in automatic mode, or the Predbat Gateway (unless <code>gateway_display_only</code> is set),
+the inverter now sets <code>inverter_hybrid</code> - from its model, or for Hanchu its AC-coupled field. GivTCP's automatic configuration (<code>givtcp_automatic</code>) is on by
+default, so a GivTCP install now has the switch set from its <code>Invertor_Type</code>. A value you set by hand is put
+back on the next changed report (including after every restart); set <a href="../apps-yaml/#inverter_hybrid_override"><code>inverter_hybrid_override</code></a> to manage the switch
+yourself - a single value holds it, a per-inverter list stands in for what chosen inverters report.</p>
+<h3 id="the-invert-settings">The invert settings</h3>
+<p><code>battery_power_invert</code>, <code>grid_power_invert</code> and <code>load_power_invert</code> tell Predbat to flip the sign of
+the matching power sensor. For every discovered slot discovery writes each one from that slot's
+record: <code>true</code> where the record marks the <code>battery_power</code>, <code>grid_power</code> or <code>load_power</code> entity
+<code>invert: true</code>, otherwise <code>false</code>. They are lists indexed by slot, like the other per-inverter settings.
+GE Cloud marks nothing inverted, so it now writes an explicit <code>false</code> per slot where the old
+configuration left these keys unset - which Predbat reads the same way, and which the comparison with
+the old configuration treats as matching.</p>
+<p>Discovery owns these settings on its slots, so a value you set in <code>apps.yaml</code> is replaced there: a
+single value counts for every slot, a list entry for its own slot. When your value differs from what
+discovery writes, it says so once:</p>
+<pre><code class="language-text">Warn: Coordinator: Inverter slot 0: grid_power_invert is True in apps.yaml but gecloud inverter gecloud:ce1234g567 needs False - discovery sets it; remove it from apps.yaml
+</code></pre>
+<p>If you also have a manual inverter and gave a single value, that value is your manual inverter's
+too, so removing it would flip that inverter's sign. The warning then tells you to give the setting as a
+list with one entry per inverter instead, such as <code>grid_power_invert: [true, false]</code>, keeping your
+manual inverter's value at its slot.</p>
+<p>Manual slots keep what <code>apps.yaml</code> gives them. A single value (not a list), as some templates write
+it, still applies to every manual inverter. An invert setting also follows the setting it describes:
+where <code>battery_power</code>, <code>grid_power</code> or <code>load_power</code> is skipped, or kept with your own <code>apps.yaml</code> value
+for that slot, the entity is yours, so its invert setting keeps your entry rather than the record's.</p>
+<h3 id="ge-cloud-data-and-ge_cloud_serial">GE Cloud Data and <code>ge_cloud_serial</code></h3>
+<p>GE Cloud no longer sets <code>ge_cloud_serial</code> or changes <code>ge_cloud_data</code>. The GE Cloud Data component
+(<code>ge_cloud_data</code>) works out for itself what to download:</p>
+<ul>
+<li><strong>Its serial</strong> is your <code>ge_cloud_serial</code> when you set one; otherwise it takes it from GE Cloud's
+  inverter records - the record in the lowest slot, or the first reported when GE Cloud is not
+  configuring the inverters, using its first battery when it is a gateway and its own serial otherwise,
+  which is the battery the old configuration chose. It looks the serial up
+  before each download, so a GE Cloud report that arrives after GE Cloud Data starts is still used.
+  Only when there is neither your setting nor a serial from GE Cloud after its first ten minutes does
+  it log <code>GE Cloud Data has no serial to download history for</code>.</li>
+<li><strong>When GivEnergy Cloud Direct reports a GivEnergy EMS</strong> (a GE Cloud record with <code>composition: ems</code>) it
+  declines to run, logging
+  <code>GECloud: GE Cloud Data is not used behind a GivEnergy EMS - skipping the history download</code> once,
+  and Predbat takes its load history from <code>load_today</code>, exactly as if <code>ge_cloud_data</code> were off. It
+  resumes by itself when the EMS is no longer reported. Your <code>ge_cloud_data</code> setting is never changed.</li>
+</ul>
+<h3 id="checking-it-against-the-old-configuration">Checking it against the old configuration</h3>
+<p>After a pass that changed one of its slots, GE Cloud compares what discovery wrote with what its old
+automatic configuration would have written, and logs <code>Info: GECloud: discovery configuration matches
+the previous automatic configuration</code> when they agree. A difference it expects is logged at <code>Info</code>
+with its reason: the pause and discharge-target controls, which discovery binds only for an inverter
+that has the register while the old code bound them for every inverter when any had it; <code>givtcp_rest</code>,
+which the old code deleted outright and discovery clears only in its own slots; and a user-kept or
+(behind an EMS) placeholder setting. A skipped setting is not compared at all. An inverter the old
+configuration would have configured but discovery gave no slot is a <code>Warn: GECloud: discovery gave
+inverter N (&lt;serial&gt;) no slot ...</code> line. Anything else is a <code>Warn: GECloud: discovery set ...</code>
+line, and worth a bug report.</p>
+<h2 id="what-is-and-is-not-redacted">What is, and is not, redacted</h2>
+<p>Only <strong>credentials and email addresses</strong> are kept out of the catalogue. Everything else a component
+reports is published exactly as reported (maintainer decision, 2 Nov 2026):</p>
+<ul>
+<li><strong>Never included:</strong> a password, an API key, a token or any other field whose name reads as a
+  credential (<code>api_key</code>, <code>password</code>, <code>token</code>, ...). Validation refuses such a field outright,
+  wherever it is nested, so it never reaches the assembled catalogue.</li>
+<li><strong>Removed:</strong> an email address, wherever a component put it - a value, an entity id, a dict key -
+  is replaced with <code>&lt;email&gt;</code> in the debug dump, the web page and <code>sensor.predbat_discovery</code>. Only
+  the raw web view (<code>?raw=1</code>) shows it.</li>
+<li><strong>Readable:</strong> every identifier - hardware serials, MPANs, account numbers, site, plant and system
+  ids, charger ids, Intelligent device ids - along with location fields, firmware, models, tariff
+  and product codes, and entity ids. Identifiers are what make a record useful: they let you match
+  it to your own hardware and dashboard, and they are what anything configuring Predbat from the
+  catalogue needs to re-bind an entity. Earlier versions replaced account identifiers with <code>#</code>
+  tokens; they no longer do.</li>
+</ul>
+<p>Bear that in mind before attaching a dump to a public issue: it carries your serial numbers, MPAN
+and account ids.</p>
+<h2 id="for-developers-the-report-schema">For developers: the report schema</h2>
+<p>A component describes what it found by implementing <code>build_discovery()</code>, returning a plain dict:</p>
+<pre><code class="language-python">def build_discovery(self):
+    return {
+        &quot;automatic&quot;: self.automatic,   # whether THIS component wired apps.yaml to what it found
+        &quot;inverters&quot;: [...],            # any section keys you have records for - omit the rest
+    }
+</code></pre>
+<p>and reporting it - typically once per <code>run()</code> cycle - via the base class helper:</p>
+<pre><code class="language-python">self.report_discovery(report)
+</code></pre>
+<p>which routes to <code>Coordinator.report(component_name, report)</code> if a coordinator is running, and is a
+safe no-op otherwise (the standalone CLI harnesses have no registry at all). The coordinator
+validates the report - see the container model below - keyed on <code>component_name</code>
+(<code>ComponentBase</code> sets this to your registry key automatically), and a later <code>report()</code> call for the
+same component fully replaces its previous one; there is no need to compute a diff yourself.</p>
+<p>A record needs a <code>device_id</code> (a string, unique within your component - anything else is dropped
+with a warning) plus whichever <em>structural</em> fields that section defines (<code>inverter_type</code>,
+<code>direction</code>, <code>serves_cars</code>, ...) and <em>containers</em> you have facts for.</p>
+<h3 id="the-container-model-and-why-it-is-typed">The container model, and why it is typed</h3>
+<p>Rather than trying to name every field a future reporter might need, the schema instead defines a
+small set of <strong>containers</strong>, each declaring the <em>type</em> of value it accepts:</p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th>Accepts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hardware_ids</code></td>
+<td>Short strings</td>
+</tr>
+<tr>
+<td><code>info</code></td>
+<td>Short strings, no <code>@</code></td>
+</tr>
+<tr>
+<td><code>ratings</code></td>
+<td>Numbers and booleans, keyed by Predbat's setting name where one exists (<code>inverter_limit</code>, <code>export_limit</code>, <code>import_limit</code>, <code>battery_rate_max</code>, <code>soc_max</code>, <code>battery_min_soc</code>)</td>
+</tr>
+<tr>
+<td><code>coverage</code></td>
+<td>A number/boolean, or a list of lowercase tokens</td>
+</tr>
+<tr>
+<td><code>entities</code></td>
+<td>An entity descriptor: <code>access</code> (<code>rw</code> or <code>r</code>, required), exactly one of <code>entity_id</code> or a fixed <code>value</code>, and typed fields such as <code>domain</code>, <code>unit</code>, <code>format</code>, <code>min</code>/<code>max</code>, <code>invert</code></td>
+</tr>
+<tr>
+<td><code>capabilities</code></td>
+<td><code>true</code>/<code>false</code> for the seven behaviour keys of an inverter definition (<code>support_charge_freeze</code>, <code>support_discharge_freeze</code>, <code>support_feedin_first</code>, <code>can_span_midnight</code>, <code>charge_discharge_with_rate</code>, <code>charge_control_immediate</code>, <code>target_soc_used_for_discharge</code>) and the optional <code>reserve_above_soc_charges_from_grid</code>, <code>reserve_full_only_above_80</code> and <code>reserve_via_discharge_rate</code>; and a positive whole number of minutes for <code>min_export_minutes</code></td>
+</tr>
+<tr>
+<td><code>account_ids</code></td>
+<td>Any scalar: an identifier that names your account or site rather than hardware (an MPAN, an account number, a site id)</td>
+</tr>
+<tr>
+<td><code>functions</code> / <code>flags</code> / <code>effects</code></td>
+<td>Lists of short lowercase tokens</td>
+</tr>
+</tbody>
+</table>
+<p>A value that does not fit its container's declared type is silently <strong>dropped</strong>, not coerced and
+not raised as an error - a string offered to <code>ratings</code>, or free text over 64 characters offered to
+<code>info</code>, simply never reaches the assembled catalogue. The one key typed differently inside its container is
+<code>min_export_minutes</code> in <code>capabilities</code>: it takes a positive whole number, and <code>true</code>/<code>false</code> or any other value is
+dropped the same way. This is the actual safety property the design
+rests on: it does not depend on enumerating every dangerous field name a component might one day
+introduce, because a container that only accepts numbers structurally cannot carry a name, an
+address or a pasted credential, however the schema grows. Choose whichever container matches the
+<em>kind</em> of fact you are reporting, not the one that happens to accept the value you have.</p>
+<h3 id="inverter-records-and-inverter-definitions">Inverter records and inverter definitions</h3>
+<p>An inverter record holds enough to rebuild that inverter's definition - the per-type table
+(<code>INVERTER_DEF</code>) that tells Predbat how to drive it. <code>capabilities</code> carries its behaviour; whether it
+has a reserve, a target SoC, charge/discharge enable switches, idle times or a timed pause follows
+from which settings <code>entities</code> binds to a writable (<code>rw</code>) entity; and protocol detail such as the time
+format or whether the charge rate is set in watts or amps is read from those entities' descriptors.
+A setting Predbat replaces with a placeholder for this inverter type - the Solis Modbus (<code>GS</code>) type's
+<code>reserve</code>, say - is left out of <code>entities</code>.</p>
+<p>The structural field <code>hybrid</code> says whether the inverter is a hybrid: <code>true</code> (PV on its own DC inputs),
+<code>false</code> (AC coupled, or a battery-only unit), or left out when the component cannot tell. It must be a
+bool - anything else is dropped with a warning - and <code>false</code> is a fact, kept like any other value. It
+feeds the <code>inverter_hybrid</code> rule (see <a href="#the-hybrid-setting">The hybrid setting</a>); pass it to
+<code>inverter_record(..., hybrid=...)</code>. See the design in
+<code>docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md</code>.</p>
+<p>The structural field <code>connection</code> says how the component reaches the device: <code>local</code> (its own
+connection on your network) or <code>cloud</code> (a vendor's cloud API). Every inverter record Predbat drives
+must carry it; any other value is dropped with a warning. When two components report the same inverter,
+discovery configures it from one of them and prefers the local one (see the design in
+<code>docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md</code>). Pass it to
+<code>inverter_record(..., connection=...)</code>; it is a constant per component:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th><code>connection</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GivTCP, Gateway</td>
+<td><code>local</code></td>
+</tr>
+<tr>
+<td>AlphaESS, Deye, Enphase, Fox, GE Cloud, Growatt, Hanchu, Sigenergy, Solis, SolaX, Sunsynk, Teslemetry</td>
+<td><code>cloud</code></td>
+</tr>
+</tbody>
+</table>
+<p>The structural field <code>online</code> says whether the component currently holds fresh data for the device: its
+last read succeeded and the data is no more than 10 minutes old. It must be a bool, and is left out by a
+component that does not say. GivTCP and GE Cloud report it.</p>
+<h3 id="writing-a-reporter">Writing a reporter</h3>
+<p>A component reports by defining <strong><code>build_discovery()</code></strong>, returning its report dict - or <code>None</code> when
+it has not discovered enough to describe yet (no serial, no account) - and calling
+<strong><code>self.refresh_discovery()</code></strong> once per <code>run()</code> cycle, unconditionally. That is the whole contract.
+<code>ComponentBase.refresh_discovery()</code> owns the reporting loop itself, and with it three rules the
+first five reporters each had to remember, and between them got wrong more than once:</p>
+<ul>
+<li><strong>A report is rebuilt and compared in full on every call</strong>, never keyed on a hand-maintained
+  snapshot of whatever <code>build_discovery()</code> reads. Such a key has to be kept in step with the build
+  by hand, and when it drifts the report freezes in its first, incomplete state for the life of the
+  process. Comparing the built report cannot drift, and needs no completeness check either: a
+  report that fills in later simply differs from the stored one and replaces it. Builds are dict
+  work over data already in hand, so rebuilding to compare costs nothing measurable, and nothing is
+  filed unless something actually moved.</li>
+<li><strong>The marker only advances after a report is filed</strong>, never on the failure path, so a transient
+  failure is retried next cycle. This is why the call must sit <em>outside</em> any one-shot <code>if first:</code>
+  gate: <code>first</code> flips to False forever the instant <code>run()</code> returns True, so a single failed cycle
+  inside it could never be retried.</li>
+<li><strong>A failure is caught and logged, never raised.</strong> An observer must not be able to degrade the
+  health of the component it observes - an exception escaping <code>run()</code> withholds the success
+  timestamp and eventually pushes a healthy component toward unhealthy. It is logged only, never
+  through <code>non_fatal_error_occurred()</code>, which would set <code>had_errors</code> and suppress <code>record_status()</code>.</li>
+</ul>
+<p>Two rules remain yours to follow:</p>
+<ol>
+<li>
+<p><strong>Report only entities that actually exist in the state store, never every entry in a static
+   table.</strong> An entity spec describes what a component <em>can</em> publish, not what it <em>has</em> published on
+   this particular install with this particular firmware version. Pass your descriptors through
+   <code>self.discovery_entities(descriptors)</code>, which keeps only those Home Assistant has actually seen -
+   claiming an entity exists that Home Assistant has never seen is worse than omitting it.</p>
+</li>
+<li>
+<p><strong>Never invent a record to resolve a cross-link - a dangling one is fine.</strong> A device can point at
+   another with a cross-link field (<code>measures_meter</code>, <code>charged_by</code>, ...) without the thing on the
+   other end existing as a record in its own right. GE Cloud's CT-clamp cross-link is the clearest
+   example: a battery can report which meter serial its own clamp measures without a <code>meters</code>
+   section record ever being fabricated for that clamp, because a CT clamp is not itself a billing
+   supply point. Resolving a dangling cross-link against a genuine record reported by another
+   component is exactly what <code>observations</code> is for - it is not this reporter's job to guess one into
+   existence.</p>
+</li>
+</ol>
+<p>For the <code>inverters</code> section, build each record with <code>inverter_record()</code> from <code>coordinator.py</code>
+rather than assembling the dict by hand. It takes the section's fields as keyword-only parameters and
+omits whatever is unset or empty, so a reporter can pass everything it gathered without writing
+its own <code>if info: record["info"] = info</code> ladder. A mistyped field name is a <code>TypeError</code> at the
+call site rather than a key silently dropped from a user's dump.</p>
+<p>For <code>chargers</code> and <code>cars</code>, use <code>charger_record()</code> and <code>car_record()</code> the same way. A charger with
+no vehicle data at all can use <code>charger_with_stub_car()</code>, which returns the charger and its stub
+car already cross-linked (<code>serves_cars</code> / <code>charged_by</code>).</p>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../components/" class="btn btn-neutral float-left" title="Predbat Components"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../load-ml/" class="btn btn-neutral float-right" title="ML Load Prediction">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../components/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../load-ml/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

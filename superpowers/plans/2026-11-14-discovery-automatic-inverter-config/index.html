@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>Discovery Automatic Inverter Configuration (GE Cloud proof of concept) Implementation Plan - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Discovery Automatic Inverter Configuration (GE Cloud proof of concept) Implementation Plan";
+        var mkdocs_page_input_path = "superpowers/plans/2026-11-14-discovery-automatic-inverter-config.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">Discovery Automatic Inverter Configuration (GE Cloud proof of concept) Implementation Plan</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="discovery-automatic-inverter-configuration-ge-cloud-proof-of-concept-implementation-plan">Discovery Automatic Inverter Configuration (GE Cloud proof of concept) Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> The discovery coordinator builds a per-slot bindings structure from component reports and replays it into args, with GE Cloud as the first opted-in component and its old automatic configuration kept as a checker.</p>
+<p><strong>Architecture:</strong> A new pure module <code>bindings.py</code> holds the three steps that need no state: detect manual slots, build the bindings (allocation), and replay them into args incrementally. <code>Coordinator</code> owns the state (who opted in, the device-to-slot map, the last bindings) and the triggers. GE Cloud's <code>async_automatic_config()</code> is split into a pure <code>_legacy_bindings()</code> plus live side effects; with the switch on it opts in and <code>check_automatic_config()</code> compares the legacy result with what was replayed. Separately, <code>inverter.py</code> stops assuming <code>GE</code> for a missing <code>inverter_type</code>.</p>
+<p><strong>Tech Stack:</strong> Python 3, the repo's own test runner (<code>coverage/run_all</code>, tests registered in <code>TEST_REGISTRY</code> in <code>apps/predbat/unit_test.py</code>), no new dependencies.</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md</code>. Read it first; this plan argues from it.</p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Work on a new branch <code>feat/discovery-automatic-config</code> cut from <code>main</code>. Commit the spec and this plan as the first commit.</li>
+<li>Run tests from <code>coverage/</code>, always to a file, then grep the file: <code>./run_all --test &lt;name&gt; &gt; out_&lt;name&gt;.txt 2&gt;&amp;1; echo exit=$?</code> then <code>grep -n "ERROR\|Traceback\|FAIL" out_&lt;name&gt;.txt</code>. Never pipe test output straight into grep. A pass is <code>exit=0</code> and no matching lines.</li>
+<li>Before editing any existing function, class or method run GitNexus <code>impact({target, direction: "upstream"})</code> and report the blast radius; stop and tell the user on HIGH or CRITICAL. Run <code>detect_changes()</code> before each commit.</li>
+<li>Every function and class needs a docstring (<code>interrogate</code> is at 100%). British English in comments, docs and log text. Line length 250. <code>lower_case_with_underscores</code>.</li>
+<li>New test modules follow the repo pattern: <code>tests/test_&lt;feature&gt;.py</code> exporting one entry function taking <code>my_predbat</code> and returning 0 on success, registered in <code>TEST_REGISTRY</code> as <code>("name", func, "description", False)</code>.</li>
+<li>A test that changes shared state on <code>my_predbat</code> (args, module-level dicts such as <code>INVERTER_DEF</code>) restores it before returning.</li>
+<li>Components read configuration through <code>get_arg()</code>, never <code>self.base.&lt;attr&gt;</code>.</li>
+<li>With <code>discovery_automatic</code> unset or <code>False</code>, no code path added here writes to args. The only behaviour change with the switch off is Task 1.</li>
+<li>The checker and the coordinator's <code>configure()</code> never raise and never call <code>non_fatal_error_occurred()</code> or <code>record_status(..., had_errors=True)</code>; they only log.</li>
+<li><code>./run_pre_commit</code> passes before the final commit; add new words to <code>.cspell/custom-dictionary-workspace.txt</code> and re-stage it.</li>
+<li>End each commit message with <code>Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;</code>.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<p>The inputs the spec implies that are most likely to bite, each pinned by a test in the task named:</p>
+<ol>
+<li><strong>An <code>apps.yaml</code> setting written as a scalar, not a list, on an install that gains a second slot.</strong> A reasonable person expects inverter 0 to keep its value. Task 4, <code>test_replay_scalar_becomes_list</code>.</li>
+<li><strong>GE Cloud's first report arrives before its registers are read, so the record binds little, and the next report fills in.</strong> Expected: no error, the slot is kept, the second pass writes only the new entries, and the checker does not repeat a warning it already gave. Task 5 <code>test_configure_fills_in_on_second_report</code>, Task 6 <code>test_checker_warns_once</code>.</li>
+<li><strong>A report filed from a component thread while the main thread runs a startup pass.</strong> Expected: passes never interleave their writes. Task 5, <code>test_configure_is_serialised</code>.</li>
+<li><strong><code>num_inverters: 2</code> in <code>apps.yaml</code> with only one <code>inverter_type</code> entry and nothing discovered.</strong> Expected: a clear error naming inverter 1, not a silent GivEnergy guess. Task 1, <code>test_inverter_type_missing_second_slot</code>.</li>
+<li><strong>A manual slot bound through an unresolved <code>re:</code> pattern.</strong> Expected: it still counts as a control method, so the slot is manual and is not handed to a discovered inverter. Task 2, <code>test_manual_slot_regex_binding</code>.</li>
+</ol>
+<hr />
+<h2 id="file-structure">File Structure</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>apps/predbat/bindings.py</code> (new)</td>
+<td>Pure functions and constants: binding setting names, manual slot detection, serial scan, allocation into a bindings dict, incremental replay. No coordinator, no component, no logging of its own.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/coordinator.py</code></td>
+<td>State and triggers: <code>allow_automatic()</code>, <code>configure()</code>, the change trigger in <code>report()</code>, slots and bindings in the catalogue.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/component_base.py</code></td>
+<td><code>allow_automatic_config()</code> wrapper.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/config.py</code></td>
+<td><code>discovery_automatic</code> in <code>APPS_SCHEMA</code>.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/predbat.py</code></td>
+<td>The two startup passes in <code>initialize()</code>.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/gecloud.py</code></td>
+<td><code>_legacy_bindings()</code>, the opt-in, <code>check_automatic_config()</code>, <code>GE_CLOUD_KNOWN_DIFFERENCES</code>.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/inverter.py</code>, <code>apps/predbat/plan.py</code></td>
+<td>The assumed <code>GE</code> type removed.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/tests/test_bindings.py</code> (new)</td>
+<td>Unit tests for <code>bindings.py</code>.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/tests/test_discovery_automatic.py</code> (new)</td>
+<td>Coordinator trigger tests and the acceptance tests.</td>
+</tr>
+<tr>
+<td><code>apps/predbat/tests/test_ge_cloud.py</code>, <code>test_inverter.py</code>, <code>test_single_debug.py</code>, <code>test_infra.py</code>, <code>discovery_contract.py</code></td>
+<td>Existing tests and helpers adjusted.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="task-1-retire-the-assumed-inverter-type">Task 1: Retire the assumed inverter type</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/inverter.py</code> (the <code>inverter_type</code> read near line 543; <code>inverter_source_name()</code>, <code>inverter_type_is_assumed()</code>, <code>inverter_type_assumed_name()</code>, <code>inverter_source_hint()</code> near lines 160-215)
+- Modify: <code>apps/predbat/plan.py</code> (the <code>get_arg("inverter_type", "GE", ...)</code> near line 459)
+- Modify: <code>apps/predbat/tests/test_single_debug.py</code> (<code>load_debug_dump</code>)
+- Modify: <code>apps/predbat/tests/test_infra.py</code> (where <code>create_predbat()</code> builds the test args)
+- Test: <code>apps/predbat/tests/test_inverter.py</code> (replace <code>test_inverter_type_default_warning</code>, registered near line 5924)
+- Docs: <code>docs/apps-yaml.md</code> (the <code>### inverter_type</code> section, which says it defaults to <code>GE</code>), <code>docs/inverter-setup.md</code> where it mentions the default</p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>Inverter</code> raises <code>ValueError</code> when <code>get_arg("inverter_type", None, indirect=False, index=self.id)</code> is empty. No other task depends on the names here.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>test_inverter.py</code>, replacing <code>test_inverter_type_default_warning</code> with <code>test_inverter_type_required(test_name, my_predbat)</code>, which saves and restores <code>my_predbat.args["inverter_type"]</code>, <code>givtcp_rest</code>, <code>num_inverters</code> and <code>my_predbat.components</code>, and checks:</li>
+</ul>
+<pre><code class="language-python"># 1. no type, no inverter component: the &quot;must be set&quot; error
+my_predbat.args.pop(&quot;inverter_type&quot;, None)
+try:
+    Inverter(my_predbat, 0)
+    failed = True  # must raise
+except ValueError as e:
+    assert &quot;Inverter 0: inverter_type is not set in apps.yaml&quot; in str(e)
+
+# 2. no type, an inverter component active (stub components.inverter_source_active() -&gt; True,
+#    inverter_source_names() -&gt; [&quot;GivEnergy Cloud Direct&quot;]): the &quot;waiting&quot; error
+#    assert &quot;Inverter 0: inverter_type is not set yet - waiting for GivEnergy Cloud Direct to configure this inverter&quot; in str(e)
+
+# 3. Review Focus 4 - test_inverter_type_missing_second_slot:
+#    args[&quot;num_inverters&quot;] = 2, args[&quot;inverter_type&quot;] = [&quot;GE&quot;]; Inverter(my_predbat, 0) builds,
+#    Inverter(my_predbat, 1) raises with &quot;Inverter 1: inverter_type is not set in apps.yaml&quot;
+
+# 4. args[&quot;inverter_type&quot;] = [&quot;GE&quot;]: builds, and no log line contains &quot;assuming&quot;
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify it fails.</strong> <code>./run_all --test inverter &gt; out_inverter.txt 2&gt;&amp;1; echo exit=$?</code>. Expected: the new test fails because <code>Inverter()</code> builds with an assumed type.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement in <code>inverter.py</code>.</strong> Read the type with a <code>None</code> default. When it is empty, build the message, call <code>self.base.log("Error: " + message)</code> and <code>self.base.record_status("Error: " + message, had_errors=True)</code>, then <code>raise ValueError(message)</code>. Exact messages:</p>
+</li>
+<li>With <code>self.inverter_source_active()</code>: <code>"Inverter {id}: inverter_type is not set yet - waiting for {names} to configure this inverter"</code>, where <code>names</code> is <code>", ".join(components.inverter_source_names())</code>.</li>
+<li>Otherwise: <code>"Inverter {id}: inverter_type is not set in apps.yaml - set inverter_type to match your inverter, see the documentation"</code>.</li>
+</ul>
+<p>Delete <code>inverter_type_is_assumed()</code> and <code>inverter_type_assumed_name()</code>. <code>inverter_source_name()</code> loses its assumed-type branch; <code>inverter_source_hint()</code> always returns its final "check the {} credentials" sentence. In <code>plan.py</code> replace the <code>"GE"</code> default with <code>None</code> (the following <code>INVERTER_DEF.get(inverter_type, {})</code> already copes).</p>
+<ul>
+<li>[ ] <strong>Step 4: Fix what relied on the default.</strong></li>
+<li><code>tests/test_infra.py</code>: set <code>inverter_type</code> to <code>["GE"]</code> once where the fixture's args are built, so tests that never named a type keep their behaviour.</li>
+<li><code>tests/test_single_debug.py</code> <code>load_debug_dump()</code>: after the dump is restored, if <code>"inverter_type"</code> is not in <code>my_predbat.args</code>, set it to <code>["GE"] * num_inverters</code> and print <code>"Note: debug file has no inverter_type, assuming GE for a legacy dump"</code>. This is the only place a default survives (decided by Trefor, 14 Nov 2026).</li>
+<li>
+<p>Grep <code>apps/predbat/tests</code> for <code>inverter_type_is_assumed</code>, <code>inverter_type_assumed_name</code> and <code>"assuming"</code>; update or remove each test of the retired wording.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Run the suites this touches.</strong> <code>./run_all --test inverter</code>, <code>./run_all --test debug_cases</code>, then <code>./run_all --quick</code>, each to its own file. Expected: all pass. A test outside <code>test_inverter.py</code> that fails for lack of a type gets the type in its own setup; list any such test in the commit message.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Update the docs.</strong> <code>docs/apps-yaml.md</code>: <code>inverter_type</code> no longer defaults to <code>GE</code>; it may be left out only when a component configures the inverter automatically (any <code>*_automatic</code> component, or <code>givtcp_rest</code>); otherwise Predbat stops with an error. Same correction in <code>docs/inverter-setup.md</code>. Add a breaking-change line where release notes are drafted if the repo has such a file; otherwise put it in the commit body.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 7: Commit.</strong> <code>git commit -m "feat(inverter): error on a missing inverter_type instead of assuming GE"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-2-bindingspy-settings-manual-slots-and-the-serial-scan">Task 2: <code>bindings.py</code> - settings, manual slots and the serial scan</h3>
+<p><strong>Files:</strong>
+- Create: <code>apps/predbat/bindings.py</code>
+- Create: <code>apps/predbat/tests/test_bindings.py</code>
+- Modify: <code>apps/predbat/unit_test.py</code> (import and register <code>("bindings", test_bindings_all, "Discovery bindings: manual slots, allocation and replay", False)</code>)
+- Modify: <code>apps/predbat/tests/discovery_contract.py</code> (import <code>SITE_SETTINGS</code> from <code>bindings</code> instead of defining it)
+- Modify: <code>apps/predbat/tests/test_discovery_contract.py</code> (one new check, Step 5)</p>
+<p><strong>Interfaces:</strong>
+- Produces, all in <code>bindings.py</code>:</p>
+<pre><code class="language-python">MAX_INVERTERS = 4
+MIN_SERIAL_LENGTH = 6
+SITE_SETTINGS = frozenset({&quot;battery_temperature_history&quot;})
+COMPACT_SETTINGS = (&quot;load_today&quot;, &quot;import_today&quot;, &quot;export_today&quot;, &quot;pv_today&quot;)
+SUMMED_SETTINGS = COMPACT_SETTINGS + (&quot;pv_power&quot;,)
+CONTROL_SERVICE_SETTINGS = (&quot;charge_start_service&quot;, &quot;charge_stop_service&quot;, &quot;discharge_start_service&quot;, &quot;discharge_stop_service&quot;, &quot;charge_freeze_service&quot;, &quot;discharge_freeze_service&quot;)
+BINDING_SETTINGS: frozenset[str]   # see Step 5
+
+def slot_value(value, index):
+    &quot;&quot;&quot;The entry of an args value for one inverter: a list's entry at index (None past its end), a scalar for index 0 only.&quot;&quot;&quot;
+
+def manual_slots(apps_yaml: dict) -&gt; list[dict]:
+    &quot;&quot;&quot;One entry per index below apps_yaml's num_inverters (default 1): {&quot;slot&quot;, &quot;origin&quot;: &quot;manual&quot;|&quot;free&quot;, &quot;inverter_type&quot;}.&quot;&quot;&quot;
+
+def slot_serials(slot: int, apps_yaml: dict, args: dict, serials: list[str]) -&gt; list[str]:
+    &quot;&quot;&quot;Which of `serials` (already casefolded) appear in the strings bound at this slot.&quot;&quot;&quot;
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>test_bindings.py</code> (entry point <code>test_bindings_all(my_predbat)</code>, <code>my_predbat</code> unused):</li>
+</ul>
+<pre><code class="language-python">def test_manual_slot_type_and_control():
+    assert manual_slots({&quot;num_inverters&quot;: 1, &quot;inverter_type&quot;: [&quot;GE&quot;], &quot;charge_rate&quot;: [&quot;number.a_charge_rate&quot;]}) == [{&quot;slot&quot;: 0, &quot;origin&quot;: &quot;manual&quot;, &quot;inverter_type&quot;: &quot;GE&quot;}]
+
+def test_manual_slot_type_only():      # no control method -&gt; free
+    assert manual_slots({&quot;num_inverters&quot;: 1, &quot;inverter_type&quot;: [&quot;GE&quot;]})[0][&quot;origin&quot;] == &quot;free&quot;
+
+def test_manual_slot_control_only():   # no type -&gt; a dead slot, reported as free with inverter_type None
+    assert manual_slots({&quot;num_inverters&quot;: 1, &quot;charge_rate&quot;: [&quot;number.a_charge_rate&quot;]}) == [{&quot;slot&quot;: 0, &quot;origin&quot;: &quot;free&quot;, &quot;inverter_type&quot;: None}]
+
+def test_manual_slot_scalar_type():    # a scalar is inverter 0's only
+    slots = manual_slots({&quot;num_inverters&quot;: 2, &quot;inverter_type&quot;: &quot;GE&quot;, &quot;charge_rate&quot;: [&quot;number.a&quot;, &quot;number.b&quot;]})
+    assert [s[&quot;origin&quot;] for s in slots] == [&quot;manual&quot;, &quot;free&quot;]
+
+def test_manual_slot_givtcp_rest():
+    assert manual_slots({&quot;inverter_type&quot;: [&quot;GE&quot;], &quot;givtcp_rest&quot;: [&quot;http://h:6345&quot;]})[0][&quot;origin&quot;] == &quot;manual&quot;
+
+def test_manual_slot_service_api():    # a control service is not per inverter: it counts for every typed slot
+    slots = manual_slots({&quot;num_inverters&quot;: 2, &quot;inverter_type&quot;: [&quot;MINE&quot;, &quot;MINE&quot;], &quot;charge_start_service&quot;: {&quot;service&quot;: &quot;x.y&quot;}})
+    assert [s[&quot;origin&quot;] for s in slots] == [&quot;manual&quot;, &quot;manual&quot;]
+
+def test_manual_slot_regex_binding():  # Review Focus 5
+    assert manual_slots({&quot;inverter_type&quot;: [&quot;GE&quot;], &quot;charge_rate&quot;: [&quot;re:(number.givtcp_.*_charge_rate)&quot;]})[0][&quot;origin&quot;] == &quot;manual&quot;
+
+def test_slot_serials():
+    apps = {&quot;ge_cloud_serial&quot;: &quot;CE1234G567&quot;}
+    args = {&quot;charge_rate&quot;: [&quot;number.ge_inverter_ce1234g567_battery_charge_power&quot;, &quot;number.other&quot;]}
+    assert slot_serials(0, {}, args, [&quot;ce1234g567&quot;]) == [&quot;ce1234g567&quot;]          # case-insensitive entity match
+    assert slot_serials(1, {}, args, [&quot;ce1234g567&quot;]) == []
+    assert slot_serials(0, apps, {}, [&quot;ce1234g567&quot;]) == [&quot;ce1234g567&quot;]          # ge_cloud_serial from the snapshot, slot 0 only
+    assert slot_serials(1, apps, {}, [&quot;ce1234g567&quot;]) == []
+    assert slot_serials(0, {}, {&quot;charge_rate&quot;: [&quot;number.x_ab12_rate&quot;]}, [&quot;ab12&quot;]) == []   # shorter than MIN_SERIAL_LENGTH
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify it fails.</strong> <code>./run_all --test bindings &gt; out_bindings.txt 2&gt;&amp;1</code>. Expected: import error for <code>bindings</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement <code>slot_value</code>, <code>manual_slots</code>, <code>slot_serials</code>.</strong> A control method for a slot is any of: a string at that index, in a setting whose <code>APPS_SCHEMA</code> entry has <code>"modify": True</code>, that <code>utils.is_entity_id()</code> accepts or that starts with <code>re:</code>; a non-empty <code>givtcp_rest</code> entry at that index; any <code>CONTROL_SERVICE_SETTINGS</code> key present and non-empty. <code>slot_serials</code> looks at every string <code>slot_value(args[setting], slot)</code> for <code>setting</code> in <code>BINDING_SETTINGS</code>, plus <code>apps_yaml["ge_cloud_serial"]</code> for slot 0, all casefolded, and ignores serials shorter than <code>MIN_SERIAL_LENGTH</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify it passes.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Define <code>BINDING_SETTINGS</code> from the reporters, test first.</strong> Start it as the settings GE Cloud's <code>_device_entities()</code> binds plus <code>givtcp_rest</code> and <code>inverter_mode</code>. In <code>test_discovery_contract.py</code> add a check, run for every reporter fixture the module already builds, that <code>set(record["entities"]) - BINDING_SETTINGS - SITE_SETTINGS</code> is empty for every inverter record. Run <code>./run_all --test discovery_contract</code>; add each name it reports that is an <code>APPS_SCHEMA</code> key. A reported name that is not an <code>APPS_SCHEMA</code> key is not added: list it in the hand-back for the maintainer instead, and exclude it in the check with a named constant and a one-line reason. No tuning key from the spec's list (<code>inverter_battery_rate_min</code>, <code>inverter_limit_charge</code>, <code>inverter_limit_discharge</code>, <code>inverter_limit_export</code>, <code>inverter_limit_override</code>, <code>battery_export_permitted</code>, <code>soc_max_fallback</code>, <code>inverter_reserve_max</code>) may be in the set; assert that in <code>test_bindings.py</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Run <code>bindings</code> and <code>discovery_contract</code>, then commit.</strong> <code>git commit -m "feat(discovery): binding settings, manual slot detection and serial scan"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-3-bindingspy-building-the-bindings">Task 3: <code>bindings.py</code> - building the bindings</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code>
+- Test: <code>apps/predbat/tests/test_bindings.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: Task 2's functions and constants.
+- Produces:</p>
+<pre><code class="language-python">def build_bindings(apps_yaml: dict, args: dict, sources: list[dict], previous: dict[str, int]) -&gt; tuple[dict, list[str]]:
+    &quot;&quot;&quot;Return (bindings, warnings). Writes nothing.&quot;&quot;&quot;
+
+def slot_map(bindings: dict) -&gt; dict[str, int]:
+    &quot;&quot;&quot;device_id -&gt; slot for every discovered slot.&quot;&quot;&quot;
+</code></pre>
+<p><code>sources</code> is one dict per opted-in component, sorted by <code>name</code>:
+<code>{"name": str, "records": list[dict], "skip_settings": frozenset, "keep_user_settings": frozenset, "include_pv_only": bool}</code>, where <code>records</code> are that component's validated <code>inverters</code> records in report order.</p>
+<p><code>bindings</code> is the spec's structure. Each <code>inverters[]</code> entry: <code>slot</code>, <code>origin</code> (<code>"manual"</code>, <code>"discovered"</code> or <code>"free"</code>), <code>source</code>, <code>device_id</code>, <code>inverter_type</code>, <code>serials</code> (sorted, casefolded), <code>settings</code>, plus for a discovered slot <code>skip_settings</code> and <code>keep_user_settings</code> as sorted lists. <code>site</code> is <code>{"settings": {name: descriptor}, "extras": {summed_setting: [values]}}</code>. The list is trimmed so its last entry is not free.</p>
+<p>Warning strings, exact:
+- takeover: <code>"Inverter slot {slot}: {source} inverter {serial} is also configured manually in apps.yaml - discovery is taking over this slot"</code>
+- extra match cleared: <code>"Inverter slot {slot}: also names {serial}, already configured in slot {taken} - clearing this slot"</code>
+- no room: <code>"{source} inverter {device_id} cannot be configured - all {MAX_INVERTERS} inverter slots are in use"</code>
+- hole: <code>"Inverter slot {slot} is empty below a configured inverter - it has no inverter_type and Predbat will stop on it"</code>
+- no driven inverter in an opted-in report: <code>"{source} reported no inverter to configure - keeping its existing slots"</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> A helper <code>_rec(serial, entities=None, inverter_type="GEC", serials=None)</code> builds a validated-shape record with <code>device_id</code> <code>"gecloud:" + serial</code> and <code>hardware_ids.serial</code>; <code>_src(records, **options)</code> builds a source named <code>"gecloud"</code>.</li>
+</ul>
+<pre><code class="language-python">def test_build_empty_install():
+    b, w = build_bindings({}, {}, [_src([_rec(&quot;ce1111g111&quot;, {&quot;charge_rate&quot;: {&quot;entity_id&quot;: &quot;number.p_gecloud_ce1111g111_battery_charge_power&quot;, &quot;access&quot;: &quot;rw&quot;}})])], {})
+    assert [s[&quot;origin&quot;] for s in b[&quot;inverters&quot;]] == [&quot;discovered&quot;] and b[&quot;inverters&quot;][0][&quot;inverter_type&quot;] == &quot;GEC&quot; and w == []
+
+def test_build_manual_plus_discovered():     # manual slot 0 untouched, discovered in slot 1
+def test_build_takeover():                   # manual slot naming the same serial: discovered takes slot 0, one takeover warning
+def test_build_gateway_two_manual_slots():   # record serials=[&quot;ce1&quot;,&quot;ce2&quot;...] matching slots 0 and 1: takes 0, slot 1 freed and trimmed, two warnings
+def test_build_dead_slot_taken():            # control-only slot 0 (no type) is free: discovered takes it, no warning
+def test_build_fifth_inverter():             # four manual slots: record not allocated, the &quot;no room&quot; warning
+def test_build_sticky():                     # previous={&quot;gecloud:b&quot;: 1}; reported order [b, a] -&gt; b stays 1, a takes 0
+def test_build_release():                    # previous has a and b; report has only a -&gt; b's slot free/trimmed
+def test_build_no_release_on_empty_report(): # previous has a; report has no driven record -&gt; a keeps slot 0 as &quot;discovered&quot;, settings read from live args, the &quot;reported no inverter&quot; warning
+def test_build_hole_warns():                 # manual 0 and 2, slot 1 free, nothing discovered to fill it -&gt; the hole warning
+def test_build_site_setting():               # battery_temperature_history from the lowest discovered slot goes to site.settings, not the slot
+def test_build_pv_only():                    # a record with no inverter_type: ignored unless include_pv_only, then its pv_power/pv_today entity ids go to site.extras
+def test_build_user_extras():                # apps_yaml pv_power with 2 entries and num_inverters 1: entry [1] is in site.extras[&quot;pv_power&quot;], ahead of PV-only entries
+def test_build_manual_settings_shape():      # manual slot settings: {&quot;charge_rate&quot;: {&quot;entity_id&quot;: &quot;number.a&quot;}} for an entity, {&quot;value&quot;: 0} for a literal, no &quot;access&quot;
+</code></pre>
+<p>Each named test asserts the <code>origin</code>, <code>device_id</code> and <code>slot</code> of every entry and the full warning list.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify it fails.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement <code>build_bindings</code> and <code>slot_map</code></strong> following the spec's four steps (manual slots, serial scan, allocation, result). Points the spec fixes that the signature does not:</p>
+</li>
+<li>Allocation order: components by name, records in report order; a record in <code>previous</code> keeps its slot before anything else is placed.</li>
+<li>A record matching several manual slots takes the lowest; the others become free.</li>
+<li>Releasing: a source whose report has no record with an <code>inverter_type</code> contributes nothing new, and every slot <code>previous</code> gave it stays <code>discovered</code> with <code>settings</code> taken from live <code>args</code> in the manual-slot shape, plus the "reported no inverter" warning. A source absent from <code>sources</code> altogether (stopped, or never opted in) is treated the same way without the warning. Only a source that reports at least one driven record can lose a slot. <code>previous</code> entries are matched to their source by the <code>device_id</code> prefix before the first <code>:</code>.</li>
+<li>
+<p>Site settings come out of the slot's <code>settings</code> and into <code>site["settings"]</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify it passes, then commit.</strong> <code>git commit -m "feat(discovery): build per-slot inverter bindings from reports"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-4-bindingspy-incremental-replay">Task 4: <code>bindings.py</code> - incremental replay</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code>
+- Test: <code>apps/predbat/tests/test_bindings.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>build_bindings</code>, the constants.
+- Produces:</p>
+<pre><code class="language-python">def desired_args(bindings: dict, apps_yaml: dict, args: dict) -&gt; dict:
+    &quot;&quot;&quot;The full value of every arg the bindings decide: {setting: list-or-scalar}. Pure.&quot;&quot;&quot;
+
+def replay_bindings(bindings: dict, apps_yaml: dict, args: dict, set_arg) -&gt; list[tuple[str, int | None]]:
+    &quot;&quot;&quot;Write only what differs from args, through set_arg(arg, value, index=None). Return the (setting, index) pairs written; index is None for a whole-value write.&quot;&quot;&quot;
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> A helper <code>_apply(bindings, apps_yaml, args)</code> calls <code>replay_bindings</code> with a recording <code>set_arg</code> that also applies <code>Fetch.set_arg</code> semantics to <code>args</code> (<code>None</code> without an index deletes the key; with an index pads with <code>None</code>), and returns the recorded calls.</li>
+</ul>
+<pre><code class="language-python">def test_replay_discovered_only():        # manual slot 0's entries are never written; slot 1 gets inverter_type and each bound setting at index 1
+def test_replay_clears_unbound():         # a BINDING_SETTINGS entry the record does not bind, set in args at the discovered slot, is written None; givtcp_rest at that index too
+def test_replay_tuning_untouched():       # inverter_battery_rate_min at the discovered slot is neither read nor written
+def test_replay_skip_setting():           # skip_settings={&quot;load_today&quot;}: args[&quot;load_today&quot;] is left exactly as apps_yaml had it
+def test_replay_keep_user_setting():      # keep_user_settings={&quot;inverter_mode&quot;} with an apps_yaml value at that index: not written; without one: written
+def test_replay_scalar_becomes_list():    # Review Focus 1: args {&quot;charge_rate&quot;: &quot;number.a&quot;} with a discovered slot 1 -&gt; [&quot;number.a&quot;, &quot;number.b&quot;]
+def test_replay_value_binding():          # {&quot;value&quot;: 0, &quot;access&quot;: &quot;r&quot;} writes the literal 0
+def test_replay_compact_settings():       # shared CT: slot 0 binds import_today, slot 1 does not -&gt; [&quot;sensor.a&quot;], no None
+def test_replay_pv_power_indexed():       # slot 0 binds nothing for pv_power, slot 1 binds -&gt; [0, &quot;sensor.b&quot;]; site.extras[&quot;pv_power&quot;] follow at index 2
+def test_replay_site_and_count():         # battery_temperature_history written as a scalar; num_inverters is the slot count
+def test_replay_all_none_key_deleted():   # a key whose every entry would be None is deleted from args
+def test_replay_idempotent():             # a second _apply with the same inputs returns []
+def test_replay_single_entry():           # change one bound entity: the calls are exactly [(&quot;charge_rate&quot;, 1)]
+def test_replay_repairs_overwrite():      # args[&quot;soc_percent&quot;] overwritten from outside -&gt; the next replay writes it back
+def test_replay_never_zero_inverters():   # bindings with no non-free slot: nothing is written at all
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify it fails.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement.</strong> <code>desired_args</code> computes, for every discovered slot, <code>inverter_type</code> and each <code>BINDING_SETTINGS</code> member (the descriptor's <code>entity_id</code> or <code>value</code>, else <code>None</code>), taking the <code>apps_yaml</code> snapshot's own entry instead for a skipped setting or a kept one with a snapshot value; manual slots contribute their live <code>args</code> entries unchanged. Slot-indexed settings become lists as long as the slot count. <code>COMPACT_SETTINGS</code> are the slots' entries in slot order with <code>None</code> left out, then <code>site["extras"]</code>. <code>pv_power</code> is slot-indexed with <code>0</code> for an empty slot, then its extras. <code>replay_bindings</code> compares <code>desired_args</code> with <code>args</code>: for a slot-indexed setting it calls <code>set_arg(setting, value, index=i)</code> for each differing entry, first replacing a scalar with a one-entry list; for a compact setting, a scalar or a key to delete it makes one whole-value call. With no non-free slot it returns <code>[]</code> without writing.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify it passes, then commit.</strong> <code>git commit -m "feat(discovery): replay inverter bindings into args incrementally"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-5-coordinator-the-switch-opting-in-configure-and-its-triggers">Task 5: Coordinator - the switch, opting in, <code>configure()</code> and its triggers</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/coordinator.py</code> (<code>Coordinator.__init__</code>, <code>report</code>, <code>assemble</code>)
+- Modify: <code>apps/predbat/component_base.py</code> (new method beside <code>report_discovery</code>)
+- Modify: <code>apps/predbat/config.py</code> (<code>APPS_SCHEMA</code>: <code>"discovery_automatic": {"type": "boolean"}</code> beside the other discovery-free booleans near <code>ge_cloud_automatic</code>)
+- Modify: <code>apps/predbat/predbat.py</code> (<code>initialize()</code>)
+- Create: <code>apps/predbat/tests/test_discovery_automatic.py</code>; register <code>("discovery_automatic", test_discovery_automatic_all, "Discovery automatic inverter configuration: triggers and GE Cloud acceptance", False)</code>
+- Docs: <code>docs/apps-yaml.md</code> (<code>discovery_automatic</code>)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>build_bindings</code>, <code>slot_map</code>, <code>replay_bindings</code> from Tasks 3-4.
+- Produces:</p>
+<pre><code class="language-python"># Coordinator
+def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False) -&gt; bool
+def configure(self) -&gt; None
+self.bindings      # the last bindings built, or None
+self.slot_map      # {device_id: slot}
+
+# ComponentBase
+def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False) -&gt; bool
+</code></pre>
+<p>After a replay, <code>configure()</code> calls <code>component.check_automatic_config(slots)</code> on each opted-in component that defines it and had a write attributed to it, where <code>slots</code> is the slot of each of its records that has an <code>inverter_type</code>, in report order (<code>None</code> for one that got no slot). The component is found with <code>self.base.components.get_component(name)</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>test_discovery_automatic.py</code>. Build the fixture once: <code>_Base</code> (attributes <code>args</code>, <code>args_from_apps_yaml</code>, <code>apps_yaml_override_warned</code>, <code>prefix = "predbat"</code>, <code>log_messages</code>; <code>log()</code>, <code>get_arg(name, default=None, **kwargs)</code> reading <code>args</code>, <code>set_arg(arg, value, index=None)</code> with <code>Fetch.set_arg</code> semantics and a <code>set_calls</code> list) and <code>_Components</code> (holds the real <code>Coordinator</code>, <code>get_component(name)</code>, and the <code>get_all</code>/<code>is_active</code>/<code>is_alive</code>/<code>load_error</code> methods <code>assemble()</code> reads - copy the shape of <code>_StubComponents</code> in <code>test_discovery_catalogue.py</code>). <code>_report(serials)</code> returns a GE-Cloud-shaped report with one driven record per serial.</li>
+</ul>
+<pre><code class="language-python">def test_switch_off_is_inert():
+    # discovery_automatic unset: allow_automatic() returns False; report() and configure() leave base.set_calls == []
+
+def test_configures_on_report():
+    # switch on, allow_automatic(&quot;gecloud&quot;) -&gt; True, then report(&quot;gecloud&quot;, _report([&quot;ce1111g111&quot;])):
+    # args[&quot;inverter_type&quot;] == [&quot;GEC&quot;], args[&quot;num_inverters&quot;] == 1, before any explicit configure() call
+
+def test_not_opted_in_is_not_configured():
+    # switch on, report without allow_automatic: set_calls == []
+
+def test_unchanged_report_writes_nothing():
+    # report the same report twice: set_calls after the second equals set_calls after the first, and no new log line
+
+def test_second_device_leaves_first_alone():
+    # report [a], then [a, b]: every set_call in the second pass has index 1 or is num_inverters; slot_map == {&quot;gecloud:a&quot;: 0, &quot;gecloud:b&quot;: 1}
+
+def test_configure_fills_in_on_second_report():     # Review Focus 2
+    # first report: record with only soc_percent bound; second: charge_rate added -&gt; second pass writes exactly [(&quot;charge_rate&quot;, 0)]
+
+def test_checker_called_only_on_change():
+    # a stub component with check_automatic_config recording its calls: called with [0] after the first report, not called after an identical one
+
+def test_unconverted_component_warns():
+    # report(&quot;fox&quot;, {&quot;automatic&quot;: True, &quot;inverters&quot;: [driven record]}) without opting in, gecloud opted in:
+    # a log line &quot;Warn: Coordinator: fox configures inverters itself and is not yet handled by discovery - running it alongside gecloud is not supported&quot;
+
+def test_stop_keeps_slots():
+    # after configuring, components.get_component(&quot;gecloud&quot;) returns None: configure() writes nothing and slot_map is unchanged
+
+def test_configure_never_raises():
+    # base.set_arg raising RuntimeError: configure() returns, logs &quot;Warn: Coordinator: automatic configuration failed: ...&quot;, args unchanged
+
+def test_configure_is_serialised():                 # Review Focus 3
+    # set_arg blocks on an Event in one thread while a second thread calls configure(); the second does not enter replay until the first returns
+
+def test_catalogue_carries_slots():
+    # assemble()[&quot;inverters&quot;][0][&quot;slot&quot;] == 0 and assemble()[&quot;observations&quot;][&quot;bindings&quot;][&quot;inverters&quot;][0][&quot;device_id&quot;] == &quot;gecloud:ce1111g111&quot;
+
+def test_takeover_and_hole_warnings_logged():
+    # build_bindings warnings reach base.log prefixed &quot;Warn: Coordinator: &quot;
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify it fails.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement.</strong></p>
+</li>
+<li><code>allow_automatic()</code> returns <code>False</code> and records nothing unless <code>self.base.get_arg("discovery_automatic", False)</code> is true. Otherwise it stores the options under the component name and calls <code>configure()</code>.</li>
+<li><code>report()</code>: after storing, call <code>configure()</code> when the component is opted in and the cleaned report differs from the one it replaced. Keep the existing lock for the stored reports; <code>configure()</code> runs outside it under its own <code>threading.RLock</code>, held for the whole build, replay and check.</li>
+<li><code>configure()</code>: no-op when the switch is off. Builds <code>sources</code> from the opted-in components' stored reports, calls <code>build_bindings(self.base.args_from_apps_yaml, self.base.args, sources, self.slot_map)</code>, logs each warning once per distinct text as <code>"Warn: Coordinator: " + text</code>, calls <code>replay_bindings(..., self.base.set_arg)</code>, stores <code>self.bindings</code> and <code>self.slot_map</code>, logs <code>"Coordinator: inverter slot {slot} configured from {source} ({device_id})"</code> once per slot that had a write, then calls the checkers. A write with index <code>i</code> is attributed to the source of slot <code>i</code>; a whole-value write to every opted-in source. The whole body is in <code>try/except Exception</code>, logging <code>"Warn: Coordinator: automatic configuration failed: {e}"</code>.</li>
+<li><code>assemble()</code>: add <code>slot</code> to each inverter entry whose <code>device_id</code> is in <code>self.slot_map</code>, and <code>observations["bindings"] = self.bindings</code> when it is not <code>None</code>. <code>publish()</code> is unchanged.</li>
+<li><code>ComponentBase.allow_automatic_config()</code> mirrors <code>report_discovery()</code>: finds the coordinator, returns <code>False</code> without one. It must also return <code>False</code> on an instance with no <code>base</code> attribute at all (<code>getattr(self, "base", None)</code>), because the test mocks skip <code>ComponentBase.__init__</code>.</li>
+<li>Headless hosts drive <code>initialize_config()</code> and <code>finalize_config()</code> themselves. Add one sentence to the <code>initialize_state()</code> docstring in <code>predbat.py</code>, where the host sequence is described, saying a host calls <code>components.coordinator.configure()</code> once its components have started and before <code>finalize_config()</code>.</li>
+<li>
+<p><code>predbat.py</code> <code>initialize()</code>: call <code>self.components.coordinator.configure()</code> after the phase 1 <code>components.start()</code> block and again inside the existing discovery barrier <code>try</code>, before <code>assemble()</code>. Update the barrier comment, which says nothing here changes configuration.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run <code>discovery_automatic</code>, <code>coordinator</code>, <code>discovery_catalogue</code> and <code>web_discovery</code>.</strong> Expected: all pass; the catalogue's observe-only test still holds because the switch is off there.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Document the switch</strong> in <code>docs/apps-yaml.md</code>: what it does, that it is off by default, that only GE Cloud uses it so far.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Commit.</strong> <code>git commit -m "feat(discovery): coordinator configures opted-in inverters behind discovery_automatic"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-6-ge-cloud-split-the-automatic-configuration-opt-in-and-check">Task 6: GE Cloud - split the automatic configuration, opt in, and check</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/gecloud.py</code> (<code>async_automatic_config</code> near line 1691; new constants beside <code>GE_CLOUD_DUMMIED_SETTINGS</code> near line 335)
+- Modify: <code>apps/predbat/tests/discovery_contract.py</code> (<code>capture_automatic_config</code> stays valid: it must still capture through the switch-off path)
+- Test: <code>apps/predbat/tests/test_ge_cloud.py</code> (new tests registered in the module's own test list, where <code>discovery_record_shared_ct</code> is registered near line 368)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>ComponentBase.allow_automatic_config()</code>; <code>SUMMED_SETTINGS</code>, <code>SITE_SETTINGS</code> from <code>bindings</code>.
+- Produces, on <code>GECloudDirect</code>:</p>
+<pre><code class="language-python">GE_CLOUD_KEEP_USER_SETTINGS = (&quot;inverter_mode&quot;, &quot;export_limit&quot;)
+GE_CLOUD_KNOWN_DIFFERENCES = {setting: reason}   # the six &quot;any device has it&quot; settings, and givtcp_rest
+
+def _legacy_bindings(self, devices) -&gt; dict:
+    &quot;&quot;&quot;What the old automatic configuration binds: {setting: value}, last write wins, None meaning &quot;delete the key&quot;. Pure - writes nothing.&quot;&quot;&quot;
+
+def check_automatic_config(self, slots: list) -&gt; list[str]:
+    &quot;&quot;&quot;Compare _legacy_bindings() with live args for these slots; log and return one line per unexpected difference.&quot;&quot;&quot;
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 1: Pin today's behaviour before touching it.</strong> Add <code>_test_automatic_config_golden</code> to <code>test_ge_cloud.py</code>: for each of the device layouts in Task 7's scenario table (build them with the existing <code>_record_component(devices, settings, info, config)</code> and <code>GEC_FULL_REGISTERS</code>), run <code>capture_automatic_config(ge)</code> and compare with a literal expected dict written into the test from this first run. Run it on the unmodified code and confirm it passes. This is the guard for the refactor.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Write the failing tests.</strong></p>
+</li>
+</ul>
+<pre><code class="language-python">def _test_legacy_bindings_is_pure(my_predbat):
+    # ge._legacy_bindings(devices) == capture_automatic_config(ge) minus ge_cloud_serial and ge_cloud_data, and ge.config_args is unchanged by the call
+
+def _test_switch_on_opts_in_and_writes_no_binding(my_predbat):
+    # allow_automatic_config stubbed to return True and record its kwargs: after run_async(ge.async_automatic_config(devices)),
+    # no BINDING_SETTINGS key, inverter_type or num_inverters was set; ge_cloud_serial was; the kwargs are
+    # skip_settings=() , keep_user_settings=(&quot;inverter_mode&quot;, &quot;export_limit&quot;), include_pv_only=False
+
+def _test_opt_in_options_follow_config(my_predbat):
+    # ge_cloud_load_today_ignore -&gt; skip_settings == (&quot;load_today&quot;,); ge_cloud_automatic_split_pv -&gt; include_pv_only is True
+
+def _test_checker_clean(my_predbat):
+    # args set to exactly what _legacy_bindings() gives: check_automatic_config([0]) == [] and one &quot;Info: GECloud: discovery configuration matches&quot; line
+
+def _test_checker_reports_difference(my_predbat):
+    # args[&quot;soc_percent&quot;][0] changed: one line
+    # &quot;Warn: GECloud: discovery set soc_percent[0] to sensor.wrong, the previous automatic configuration would set sensor.predbat_gecloud_battery001_battery_percent&quot;
+
+def _test_checker_slot_offset(my_predbat):
+    # the same legacy values placed at slot 1 behind a manual slot 0: check_automatic_config([1]) == []
+
+def _test_checker_known_difference_is_info(my_predbat):
+    # two devices, only the first with pause registers; args hold pause_mode for slot 0 only:
+    # returns [] and logs an &quot;Info: GECloud: discovery differs on pause_mode (&quot; line carrying the table's reason
+
+def _test_checker_warns_once(my_predbat):        # Review Focus 2
+    # the same difference checked twice logs its Warn line once
+
+def _test_checker_never_raises(my_predbat):
+    # devices_dict = None: returns [] and logs nothing at Warn level
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 3: Run to verify they fail and the golden test passes.</strong></p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Implement.</strong></p>
+</li>
+<li><code>_legacy_bindings(devices)</code>: the present body from the feature sniffing to the end of the EMS section, with each <code>self.set_arg(k, v)</code> / <code>self.set_arg_auto(k, v, ...)</code> turned into <code>bound[k] = v</code>. It keeps its guards (<code>ge_cloud_load_today_ignore</code>, <code>site_export_limit</code>, the CT and split-PV options). It does not include <code>ge_cloud_serial</code>, <code>ge_cloud_data</code>, the <code>inverter_hybrid</code> write or any log line.</li>
+<li><code>async_automatic_config(devices)</code>: the early "No battery devices" return stays. Then <code>bound = self._legacy_bindings(devices)</code>. If <code>self.allow_automatic_config(skip_settings=..., keep_user_settings=GE_CLOUD_KEEP_USER_SETTINGS, include_pv_only=...)</code> is true, write no binding. Otherwise apply <code>bound</code> in dict order: <code>set_arg_auto(k, v, overwrite=False)</code> for <code>GE_CLOUD_KEEP_USER_SETTINGS</code>, <code>set_arg(k, v)</code> for the rest. Then, in both cases and in their present order, the live remainder: <code>ge_cloud_serial</code>, the EMS <code>ge_cloud_data</code> toggle and its restore, the model detection and <code>inverter_hybrid</code> write, and the existing log lines.</li>
+<li>
+<p><code>check_automatic_config(slots)</code>: wrapped in <code>try/except</code> returning <code>[]</code>. For each setting in <code>_legacy_bindings(self.devices_dict)</code>:</p>
+<ul>
+<li><code>num_inverters</code>: not compared.</li>
+<li>a member of <code>SITE_SETTINGS</code> or any other scalar: equal to <code>get_arg</code>'s raw arg.</li>
+<li>a member of <code>SUMMED_SETTINGS</code>: the legacy entries, <code>None</code> removed, appear in the arg's list in the same order (a subsequence).</li>
+<li>any other list (including <code>inverter_type</code>): legacy entry <code>i</code> equals the arg's entry at <code>slots[i]</code>, a missing entry counting as <code>None</code>; a legacy <code>None</code> value means every one of this component's slots is <code>None</code> or absent.</li>
+<li>A difference on a <code>GE_CLOUD_KNOWN_DIFFERENCES</code> key or a skipped setting is logged at <code>Info</code> with its reason and not returned. Any other is logged as the <code>Warn</code> line in the test above and returned. Each distinct line is logged once per process (keep a set on the instance).</li>
+</ul>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Run <code>ge_cloud</code>, <code>discovery_contract</code> and <code>discovery_catalogue</code>.</strong> Expected: all pass, the golden test and every pre-existing automatic-config test unchanged. If a pre-existing test fails only because it counted <code>set_arg</code> calls or relied on write order, fix <code>_legacy_bindings</code> to preserve what it checks rather than editing the test; if that is impossible, stop and report which test and why.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Commit.</strong> <code>git commit -m "feat(gecloud): opt in to discovery configuration and check it against the old automatic config"</code></p>
+</li>
+</ul>
+<hr />
+<h3 id="task-7-acceptance-tests-discovery-against-the-old-automatic-configuration">Task 7: Acceptance tests - discovery against the old automatic configuration</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/tests/test_discovery_automatic.py</code>
+- Docs: <code>docs/discovery-catalogue.md</code> (bindings, slots, the switch, the takeover rule), <code>docs/components.md</code> (GE Cloud section notes the switch)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: everything above. Reuses <code>MockGECloudDirect</code>, <code>GEC_FULL_REGISTERS</code> and <code>_gec_devices()</code> from <code>tests/test_ge_cloud.py</code>, and <code>_Base</code>/<code>_Components</code> from Task 5.
+- Produces: a harness other components' conversions will reuse:</p>
+<pre><code class="language-python">def run_old_and_new(devices, settings, info=None, config=None, apps_yaml=None) -&gt; tuple[dict, dict, list[str]]:
+    &quot;&quot;&quot;Run GE Cloud's automatic configuration twice from the same starting args - switch off, then on with a real Coordinator - and return (old_args, new_args, new_run_log).&quot;&quot;&quot;
+
+def compare_configuration(old_args, new_args, known=()) -&gt; list[str]:
+    &quot;&quot;&quot;Every difference in num_inverters, inverter_type, BINDING_SETTINGS and SITE_SETTINGS, except the settings named in `known`. Trailing None entries and an all-None key against an absent key are equal.&quot;&quot;&quot;
+</code></pre>
+<p>The dummy data is set on the component (<code>devices_dict</code>, <code>settings</code>, <code>info</code>, config args), as the existing GE Cloud automatic-config tests do. Nothing in <code>gecloud.py</code>, <code>coordinator.py</code> or <code>bindings.py</code> is stubbed: each run calls the real <code>async_automatic_config()</code>, then the real <code>refresh_discovery()</code>, on an <code>_AutoGECloud(MockGECloudDirect)</code> whose <code>base</code> is the <code>_Base</code>, whose <code>args</code> is <code>base.args</code>, whose <code>set_arg</code>/<code>get_arg</code> forward to it, and whose <code>component_name</code> is <code>"gecloud"</code>. <code>apps_yaml</code> seeds both <code>base.args</code> and <code>base.args_from_apps_yaml</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the scenarios.</strong> One test function per row. Each asserts <code>compare_configuration(old, new, known) == []</code>, that every setting in <code>known</code> differs in exactly the stated way, and that the new run's log has no line starting <code>"Warn: GECloud: discovery set"</code>.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Dummy data</th>
+<th>Extra assertions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_accept_single</code></td>
+<td>one battery <code>battery001</code>, full registers</td>
+<td><code>new["num_inverters"] == 1</code>, <code>new["inverter_type"] == ["GEC"]</code></td>
+</tr>
+<tr>
+<td><code>test_accept_two_inverters</code></td>
+<td>two batteries, meters <code>{battery001: [1001], battery002: [1002]}</code></td>
+<td><code>num_inverters == 2</code>; every slot-indexed list has two entries</td>
+</tr>
+<tr>
+<td><code>test_accept_mixed_registers</code></td>
+<td>battery001 full registers; battery002 without <code>battery_charge_power</code>/<code>battery_discharge_power</code> (percentage rate only) and without the pause registers</td>
+<td><code>known = ("pause_mode", "pause_start_time", "pause_end_time", "charge_rate_percent", "discharge_rate_percent")</code>; <code>new["pause_mode"]</code> has an entity at 0 and <code>None</code> at 1 where <code>old</code> has entities at both</td>
+</tr>
+<tr>
+<td><code>test_accept_pv_only_split_off</code></td>
+<td>one battery, <code>pv=["pv001"]</code></td>
+<td><code>pv_power</code> and <code>pv_today</code> each one entry; <code>num_inverters == 1</code></td>
+</tr>
+<tr>
+<td><code>test_accept_pv_only_split_on</code></td>
+<td>the same, <code>ge_cloud_automatic_split_pv: True</code></td>
+<td><code>pv_power == [battery001 solar_power, pv001 solar_power]</code>, same for <code>pv_today</code>; <code>num_inverters == 1</code></td>
+</tr>
+<tr>
+<td><code>test_accept_ct_shared_detected</code></td>
+<td>two batteries, meters both <code>[9999]</code></td>
+<td><code>grid_power == [battery001 grid_power, 0]</code>, <code>load_power</code> likewise; <code>import_today</code>, <code>export_today</code>, <code>load_today</code> one entry each</td>
+</tr>
+<tr>
+<td><code>test_accept_ct_separate_detected</code></td>
+<td>two batteries, meters <code>[1001]</code> and <code>[1002]</code></td>
+<td><code>grid_power</code> two entities; <code>import_today</code> two entries</td>
+</tr>
+<tr>
+<td><code>test_accept_ct_shared_override</code></td>
+<td>meters <code>[1001]</code>/<code>[1002]</code>, <code>ge_cloud_automatic_shared_ct: True</code></td>
+<td>as the shared row</td>
+</tr>
+<tr>
+<td><code>test_accept_ct_split_override</code></td>
+<td>meters both <code>[9999]</code>, <code>ge_cloud_automatic_split_ct: True</code>; then both overrides set</td>
+<td>as the separate row, both times</td>
+</tr>
+<tr>
+<td><code>test_accept_gateway</code></td>
+<td><code>gateway="gw001"</code>, two batteries</td>
+<td><code>num_inverters == 1</code>; entity ids name <code>gw001</code></td>
+</tr>
+<tr>
+<td><code>test_accept_ems</code></td>
+<td><code>ems="ems001"</code>, two batteries</td>
+<td><code>inverter_type == ["GEE", "GEE"]</code>; <code>battery_power == [ems001 battery_power, 0]</code>; <code>ge_cloud_data</code> is <code>False</code> in both runs</td>
+</tr>
+<tr>
+<td><code>test_accept_opt_outs</code></td>
+<td>one battery; <code>ge_cloud_load_today_ignore: True</code>; <code>apps_yaml</code> with <code>load_today: ["sensor.mine"]</code>, <code>inverter_mode: ["select.mine"]</code>, <code>export_limit: [3600]</code></td>
+<td>all three keep the user's value in both runs</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>[ ] <strong>Step 2: Write the two tests with no old run.</strong></li>
+</ul>
+<pre><code class="language-python">def test_accept_manual_plus_discovered():
+    # apps_yaml: num_inverters 1, inverter_type [&quot;SolisCloud&quot;], charge_rate [&quot;number.solis_charge&quot;], soc_percent [&quot;sensor.solis_soc&quot;]
+    # new run with one GE battery: num_inverters == 2, inverter_type == [&quot;SolisCloud&quot;, &quot;GEC&quot;],
+    # every arg entry at index 0 equals apps_yaml's, the GE entities are at index 1, no &quot;taking over&quot; line in the log
+
+def test_accept_template_takeover():
+    # apps_yaml: the inverter bindings of templates/givenergy_cloud.yaml with geserial = &quot;battery001&quot; resolved
+    # (inverter_type [&quot;GEC&quot;], num_inverters 1, charge_rate [&quot;number.ge_inverter_battery001_battery_charge_power&quot;], ...)
+    # new run == the new args of test_accept_single on num_inverters, inverter_type, BINDING_SETTINGS and SITE_SETTINGS,
+    # and the log has &quot;Warn: Coordinator: Inverter slot 0: gecloud inverter battery001 is also configured manually in apps.yaml - discovery is taking over this slot&quot;
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 3: Write the run-loop test,</strong> using <code>_make_rediscovery_ge_cloud()</code> from <code>test_ge_cloud.py</code> to drive the real <code>run()</code>:</li>
+</ul>
+<pre><code class="language-python">def test_accept_run_loop_incremental():
+    # first run(first=True) with one battery: slot_map == {&quot;gecloud:battery001&quot;: 0}
+    # api[&quot;devices&quot;] gains battery002, the next device check runs: slot_map gains &quot;gecloud:battery002&quot;: 1,
+    # and no set_arg call in that pass has index 0
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 4: Run and fix forward.</strong> <code>./run_all --test discovery_automatic</code>. A failing scenario is a finding about the record builder, the bindings or the checker, not about the test: fix the code, or, if the old and new configurations differ for a reason that is right, add the setting to <code>GE_CLOUD_KNOWN_DIFFERENCES</code> with its reason and to that scenario's <code>known</code>, and say so in the hand-back. Do not widen <code>compare_configuration</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Write the docs.</strong> <code>docs/discovery-catalogue.md</code>: a section on automatic configuration covering the switch, slots (manual first, sticky, four at most), the bindings under <code>observations.bindings</code>, the serial takeover and its warning, what happens to a slot with no <code>inverter_type</code>, and that only GE Cloud is converted. <code>docs/components.md</code>: one paragraph in the GE Cloud section.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Full verification.</strong> <code>./run_all --quick &gt; out_quick.txt 2&gt;&amp;1; echo exit=$?</code>, then <code>./run_pre_commit</code>. Expected: both clean. Run GitNexus <code>detect_changes({scope: "compare", base_ref: "main"})</code> and confirm the changed symbols are the ones this plan names.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 7: Commit.</strong> <code>git commit -m "test(discovery): acceptance tests comparing discovery configuration with GE Cloud's old automatic config"</code></p>
+</li>
+</ul>
+<hr />
+<h2 id="after-the-last-task">After the last task</h2>
+<ul>
+<li>Append to <code>tools/debug-journal.md</code> anything that cost time and would cost the next person time (for example a reporter binding a name that is not an <code>APPS_SCHEMA</code> key, found in Task 2 Step 5).</li>
+<li>Hand back: the list of <code>GE_CLOUD_KNOWN_DIFFERENCES</code> as finally written, any record entity name left out of <code>BINDING_SETTINGS</code>, and any existing test that needed a type added in Task 1.</li>
+<li>Not done here, by design: turning the switch on anywhere, converting another component, deleting <code>async_automatic_config()</code>.</li>
+</ul>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>

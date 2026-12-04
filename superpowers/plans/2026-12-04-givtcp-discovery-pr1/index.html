@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../../../img/favicon.ico" />
+    <title>GivTCP through discovery, PR 1: one source per inverter, local wins - Implementation Plan - Predbat Documentation</title>
+    <link rel="stylesheet" href="../../../css/theme.css" />
+    <link rel="stylesheet" href="../../../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "GivTCP through discovery, PR 1: one source per inverter, local wins - Implementation Plan";
+        var mkdocs_page_input_path = "superpowers/plans/2026-12-04-givtcp-discovery-pr1.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../../../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href="../../.." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../../../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../todo-list/">To-do list</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../plugins/">🚀 Feature: Plugin System Implementation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../../../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href="../../.." class="icon icon-home" aria-label="Docs"></a></li>
+      <li class="breadcrumb-item active">GivTCP through discovery, PR 1: one source per inverter, local wins - Implementation Plan</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="givtcp-through-discovery-pr-1-one-source-per-inverter-local-wins-implementation-plan">GivTCP through discovery, PR 1: one source per inverter, local wins - Implementation Plan</h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> GivTCP opts in to the discovery coordinator as GE Cloud did in #6188, and when GivTCP and GE Cloud report the same inverter the coordinator configures one slot for it from the local source.</p>
+<p><strong>Architecture:</strong> Inverter records gain <code>connection</code> and <code>online</code>. <code>bindings.build_bindings()</code> groups driven records (and retained entries) that share a serial, chooses one active source per group (composition first, then local before cloud) and lists the rest as standby. GivTCP's <code>automatic_config()</code> is split like GE Cloud's into a pure <code>_legacy_bindings()</code>, an opt-in, and a logging checker. The coordinator stops owning <code>givtcp_rest</code>.</p>
+<p><strong>Tech Stack:</strong> Python 3, Predbat's own test runner (<code>coverage/run_all</code>), pre-commit (Black 256, Flake8 250, interrogate 100%, cSpell en-GB).</p>
+<p><strong>Spec:</strong> <code>docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md</code> (approved 4 Dec 2026). Background: <code>docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md</code> (#6188).</p>
+<p><strong>Not in this plan:</strong> PR 2 (failover with the 10-minute rule, the coordinator treating a component that is not alive as offline, periodic re-evaluation). It gets its own plan once this lands. Here <code>online</code> is reported but nothing chooses by it.</p>
+<p><strong>Branch:</strong> <code>feat/givtcp-discovery</code>, stacked on <code>feat/discovery-automatic-config</code> (#6188). Worktree <code>.worktrees/givtcp-discovery</code>. Do not rebase onto main until #6188 merges.</p>
+<h2 id="global-constraints">Global Constraints</h2>
+<ul>
+<li>Every new function and class has a one-line docstring (interrogate 100%). Names are <code>lower_case_with_underscores</code>.</li>
+<li>Line length: 256 (Black), 250 (Flake8). British spelling; add real words cSpell rejects to <code>.cspell/custom-dictionary-workspace.txt</code>.</li>
+<li>New tests go in the existing modules named per task and are added to that module's <code>*_all</code> / suite function, which is already registered in <code>apps/predbat/unit_test.py</code> <code>TEST_REGISTRY</code>. Each test prints <code>PASS: ...</code> and returns 0, or asserts, in the style of the module it joins.</li>
+<li>Run tests from <code>coverage/</code>, always into a log file, then grep it: <code>cd coverage &amp;&amp; ./run_all --test &lt;name&gt; &gt; "$LOG" 2&gt;&amp;1; tail -5 "$LOG"</code>. Use <code>LOG=/private/tmp/claude-501/-Users-treforsouthwell-predbat-batpred/a2698df7-c27e-42b8-800c-3dcac2fbb1c4/scratchpad/gtd-&lt;task&gt;.log</code> (or any scratch path outside the repo).</li>
+<li><code>connection</code> values are exactly <code>"local"</code> and <code>"cloud"</code>. <code>online</code> is a bool. Freshness window: 10 minutes (<code>ONLINE_MAX_AGE = timedelta(minutes=10)</code> in <code>coordinator.py</code>).</li>
+<li>The coordinator never writes <code>givtcp_rest</code>.</li>
+<li>A <code>direct</code> record never stands in for an <code>ems</code> or <code>gateway</code> record. Composition rank: <code>ems</code> 2, <code>gateway</code> 1, anything else 0.</li>
+<li>Log line texts given in this plan are exact; tests assert them.</li>
+<li>Before editing any existing function run GitNexus <code>impact</code> on it (CLAUDE.md); before each commit run <code>detect_changes</code>. GitNexus is stale on this branch: run <code>gitnexus analyze --index_only</code> once at setup.</li>
+<li>Commit messages end with <code>Co-Authored-By: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;</code>.</li>
+</ul>
+<h2 id="review-focus">Review Focus</h2>
+<ol>
+<li><strong>Report order at startup.</strong> GE Cloud reports and is placed first, then GivTCP reports the same serial: GivTCP must take the same slot index (serial stickiness), with no "moved" warning and no second slot. Pinned by <code>test_group_late_local_keeps_slot</code> (Task 4).</li>
+<li><strong>Active source stops reporting driven records.</strong> GivTCP active, then a GivTCP report with no driven record: its entries are retained, and GE Cloud's fresh records for those serials must stay standby, not take a second slot. Pinned by <code>test_group_retained_entry_still_groups</code> (Task 4).</li>
+<li><strong>GivTCP record before its serial is known</strong> (<code>givtcp:&lt;url&gt;</code>): placed alone, then joins the group when the serial arrives, keeping the group's slot and releasing its own. Pinned by <code>test_group_serial_arrives_joins_group</code> (Task 4).</li>
+<li><strong>Serial case.</strong> GE Cloud and GivTCP may report the same serial in different case; grouping is casefolded. Pinned by an assertion in <code>test_group_local_wins</code> (Task 4).</li>
+<li><strong>REST-only template install.</strong> <code>geserial</code> never resolves, so only the URL identifies the manual slot; the takeover must happen, <code>num_inverters</code> must stay 1, and settings the record does not bind at that slot are cleared exactly as for a GE Cloud takeover (the checker must classify what differs). Pinned by <code>test_accept_givtcp_template_rest_only</code> (Task 10).</li>
+</ol>
+<hr />
+<h3 id="task-1-connection-and-online-in-the-record-vocabulary">Task 1: <code>connection</code> and <code>online</code> in the record vocabulary</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/coordinator.py</code> (<code>SECTION_SPEC</code>, <code>BOOL_STRUCTURAL</code>, <code>_validate_record</code>, <code>inverter_record</code>, new constants)
+- Modify: <code>apps/predbat/tests/discovery_contract.py</code> (<code>validated_inverters</code>)
+- Test: <code>apps/predbat/tests/test_coordinator.py</code>, <code>apps/predbat/tests/test_discovery_contract.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>coordinator.CONNECTION_VALUES = ("local", "cloud")</code>, <code>coordinator.ONLINE_MAX_AGE = timedelta(minutes=10)</code>, <code>inverter_record(..., connection=None, online=None, ...)</code> (keyword-only, placed after <code>hybrid</code>). Inverter structural fields now include <code>"connection"</code> and <code>"online"</code>; <code>online</code> is in <code>BOOL_STRUCTURAL["inverters"]</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>test_coordinator.py</code>:</li>
+</ul>
+<pre><code class="language-python">def test_connection_kept_when_valid():
+    &quot;&quot;&quot;A record's connection survives validation when it is local or cloud.&quot;&quot;&quot;
+    logs = []
+    cleaned = validate_report({&quot;inverters&quot;: [inverter_record(&quot;a:1&quot;, inverter_type=&quot;GE&quot;, connection=&quot;local&quot;, online=True)]}, &quot;a&quot;, logs.append)
+    record = cleaned[&quot;inverters&quot;][0]
+    assert record[&quot;connection&quot;] == &quot;local&quot; and record[&quot;online&quot;] is True, record
+    assert not logs, logs
+
+def test_connection_invalid_dropped_and_logged():
+    &quot;&quot;&quot;Any other connection is dropped with one Warn line; the record is kept.&quot;&quot;&quot;
+    logs = []
+    cleaned = validate_report({&quot;inverters&quot;: [{&quot;device_id&quot;: &quot;a:1&quot;, &quot;inverter_type&quot;: &quot;GE&quot;, &quot;connection&quot;: &quot;lan&quot;}]}, &quot;a&quot;, logs.append)
+    assert &quot;connection&quot; not in cleaned[&quot;inverters&quot;][0]
+    assert logs == [&quot;Warn: Coordinator: a inverters connection 'lan' is not local or cloud - dropped&quot;], logs
+
+def test_online_must_be_bool():
+    &quot;&quot;&quot;online is a bool structural field: a string is dropped with the bool warning.&quot;&quot;&quot;
+    logs = []
+    cleaned = validate_report({&quot;inverters&quot;: [{&quot;device_id&quot;: &quot;a:1&quot;, &quot;online&quot;: &quot;yes&quot;}]}, &quot;a&quot;, logs.append)
+    assert &quot;online&quot; not in cleaned[&quot;inverters&quot;][0]
+    assert logs == [&quot;Warn: Coordinator: a inverters online is not a bool - dropped&quot;], logs
+</code></pre>
+<p>and in <code>test_discovery_contract.py</code>:</p>
+<pre><code class="language-python">def test_driven_record_without_connection_fails():
+    &quot;&quot;&quot;validated_inverters() refuses a driven record with no connection, naming the device.&quot;&quot;&quot;
+    try:
+        validated_inverters({&quot;inverters&quot;: [{&quot;device_id&quot;: &quot;x:1&quot;, &quot;inverter_type&quot;: &quot;GE&quot;}]})
+    except AssertionError as error:
+        assert &quot;x:1&quot; in str(error) and &quot;connection&quot; in str(error), error
+    else:
+        raise AssertionError(&quot;a record without connection passed&quot;)
+</code></pre>
+<p>Add each to its module's run function.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run them to verify they fail</strong></li>
+</ul>
+<p>Run: <code>cd coverage &amp;&amp; ./run_all --test coordinator --test discovery_contract &gt; "$LOG" 2&gt;&amp;1; grep -E "FAIL|Error|PASS: .*connection|online" "$LOG" | head</code>
+Expected: failures on all four (<code>inverter_record</code> has no <code>connection</code> keyword; the contract accepts the record).</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong> in <code>coordinator.py</code>: add the two constants; add <code>"connection", "online"</code> to the inverters structural tuple; add <code>"online"</code> to <code>BOOL_STRUCTURAL["inverters"]</code>; in <code>_validate_record</code>, a <code>connection</code> not in <code>CONNECTION_VALUES</code> is skipped with the exact log line above; add <code>connection</code> and <code>online</code> to <code>inverter_record()</code> (docstring: one sentence each) and to its <code>_record</code> field dict. In <code>discovery_contract.validated_inverters()</code>, assert every record with a non-empty <code>inverter_type</code> has <code>connection in CONNECTION_VALUES</code>, message <code>"{device_id} has no valid connection (local or cloud)"</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass</strong></p>
+</li>
+</ul>
+<p>Run: the Step 2 command. Expected: the four new PASS lines. The reporter tests (Task 2) will now fail on the contract - that is expected and fixed next; do not commit until Task 2 passes.</p>
+<h3 id="task-2-every-inverter-reporter-sets-connection">Task 2: Every inverter reporter sets <code>connection</code></h3>
+<p><strong>Files:</strong>
+- Modify the <code>inverter_record(...)</code> calls in: <code>givtcp.py</code>, <code>gateway.py</code> (<code>"local"</code>); <code>alphaess.py</code>, <code>deye.py</code>, <code>enphase.py</code>, <code>fox.py</code>, <code>gecloud.py</code> (both calls: battery/gateway/EMS records and PV-only records), <code>growatt.py</code>, <code>hanchu.py</code>, <code>sigenergy.py</code>, <code>solis.py</code>, <code>solax.py</code>, <code>sunsynk.py</code>, <code>teslemetry.py</code> (<code>"cloud"</code>).
+- Test: the existing reporter tests listed in <code>grep -l validated_inverters apps/predbat/tests/*.py</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes: Task 1's <code>connection</code> keyword.
+- Produces: every reporter's records carry <code>connection</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Run the reporter tests to see them fail on the contract</strong> (they are the failing tests for this task):</li>
+</ul>
+<p>Run: <code>cd coverage &amp;&amp; ./run_all -k alphaess -k deye -k enphase -k fox -k gateway -k growatt -k givtcp_component -k ge_cloud -k hanchu -k sunsynk -k sigenergy -k solis -k solax -k teslemetry &gt; "$LOG" 2&gt;&amp;1; grep -c "has no valid connection" "$LOG"</code>
+Expected: a count above 0.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Add <code>connection=</code> to each call</strong>, a constant per component as listed above. <code>gateway.py</code> has two calls; set it on both.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Run Step 1's command plus Task 1's</strong></p>
+</li>
+</ul>
+<p>Expected: <code>grep -c "has no valid connection"</code> gives 0, and no FAIL lines.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 4: Document</strong> the two fields in <code>docs/discovery-catalogue.md</code> (inverters structural fields table) and add a table "connection by reporter" with the 14 rows above.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong></p>
+</li>
+</ul>
+<pre><code class="language-bash">git add apps/predbat/coordinator.py apps/predbat/tests/discovery_contract.py apps/predbat/tests/test_coordinator.py apps/predbat/tests/test_discovery_contract.py apps/predbat/*.py docs/discovery-catalogue.md
+git commit -m &quot;feat(discovery): connection and online on inverter records; every reporter says local or cloud&quot;
+</code></pre>
+<h3 id="task-3-the-coordinator-stops-owning-givtcp_rest">Task 3: The coordinator stops owning <code>givtcp_rest</code></h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code> (<code>BINDING_SETTINGS</code> loses <code>"givtcp_rest"</code>; its comment; <code>_has_control_method</code> is unchanged and keeps reading it)
+- Modify: <code>apps/predbat/gecloud.py</code> (<code>GE_CLOUD_KNOWN_DIFFERENCES["givtcp_rest"]</code> text)
+- Test: <code>apps/predbat/tests/test_bindings.py</code>, <code>apps/predbat/tests/test_discovery_automatic.py</code> (<code>test_accept_givtcp_rest_manual</code> is updated, not deleted)</p>
+<p><strong>Interfaces:</strong>
+- Produces: <code>replay_bindings()</code> never writes <code>givtcp_rest</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing test</strong> in <code>test_bindings.py</code>:</li>
+</ul>
+<pre><code class="language-python">def test_replay_never_writes_givtcp_rest():
+    &quot;&quot;&quot;A discovered record taking over a givtcp_rest slot leaves givtcp_rest exactly as args hold it.&quot;&quot;&quot;
+    apps_yaml = {&quot;num_inverters&quot;: 1, &quot;inverter_type&quot;: [&quot;GE&quot;], &quot;givtcp_rest&quot;: [&quot;http://h:6345&quot;], &quot;charge_rate&quot;: [&quot;number.ab123456_charge_rate&quot;]}
+    args = copy.deepcopy(apps_yaml)
+    record = {&quot;device_id&quot;: &quot;gecloud:AB123456&quot;, &quot;inverter_type&quot;: &quot;GEC&quot;, &quot;connection&quot;: &quot;cloud&quot;, &quot;hardware_ids&quot;: {&quot;serial&quot;: &quot;AB123456&quot;}, &quot;entities&quot;: {&quot;charge_rate&quot;: {&quot;entity_id&quot;: &quot;number.x&quot;}}}
+    bindings, _ = build_bindings(apps_yaml, args, [{&quot;name&quot;: &quot;gecloud&quot;, &quot;records&quot;: [record]}], None)
+    written = replay_bindings(bindings, apps_yaml, args, lambda arg, value, index=None: args.__setitem__(arg, value) if index is None else None)
+    assert &quot;givtcp_rest&quot; not in [setting for setting, _ in written], written
+    assert args[&quot;givtcp_rest&quot;] == [&quot;http://h:6345&quot;]
+</code></pre>
+<p>Also update <code>test_accept_givtcp_rest_manual</code> so it asserts <code>givtcp_rest</code> is unchanged after the takeover (read the test first; keep its other assertions).</p>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify it fails</strong></li>
+</ul>
+<p>Run: <code>cd coverage &amp;&amp; ./run_all --test bindings --test discovery_automatic &gt; "$LOG" 2&gt;&amp;1; grep -E "FAIL|Error" "$LOG" | head</code>
+Expected: both tests fail (<code>givtcp_rest</code> is written as None).</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong>: remove <code>"givtcp_rest"</code> from <code>BINDING_SETTINGS</code> and rewrite the membership comment to say why (component startup and <code>components.restart()</code> read it from live args; clearing it disables or renumbers GivTCP). Change the GE Cloud known-difference text to <code>"the previous automatic configuration deletes the whole key, discovery never writes it (component startup and restart read it)"</code>. Grep for other uses of <code>"givtcp_rest"</code> in <code>bindings.py</code>, <code>coordinator.py</code>, <code>gecloud.py</code>, <code>tests/discovery_contract.py</code> and fix any that assumed ownership (<code>GE_CLOUD_DELETED_SETTINGS</code> stays: the checker still compares the legacy delete, now always a known difference).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass</strong>, plus <code>--test ge_cloud</code>. Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>fix(discovery): never write givtcp_rest - restart reads it to start GivTCP</code>.</p>
+</li>
+</ul>
+<h3 id="task-4-one-device-one-slot-grouping-in-build_bindings">Task 4: One device, one slot - grouping in <code>build_bindings</code></h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code> (<code>_discovered_entry</code>, <code>build_bindings</code>, new helpers and constants)
+- Test: <code>apps/predbat/tests/test_bindings.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: records with <code>connection</code>, <code>composition</code>, <code>hardware_ids.serial</code>, <code>serials</code>.
+- Produces:
+  - <code>COMPOSITION_RANK = {"ems": 2, "gateway": 1}</code> (missing key -&gt; 0), <code>CONNECTION_ORDER = {"local": 0, "cloud": 1}</code> (missing -&gt; 2).
+  - Discovered entries carry <code>"connection"</code> and <code>"composition"</code> (None when the record has none).
+  - <code>bindings["standby"]</code>: a list, sorted by <code>(source, device_id)</code>, of <code>{"source", "device_id", "serials", "connection", "composition", "active_source", "active_composition", "shadows"}</code>; <code>shadows</code> is the lowest slot of a placed entry sharing a serial, None if that entry got no slot. Always present (empty list when no group has two sources).
+  - <code>_group(items) -&gt; list[list]</code> where an item is a fresh <code>(source, record)</code> or a retained entry; items sharing a casefolded serial are linked transitively; an item with no serial is its own group.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> Helper at the top of the new block:</li>
+</ul>
+<pre><code class="language-python">def _rec(source_conn, device_id, serial, composition=&quot;direct&quot;, serials=None, entities=None):
+    &quot;&quot;&quot;A driven record for the grouping tests.&quot;&quot;&quot;
+    return {&quot;device_id&quot;: device_id, &quot;inverter_type&quot;: &quot;GE&quot;, &quot;connection&quot;: source_conn, &quot;composition&quot;: composition, &quot;hardware_ids&quot;: {&quot;serial&quot;: serial} if serial else {}, &quot;serials&quot;: serials or [], &quot;entities&quot;: entities or {&quot;charge_rate&quot;: {&quot;entity_id&quot;: &quot;number.{}_charge_rate&quot;.format(device_id.replace(&quot;:&quot;, &quot;_&quot;))}}}
+
+def _src(name, *records):
+    &quot;&quot;&quot;One opted-in source.&quot;&quot;&quot;
+    return {&quot;name&quot;: name, &quot;records&quot;: list(records)}
+</code></pre>
+<p>Tests (assert exactly these):</p>
+<pre><code class="language-python">def test_group_local_wins():
+    &quot;&quot;&quot;GivTCP and GE Cloud report one inverter (serial case differs): one slot, from givtcp; gecloud standby shadowing slot 0.&quot;&quot;&quot;
+    sources = [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:ab123456&quot;, &quot;ab123456&quot;))]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [(e[&quot;slot&quot;], e[&quot;source&quot;]) for e in bindings[&quot;inverters&quot;]] == [(0, &quot;givtcp&quot;)]
+    assert [(s[&quot;source&quot;], s[&quot;active_source&quot;], s[&quot;shadows&quot;]) for s in bindings[&quot;standby&quot;]] == [(&quot;gecloud&quot;, &quot;givtcp&quot;, 0)]
+
+def test_group_ems_stays_with_cloud():
+    &quot;&quot;&quot;A direct record never stands in for an ems one: gecloud ems active, givtcp direct standby.&quot;&quot;&quot;
+    sources = [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;, composition=&quot;ems&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;))]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [e[&quot;source&quot;] for e in bindings[&quot;inverters&quot;]] == [&quot;gecloud&quot;]
+    assert bindings[&quot;standby&quot;][0][&quot;composition&quot;] == &quot;direct&quot; and bindings[&quot;standby&quot;][0][&quot;active_composition&quot;] == &quot;ems&quot;
+
+def test_group_gateway_like_for_like():
+    &quot;&quot;&quot;GivTCP gateway (2 AIOs) and GE Cloud gateway: one slot from givtcp.&quot;&quot;&quot;
+    gw = [&quot;AA111111&quot;, &quot;BB222222&quot;]
+    sources = [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:GW000001&quot;, &quot;GW000001&quot;, composition=&quot;gateway&quot;, serials=gw)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:GW000001&quot;, &quot;GW000001&quot;, composition=&quot;gateway&quot;, serials=gw))]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [e[&quot;source&quot;] for e in bindings[&quot;inverters&quot;]] == [&quot;givtcp&quot;]
+
+def test_group_gateway_beats_own_aio_endpoint():
+    &quot;&quot;&quot;Within one source: a GivTCP AIO endpoint behind a GivTCP gateway endpoint is standby.&quot;&quot;&quot;
+    gw = [&quot;AA111111&quot;, &quot;BB222222&quot;]
+    sources = [_src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:GW000001&quot;, &quot;GW000001&quot;, composition=&quot;gateway&quot;, serials=gw), _rec(&quot;local&quot;, &quot;givtcp:AA111111&quot;, &quot;AA111111&quot;))]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [e[&quot;device_id&quot;] for e in bindings[&quot;inverters&quot;]] == [&quot;givtcp:GW000001&quot;]
+    assert [s[&quot;device_id&quot;] for s in bindings[&quot;standby&quot;]] == [&quot;givtcp:AA111111&quot;]
+
+def test_group_unrelated_records_untouched():
+    &quot;&quot;&quot;Records sharing no serial are placed exactly as before, in source then report order.&quot;&quot;&quot;
+    sources = [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:CC333333&quot;, &quot;CC333333&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;))]
+    bindings, _ = build_bindings({}, {}, sources, None)
+    assert [e[&quot;device_id&quot;] for e in bindings[&quot;inverters&quot;]] == [&quot;gecloud:CC333333&quot;, &quot;givtcp:AB123456&quot;] and bindings[&quot;standby&quot;] == []
+
+def test_group_late_local_keeps_slot():
+    &quot;&quot;&quot;GE Cloud placed alone first; GivTCP then reports the same serial: givtcp takes slot 0, no move warning.&quot;&quot;&quot;
+    first, _ = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;))], None)
+    second, warnings = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;))], first)
+    assert [(e[&quot;slot&quot;], e[&quot;source&quot;]) for e in second[&quot;inverters&quot;]] == [(0, &quot;givtcp&quot;)]
+    assert not [w for w in warnings if &quot;moved&quot; in w], warnings
+
+def test_group_retained_entry_still_groups():
+    &quot;&quot;&quot;GivTCP active, then reports no driven record: its slot is retained and gecloud stays standby (no second slot).&quot;&quot;&quot;
+    first, _ = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;))], None)
+    second, _ = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;)], first)
+    assert [(e[&quot;slot&quot;], e[&quot;source&quot;]) for e in second[&quot;inverters&quot;]] == [(0, &quot;givtcp&quot;)]
+    assert [s[&quot;source&quot;] for s in second[&quot;standby&quot;]] == [&quot;gecloud&quot;]
+
+def test_group_serial_arrives_joins_group():
+    &quot;&quot;&quot;A GivTCP record with no serial is placed alone; when its serial arrives it joins the group, keeps slot 0 and releases slot 1.&quot;&quot;&quot;
+    first, _ = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:http://h:6345&quot;, None))], None)
+    assert [e[&quot;source&quot;] for e in first[&quot;inverters&quot;]] == [&quot;gecloud&quot;, &quot;givtcp&quot;]
+    second, _ = build_bindings({}, {}, [_src(&quot;gecloud&quot;, _rec(&quot;cloud&quot;, &quot;gecloud:AB123456&quot;, &quot;AB123456&quot;)), _src(&quot;givtcp&quot;, _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;))], first)
+    assert [(e[&quot;slot&quot;], e[&quot;device_id&quot;]) for e in second[&quot;inverters&quot;]] == [(0, &quot;givtcp:AB123456&quot;)]
+</code></pre>
+<ul>
+<li>[ ] <strong>Step 2: Run to verify they fail</strong></li>
+</ul>
+<p>Run: <code>cd coverage &amp;&amp; ./run_all --test bindings &gt; "$LOG" 2&gt;&amp;1; grep -E "FAIL|Error|KeyError" "$LOG" | head</code>
+Expected: failures (no <code>standby</code> key; two slots).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement</strong> in <code>bindings.py</code>. After <code>fresh</code> and <code>retained</code> are built and before <code>candidate_serials</code>:</li>
+</ul>
+<ol>
+<li><code>groups = _group(fresh items + retained entries)</code>.</li>
+<li>For each group with more than one source: <code>top = max(rank)</code>; candidates are items with that rank; the active source is the candidate source with the smallest <code>(CONNECTION_ORDER.get(connection, 2), source name)</code>; items of the active source at rank <code>top</code> stay; every other item is standby. A group with one source applies only the rank rule (an item below <code>top</code> is standby; this is what puts a GivTCP AIO endpoint behind its own gateway endpoint on standby, and leaves GE Cloud-only groups as today since GE Cloud never reports a battery and its gateway together).</li>
+<li>Standby fresh items are removed from <code>fresh</code>; standby retained entries are removed from <code>retained</code>.</li>
+<li>Stickiness: keep <code>previous_slots</code> by device_id; add <code>previous_serial_slots = {serial: slot}</code> over every previous discovered entry. A fresh entry with no device_id match takes <code>min(previous_serial_slots[s] for s in its serials if s in previous_serial_slots)</code> as its sticky slot when there is one.</li>
+<li>After <code>_compact</code>, compute <code>shadows</code> for each standby item and put the list on the bindings.</li>
+</ol>
+<p><code>_discovered_entry()</code> adds <code>"connection": record.get("connection")</code> and <code>"composition": record.get("composition")</code>. Update <code>build_bindings</code>'s docstring with the grouping rule (one paragraph).</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass</strong>, together with <code>--test discovery_automatic --test coordinator</code> (GE Cloud-only behaviour must not change). Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>feat(discovery): one slot per device - group records by serial, local wins like for like</code>.</p>
+</li>
+</ul>
+<h3 id="task-5-the-coordinator-logs-standby-once-and-exposes-it">Task 5: The coordinator logs standby once and exposes it</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/coordinator.py</code> (<code>_configure_pass</code>, new <code>_note_once</code>, new <code>standby_records</code>)
+- Modify: <code>apps/predbat/component_base.py</code> (new <code>discovery_standby</code>)
+- Test: <code>apps/predbat/tests/test_discovery_automatic.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>bindings["standby"]</code> (Task 4).
+- Produces: <code>Coordinator.standby_records(source) -&gt; list[dict]</code> (deep copy of that source's standby entries from the last pass); <code>ComponentBase.discovery_standby() -&gt; list[dict]</code> ([] with no coordinator). Info lines, each logged once per process (a set like <code>self.warned</code>):
+  - same composition: <code>"Coordinator: inverter slot {slot}: {serial} is reported by {active} ({active_connection}) and {source} ({connection}) - configured from {active}"</code>
+  - lower composition: <code>"Coordinator: inverter slot {slot}: {serial} is reported by {source} as {composition} but by {active} as {active_composition} - configured from {active}, {source} cannot drive it as {active_composition} yet"</code>
+  - <code>{serial}</code> is the first of the standby item's serials that the active entry also has; <code>{slot}</code> is <code>shadows</code>, <code>-</code> when None.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>test_discovery_automatic.py</code>, using its <code>_setup()</code> / <code>_report()</code> helpers with a second source <code>givtcp</code> built the same way (<code>connection="local"</code>):</li>
+<li><code>test_standby_info_logged_once</code>: report gecloud then givtcp for one serial, then refile both unchanged reports; the first Info line above appears exactly once in the log and no <code>Warn:</code> line mentions the serial.</li>
+<li><code>test_standby_records_exposed</code>: after that, <code>coordinator.standby_records("gecloud")</code> has one entry with <code>active_source == "givtcp"</code> and <code>standby_records("givtcp") == []</code>.</li>
+<li>
+<p><code>test_standby_ems_line</code>: gecloud <code>composition="ems"</code>, givtcp direct: the second template appears once, with <code>{source}</code> givtcp.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify they fail.</strong> <code>--test discovery_automatic</code>. Expected: AttributeError / missing lines.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement.</strong> In <code>_configure_pass</code>, after <code>self.bindings = bindings</code>, log each standby entry's line through <code>_note_once</code> (Info level: the <code>"Coordinator: "</code> prefix with no <code>Warn:</code>). Log these every pass (not only when <code>written</code>), since a standby change may write nothing. <code>standby_records</code> reads <code>self.bindings</code> under <code>self.lock</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass.</strong> Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>feat(discovery): say once which source configures a shared inverter</code>.</p>
+</li>
+</ul>
+<h3 id="task-6-manual-givtcp-slots-are-taken-over-by-url">Task 6: Manual GivTCP slots are taken over by URL</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/bindings.py</code> (<code>_manual_entries</code>, <code>_allocate</code>, <code>_place</code>, new <code>_normalise_url</code>, new <code>_record_rest_url</code>)
+- Test: <code>apps/predbat/tests/test_bindings.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: a record's <code>hardware_ids["rest_url"]</code> (set by GivTCP in Task 7).
+- Produces: manual entries carry <code>"rest_url"</code> (the snapshot's <code>givtcp_rest</code> entry at that slot, normalised, or None); <code>_normalise_url(value) -&gt; str | None</code> strips whitespace and one trailing <code>/</code>, None for a non-string or empty value. A manual slot matches an entry when they share a serial <strong>or</strong> both have the same <code>rest_url</code>. The takeover warning, when the match was by URL only: <code>"Inverter slot {slot}: {source} inverter at {url} is also configured manually in apps.yaml - discovery is taking over this slot"</code>; the serial wording is unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests:</strong></li>
+</ul>
+<pre><code class="language-python">def test_manual_slot_taken_over_by_url():
+    &quot;&quot;&quot;A template slot naming no serial is taken over by the GivTCP record at its givtcp_rest URL; num_inverters stays 1.&quot;&quot;&quot;
+    apps_yaml = {&quot;num_inverters&quot;: 1, &quot;inverter_type&quot;: [&quot;GE&quot;], &quot;givtcp_rest&quot;: [&quot;http://h:6345/ &quot;], &quot;charge_rate&quot;: [&quot;number.givtcp_{geserial}_charge_rate&quot;]}
+    record = _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;)
+    record[&quot;hardware_ids&quot;][&quot;rest_url&quot;] = &quot;http://h:6345&quot;
+    bindings, warnings = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_src(&quot;givtcp&quot;, record)], None)
+    assert [(e[&quot;slot&quot;], e[&quot;origin&quot;], e[&quot;source&quot;]) for e in bindings[&quot;inverters&quot;]] == [(0, &quot;discovered&quot;, &quot;givtcp&quot;)]
+    assert &quot;Inverter slot 0: givtcp inverter at http://h:6345 is also configured manually in apps.yaml - discovery is taking over this slot&quot; in warnings, warnings
+
+def test_manual_slot_other_url_untouched():
+    &quot;&quot;&quot;A manual slot with a different URL and no shared serial is never changed.&quot;&quot;&quot;
+    apps_yaml = {&quot;num_inverters&quot;: 1, &quot;inverter_type&quot;: [&quot;GE&quot;], &quot;givtcp_rest&quot;: [&quot;http://other:6345&quot;], &quot;charge_rate&quot;: [&quot;number.x_charge_rate&quot;]}
+    record = _rec(&quot;local&quot;, &quot;givtcp:AB123456&quot;, &quot;AB123456&quot;)
+    record[&quot;hardware_ids&quot;][&quot;rest_url&quot;] = &quot;http://h:6345&quot;
+    bindings, _ = build_bindings(apps_yaml, copy.deepcopy(apps_yaml), [_src(&quot;givtcp&quot;, record)], None)
+    assert [(e[&quot;slot&quot;], e[&quot;origin&quot;]) for e in bindings[&quot;inverters&quot;]] == [(0, &quot;manual&quot;), (1, &quot;discovered&quot;)]
+</code></pre>
+<ul>
+<li>
+<p>[ ] <strong>Step 2: Run to verify they fail.</strong> <code>--test bindings</code>. Expected: the first test places the record at slot 1.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong> as in Interfaces. <code>_record_rest_url(record)</code> returns the normalised <code>hardware_ids.rest_url</code> or None. In <code>_allocate</code> and <code>_place</code>, a match is serial-or-URL; <code>_place</code> picks the serial wording when a serial is shared, else the URL wording.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass</strong>, plus <code>--test discovery_automatic</code>. Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>feat(discovery): a GivTCP record takes over the manual slot at its givtcp_rest URL</code>.</p>
+</li>
+</ul>
+<h3 id="task-7-givtcps-records-connection-online-url-and-gateways">Task 7: GivTCP's records - connection, online, URL and Gateways</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/givtcp_rest.py</code> (new <code>last_updated()</code>, new <code>gateway_aio_serials()</code>)
+- Modify: <code>apps/predbat/givtcp.py</code> (<code>build_discovery</code>, <code>run</code> keeps the set of endpoints that answered the last poll as <code>self.last_answered</code>)
+- Test: <code>apps/predbat/tests/test_givtcp_rest.py</code>, <code>apps/predbat/tests/test_givtcp_component.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>ONLINE_MAX_AGE</code>, <code>inverter_record(connection=, online=)</code>.
+- Produces:
+  - <code>GivTCPRest.last_updated() -&gt; datetime | None</code>: <code>Stats.Last_Updated_Time</code> parsed as an aware datetime, None when absent or unparsable.
+  - <code>GivTCPRest.gateway_aio_serials() -&gt; list[str]</code>: when <code>inverter_type()</code> is <code>Gateway</code> (case-insensitive), the non-empty <code>Inverters.AIO_&lt;n&gt;.AIO_&lt;n&gt;_Serial_Number</code> values in AIO order; otherwise <code>[]</code>.
+  - GivTCP records: <code>connection="local"</code>; <code>online = n in self.last_answered and (updated is None or now - updated &lt;= ONLINE_MAX_AGE)</code> with <code>now</code> the component's <code>now_utc_exact</code>; <code>hardware_ids</code> gains <code>"rest_url": rest.inverter.rest_api</code>.
+  - A Gateway endpoint with two or more AIOs: <code>composition="gateway"</code>, <code>serials=gateway_aio_serials()</code>, everything else as today.
+  - A Gateway endpoint with fewer than two AIOs: <code>inverter_type=None</code>, <code>composition="gateway"</code>, <code>control=False</code>, <code>serials</code> the AIO serials, no <code>entities</code>. If no other discovered endpoint's serial (casefolded) is among those serials, log once per gateway URL: <code>"Warn: GivTCP: the Gateway at {url} has one AIO ({serial}) behind it and cannot control it - add the AIO's own GivTCP endpoint to givtcp_rest"</code> (<code>{serial}</code> <code>unknown</code> when the list is empty).</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> In <code>test_givtcp_rest.py</code>: <code>last_updated()</code> on <code>{"Stats": {"Last_Updated_Time": "2026-12-04T08:00:00+00:00"}}</code> equals that aware datetime, and is None for <code>{}</code> and for <code>"garbage"</code>; <code>gateway_aio_serials()</code> on a blob whose details say <code>Invertor_Type: "Gateway"</code> with <code>Inverters: {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}, "AIO_2": {"AIO_2_Serial_Number": "BB222222"}}</code> gives <code>["AA111111", "BB222222"]</code>, and <code>[]</code> for an <code>All_in_one</code> blob. In <code>test_givtcp_component.py</code> (use <code>_make_component</code>, <code>_rest_data_blob</code>, <code>_mark_discovered</code>):</li>
+<li><code>_test_record_connection_online_url</code>: a discovered endpoint that answered, data 2 minutes old: <code>connection == "local"</code>, <code>online is True</code>, <code>hardware_ids["rest_url"] == "http://givtcp:6345"</code>.</li>
+<li><code>_test_record_offline_when_stale</code>: same with <code>Last_Updated_Time</code> 11 minutes old: <code>online is False</code>. Not in <code>last_answered</code>: <code>online is False</code>.</li>
+<li><code>_test_record_gateway_two_aios</code>: gateway blob with two AIOs: <code>composition == "gateway"</code>, <code>serials == ["AA111111", "BB222222"]</code>, <code>inverter_type == "GE"</code>.</li>
+<li>
+<p><code>_test_record_gateway_one_aio_not_driven</code>: gateway blob with one AIO and no other endpoint: record has no <code>inverter_type</code>, <code>control is False</code>; the Warn line above appears once over two <code>build_discovery()</code> calls. With a second endpoint whose serial is that AIO's: no Warn.
+  Record the data age with the component's clock, not the wall clock.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify they fail.</strong> <code>--test givtcp_rest --test givtcp_component</code>. Expected: AttributeError / missing fields.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong> per Interfaces. <code>run()</code> sets <code>self.last_answered = set(answered)</code> after each poll (initialise to <code>set()</code> in <code>initialize</code>). Keep <code>build_discovery()</code>'s docstring accurate: add one paragraph on connection/online/rest_url and the Gateway rules.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass</strong>, plus <code>--test discovery_contract</code>. Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>feat(givtcp): records say local, online, their URL and how a Gateway is wired</code>.</p>
+</li>
+</ul>
+<h3 id="task-8-ge-clouds-records-online-and-its-checker-knows-standby">Task 8: GE Cloud's records - online, and its checker knows standby</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/gecloud.py</code> (<code>build_discovery</code>, <code>_check_automatic_config</code>, new pure <code>status_fresh</code>)
+- Test: <code>apps/predbat/tests/test_ge_cloud.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>ONLINE_MAX_AGE</code>, <code>ComponentBase.discovery_standby()</code> (Task 5).
+- Produces:
+  - <code>status_fresh(status, now) -&gt; bool</code> (module level): True when <code>status["time"]</code> parses as an ISO time (a trailing <code>Z</code> accepted) no older than <code>ONLINE_MAX_AGE</code> before <code>now</code>; False otherwise, including a missing status.
+  - Each battery, Gateway or EMS record gets <code>online=status_fresh(self.status.get(device), now)</code> for the device it controls (<code>controlled[index]</code>); PV-only records get none.
+  - In the checker, a legacy logical inverter whose device's <code>device_id</code> is in <code>discovery_standby()</code> logs once at Info <code>"Info: GECloud: inverter {index} ({device}) is configured from {active_source}, which reports the same inverter"</code> instead of the "no slot" Warn, and its per-slot settings are not compared.</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 1: Write the failing tests:</strong> <code>_test_status_fresh</code> (<code>time</code> 5 minutes before <code>now</code> -&gt; True; 11 minutes -&gt; False; missing / unparsable -&gt; False); <code>_test_discovery_online</code> (a record's <code>online</code> follows its device's status time); <code>_test_checker_standby_is_info</code> (stub <code>discovery_standby</code> to return the device's entry: the Info line appears, no Warn line, return value <code>[]</code>).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run to verify they fail.</strong> <code>--test ge_cloud</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Implement</strong> per Interfaces.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Run to verify they pass.</strong> Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>feat(gecloud): records say whether their status is fresh; the checker accepts standby inverters</code>.</p>
+</li>
+</ul>
+<h3 id="task-9-givtcp-opts-in-_legacy_bindings-opt-in-and-checker">Task 9: GivTCP opts in - <code>_legacy_bindings</code>, opt-in and checker</h3>
+<p><strong>Files:</strong>
+- Modify: <code>apps/predbat/givtcp.py</code> (<code>automatic_config</code>, new <code>_legacy_bindings</code>, new <code>apply_givtcp_legacy_bindings</code>, new <code>check_automatic_config</code>, new <code>GIVTCP_KNOWN_DIFFERENCES</code>; <code>claimed_from</code> and its handback go)
+- Test: <code>apps/predbat/tests/test_givtcp_component.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>allow_automatic_config</code>, <code>refresh_discovery</code>, <code>discovery_slot_map</code>, <code>discovery_standby</code>.
+- Produces:
+  - <code>GivTCPComponent._legacy_bindings() -&gt; dict</code>: today's body of <code>automatic_config()</code> from fleet sizing to the last <code>set_arg_auto</code>, synchronous and pure (no <code>set_arg</code>, <code>set_arg_auto</code> or <code>log</code>), returning <code>{setting: value}</code> for <code>inverter_type</code>, <code>num_inverters</code> and every claimed key with the value it would have written. A key that is not claimed is absent.
+  - <code>apply_givtcp_legacy_bindings(bound, args, apps_yaml) -&gt; dict</code> (module level, pure): a copy of args with <code>bound</code> applied, where a <code>GIVTCP_AUTO_CONFIG_USER_WINS_KEYS</code> setting is left alone when <code>apps_yaml</code> gives it a non-None value that differs (what <code>set_arg_auto(..., overwrite=False)</code> did).
+  - <code>GIVTCP_KNOWN_DIFFERENCES = {setting: reason}</code> for <code>pause_mode</code>, <code>pause_start_time</code>, <code>pause_end_time</code>, <code>charge_limit_enable</code>, <code>battery_voltage</code>, <code>discharge_target_soc</code> (reason: <code>"the previous automatic configuration binds it only when every inverter supports it, discovery per inverter (spec D10)"</code>).
+  - <code>automatic_config()</code>: with <code>self.automatic</code> false, the existing Info line and return. With nothing discovered, the existing Warn. Otherwise <code>self.log("GivTCP: discovery configures the inverters from this component's report")</code>, then <code>allow_automatic_config(skip_settings=&lt;GIVTCP_AUTO_CONFIG_POWER_KEYS + GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS when any discovered endpoint has givtcp_rest_power_ignore, else ()&gt;, keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False)</code>; on True <code>self.refresh_discovery()</code>, on False one Warn <code>"Warn: GivTCP: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"</code> (once). Keep the <code>givtcp_rest_power_ignore</code> Info line and <code>_note_export_limit_mismatch(claimed="export_limit" in self._legacy_bindings())</code>. For an endpoint in <code>self.rest</code> that has never answered, log once <code>"Warn: GivTCP: no inverter has answered yet at {url} - it is not configured until it answers"</code>. The per-key "leaving X to your apps.yaml config" lines go (discovery decides per inverter).
+  - <code>check_automatic_config(slots) -&gt; list[str]</code>: never raises (a failure is one Info line, returns []), logs each line once per process. For each discovered endpoint <code>n</code> with a driven record, find its slot by <code>discovery_slot_map().get(device_id(n))</code>. No slot and the record is standby or a not-driven Gateway: skip (the coordinator already said why). No slot otherwise: Warn <code>"Warn: GivTCP: discovery gave inverter {n} ({url}) no slot, the previous automatic configuration would configure it"</code>. Then compare legacy entry <code>[n]</code> with <code>args[setting][slot]</code> for per-slot settings, <code>SUMMED_SETTINGS</code> as an ordered subsequence (as GE Cloud), scalars and <code>SITE_SETTINGS</code> directly, <code>num_inverters</code> not at all, skipped settings never. A difference on a <code>GIVTCP_KNOWN_DIFFERENCES</code> key, or a user-wins key where <code>apps_yaml</code> gives the slot a value, is Info <code>"Info: GivTCP: discovery differs on {setting} ({reason}): {where} is {actual}, the previous automatic configuration would set {expected}"</code>; anything else Warn <code>"Warn: GivTCP: discovery set {where} to {actual}, the previous automatic configuration would set {expected}"</code>. With no Warn line, log once <code>"GivTCP: discovery configuration matches the previous automatic configuration"</code>. Returns the Warn lines. Same threading contract as GE Cloud's checker (synchronous, no I/O, no lock, never calls <code>refresh_discovery()</code> or <code>allow_automatic_config()</code>).</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 1: Migrate the existing tests first.</strong> Every existing test that awaited <code>automatic_config()</code> and then asserted on args now asserts on <code>apply_givtcp_legacy_bindings(component._legacy_bindings(), args, apps_yaml)</code> through one helper <code>_legacy_args(component)</code> added at the top of the file. Tests of the <code>claimed_from</code> handback are replaced by one test that a key whose gate fails is absent from <code>_legacy_bindings()</code>. Tests of the removed "leaving X" log lines are deleted. Write <code>_legacy_args</code> so it fails today (<code>_legacy_bindings</code> does not exist).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Write the new failing tests:</strong></p>
+</li>
+<li><code>_test_legacy_bindings_is_pure</code>: calling it twice leaves <code>args</code> unchanged and logs nothing.</li>
+<li><code>_test_automatic_opts_in</code>: with a recording stub coordinator (<code>allow_automatic</code>, <code>report</code>): <code>automatic_config()</code> calls <code>allow_automatic("givtcp", skip_settings=(), keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False)</code> and files a report; with <code>givtcp_rest_power_ignore</code> set, <code>skip_settings</code> is the power plus voltage keys.</li>
+<li><code>_test_automatic_off_configures_nothing</code>: <code>automatic=False</code>: no <code>allow_automatic</code> call, the existing Info line.</li>
+<li><code>_test_no_coordinator_warns_once</code>: bare base: the Warn above once over two calls; args unchanged.</li>
+<li><code>_test_checker_known_difference_is_info</code>: legacy binds <code>pause_mode</code> to None (fleet gate fails), live args bind it at the slot: an Info line naming <code>pause_mode</code>, return <code>[]</code>.</li>
+<li><code>_test_checker_unexpected_is_warn</code>: live <code>charge_rate[slot]</code> changed to <code>number.other</code>: one Warn line returned.</li>
+<li>
+<p><code>_test_checker_never_raises</code>: <code>_legacy_bindings</code> patched to raise: one Info line, <code>[]</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Run to verify they fail.</strong> <code>--test givtcp_component</code>. Expected: AttributeError on <code>_legacy_bindings</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: Implement</strong> per Interfaces. Move the body, do not rewrite its logic: every gate and comment in today's <code>automatic_config()</code> stays in <code>_legacy_bindings()</code>.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Run to verify they pass.</strong> <code>--test givtcp_component --test discovery_automatic</code>. Expected: no FAIL.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 6: Commit</strong> <code>feat(givtcp): configure inverters through discovery; the old configuration becomes a logging checker</code>.</p>
+</li>
+</ul>
+<h3 id="task-10-acceptance-tests">Task 10: Acceptance tests</h3>
+<p><strong>Files:</strong>
+- Test: <code>apps/predbat/tests/test_discovery_automatic.py</code> (new block, added to <code>test_discovery_automatic_all</code>)</p>
+<p><strong>Interfaces:</strong>
+- Consumes: everything above. Drive a real coordinator with a real <code>GivTCPComponent</code> (built as <code>test_givtcp_component._make_component</code> builds it, its <code>base</code> the coordinator test base) and GE Cloud reports built with the module's existing <code>_record</code>/<code>_report</code> helpers plus <code>connection="cloud"</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the tests</strong> (spec acceptance numbers in brackets). Each asserts the final args and the log:</li>
+<li><code>test_accept_givtcp_template_rest_only</code> [1]: template snapshot (<code>num_inverters: 1</code>, <code>inverter_type: ["GE"]</code>, <code>givtcp_rest: ["http://givtcp:6345"]</code>, <code>geserial</code> unresolved), one endpoint answering: <code>num_inverters == 1</code>, slot 0 bound to <code>givtcp_0</code> entities, <code>givtcp_rest</code> unchanged, the URL takeover warning once, and no <code>Warn: GivTCP:</code> checker line except known differences.</li>
+<li><code>test_accept_givtcp_two_endpoints</code> [2]: both answer: slots 0 and 1 in endpoint order.</li>
+<li><code>test_accept_givtcp_and_gecloud_direct</code> [3]: one slot, <code>givtcp_0</code> entities; the standby Info line once; no <code>Warn: GECloud:</code> line.</li>
+<li><code>test_accept_givtcp_automatic_off</code> [4]: nothing configured from givtcp; entities published.</li>
+<li><code>test_accept_givtcp_power_ignore</code> [5]: the four power keys and <code>battery_voltage</code> keep their apps.yaml values.</li>
+<li><code>test_accept_givtcp_user_load_today</code> [6]: a user <code>load_today</code> sensor is kept.</li>
+<li><code>test_accept_gecloud_ems_keeps_givtcp_standby</code> [10]: GE Cloud <code>ems</code> and GivTCP direct for the same serials: slots from GE Cloud as before this change, GivTCP standby, the EMS Info line once.</li>
+<li>
+<p><code>test_accept_gateway_two_aios_local_wins</code> [12], <code>test_accept_gateway_beats_aio_endpoint</code> [13], <code>test_accept_gateway_one_aio_uses_aio</code> [14] (with and without GE Cloud: the slot is bound to the AIO endpoint's entities, the Gateway takes none), <code>test_accept_gateway_one_aio_no_endpoint</code> [15] (no GivTCP slot; the GivTCP Warn once).</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Run them.</strong> <code>--test discovery_automatic</code>. Any failure is a defect in Tasks 3-9: fix it there (TDD in that task's test module) and rerun.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Commit</strong> <code>test(discovery): GivTCP acceptance tests</code>.</p>
+</li>
+</ul>
+<h3 id="task-11-documentation-full-suite-and-pre-commit">Task 11: Documentation, full suite and pre-commit</h3>
+<p><strong>Files:</strong>
+- Modify: <code>docs/components.md</code> (GivTCP is configured by discovery; using GivTCP and GE Cloud together; EMS sites stay with GE Cloud; one-AIO Gateway needs the AIO endpoint), <code>docs/apps-yaml.md</code> (<code>givtcp_automatic</code>, and the Gateway/AIO tips at the "If you have multiple GivEnergy AIO's" section point to automatic handling), <code>docs/discovery-catalogue.md</code> (standby entries, <code>hardware_ids.rest_url</code>).</p>
+<ul>
+<li>
+<p>[ ] <strong>Step 1: Write the docs.</strong> One release-note paragraph goes in the PR description, not the docs: the slot of an unanswered GivTCP endpoint is no longer held; GivTCP and GE Cloud together give one slot; <code>givtcp_rest</code> is no longer cleared by discovery.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 2: Full suite.</strong> <code>cd coverage &amp;&amp; ./run_all &gt; "$LOG" 2&gt;&amp;1; grep -E "FAIL|Error|passed|failed" "$LOG" | tail</code>. Expected: all pass.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 3: Pre-commit.</strong> <code>git add -A</code> the new files first (pre-commit skips untracked files), then from the worktree root <code>cd coverage &amp;&amp; ./run_pre_commit &gt; "$LOG" 2&gt;&amp;1; grep -v Passed "$LOG" | head -30</code>. Expected: every hook Passed. Re-stage <code>.cspell/custom-dictionary-workspace.txt</code> if it was re-sorted.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 4: <code>detect_changes({scope: "compare", base_ref: "feat/discovery-automatic-config"})</code></strong> and check only the expected symbols moved.</p>
+</li>
+<li>
+<p>[ ] <strong>Step 5: Commit</strong> <code>docs: GivTCP through discovery</code>.</p>
+</li>
+</ul>
+              
+            </div>
+          </div><footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+    
+  </span>
+</div>
+    <script src="../../../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "../../..";</script>
+    <script src="../../../js/theme_extra.js"></script>
+    <script src="../../../js/theme.js"></script>
+      <script src="../../../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>
