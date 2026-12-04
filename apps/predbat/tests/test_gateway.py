@@ -5499,6 +5499,13 @@ class TestGatewayUnitControlBinding:
         assert hybrid is True
         assert self._hybrid_switch_calls(gw) == []
 
+    def test_record_hybrid_absent_when_model_is_a_scan_name(self):
+        """A hub that reports its network-scan name instead of a model class ("GivEnergy WJ2330G027") leaves hybrid out, so the switch keeps the user's value."""
+        for model in ("GivEnergy WJ2330G027", "Unknown"):
+            gw, hybrid = self._record_hybrid(model)
+            assert hybrid == "absent", (model, hybrid)
+            assert self._hybrid_switch_calls(gw) == []
+
     def test_record_hybrid_absent_when_model_absent(self):
         """Older firmware that omits the model: the record leaves hybrid out, and the switch is left alone."""
         gw, hybrid = self._record_hybrid("")

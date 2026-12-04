@@ -9429,11 +9429,33 @@ def _test_evc_control(my_predbat):
 
 
 def _test_givenergy_model_is_hybrid(my_predbat):
-    """utils.givenergy_model_is_hybrid(): False for an AC, AIO or All-in-One model, True for any other model, None when there is no model."""
+    """utils.givenergy_model_is_hybrid(): False for an AC, AIO or All-in-One model, True only for a model that names a hybrid, None otherwise."""
     cases = [
         ("GIV-HY5.0", True),
         ("GIV-HY3.6", True),
         ("Hybrid HV Gen3", True),
+        # GE Cloud device models seen in the field
+        ("GIV-HY-8.0-G3-HV", True),
+        ("GIV-HY-10.0-G3-HV", True),
+        ("GIV-3HY-11", True),
+        ("ALPS HY-6.0-GL", True),
+        ("GIV-AIO-AC-13.5-12.0", False),
+        ("GIV-AIO-GW2", False),
+        ("All-In-One", False),
+        # Gateway hub model classes
+        ("Hybrid Gen1", True),
+        ("Hybrid Gen3+", True),
+        ("Hybrid Gen4", True),
+        ("Hybrid 3ph", True),
+        ("Polar", True),
+        ("AC Gen2+", False),
+        ("AIO Commercial", False),
+        ("AIO Hybrid", False),
+        # Names that say nothing about the coupling: unknown, so the user's switch is left alone
+        ("GivEnergy WJ2330G027", None),
+        ("Unknown", None),
+        ("PV", None),
+        ("GIV-PV-3.6-G3", None),
         ("GIV-AC3.0", False),
         ("GIV-AC3.0-RACK", False),
         ("AC 3ph", False),
