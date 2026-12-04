@@ -519,6 +519,10 @@ There are two separate automatic settings, so you can have Predbat plan for the 
 plugged in and still wants charge), `car_charging_plugged` (from `binary_sensor.predbat_ohme_plugged`, on whenever a car is plugged in, including after its charge has finished), `car_charging_now` (from `sensor.predbat_ohme_power_watts`, so the car counts as charging from 500W), `car_charging_soc` (from
 `sensor.predbat_ohme_battery_percent`) and `car_charging_energy` (see [Ohme charge energy](#ohme-charge-energy) below).
 If you have already set `car_charging_now` in `apps.yaml` - to your car's own charging sensor, say - Predbat keeps yours.
+The same goes for `car_charging_soc`: Ohme only knows the state of charge of a car it has an API link to, and reports 0 otherwise, so if your car's own integration has a SoC sensor,
+set `car_charging_soc` to it in `apps.yaml` and Predbat keeps it (the log says *keeping your apps.yaml setting*). A template's example regex that matches nothing does not count, and nor does a sensor from the
+Home Assistant Ohme integration: Ohme's own sensor is used for those. Any other `car_charging_soc` you have in `apps.yaml` now takes priority over Ohme's reading, so if Ohme can read your car's SoC,
+remove the line to use it.
 The car's battery size and target charge level are left to your existing `car_charging_battery_size` and `car_charging_limit` settings, as Ohme cannot report them.
 
 **ohme_automatic_octopus_intelligent** takes the planned Octopus Intelligent car charging slots, the ready time and the charge limit from Ohme rather than from Octopus Intelligent

@@ -20,6 +20,7 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from component_base import ComponentBase
+from fetch import Fetch
 from ohme import (
     CAR_DISCOVERY_ENTITY_SPEC,
     CHARGER_DISCOVERY_ENTITY_SPEC,
@@ -323,6 +324,7 @@ def test_ohme(my_predbat=None):
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
         ("auto_config_keeps_now", _test_ohme_auto_config_keeps_user_car_charging_now, "auto config keeps the user's car_charging_now"),
+        ("auto_config_keeps_soc", _test_ohme_auto_config_keeps_user_car_charging_soc, "auto config keeps the user's car_charging_soc"),
         ("auto_config_power", _test_ohme_auto_config_wires_car_charging_power, "auto config wires car_charging_power"),
         ("publish_data", _test_ohme_publish_data, "OhmeAPI publish_data"),
         ("publish_disconnected", _test_ohme_publish_data_disconnected, "OhmeAPI publish_data disconnected"),
@@ -1637,6 +1639,13 @@ class MockOhmeBase:
     def load_previous_value_from_ha(self, entity, attribute=None):
         """Return whatever the test staged for this entity/attribute"""
         return self.api.previous_values.get((entity, attribute))
+
+    def get_arg(self, arg, default=None, indirect=True, **kwargs):
+        """Read the owning mock API's stub args, as the real base's raw (indirect=False) read does"""
+        return self.api.args.get(arg, default)
+
+    # The real per-car check, reading the stub args through get_arg above
+    car_arg_configured = Fetch.car_arg_configured
 
 
 class MockOhmeAPI(OhmeAPI):
@@ -3109,6 +3118,68 @@ def _test_ohme_auto_config_wires_car_charging_energy(my_predbat=None):
     assert api.args.get("octopus_intelligent_slot") is None, f"Expected no slot wiring from car registration, got {api.args.get('octopus_intelligent_slot')}"
 
     print("PASS: auto config wired car_charging_energy")
+    return 0
+
+
+def _test_ohme_auto_config_keeps_user_car_charging_soc(my_predbat=None):
+    """Test auto config keeps a car_charging_soc sensor the user set in apps.yaml (#6475)"""
+    print("**** Running test_ohme_auto_config_keeps_user_car_charging_soc ****")
+    ohme_soc = ["sensor.predbat_ohme_battery_percent"]
+
+    # The car's own SoC sensor, for a car Ohme cannot read (Ohme then reports 0), is kept
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.my_car_soc"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.my_car_soc"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == "sensor.my_car_soc", f"Expected the user's sensor to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+
+    # A list of one, as the templates write it, is kept the same way
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["sensor.my_car_soc"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = ["sensor.my_car_soc"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ["sensor.my_car_soc"], f"Expected the user's list to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+
+    # A template's regex that matched nothing is not a choice: Ohme's sensor replaces it, with no override note.
+    # A list's unmatched entries are already None by the time Ohme starts; a single string is still its re: pattern
+    for apps_yaml, args in ((["re:sensor.tsunami_battery"], [None]), ("re:sensor.tsunami_battery", "re:sensor.tsunami_battery")):
+        api = MockOhmeAPI()
+        api.base.args_from_apps_yaml = {"car_charging_soc": apps_yaml}
+        api.base.apps_yaml_override_warned = set()
+        api.args["car_charging_soc"] = args
+        run_async(api.automatic_config())
+        assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the unmatched regex {args} to be replaced, got {api.args.get('car_charging_soc')}"
+        assert not any("car_charging_soc" in msg for msg in api.log_messages), f"Expected no override note for an unmatched regex, got {api.log_messages}"
+
+    # Ohme registers car 0 only: an unmatched car 0 entry gets Ohme's sensor and another car's own sensor is kept
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["re:sensor.unmatched", "sensor.car2_soc"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = [None, "sensor.car2_soc"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc + ["sensor.car2_soc"], f"Expected car 0 wired to Ohme and car 1 kept, got {api.args.get('car_charging_soc')}"
+
+    # A sensor left over from the Home Assistant Ohme integration is replaced by this component's own
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.ohme_home_pro_battery_state_of_charge"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.ohme_home_pro_battery_state_of_charge"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the HA Ohme integration's sensor to be replaced, got {api.args.get('car_charging_soc')}"
+
+    # Ohme's own sensor written into apps.yaml by hand stays Ohme's
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.predbat_ohme_battery_percent"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.predbat_ohme_battery_percent"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected Ohme's sensor, got {api.args.get('car_charging_soc')}"
+
+    print("PASS: auto config kept the user's car_charging_soc sensor")
     return 0
 
 

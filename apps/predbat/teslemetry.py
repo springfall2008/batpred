@@ -56,10 +56,17 @@ ENERGY_POLL_SECONDS = 300
 # while costing at most 3 extra commands per fire (~36/day worst case), and is long enough not to
 # fight a user who has just changed mode in the Tesla app.
 FORCED_ASSERT_SECONDS = 2 * 60 * 60
-# While site_info says the Powerwall may not export battery energy, it is re-read this often so the
-# restriction lifts once the installer fixes the permission (GH#5710). Only blocked sites re-read it:
-# the response is large, and fetch_site_info itself stays once per process.
-EXPORT_PERMISSION_RECHECK_SECONDS = 60 * 60
+# site_info is re-read this often for the device's own backup reserve, operation mode, export rule and
+# grid charging. When one differs from what Predbat last wrote, the write dedupe is cleared so the same cycle re-sends Predbat's
+# value. Without it a reserve changed behind Predbat's back - by the Tesla app or a home automation -
+# stands until the next forced re-assert, up to FORCED_ASSERT_SECONDS later, and a reserve left above the
+# live SoC blocks every export until then. The same read refreshes the export permission, so a fix made by
+# the installer lifts that restriction too (GH#5710).
+SITE_INFO_RECHECK_SECONDS = 60 * 60
+# The first re-read comes this soon after the boot read instead. A previous Predbat process can still be
+# running while this one starts (a rolling restart) and write the reserve just after this one read it;
+# by now that process has stopped, so this read sees what it left behind.
+SITE_INFO_BOOT_RECHECK_SECONDS = 5 * 60
 # components.net_meter_mode value of a site whose installer-level export permission (Tesla One >
 # Import & Export Limits) allows battery export. Any other value, or the key missing, means solar only.
 NET_METER_MODE_BATTERY_OK = "battery_ok"
@@ -200,8 +207,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             tbc_control: teslemetry_tbc_control, on by default (GH#5186). When set, evaluate_schedule and
                 sync_tariff take the signal-tariff / Time-Based Control path - see GH#4892; False opts
                 back into the real-rate tariff and reserve-driven charging.
-            hybrid: teslemetry_hybrid - True/False forces Predbat's inverter_hybrid setting; unset (None) lets
-                automatic_config decide from the Powerwall model (on for a Powerwall 3, off otherwise).
+            hybrid: teslemetry_hybrid - True/False forces the discovery record's hybrid value, from which discovery
+                sets Predbat's inverter_hybrid; unset (None) decides from the Powerwall model (on for a Powerwall 3,
+                off otherwise) - see _discovery_hybrid().
             battery_export: teslemetry_battery_export - True/False forces whether the Powerwall is treated as
                 permitted to export battery energy; unset (None) decides from site_info's net_meter_mode.
             auth_method: "api_key" (default, static Teslemetry token) or "oauth" (direct Fleet API; token
@@ -238,6 +246,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.soc_max_real = False  # True once soc_max is published from a real device value (not the estimate).
         self.reset_soc_estimate()
         self._last_sent = {}
+        self._device_drift = {}  # Setting -> (Predbat's value, device's value) last seen differing, see _accept_device_value
         self.automatic = automatic
         self.automatic_done = False
         self.tbc_control = tbc_control
@@ -248,7 +257,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.battery_export_permitted = True  # Until site_info says otherwise, set by update_battery_export_permitted
         self._battery_export_warned = False
         self._battery_export_reported = None  # The value last logged, so the Info line appears on each change only
-        self._last_export_permission_check = 0
+        self._hybrid_reported = None  # The hybrid value last logged by _log_hybrid_reason(), for the same reason
+        self._last_site_info_check = 0
+        self._boot_recheck_done = False  # The first re-read comes SITE_INFO_BOOT_RECHECK_SECONDS after boot
         self.battery_type = None  # components.battery_type from site_info: solar_powerwall (PW3) or ac_powerwall (PW2)
         self.powerwall_3 = False  # battery_type solar_powerwall AND a "Powerwall 3" gateway, set by fetch_site_info
         # Held from site_info for the discovery catalogue only (build_discovery()): the hardware list and
@@ -269,7 +280,11 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.pending_schedule = copy.deepcopy(DEFAULT_SCHEDULE)
         self.schedule_loaded = False
         self.log("Info: TeslemetryAPI initialising site filter={}".format(self.site_filter or "all account sites"))
-        self.log("Info: Teslemetry control drift-correction is transition-based (self-heals when Predbat's own desired value changes), backed by a forced re-assert of the full device tuple and tariff every {} minutes".format(FORCED_ASSERT_SECONDS // 60))
+        self.log(
+            "Info: Teslemetry control drift-correction re-reads the device's reserve, mode, export rule and grid charging {} minutes after start and every {} minutes, backed by a forced re-assert of the full device tuple and tariff every {} minutes".format(
+                SITE_INFO_BOOT_RECHECK_SECONDS // 60, SITE_INFO_RECHECK_SECONDS // 60, FORCED_ASSERT_SECONDS // 60
+            )
+        )
         self.register_control_entities()
 
     def entity(self, suffix, domain="sensor"):
@@ -626,6 +641,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         self.battery_type = components.get("battery_type")
         # battery_type alone is not trusted to mean a Powerwall 3 - a Powerwall+ might report solar_powerwall too
         self.powerwall_3 = self.battery_type == "solar_powerwall" and any(gateway.get("part_name") == "Powerwall 3" for gateway in components.get("gateways") or [])
+        self._log_hybrid_reason()
         self.update_battery_export_permitted(components)
         nameplate_wh = response.get("nameplate_energy", 0)
         gateway_kwh = self.gateway_energy_kwh(response)
@@ -666,33 +682,60 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             else:
                 charge_rule = "{} W per battery unit x {}".format(POWERWALL_CHARGE_PER_UNIT_W, battery_units)
             self.log("Info: Teslemetry inverter_limit_charge = {} W ({} - set inverter_limit_charge manually if wrong)".format(charge_limit, charge_rule))
-        # Seed the control entity STATES (display only, no commands) from the device so they reflect
-        # reality at boot instead of the hardcoded defaults set by register_control_entities().
-        #
-        # Known limitation (accepted, not an oversight): fetch_site_info is only ever driven to
-        # completion ONCE per process - run()'s site_info_done latch stops calling it again once it
-        # returns True - so the operation_mode/backup_reserve drift-refresh below corrects drift at
-        # BOOT only. If the device drifts again mid-run (e.g. the customer changes mode/reserve via
-        # the Tesla app after startup), that drift is not DETECTED again until the process restarts:
-        # the control entities keep showing Predbat's desired values rather than the device's actual
-        # ones. Correction no longer depends on detection though - run()'s FORCED_ASSERT_SECONDS
-        # timer re-asserts the whole tuple with the dedupe bypassed, so a repeated assertion of the
-        # SAME target now overwrites such drift within that interval instead of staying stuck until
-        # the next boot (GH#5157). Between forced asserts it still self-heals immediately on a Predbat
-        # "transition" - whenever Predbat's OWN desired value changes, since a changed target never
-        # matches the stale cache regardless of the device's true state.
+        self.refresh_device_settings(response)
+        return True
+
+    def refresh_device_settings(self, response):
+        """Take the device's backup reserve, operation mode, export rule and grid charging from a site_info response.
+
+        The reserve and mode control entities show the device's values, and the write dedupe cache is set to all four
+        (the export rule and grid charging are under components, as customer_preferred_export_rule and
+        disallow_charge_from_grid_with_solar_installed - the same fields set_grid_import_export writes). If a value
+        matches what Predbat last sent, the cache is unchanged and nothing is re-sent. If it was changed outside
+        this process (the Tesla app, a home automation, or a previous Predbat process still running while this
+        one started), the cache now holds the device's value, so the next assert of Predbat's own value finds a
+        mismatch and sends it instead of skipping it as unchanged. run() calls this at boot through
+        fetch_site_info and every SITE_INFO_RECHECK_SECONDS after, so such a change lasts one recheck at most
+        instead of waiting for the FORCED_ASSERT_SECONDS re-assert (GH#5157).
+
+        A change is logged only when Predbat had already sent a value, so the boot read is silent.
+        """
         default_mode = response.get("default_real_mode")
         if default_mode in OPERATION_MODES:
             self.publish_control(self.entity("operation_mode", domain="select"), default_mode)
-            # Drift correction: refresh the dedupe cache to the device's ACTUAL mode. If it matches what
-            # Predbat last sent, the cache is unchanged (no spurious resend); if the user changed it
-            # externally (e.g. the Tesla app), the cache now reflects that drift, so the next assertion
-            # of Predbat's desired mode finds a mismatch and re-POSTs instead of being silently skipped.
-            self._last_sent["operation_mode"] = default_mode
+            if self._accept_device_value("operation_mode", "operation mode", default_mode):
+                self._last_sent["operation_mode"] = default_mode
         backup_reserve = response.get("backup_reserve_percent")
         if isinstance(backup_reserve, (int, float)):
             self.publish_control(self.entity("backup_reserve", domain="number"), backup_reserve)
-            self._last_sent["backup_reserve"] = int(backup_reserve)  # Same drift-correction rationale as operation_mode above.
+            if self._accept_device_value("backup_reserve", "backup reserve", int(backup_reserve)):
+                self._last_sent["backup_reserve"] = int(backup_reserve)
+        components = response.get("components") or {}
+        export_rule = components.get("customer_preferred_export_rule")
+        if export_rule in EXPORT_RULES:
+            if self._accept_device_value("export_rule", "export rule", export_rule):
+                self._last_sent["export_rule"] = export_rule
+        disallow_grid_charging = components.get("disallow_charge_from_grid_with_solar_installed")
+        if isinstance(disallow_grid_charging, bool):
+            if self._accept_device_value("grid_charging", "grid charging allowed", not disallow_grid_charging):
+                self._last_sent["grid_charging"] = not disallow_grid_charging
+
+    def _accept_device_value(self, key, label, device_value):
+        """Decide whether the dedupe cache takes the device's value for this setting, logging a change.
+
+        Returns False only when the device shows the same different value it showed at the previous recheck,
+        after Predbat has sent its own value again in between. The device is then not taking that value (it
+        clamps or rounds it) or something keeps changing it back, so the cache keeps Predbat's value and the
+        command is not re-sent every recheck. The forced re-assert still sends it every FORCED_ASSERT_SECONDS.
+        """
+        sent = self._last_sent.get(key)
+        if sent is None or sent == device_value:
+            self._device_drift.pop(key, None)
+            return True
+        if self._device_drift.get(key) == (sent, device_value):
+            return False
+        self._device_drift[key] = (sent, device_value)
+        self.log("Warn: Teslemetry {} on the Powerwall is {} but Predbat last set {} - it was changed outside Predbat, or the Powerwall did not take that value, so Predbat will set it again".format(label, device_value, sent))
         return True
 
     def update_battery_export_permitted(self, components):
@@ -725,11 +768,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         attributes = {"friendly_name": "Powerwall Battery Export Permitted", "net_meter_mode": net_meter_mode, "reason": reason}
         self.dashboard_item(self.entity("battery_export_permitted", domain="binary_sensor"), "on" if permitted else "off", attributes, app="teslemetry")
 
-    async def recheck_battery_export_permitted(self):
-        """Re-read site_info for the export permission alone, so a fix made by the installer lifts the restriction.
+    async def recheck_site_info(self):
+        """Re-read site_info for the settings that can change while Predbat runs.
 
-        Deliberately not fetch_site_info: that also re-seeds the control entities and the dedupe cache, which
-        is accepted to happen once per process (see the note there). Returns True when a response was read.
+        Refreshes the export permission, so a fix made by the installer lifts the restriction (GH#5710), and
+        the device's backup reserve, operation mode, export rule and grid charging (refresh_device_settings). The static ratings and
+        capacity stay as fetch_site_info read them at boot. Returns True when a response was read.
         """
         data = await self._request("GET", "/api/1/energy_sites/{}/site_info".format(self.site_id))
         if not data:
@@ -737,6 +781,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         response = data.get("response", {})
         self.publish_site_info(response)
         self.update_battery_export_permitted(response.get("components") or {})
+        self.refresh_device_settings(response)
         return True
 
     async def fetch_energy_today(self):
@@ -792,12 +837,14 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         success = True
         if not self.site_info_done:
             self.site_info_done = await self.fetch_site_info()
-            self._last_export_permission_check = seconds
-        elif not self.battery_export_permitted and self.battery_export_override is None and (seconds - self._last_export_permission_check) >= EXPORT_PERMISSION_RECHECK_SECONDS:
-            # The timer moves on whether or not the read succeeds: a failing site_info read is retried
-            # an hour later, not every cycle, as the restriction already in place is the safe state.
-            self._last_export_permission_check = seconds
-            await self.recheck_battery_export_permitted()
+            self._last_site_info_check = seconds
+        elif (seconds - self._last_site_info_check) >= (SITE_INFO_RECHECK_SECONDS if self._boot_recheck_done else SITE_INFO_BOOT_RECHECK_SECONDS):
+            # Before this cycle's assert, so a reserve or mode changed outside Predbat is re-sent at once.
+            # The timer moves on whether or not the read succeeds: a failing read is retried at the next
+            # recheck rather than every cycle, and the forced re-assert still bounds any drift.
+            self._last_site_info_check = seconds
+            self._boot_recheck_done = True
+            await self.recheck_site_info()
         if not self.schedule_loaded:
             await self.load_schedule()
             self.schedule_loaded = True
@@ -1244,6 +1291,37 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
                 entities[limit_arg] = sensor(limit_arg, "W")
         return entities
 
+    def _discovery_hybrid(self):
+        """Whether the site is a hybrid inverter, as the record's hybrid value - always True or False, never unknown.
+
+        A Powerwall 3 (battery_type solar_powerwall with a "Powerwall 3" gateway) is a hybrid inverter: solar on its
+        own DC inputs shares the one AC nameplate with the battery, so inverter_limit must cap them combined. Every
+        other Powerwall is AC coupled - with hybrid on, get_total_inverted() would fold a separately inverted array
+        into the Powerwall's AC rating, inventing clipping and the export windows that "recover" it - so it is False
+        there, for solar_powerwall without a Powerwall 3 gateway (a Powerwall+ may report that too, GH#5276), and when
+        the model is unknown, as the AC-coupled Powerwall is the common case (GH#5275). teslemetry_hybrid overrides
+        either way, e.g. for a Powerwall 3 beside an existing string inverter, which site_info cannot tell apart.
+        """
+        return self._hybrid_reason()[0]
+
+    def _hybrid_reason(self):
+        """Return (hybrid, reason): _discovery_hybrid()'s value and the words that explain it in the log."""
+        if self.hybrid_override is not None:
+            return self.hybrid_override, "teslemetry_hybrid in apps.yaml"
+        if self.powerwall_3:
+            return True, "auto: Powerwall 3"
+        if self.battery_type == "solar_powerwall":
+            return False, "auto: solar_powerwall without a Powerwall 3 gateway"
+        return False, "auto: AC-coupled Powerwall" if self.battery_type else "auto: Powerwall model unknown"
+
+    def _log_hybrid_reason(self):
+        """Log the record's hybrid value and its reason once, and again only if site_info changes it."""
+        hybrid, reason = self._hybrid_reason()
+        if hybrid == self._hybrid_reported:
+            return
+        self._hybrid_reported = hybrid
+        self.log("Info: Teslemetry reports inverter_hybrid {} to discovery ({})".format("on" if hybrid else "off", reason))
+
     def build_discovery(self):
         """
         Describe the Tesla energy site for the discovery catalogue.
@@ -1254,6 +1332,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         gateway only meters - so its functions are battery only; a Powerwall 3 is a hybrid inverter with
         its own solar inputs. The energy site id is an account identifier and goes in account_ids,
         published readable like every identifier.
+
+        hybrid is _discovery_hybrid(): teslemetry_hybrid when set, else True for a Powerwall 3 and False otherwise,
+        the model unknown included. The discovery coordinator sets inverter_hybrid from it; Teslemetry no longer
+        writes that switch itself.
 
         Ratings are the figures site_info reports (nameplate energy and power, the configured export
         limit). inverter_limit_charge is derived per battery unit and the battery_count capacity
@@ -1280,6 +1362,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             info["firmware"] = firmware
         record = inverter_record(
             "teslemetry:{}".format(serial) if serial else "teslemetry:site:{}".format(self.site_id),
+            connection="cloud",
             inverter_type="TESLA",
             composition="gateway" if batteries else "direct",
             serials=batteries,
@@ -1290,6 +1373,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             info=info,
             ratings=dict(self.site_ratings or {}),
             entities=self._discovery_entities(),
+            hybrid=self._discovery_hybrid(),
         )
         return {"automatic": self.automatic, "inverters": [record]}
 
@@ -1307,8 +1391,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         and soc_max use set_arg_auto(overwrite=False), so a value the user set in apps.yaml wins over the
         device-derived one (GH#5275).
 
-        Unlike the args above, inverter_hybrid is one of Predbat's OWN config switches rather than a
-        component entity, so it is written through set_state_external (see below).
+        inverter_hybrid, one of Predbat's OWN config switches, is not written here: the discovery record
+        reports hybrid (_discovery_hybrid()) and the discovery coordinator sets the switch from it.
         """
         self.log("Info: Teslemetry automatic configuration - wiring Predbat to the TESLA inverter type")
         self.set_arg("inverter_type", ["TESLA"])
@@ -1345,25 +1429,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         # Published by fetch_site_info before automatic_config runs. Read every cycle by the inverter, so a
         # later re-check that lifts the restriction needs no re-wiring (GH#5710).
         self.set_arg("battery_export_permitted", [self.entity("battery_export_permitted", domain="binary_sensor")])
-        # A Powerwall 3 (battery_type solar_powerwall with a "Powerwall 3" gateway) is a hybrid inverter: solar on its own DC inputs shares
-        # the one AC nameplate with the battery, so inverter_limit must cap them combined. Every other
-        # Powerwall is AC coupled - with hybrid on, get_total_inverted() would fold a separately inverted
-        # array into the Powerwall's AC rating, inventing clipping and the export windows that "recover" it,
-        # so it stays off there and when the model is unknown. teslemetry_hybrid overrides either way, e.g.
-        # for a Powerwall 3 beside an existing string inverter, which site_info cannot tell apart (GH#5275).
-        # set_state_external is the write path that updates the matching CONFIG_ITEMS value; a plain
-        # state write would move the entity without changing the setting Predbat plans with.
-        hybrid_entity = "switch.{}_inverter_hybrid".format(self.prefix)
-        if self.hybrid_override is not None:
-            hybrid, reason = self.hybrid_override, "teslemetry_hybrid in apps.yaml"
-        elif self.powerwall_3:
-            hybrid, reason = True, "auto: Powerwall 3"
-        elif self.battery_type == "solar_powerwall":
-            hybrid, reason = False, "auto: solar_powerwall without a Powerwall 3 gateway"
-        else:
-            hybrid, reason = False, "auto: AC-coupled Powerwall" if self.battery_type else "auto: Powerwall model unknown"
-        self.log("Info: Teslemetry setting {} {} ({})".format(hybrid_entity, "on" if hybrid else "off", reason))
-        await self.set_state_external(hybrid_entity, hybrid)
+        # inverter_hybrid is not set here: the record reports hybrid (_discovery_hybrid()) and the discovery
+        # coordinator sets the switch from it
 
     @writes
     async def schedule_event(self, entity_id, value):
@@ -1461,15 +1528,12 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         success. This lets a corrective write be sent even when a (present or future) pre-seeded
         cache entry already happens to match what is about to be sent.
 
-        Drift-refresh limitation (accepted, not an oversight): unlike "operation_mode" and
-        "backup_reserve" (refreshed once per process from the device's actual state - see the NOTE in
-        `fetch_site_info`), "grid_charging" and "export_rule" are NEVER device-drift-refreshed at all,
-        because the site_info response this component reads does not expose either field's actual
-        device state. If the device drifts on these two externally, the cache is never proactively
-        corrected; between forced asserts they self-heal only when Predbat's own desired value changes (a
-        transition), since a changed target never matches the stale cache irrespective of the device's true
-        state. Drift that outlives a transition is caught by run()'s FORCED_ASSERT_SECONDS re-assert, which
-        bypasses this cache for the whole tuple and so covers these two fields as well (GH#5157).
+        Drift refresh: "operation_mode", "backup_reserve", "export_rule" and "grid_charging" are refreshed from the
+        device's actual state at boot and every SITE_INFO_RECHECK_SECONDS (see `refresh_device_settings`), so a value
+        changed outside this process is re-sent within one recheck. "tariff" is not: site_info's tariff blobs are not
+        compared. Anything a recheck does not correct - including a device that keeps reporting a value it will not
+        take - is caught by run()'s FORCED_ASSERT_SECONDS re-assert, which bypasses this cache for the whole tuple
+        (GH#5157).
         """
         if not force and self._last_sent.get(key) == signature:
             return True

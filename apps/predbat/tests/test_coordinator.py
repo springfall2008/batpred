@@ -463,6 +463,24 @@ def test_inverter_record_drops_an_empty_string():
     return 0
 
 
+def test_inverter_record_hybrid():
+    """hybrid is kept as a bool, False included, omitted when unset; validation keeps a bool and drops anything else with one log line."""
+    assert inverter_record("x:1", hybrid=False)["hybrid"] is False
+    assert inverter_record("x:1", hybrid=True)["hybrid"] is True
+    assert "hybrid" not in inverter_record("x:1")
+    lines = []
+    cleaned = validate_report({"inverters": [inverter_record("x:1", inverter_type="GE", hybrid=False)]}, "x", lines.append)
+    assert cleaned["inverters"][0]["hybrid"] is False, cleaned
+    assert lines == [], lines
+    for bad in ("no", 0, 1, ["yes"]):
+        lines = []
+        cleaned = validate_report({"inverters": [{"device_id": "x:1", "hybrid": bad}]}, "x", lines.append)
+        assert "hybrid" not in cleaned["inverters"][0], (bad, cleaned)
+        assert len(lines) == 1 and "hybrid" in lines[0] and "dropped" in lines[0], (bad, lines)
+    print("PASS: inverter_record and validation keep hybrid as a bool")
+    return 0
+
+
 def test_charger_record_omits_empty_containers():
     """A charger record leaves out unset and empty fields exactly as an inverter record does."""
     record = charger_record("hypervolt:ABC123", serves_cars=[], hardware_ids={"serial": "ABC123"}, account_ids={}, info={}, ratings={}, entities={})
@@ -1249,10 +1267,57 @@ def test_published_catalogue_refuses_credentials():
     print("PASS: credentials are refused")
     return 0
 
+def test_connection_kept_when_valid():
+    """A record's connection survives validation when it is local or cloud."""
+    logs = []
+    cleaned = validate_report({"inverters": [inverter_record("a:1", inverter_type="GE", connection="local", online=True)]}, "a", logs.append)
+    record = cleaned["inverters"][0]
+    assert record["connection"] == "local" and record["online"] is True, record
+    assert not logs, logs
+    print("PASS: connection and online kept when valid")
+    return 0
+
+
+def test_connection_invalid_dropped_and_logged():
+    """Any other connection is dropped with one Warn line; the record is kept."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "inverter_type": "GE", "connection": "lan"}]}, "a", logs.append)
+    assert "connection" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters connection 'lan' is not local or cloud - dropped"], logs
+    print("PASS: invalid connection dropped and logged")
+    return 0
+
+
+def test_online_must_be_bool():
+    """online is a bool structural field: a string is dropped with the bool warning."""
+    logs = []
+    cleaned = validate_report({"inverters": [{"device_id": "a:1", "online": "yes"}]}, "a", logs.append)
+    assert "online" not in cleaned["inverters"][0]
+    assert logs == ["Warn: Coordinator: a inverters online is not a bool - dropped"], logs
+    print("PASS: online must be a bool")
+    return 0
+
+
+def test_standby_line_within_one_source():
+    """An AIO endpoint behind the same component's Gateway endpoint: the line says the Gateway drives it, not that the source cannot."""
+    from coordinator import standby_line
+
+    bindings = {"inverters": [{"slot": 0, "origin": "discovered", "source": "givtcp", "device_id": "givtcp:GW000001", "serials": ["aa111111", "bb222222", "gw000001"], "connection": "local", "composition": "gateway"}]}
+    entry = {"source": "givtcp", "device_id": "givtcp:AA111111", "serials": ["aa111111"], "connection": "local", "composition": "direct", "active_source": "givtcp", "active_composition": "gateway", "shadows": 0}
+    line = standby_line(entry, bindings)
+    assert line == "Coordinator: inverter slot 0: aa111111 is reported by givtcp on its own and behind its gateway - configured through the gateway", line
+    print("PASS: standby line within one source")
+    return 0
+
+
 def test_coordinator_all(my_predbat=None):
     """Run every coordinator test, returning the number of failures."""
     failures = 0
     failures += test_report_keeps_valid_containers()
+    failures += test_connection_kept_when_valid()
+    failures += test_connection_invalid_dropped_and_logged()
+    failures += test_online_must_be_bool()
+    failures += test_standby_line_within_one_source()
     failures += test_published_catalogue_keeps_account_ids_readable()
     failures += test_published_catalogue_keeps_long_digit_runs_readable()
     failures += test_published_catalogue_keeps_location_readable()
@@ -1287,6 +1352,7 @@ def test_coordinator_all(my_predbat=None):
     failures += test_inverter_record_normalises_sets_and_tuples()
     failures += test_inverter_record_sorts_a_mixed_type_set_without_raising()
     failures += test_inverter_record_drops_an_empty_string()
+    failures += test_inverter_record_hybrid()
     failures += test_charger_record_omits_empty_containers()
     failures += test_optional_capability_defaults_false_without_a_gap()
     failures += test_optional_capability_survives_validation()
