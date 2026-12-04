@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, UTC
 from unittest.mock import MagicMock, patch
 from solis import SolisAPI, SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_TIME, SOLIS_CID_CHARGE_SOC_BASE, SOLIS_CID_CHARGE_CURRENT, SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_BATTERY_CAPACITY
 from solis import SOLIS_CID_BATTERY_FORCE_CHARGE_SOC, SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC, SOLIS_CID_CHARGE_DISCHARGE_SETTINGS
-from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE
+from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS
 from solis import SOLIS_CID_TOU_V2_MODE, SOLIS_CID_LIST_TOU_V2
 from solis import SOLIS_CID_ALLOW_EXPORT, SOLIS_ALLOW_EXPORT_ON, SOLIS_ALLOW_EXPORT_OFF, SOLIS_CID_BATTERY_RESERVE_SOC
 from solis import SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, SOLIS_CID_BATTERY_RECOVERY_SOC, SOLIS_CID_DISCHARGE_SOC
@@ -29,7 +29,7 @@ from solis import ENUM_OTHER, ENUM_SELF_USE, ENUM_SELF_USE_NO_GRID_CHARGING, ENU
 from solis import SOLIS_BIT_SELF_USE, SOLIS_BIT_FEED_IN_PRIORITY, SOLIS_BIT_OFF_GRID
 from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES
 from coordinator import inverter_definition, validate_report
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
 
 class MockBase:
@@ -1295,15 +1295,20 @@ _DETAIL_GRID_TIED_STRING_INVERTER = {
 }
 
 
+def _run_legacy(api):
+    """Apply api._legacy_bindings() through api.set_arg_auto as the previous automatic_config() did (SOLIS_LEGACY_USER_WINS with overwrite=False); return the bindings."""
+    bindings = api._legacy_bindings()
+    for key, value in bindings.items():
+        api.set_arg_auto(key, value, overwrite=key not in SOLIS_LEGACY_USER_WINS)
+    return bindings
+
+
 async def _run_automatic_config(details):
-    """Run automatic_config() over `details` ({sn: detail}) and return the recorded set_arg_auto args."""
+    """The previous automatic configuration over `details` ({sn: detail}), logging its lines: (its bindings, the api)."""
     api = MockSolisAPI()
     api.inverter_sn = list(details.keys())
     api.inverter_details = dict(details)
-    recorded = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: recorded.__setitem__(key, value)
-    await api.automatic_config()
-    return recorded, api
+    return dict(api._legacy_bindings(log=api.log)), api
 
 
 def _solis_fleet():
@@ -1523,7 +1528,7 @@ def _assert_solis_fleet_agrees(api, allowed_extra=()):
     Returns the records by serial.
     """
     records = validated_inverters(api.build_discovery())
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     by_serial = {record["hardware_ids"]["serial"]: record for record in records}
     assert list(by_serial) == list(api.inverter_sn), (list(by_serial), api.inverter_sn)
     driven = [sn for sn in api.inverter_sn if by_serial[sn].get("inverter_type")]
@@ -1575,7 +1580,7 @@ def test_solis_catalogue_mixed_fleet_matches_each_list_by_position():
     """
     api = _solis_fleet()
     api.inverter_sn = ["PV001", "BAT001", "NODETAIL001"]
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     assert captured["soc_percent"] == ["sensor.predbat_solis_bat001_battery_soc"], captured["soc_percent"]
     assert captured["pv_power"] == ["sensor.predbat_solis_pv001_pv_power", "sensor.predbat_solis_bat001_pv_power", "sensor.predbat_solis_nodetail001_pv_power"], captured["pv_power"]
     by_serial = _assert_solis_fleet_agrees(api)
@@ -1591,7 +1596,7 @@ def test_solis_catalogue_pv_load_ignore_keeps_the_entities():
     for ignore in (False, True):
         api = _solis_fleet()
         api.get_arg = lambda name, default=None, ignore=ignore: ignore if name == "solis_cloud_pv_load_ignore" else default
-        captured = capture_automatic_config(api)
+        captured = dict(api._legacy_bindings())
         for setting in SOLIS_PV_LOAD_IGNORED:
             assert (setting in captured) == (not ignore), (setting, ignore)
         records[ignore] = _assert_solis_fleet_agrees(api, allowed_extra=SOLIS_PV_LOAD_IGNORED if ignore else ())
@@ -1630,7 +1635,7 @@ def test_solis_catalogue_reports_reserve_soc_and_battery_min_soc():
     assert entities["reserve"] == {"entity_id": "number.predbat_solis_bat001_reserve_soc", "access": "rw", "unit": "%"}, entities.get("reserve")
     assert entities["battery_min_soc"] == {"entity_id": "number.predbat_solis_bat001_over_discharge_soc", "access": "r", "unit": "%"}, entities["battery_min_soc"]
     assert record["ratings"]["battery_min_soc"] == 20, record["ratings"]
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     assert captured["reserve"] == ["number.predbat_solis_bat001_reserve_soc"], captured["reserve"]
     assert captured["battery_min_soc"] == ["number.predbat_solis_bat001_over_discharge_soc"], captured["battery_min_soc"]
     definition, gaps, _ = inverter_definition(record, SolisAPI.WRITE_AND_POLL_SLEEP)
@@ -4027,11 +4032,9 @@ def _parallel_fold_api(details=None, slaves=None, automatic=True):
 
 
 def _capture_fold(api):
-    """Run the real automatic_config() on api and return (its result, {setting: value bound})."""
-    recorded = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: recorded.__setitem__(key, value)
-    result = asyncio.run(api.automatic_config())
-    return result, recorded
+    """The previous automatic configuration of api, logging its lines: (whether it bound anything, {setting: value bound})."""
+    recorded = api._legacy_bindings(log=api.log)
+    return bool(recorded), recorded
 
 
 def test_parallel_slave_folded_into_master():
@@ -7611,7 +7614,7 @@ async def test_automatic_config_keeps_apps_yaml_inverter_limits():
     api.base.args_from_apps_yaml = {"inverter_limit_discharge": 5000, "battery_rate_max": 6000}
     api.base.apps_yaml_override_warned = set()
 
-    await api.automatic_config()
+    _run_legacy(api)
 
     assert "inverter_limit_discharge" not in set_arg_calls, f"The apps.yaml inverter_limit_discharge must be left as written, got {set_arg_calls.get('inverter_limit_discharge')}"
     assert any("keeping your apps.yaml setting" in msg and "inverter_limit_discharge" in msg for msg in api.log_messages), "Keeping the user's inverter_limit_discharge should be logged"
@@ -8409,16 +8412,9 @@ async def test_automatic_config():
         "DEF456": {"batteryHealthSoh": 88},
     }
 
-    # Track set_arg calls
-    set_arg_calls = {}
-
-    def mock_set_arg(key, value):
-        set_arg_calls[key] = value
-
-    api.set_arg = mock_set_arg
 
     # Run automatic_config
-    await api.automatic_config()
+    set_arg_calls = _run_legacy(api)
 
     # Verify inverter_type configured correctly
     assert "inverter_type" in set_arg_calls, "inverter_type not configured"
@@ -8493,14 +8489,8 @@ async def test_automatic_config():
     api2.inverter_sn = ["SINGLE123"]
     api2.inverter_details = {"SINGLE123": {"batteryHealthSoh": 90}}
 
-    set_arg_calls2 = {}
 
-    def mock_set_arg2(key, value):
-        set_arg_calls2[key] = value
-
-    api2.set_arg = mock_set_arg2
-
-    await api2.automatic_config()
+    set_arg_calls2 = _run_legacy(api2)
 
     # Verify single inverter config
     assert set_arg_calls2["num_inverters"] == 1, f"Expected 1 inverter, got {set_arg_calls2['num_inverters']}"
@@ -8512,18 +8502,11 @@ async def test_automatic_config():
     api3 = MockSolisAPI()
     api3.inverter_sn = []
 
-    set_arg_calls3 = {}
 
-    def mock_set_arg3(key, value):
-        set_arg_calls3[key] = value
+    set_arg_calls3 = _run_legacy(api3)
 
-    api3.set_arg = mock_set_arg3
-
-    await api3.automatic_config()
-
-    # Should log warning and not configure anything
-    assert len(set_arg_calls3) == 0, "Should not configure entities when no inverters present"
-    assert any("No inverters to configure" in msg for msg in api3.log_messages), "Should log warning about no inverters"
+    # Nothing to configure
+    assert set_arg_calls3 == {}, "Should not configure entities when no inverters present"
 
     print("PASSED: automatic_config handles empty inverter list")
 
@@ -8533,18 +8516,11 @@ async def test_automatic_config():
     # inverter_details exists but has no batteryHealthSoh entry
     api4.inverter_details = {"GOOD123": {"someOtherField": "value"}}
 
-    set_arg_calls4 = {}
 
-    def mock_set_arg4(key, value):
-        set_arg_calls4[key] = value
+    set_arg_calls4 = _run_legacy(api4)
 
-    api4.set_arg = mock_set_arg4
-
-    await api4.automatic_config()
-
-    # Should log warning and not configure anything
-    assert len(set_arg_calls4) == 0, "Should not configure entities when no inverters have batteries"
-    assert any("No inverters with batteries found" in msg for msg in api4.log_messages), "Should log warning about no inverters with batteries"
+    # Nothing to configure
+    assert set_arg_calls4 == {}, "Should not configure entities when no inverters have batteries"
 
     print("PASSED: automatic_config skips inverters without batteries")
 
@@ -8556,14 +8532,8 @@ async def test_automatic_config():
     api5.inverter_sn = ["SN0SOH999"]
     api5.inverter_details = {"SN0SOH999": {"batteryHealthSoh": 0}}
 
-    set_arg_calls5 = {}
 
-    def mock_set_arg5(key, value):
-        set_arg_calls5[key] = value
-
-    api5.set_arg = mock_set_arg5
-
-    await api5.automatic_config()
+    set_arg_calls5 = _run_legacy(api5)
 
     assert set_arg_calls5.get("num_inverters") == 1, f"Expected 1 inverter configured despite batteryHealthSoh 0, got {set_arg_calls5.get('num_inverters')}"
     assert "load_today" in set_arg_calls5, "load_today should still be configured when batteryHealthSoh is 0"

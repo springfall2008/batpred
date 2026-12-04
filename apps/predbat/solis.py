@@ -28,6 +28,9 @@ from oauth_mixin import OAuthMixin
 from utils import load_apps_yaml
 
 
+# The keys the previous automatic configuration bound with set_arg_auto(..., overwrite=False), so a value in apps.yaml won
+SOLIS_LEGACY_USER_WINS = ("inverter_limit_charge", "inverter_limit_discharge")
+
 # API Endpoints
 SOLIS_BASE_URL = "https://www.soliscloud.com:13333"
 # OAuth 2.0 host (Bearer auth). Used when auth_method == "oauth". Reads/control use the same
@@ -2767,13 +2770,36 @@ class SolisAPI(ComponentBase, OAuthMixin):
         if not self.inverter_sn:
             self.log("Warn: Solis API automatic_config: No inverters to configure")
             return False
+        bindings = self._legacy_bindings(log=self.log)
+        if not bindings:
+            # Nothing to bind: settled once every inverter's details are read and none is a battery inverter;
+            # a battery inverter whose parallel master is unread waits for it
+            details_read = all(sn in self.inverter_details for sn in self.inverter_sn)
+            return details_read and not any(self.drives_battery(sn) for sn in self.inverter_sn)
+        for key, value in bindings.items():
+            self.set_arg_auto(key, value, overwrite=key not in SOLIS_LEGACY_USER_WINS)
+        # The control path follows the fold the args were bound with from here on, not each later detail poll
+        await self.latch_parallel_fold(self.folded_parallel_slaves())
+        self.log("Solis API: Automatic configuration complete")
+        return True
+
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, the two caps included (SOLIS_LEGACY_USER_WINS, which it bound with overwrite=False).
+
+        Pure: it writes nothing and latches nothing. {} where there is nothing to bind - no inverter, no battery
+        inverter, or a battery slave whose parallel master's details are not read yet. With log (a callable) it
+        logs the lines the previous automatic_config() logged on its way.
+        """
+        log = log if callable(log) else (lambda message: None)
+        if not self.inverter_sn:
+            return {}
 
         # Count inverters with batteries
         batteries = []
         for inverter_sn in self.inverter_sn:
             detail = self.inverter_details.get(inverter_sn, {})
             if self._reports_no_battery(detail):
-                self.log("Solis API: Skipping inverter {} - Solis Cloud reports no battery attached (batteryType {!r}), so it will not be managed as a battery inverter".format(inverter_sn, detail.get("batteryType")))
+                log("Solis API: Skipping inverter {} - Solis Cloud reports no battery attached (batteryType {!r}), so it will not be managed as a battery inverter".format(inverter_sn, detail.get("batteryType")))
                 continue
             battery_soh = detail.get("batteryHealthSoh")
             try:
@@ -2786,12 +2812,9 @@ class SolisAPI(ComponentBase, OAuthMixin):
                 batteries.append(inverter_sn)
 
         if not batteries:
-            # Settled only once every inverter's details have actually been read: a PV-only fleet is
-            # a final answer and must not be re-asked every cycle, but details missing because the
-            # API is unreachable are exactly what the retry exists for.
             details_read = all(sn in self.inverter_details for sn in self.inverter_sn)
-            self.log("Warn: Solis API automatic_config: No inverters with batteries found, skipping configuration{}".format("" if details_read else " - inverter details not read yet, will retry"))
-            return details_read
+            log("Warn: Solis API automatic_config: No inverters with batteries found, skipping configuration{}".format("" if details_read else " - inverter details not read yet, will retry"))
+            return {}
 
         # A parallel pair shares one battery bank that both inverters report, so a slave in solis_parallel_slaves is left
         # to its master, which stands for the whole group: the master's battery power is already the group's, and the
@@ -2803,18 +2826,18 @@ class SolisAPI(ComponentBase, OAuthMixin):
             kept = [self.find_inverter_by_sn(slave) for slave in slaves if self.find_inverter_by_sn(slave) in batteries]
             # Only worth waiting for when the unread detail decides whether a battery slave is folded; otherwise the rest are configured now
             if master_sn is not None and not self.inverter_details.get(master_sn) and kept:
-                self.log(f"Warn: Solis API automatic_config: parallel master {master_sn} details not read yet, will retry")
-                return False
+                log(f"Warn: Solis API automatic_config: parallel master {master_sn} details not read yet, will retry")
+                return {}
             folded_here = [slave_sn for slave_sn, folded_master in folded.items() if folded_master == master_sn]
             if folded_here:
-                self.log("Solis API: Parallel slave(s) {} share the battery of master {}, configuring the master alone for the group (the slaves' PV still counts)".format(", ".join(folded_here), master_sn))
+                log("Solis API: Parallel slave(s) {} share the battery of master {}, configuring the master alone for the group (the slaves' PV still counts)".format(", ".join(folded_here), master_sn))
                 continue
             if kept:
                 reason = "is not one of the inverters" if master_sn is None else "is not a battery inverter Predbat configures"
-                self.log("Warn: Solis API: solis_parallel_slaves master {} {}, so its slave(s) {} keep their own battery".format(master, reason, ", ".join(kept)))
+                log("Warn: Solis API: solis_parallel_slaves master {} {}, so its slave(s) {} keep their own battery".format(master, reason, ", ".join(kept)))
         batteries = [sn for sn in batteries if sn not in folded]
         num_inverters = len(batteries)
-        self.log(f"Solis API: Configuring Predbat for {num_inverters} inverter(s) with batteries")
+        log(f"Solis API: Configuring Predbat for {num_inverters} inverter(s) with batteries")
 
         # Convert SNs to lowercase for entity naming
         devices = [sn.lower() for sn in batteries]
@@ -2828,75 +2851,70 @@ class SolisAPI(ComponentBase, OAuthMixin):
         folded_devices = [sn.lower() for sn in folded]
         pv_only_devices = [device for device in pv_devices if device not in devices and device not in folded_devices]
         if pv_only_devices:
-            self.log("Solis API: Including {} inverter(s) with no battery in the PV totals: {}".format(len(pv_only_devices), ", ".join(pv_only_devices)))
+            log("Solis API: Including {} inverter(s) with no battery in the PV totals: {}".format(len(pv_only_devices), ", ".join(pv_only_devices)))
+
+        prefix = self.prefix
+        bindings = {}
+
+        def per_device(template, over=None):
+            """One entry per device in over (the battery devices by default), the template filled with the prefix and the device."""
+            return [template.format(prefix=prefix, device=device) for device in (devices if over is None else over)]
 
         # Configure base Predbat settings
-        self.set_arg_auto("inverter_type", ["SolisCloud" for _ in range(num_inverters)])
-        self.set_arg_auto("num_inverters", num_inverters)
+        bindings["inverter_type"] = ["SolisCloud" for _ in range(num_inverters)]
+        bindings["num_inverters"] = num_inverters
 
         # Battery and inverter entities
-        self.set_arg_auto("soc_percent", [f"sensor.{self.prefix}_solis_{device}_battery_soc" for device in devices])
-        self.set_arg_auto("battery_scaling", [f"sensor.{self.prefix}_solis_{device}_battery_soh" for device in devices])
-        self.set_arg_auto("battery_power", [f"sensor.{self.prefix}_solis_{device}_battery_power" for device in devices])
-        self.set_arg_auto("battery_power_invert", [f"True" for device in devices])
-        self.set_arg_auto("grid_power", [f"sensor.{self.prefix}_solis_{device}_grid_power" for device in devices])
-        self.set_arg_auto("battery_voltage", [f"sensor.{self.prefix}_solis_{device}_battery_voltage" for device in devices])
-        # self.set_arg("battery_temperature", [f"sensor.{self.prefix}_solis_{device}_battery_temperature" for device in devices])
+        bindings["soc_percent"] = per_device("sensor.{prefix}_solis_{device}_battery_soc")
+        bindings["battery_scaling"] = per_device("sensor.{prefix}_solis_{device}_battery_soh")
+        bindings["battery_power"] = per_device("sensor.{prefix}_solis_{device}_battery_power")
+        bindings["battery_power_invert"] = ["True" for _ in devices]
+        bindings["grid_power"] = per_device("sensor.{prefix}_solis_{device}_grid_power")
+        bindings["battery_voltage"] = per_device("sensor.{prefix}_solis_{device}_battery_voltage")
 
         # if solis_cloud_pv_load_ignore is set to true, override Solis cloud sensors and use load/pv_today/power entries defined in apps.yaml
         if not self.get_arg("solis_cloud_pv_load_ignore", default=False):
-            self.set_arg_auto("load_today", [f"sensor.{self.prefix}_solis_{device}_total_load_energy" for device in devices])
-            self.set_arg_auto("pv_today", [f"sensor.{self.prefix}_solis_{device}_pv_energy_total" for device in pv_devices])
-            self.set_arg_auto("load_power", [f"sensor.{self.prefix}_solis_{device}_load_power" for device in devices])
-            self.set_arg_auto("pv_power", [f"sensor.{self.prefix}_solis_{device}_pv_power" for device in pv_devices])
-        self.set_arg_auto("import_today", [f"sensor.{self.prefix}_solis_{device}_today_import_energy" for device in devices])
-        self.set_arg_auto("export_today", [f"sensor.{self.prefix}_solis_{device}_today_export_energy" for device in devices])
+            bindings["load_today"] = per_device("sensor.{prefix}_solis_{device}_total_load_energy")
+            bindings["pv_today"] = per_device("sensor.{prefix}_solis_{device}_pv_energy_total", pv_devices)
+            bindings["load_power"] = per_device("sensor.{prefix}_solis_{device}_load_power")
+            bindings["pv_power"] = per_device("sensor.{prefix}_solis_{device}_pv_power", pv_devices)
+        bindings["import_today"] = per_device("sensor.{prefix}_solis_{device}_today_import_energy")
+        bindings["export_today"] = per_device("sensor.{prefix}_solis_{device}_today_export_energy")
 
-        # Battery capacity and limits from cached details
-        # The arithmetic bug that made this sensor wrong by ~11x on HV batteries is fixed (issue
-        # #4493), and since #5090 the sensor no longer wobbles cycle to cycle either - so the
-        # original reason this was commented out is gone. It stays off for a second one: without
-        # solis_nominal_voltage configured the capacity is still an *estimate* - the pack class is
-        # inferred from its BMS charge voltage, not stated - and
-        # set_arg_auto() defaults to overwrite=True, so enabling it would replace a correct
-        # hand-entered soc_max with an approximate one (noted in the log, but still replaced).
-        # User must still set soc_max manually in apps.yaml.
-        # self.set_arg("soc_max", [f"sensor.{self.prefix}_solis_{device}_battery_capacity" for device in devices])
+        # soc_max is not bound: without solis_nominal_voltage configured the battery_capacity sensor is still an
+        # estimate (the pack class is inferred from its BMS charge voltage, not stated), and binding it would replace
+        # a correct hand-entered soc_max with an approximate one. The user still sets soc_max in apps.yaml.
 
         # Reserve and limits
         # reserve is the Battery Reserve SOC (CID 157): a discharge floor while set_storage_mode_if_needed keeps the
         # Battery Reserve bit on, which is how Predbat holds the battery (car/iBoost, freeze or hold on reserve).
         # battery_min_soc stays the over-discharge SOC, the hard minimum Predbat only reads.
-        self.set_arg_auto("reserve", [f"number.{self.prefix}_solis_{device}_reserve_soc" for device in devices])
-        self.set_arg_auto("battery_min_soc", [f"number.{self.prefix}_solis_{device}_over_discharge_soc" for device in devices])
+        bindings["reserve"] = per_device("number.{prefix}_solis_{device}_reserve_soc")
+        bindings["battery_min_soc"] = per_device("number.{prefix}_solis_{device}_over_discharge_soc")
 
         # Charge/discharge controls - using slot 1 for Predbat primary control
-        self.set_arg_auto("charge_start_time", [f"select.{self.prefix}_solis_{device}_charge_slot1_start_time" for device in devices])
-        self.set_arg_auto("charge_end_time", [f"select.{self.prefix}_solis_{device}_charge_slot1_end_time" for device in devices])  # Same selector, parsed
-        self.set_arg_auto("charge_limit", [f"number.{self.prefix}_solis_{device}_charge_slot1_soc" for device in devices])
-        self.set_arg_auto("charge_rate", [f"number.{self.prefix}_solis_{device}_charge_slot1_power" for device in devices])
-        self.set_arg_auto("scheduled_charge_enable", [f"switch.{self.prefix}_solis_{device}_charge_slot1_enable" for device in devices])
+        bindings["charge_start_time"] = per_device("select.{prefix}_solis_{device}_charge_slot1_start_time")
+        bindings["charge_end_time"] = per_device("select.{prefix}_solis_{device}_charge_slot1_end_time")  # Same selector, parsed
+        bindings["charge_limit"] = per_device("number.{prefix}_solis_{device}_charge_slot1_soc")
+        bindings["charge_rate"] = per_device("number.{prefix}_solis_{device}_charge_slot1_power")
+        bindings["scheduled_charge_enable"] = per_device("switch.{prefix}_solis_{device}_charge_slot1_enable")
 
-        self.set_arg_auto("discharge_start_time", [f"select.{self.prefix}_solis_{device}_discharge_slot1_start_time" for device in devices])
-        self.set_arg_auto("discharge_end_time", [f"select.{self.prefix}_solis_{device}_discharge_slot1_end_time" for device in devices])
-        self.set_arg_auto("discharge_target_soc", [f"number.{self.prefix}_solis_{device}_discharge_slot1_soc" for device in devices])
-        self.set_arg_auto("discharge_rate", [f"number.{self.prefix}_solis_{device}_discharge_slot1_power" for device in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [f"switch.{self.prefix}_solis_{device}_discharge_slot1_enable" for device in devices])
+        bindings["discharge_start_time"] = per_device("select.{prefix}_solis_{device}_discharge_slot1_start_time")
+        bindings["discharge_end_time"] = per_device("select.{prefix}_solis_{device}_discharge_slot1_end_time")
+        bindings["discharge_target_soc"] = per_device("number.{prefix}_solis_{device}_discharge_slot1_soc")
+        bindings["discharge_rate"] = per_device("number.{prefix}_solis_{device}_discharge_slot1_power")
+        bindings["scheduled_discharge_enable"] = per_device("switch.{prefix}_solis_{device}_discharge_slot1_enable")
         # The inverter holds separate charge and discharge limits, which can differ (GH#4940), and a
         # slot can only be set as high as its cap (issue #5187). Each direction's slot power limit
         # goes to inverter_limit_charge/_discharge, and battery_rate_max, which caps both, is the
-        # larger of the two. The limits are overwrite=False so one stated in apps.yaml (an AC
-        # rating, a DNO cap) still wins.
-        self.set_arg_auto("battery_rate_max", [f"sensor.{self.prefix}_solis_{device}_battery_rate_max" for device in devices])
-        self.set_arg_auto("inverter_limit_charge", [f"sensor.{self.prefix}_solis_{device}_slot_charge_power_max" for device in devices], overwrite=False)
-        self.set_arg_auto("inverter_limit_discharge", [f"sensor.{self.prefix}_solis_{device}_slot_discharge_power_max" for device in devices], overwrite=False)
-        self.set_arg_auto("inverter_limit", [f"sensor.{self.prefix}_solis_{device}_inverter_size" for device in devices])
-        self.set_arg_auto("export_limit", [f"number.{self.prefix}_solis_{device}_max_export_power" for device in devices])
-
-        # The control path follows the fold the args were bound with from here on, not each later detail poll
-        await self.latch_parallel_fold(folded)
-        self.log("Solis API: Automatic configuration complete")
-        return True
+        # larger of the two. The limits were bound with overwrite=False (SOLIS_LEGACY_USER_WINS) so one
+        # stated in apps.yaml (an AC rating, a DNO cap) still wins.
+        bindings["battery_rate_max"] = per_device("sensor.{prefix}_solis_{device}_battery_rate_max")
+        bindings["inverter_limit_charge"] = per_device("sensor.{prefix}_solis_{device}_slot_charge_power_max")
+        bindings["inverter_limit_discharge"] = per_device("sensor.{prefix}_solis_{device}_slot_discharge_power_max")
+        bindings["inverter_limit"] = per_device("sensor.{prefix}_solis_{device}_inverter_size")
+        bindings["export_limit"] = per_device("number.{prefix}_solis_{device}_max_export_power")
+        return bindings
 
     def _discovery_pv_entities(self, sn):
         """The PV sensors automatic_config() binds for every inverter it lists in pv_devices, battery or not.
