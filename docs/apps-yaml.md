@@ -1795,9 +1795,10 @@ the supplied Huawei and Sofar templates do this. A fixed value tells Predbat wha
 but Predbat cannot then change the reserve, so `switch.predbat_set_reserve_enable` has nothing to write to and Predbat logs a
 warning if something tries. This is true of any setting given a fixed value in place of an entity name.
 - **battery_temperature** - Defined the temperature of the battery in degrees C (default is 20 if not set).
-- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter, default 1.0.
+- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter.
 GivTCP does not report DoD, so set this if your battery cannot use its full nameplate capacity (e.g. 0.8 for an 80% DoD
-battery). Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
+battery). It defaults to 1.0, except for a directly connected All-in-One (device type code 80xx), where it defaults to
+13.5 divided by the capacity GivTCP reports, because GivTCP reports the AIO's gross capacity. Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
 `battery_dod_soh`, which `battery_scaling` is pointed at - so the planned battery size is design capacity x SoH x DoD.
 SoH comes from the per-module `Battery_Capacity` vs `Battery_Design_Capacity` the BMS reports under `Battery_Details`.
 A `battery_scaling` you set in `apps.yaml` wins over this: Predbat then plans with your value and ignores the reported SoH and `givtcp_battery_dod`.
@@ -2899,8 +2900,8 @@ so set battery_scaling to 0.8 to report the correct usable capacity figure to Pr
 *TIP:* Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
 it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
 Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
-If Predbat talks to GivTCP over REST, the `battery_scaling` you set here is kept; you can instead set **givtcp_battery_dod** to the same figure
-and Predbat will combine it with the battery's reported state of health.
+If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself,
+so you can leave battery_scaling out (see **givtcp_battery_dod**). A battery_scaling you do set is kept.
 
 If you are going to chart your battery SoC in Home Assistant then you may want to use **predbat.soc_kw_h0** as your current SoC (as this will be scaled)
 rather than the usual *givtcp_SERIAL_NUMBER_soc* GivTCP entity so everything lines up.

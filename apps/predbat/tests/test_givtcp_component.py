@@ -1498,6 +1498,93 @@ def test_battery_scaling_apps_yaml_value_wins(my_predbat=None):
     return 0
 
 
+def test_battery_scaling_kept_when_no_health_is_reported(my_predbat=None):
+    """
+    With no per-module capacities the record binds no battery_scaling, and the apps.yaml value must survive (#6520).
+
+    GivTCP reports an All-in-One's battery as HV BCU stacks, without the per-module Battery_Capacity /
+    Battery_Design_Capacity battery_soh() reads, so the record carries no battery_scaling. The coordinator resolves an
+    unbound binding setting at a discovered slot to None, which deleted the user's hand-set value and planned with the
+    gross capacity GivTCP reports.
+    """
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    blob = _capacity_blob(design_kwh=16.8)
+    del blob["Battery_Details"]
+    component.rest[0].inverter.rest_data = blob
+    base.args_from_apps_yaml = {"battery_scaling": 0.8}
+    base.args["battery_scaling"] = 0.8
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+
+    assert base.args.get("battery_scaling") == 0.8, f"the apps.yaml battery_scaling must survive an unbound record, got {base.args.get('battery_scaling')}"
+    assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], f"soc_max is still discovered, got {base.args.get('soc_max')}"
+    print("PASS: the apps.yaml battery_scaling survives when no health is reported")
+    return 0
+
+
+def _aio_blob(capacity=16.8, device_type_code="8001"):
+    """A directly connected All-in-One as GivTCP 3.6+ reports it: gross capacity, HV stacks (no per-module capacities) and its device type code."""
+    blob = _capacity_blob(design_kwh=capacity)
+    del blob["Battery_Details"]
+    blob["raw"] = {"invertor": {"device_type_code": device_type_code}}
+    return blob
+
+
+def test_all_in_one_is_identified_from_the_device_type_code(my_predbat=None):
+    """
+    Only the 80xx family is a directly connected All-in-One, and only it implies a depth of discharge.
+
+    81xx (HV Gen 3), 82xx (All-in-One hybrid), 83xx (Gen 4), a Gateway (70xx) and a hybrid (20xx) are not; nor is an
+    endpoint with no device type code. The implied DoD is 13.5 kWh usable over the reported capacity, and none when the
+    capacity is missing or already usable.
+    """
+    _, component = _make_component()
+    rest = component.rest[0]
+    for code, expected in (("8001", True), ("8002", True), ("8101", False), ("8201", False), ("8301", False), ("7001", False), ("2003", False), ("", False)):
+        rest.inverter.rest_data = _aio_blob(device_type_code=code)
+        assert rest.is_all_in_one() is expected, f"device type code {code!r}: expected is_all_in_one {expected}"
+    rest.inverter.rest_data = _capacity_blob(design_kwh=16.8)
+    assert rest.is_all_in_one() is False, "no raw block means not identified"
+
+    for capacity, expected in ((16.8, 0.8036), (15.9, 0.8491), (13.5, None), (12.0, None)):
+        rest.inverter.rest_data = _aio_blob(capacity=capacity)
+        assert rest.model_depth_of_discharge() == expected, f"capacity {capacity}: expected {expected}, got {rest.model_depth_of_discharge()}"
+    rest.inverter.rest_data = _aio_blob(device_type_code="8101")
+    assert rest.model_depth_of_discharge() is None, "a non-AIO model implies no depth of discharge"
+    print("PASS: the All-in-One is identified from its device type code")
+    return 0
+
+
+def test_all_in_one_scaling_defaults_to_the_usable_capacity(my_predbat=None):
+    """
+    A directly connected All-in-One plans with 13.5 kWh usable, not the gross figure GivTCP reports (#6520).
+
+    With no state of health reported, the model's depth of discharge alone drives battery_dod_soh, which battery_scaling is
+    bound to when apps.yaml is silent: 16.8 kWh x 0.8036 = 13.5 kWh. givtcp_battery_dod still overrides the model figure,
+    and no battery_soh sensor is published for a health that was never reported.
+    """
+    base, component = _make_component(coordinator=True)
+    _mark_discovered(component)
+    component.rest[0].inverter.rest_data = _aio_blob()
+    base.args_from_apps_yaml = {}
+    run_async(component.publish_data())
+    run_async(component.automatic_config())
+
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod"]["state"] == 0.8036, base.entities["sensor.predbat_givtcp_0_battery_dod"]
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]["state"] == 0.8036, base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]
+    assert "sensor.predbat_givtcp_0_battery_soh" not in base.entities, "no SoH sensor without a reported health"
+    assert base.args.get("battery_scaling") == ["sensor.predbat_givtcp_0_battery_dod_soh"], f"battery_scaling bound to the combined sensor, got {base.args.get('battery_scaling')}"
+    assert base.args.get("soc_max") == ["sensor.predbat_givtcp_0_soc_max"], base.args.get("soc_max")
+
+    base.args["givtcp_battery_dod"] = 0.9
+    run_async(component.publish_data())
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod"]["state"] == 0.9, "givtcp_battery_dod overrides the model figure"
+    assert base.entities["sensor.predbat_givtcp_0_battery_dod_soh"]["state"] == 0.9
+    print("PASS: an All-in-One's scaling defaults to its usable capacity")
+    return 0
+
+
 def test_no_design_capacity_falls_back_to_the_reported_one(my_predbat=None):
     """
     Without per-module Battery_Details there is no health figure, so soc_max is still published but
@@ -3952,6 +4039,9 @@ def test_givtcp_component(my_predbat=None):
         ("dod_override", test_battery_dod_override_is_folded_into_the_scaling, "givtcp_battery_dod override"),
         ("scaling_config", test_battery_scaling_is_auto_configured_from_the_combined_sensor, "battery_scaling auto-configured"),
         ("scaling_user_wins", test_battery_scaling_apps_yaml_value_wins, "apps.yaml battery_scaling wins (#6520)"),
+        ("scaling_kept_no_soh", test_battery_scaling_kept_when_no_health_is_reported, "apps.yaml battery_scaling survives with no SoH (#6520)"),
+        ("aio_identified", test_all_in_one_is_identified_from_the_device_type_code, "All-in-One identified from its device type code"),
+        ("aio_usable_scaling", test_all_in_one_scaling_defaults_to_the_usable_capacity, "All-in-One scaling defaults to 13.5 kWh usable (#6520)"),
         ("no_design_cap", test_no_design_capacity_falls_back_to_the_reported_one, "missing design capacity falls back"),
         ("soh_v3_stack", test_battery_soh_reads_the_v3_stacked_layout, "soh read from v3 stacked layout"),
         ("soh_clamp", test_battery_soh_is_clamped_at_full_health, "soh clamped at 1.0"),

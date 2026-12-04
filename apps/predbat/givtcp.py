@@ -426,7 +426,8 @@ GIVTCP_AUTO_CONFIG_CHARGE_ENABLE_KEYS = [
 # GE Cloud uses (battery_dod_soh). Inverter computes soc_max = nominal_capacity * battery_scaling, so
 # with soc_max carrying the design capacity this yields the true usable size while leaving
 # nominal_capacity as the nameplate figure that battery_scaling_auto measures degradation against.
-# Claimed only when a design capacity was actually reported - see publish_data().
+# Claimed only when a state of health was reported or the model implies a depth of discharge (a
+# directly connected All-in-One) - see publish_data().
 GIVTCP_AUTO_CONFIG_SCALING_KEYS = [
     "battery_scaling",
 ]
@@ -892,14 +893,19 @@ class GivTCPComponent(ComponentBase):
                     self.dashboard_item(self._entity_id("sensor", n, "soc_max"), state=soc_max, attributes=self._attributes(n, "soc_max"), app="givtcp")
                     published.add("soc_max")
 
-                if soh is not None:
-                    # GivTCP reports no depth of discharge anywhere in a full /readData dump, so it
-                    # defaults to 1.0 and can be supplied per inverter with givtcp_battery_dod. Inverter
-                    # applies one scaling factor, so the combined product is what battery_scaling points at.
-                    dod = float(self.get_arg("givtcp_battery_dod", default=1.0, index=n))
-                    self.dashboard_item(self._entity_id("sensor", n, "battery_soh"), state=soh, attributes=self._attributes(n, "battery_soh"), app="givtcp")
+                # GivTCP reports no depth of discharge anywhere in a full /readData dump. It comes from
+                # givtcp_battery_dod when set, else from the model where that implies one (a directly
+                # connected All-in-One reports its gross capacity), else 1.0. Inverter applies one
+                # scaling factor, so the combined product is what battery_scaling points at. Published
+                # when either factor is actually known; an unknown health counts as 1.0 in the product.
+                model_dod = rest.model_depth_of_discharge()
+                if soh is not None or model_dod is not None:
+                    user_dod = self.get_arg("givtcp_battery_dod", default=None, index=n)
+                    dod = float(user_dod) if user_dod is not None else (model_dod if model_dod is not None else 1.0)
+                    if soh is not None:
+                        self.dashboard_item(self._entity_id("sensor", n, "battery_soh"), state=soh, attributes=self._attributes(n, "battery_soh"), app="givtcp")
                     self.dashboard_item(self._entity_id("sensor", n, "battery_dod"), state=dod, attributes=self._attributes(n, "battery_dod"), app="givtcp")
-                    self.dashboard_item(self._entity_id("sensor", n, "battery_dod_soh"), state=dp4(soh * dod), attributes=self._attributes(n, "battery_dod_soh"), app="givtcp")
+                    self.dashboard_item(self._entity_id("sensor", n, "battery_dod_soh"), state=dp4((soh if soh is not None else 1.0) * dod), attributes=self._attributes(n, "battery_dod_soh"), app="givtcp")
 
                 battery_temperature = rest.battery_temperature()
                 if battery_temperature is not None:
@@ -1099,7 +1105,7 @@ class GivTCPComponent(ComponentBase):
         if "battery_temperature" in keys:
             keys.append("battery_temperature_history")
 
-        if all(self.rest[n].battery_soh() is not None for n in discovered):
+        if all(self.rest[n].battery_soh() is not None or self.rest[n].model_depth_of_discharge() is not None for n in discovered):
             keys += GIVTCP_AUTO_CONFIG_SCALING_KEYS
 
         if all(self.rest[n].charge_target_enabled is not None for n in discovered):
