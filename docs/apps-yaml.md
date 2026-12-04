@@ -1802,6 +1802,7 @@ battery). It defaults to 1.0, except for a directly connected All-in-One (device
 `battery_dod_soh`, which `battery_scaling` is pointed at - so the planned battery size is design capacity x SoH x DoD.
 SoH comes from the per-module `Battery_Capacity` vs `Battery_Design_Capacity` the BMS reports under `Battery_Details`.
 A `battery_scaling` you set in `apps.yaml` wins over this: Predbat then plans with your value and ignores the reported SoH and `givtcp_battery_dod`.
+A `battery_scaling` of 1.0 (as older templates shipped) counts as not set, so discovery still applies.
 - **battery_calibration** - Optional sensor name reporting whether the battery is currently being calibrated (`on`/`off`).
 A calibration cycle deliberately drives the battery outside its normal SoC range, so while one is running any plan would be
 wrong and Predbat disables itself for that inverter. Leave unset if your inverter does not report this - an absent sensor
@@ -2900,8 +2901,8 @@ so set battery_scaling to 0.8 to report the correct usable capacity figure to Pr
 *TIP:* Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
 it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
 Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
-If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself,
-so you can leave battery_scaling out (see **givtcp_battery_dod**). A battery_scaling you do set is kept.
+If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself
+(see **givtcp_battery_dod**), so you can leave battery_scaling out or at 1.0. Any other battery_scaling you set is kept.
 
 If you are going to chart your battery SoC in Home Assistant then you may want to use **predbat.soc_kw_h0** as your current SoC (as this will be scaled)
 rather than the usual *givtcp_SERIAL_NUMBER_soc* GivTCP entity so everything lines up.

@@ -292,13 +292,42 @@ GIVTCP_ENERGY_TODAY_FIELDS = {
 # inverter's own reading only fills the key in when apps.yaml is silent. automatic_config() notes
 # when the two disagree so a stale value can be spotted.
 #
-# battery_scaling joins them because GivTCP reports the gross capacity for some batteries (an
-# All-in-One gives about 16.8 kWh for 13.5 kWh usable) and no depth of discharge, so a hand-set
-# battery_scaling has long been the documented correction. Discovery's SoH x DoD sensor only fills
-# the key in when apps.yaml is silent (#6520).
-#
 # Applied per key, so naming one of these by hand does not opt the others out.
-GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit", "battery_scaling")
+GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit",)
+
+# Keys whose apps.yaml value wins only when it is more than the neutral value given here. A hand-set
+# battery_scaling has long been the documented correction for batteries GivTCP reports gross (an
+# All-in-One gives about 16.8 kWh for 13.5 kWh usable), so it must survive discovery (#6520). But the
+# shipped apps.yaml and GivTCP template carried battery_scaling: [1.0] - no correction at all - and
+# treating that as the user's would stop discovery binding the SoH x DoD sensor on every install
+# made from them. A value of 1.0 (scalar, string or every list entry) counts as not set.
+GIVTCP_AUTO_CONFIG_USER_SET_KEYS = {"battery_scaling": 1.0}
+
+
+def _is_neutral_value(value, neutral):
+    """Whether an apps.yaml value is only the neutral one: absent, that number, or a list of nothing else."""
+    if value is None:
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_is_neutral_value(entry, neutral) for entry in value)
+    if isinstance(value, bool):
+        return False
+    try:
+        return float(value) == neutral
+    except (TypeError, ValueError):
+        return False
+
+
+def givtcp_user_wins_keys(apps_yaml):
+    """
+    The keys whose apps.yaml value wins over discovery for this snapshot. Pure.
+
+    Every GIVTCP_AUTO_CONFIG_USER_WINS_KEYS key, plus each GIVTCP_AUTO_CONFIG_USER_SET_KEYS key that apps_yaml sets to more
+    than its neutral value. The whole key is the user's then, so in battery_scaling: [0.85, 1.0] the 1.0 is kept too.
+    """
+    snapshot = apps_yaml or {}
+    return tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS) + tuple(key for key, neutral in GIVTCP_AUTO_CONFIG_USER_SET_KEYS.items() if not _is_neutral_value(snapshot.get(key), neutral))
+
 
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
 # reason. check_automatic_config() logs these at Info, never as a warning.
@@ -323,13 +352,14 @@ def apply_givtcp_legacy_bindings(bound, args, apps_yaml):
     """
     A copy of args with _legacy_bindings() output applied as the previous automatic configuration wrote it. Pure.
 
-    A GIVTCP_AUTO_CONFIG_USER_WINS_KEYS key is left alone where apps_yaml (the snapshot) gives it a value other than the
+    A givtcp_user_wins_keys() key is left alone where apps_yaml (the snapshot) gives it a value other than the
     bound one, as set_arg_auto(..., overwrite=False) did; every other key is written as set_arg() did, None deleting it.
     """
     result = copy.deepcopy(args or {})
     snapshot = apps_yaml or {}
+    user_wins = givtcp_user_wins_keys(snapshot)
     for setting, value in bound.items():
-        if setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS:
+        if setting in user_wins:
             raw_value = snapshot.get(setting)
             if raw_value is not None and raw_value != value:
                 continue
@@ -1040,7 +1070,7 @@ class GivTCPComponent(ComponentBase):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
             skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, include_pv_only=False, fallback_user_settings=GIVTCP_FALLBACK_USER_SETTINGS):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False, fallback_user_settings=GIVTCP_FALLBACK_USER_SETTINGS):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:
@@ -1059,7 +1089,7 @@ class GivTCPComponent(ComponentBase):
         discovery is trusted. The body is the one automatic_config() ran before discovery configured GivTCP: Predbat
         inverter n is REST endpoint n (#5209), the fleet only grows (#5029), and each capability-gated key is claimed
         only when every managed inverter supports it. A key it would not claim is absent. A
-        GIVTCP_AUTO_CONFIG_USER_WINS_KEYS key was written with overwrite=False, so the user's apps.yaml value won;
+        givtcp_user_wins_keys() key was written with overwrite=False, so the user's apps.yaml value won;
         apply_givtcp_legacy_bindings() applies that rule. {} when nothing has been discovered.
         """
         discovered = self.discovered
@@ -1207,7 +1237,12 @@ class GivTCPComponent(ComponentBase):
                 reason = "inverter.py replaces it with a dummy for GE, so the discovery record leaves it out"
             user_value = self.apps_yaml_value(setting)
             # Kept where apps.yaml gives the slot a value, or one single value for every slot, as the coordinator keeps it
-            if reason is None and setting in GIVTCP_AUTO_CONFIG_USER_WINS_KEYS and slot is not None and (slot_value(user_value, slot) is not None or (user_value is not None and not isinstance(user_value, (list, tuple)))):
+            if (
+                reason is None
+                and setting in givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None))
+                and slot is not None
+                and (slot_value(user_value, slot) is not None or (user_value is not None and not isinstance(user_value, (list, tuple))))
+            ):
                 reason = "the user's apps.yaml value for the slot is kept"
             if reason is not None:
                 known.append(setting)
@@ -1373,7 +1408,8 @@ class GivTCPComponent(ComponentBase):
         lists a control or sensor that does not exist in Home Assistant. capabilities is the GE
         inverter's behaviour (GIVTCP_CAPABILITIES). flags record the per-inverter probes: rest_v3
         (GivTCP v3, which the pause and export-target controls need) and reports_soh (battery state
-        of health reported, which battery_scaling needs). ratings use Predbat's setting names:
+        of health reported, one of the two factors battery_dod_soh combines; battery_scaling is bound when it or a
+        model depth of discharge is known, so an All-in-One binds it without this flag). ratings use Predbat's setting names:
         soc_max (the design capacity in kWh, only as GivTCP reports it), battery_rate_max and
         inverter_limit (W). hybrid comes from the readable Invertor_Type (rest.inverter_type(), the model
         `info` reports) by GE Cloud's rule (utils.givenergy_model_is_hybrid), and is left out when GivTCP
