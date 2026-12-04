@@ -1238,13 +1238,20 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
             return 1
         ge_cloud._now_utc_exact = hour + timedelta(minutes=21)
 
-        # An inverter that stops reporting: carried by at most the poll interval plus the margin (20 minutes here), so
-        # its age beyond that shows as clock skew - one missed poll does not reach the 30-minute restart
-        ge_cloud._now_utc_exact = hour + timedelta(minutes=14) + timedelta(seconds=ge_cloud.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS + 60)
+        # One missed poll is absorbed: carried in full 21 minutes on
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14 + 21)
         ge_cloud.publish_status_time_carried()
         state = ge_cloud.dashboard_items[time_entity]["state"]
-        if state != "2026-12-01T10:33:40Z":
-            print("ERROR: a reading older than a poll interval plus margin should be carried by that much only, got {}".format(state))
+        if state != "2026-12-01T10:34:40Z":
+            print("ERROR: a reading one missed poll old should be carried in full, got {}".format(state))
+            return 1
+        # An inverter that stops reporting: carried by at most two poll intervals (30 minutes here), so its age beyond
+        # that shows as clock skew
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14 + 31)
+        ge_cloud.publish_status_time_carried()
+        state = ge_cloud.dashboard_items[time_entity]["state"]
+        if state != "2026-12-01T10:43:40Z":
+            print("ERROR: a reading older than two poll intervals should be carried by that much only, got {}".format(state))
             return 1
         # ... unless GivEnergy is refusing calls, when the refusal is reported and the reading is carried for the hold
         ge_cloud.rate_limit_since = hour
@@ -1272,6 +1279,14 @@ def _test_status_time_carried_and_charger_tick(my_predbat):
         ge_cloud.publish_status_time_carried()
         if ge_cloud.dashboard_items[time_entity]["state"] != "written elsewhere":
             print("ERROR: an unchanged clock reading should not be republished every minute")
+            return 1
+        # A hold that ended at 11:00 after carrying the 10:13:40 reading: the first poll after it fails, and the time is
+        # carried to the hold's end rather than its hours read as skew
+        ge_cloud.rate_limit_until = hour + timedelta(hours=1)
+        ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=3)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:59:40Z":
+            print("ERROR: after a hold the reading should be carried to the hold's end, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
             return 1
         return 0
 
@@ -1778,9 +1793,21 @@ def _test_status_poll_due_drift_tail(my_predbat):
 
 
 def _test_status_poll_minutes(my_predbat):
-    """ge_cloud_status_poll_minutes sets the status poll interval (default 5) to one that divides a 30-minute slot; anything else logs and keeps the default."""
+    """ge_cloud_status_poll_minutes sets the status poll interval (default 5) to one that divides a 30-minute slot; another number logs and takes the next allowed interval up (30 at most), anything else the default."""
     logs = []
-    cases = [(None, 300, False), (5, 300, False), (15, 900, False), ("10", 600, False), (30, 1800, False), (20, STATUS_POLL_SECONDS, True), (0, STATUS_POLL_SECONDS, True), (2.5, STATUS_POLL_SECONDS, True), ("x", STATUS_POLL_SECONDS, True)]
+    cases = [
+        (None, 300, False),
+        (5, 300, False),
+        (15, 900, False),
+        ("10", 600, False),
+        (30, 1800, False),
+        (20, 1800, True),
+        (60, 1800, True),
+        (5.5, 600, True),
+        (0, STATUS_POLL_SECONDS, True),
+        (2.5, STATUS_POLL_SECONDS, True),
+        ("x", STATUS_POLL_SECONDS, True),
+    ]
     for minutes, expected, warned in cases:
         logs.clear()
         got = status_poll_seconds_from(minutes, logs.append)
