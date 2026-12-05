@@ -352,13 +352,17 @@ class Inverter(BatteryCurve):
 
         A list is judged by this inverter's own entry, as user_configured_entity() judges it: a
         list naming inverter 0 only, or [None], says nothing about inverter 1, whose slot a
-        component may have bound. A single value keeps the whole-key presence rule.
+        component may have bound. A single value is every inverter's while base.args still holds it
+        as one; once a component has turned the arg into a per-inverter list, it is inverter 0's
+        only, as the discovery bindings place it (slot_value()).
         """
         if arg not in self.base.args:
             return False
         raw = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg)
         if isinstance(raw, list):
             raw = raw[self.id] if self.id < len(raw) else None
+        elif self.id > 0 and isinstance(self.base.args.get(arg), list):
+            raw = None
         if raw is not None:
             return True
         return not self.inverter_source_active()

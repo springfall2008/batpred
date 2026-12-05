@@ -3928,6 +3928,20 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
             print(f"ERROR: {test_name} - inverter 0's own apps.yaml entry should still point at apps.yaml, got: {charge_status} / {export_status}")
             failed = True
 
+        # A single apps.yaml value that a component expanded into a per-inverter list is inverter 0's only
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: "select.user_inv0_" + key for key in window_keys})
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - inverter 1's window should point at the component when a single apps.yaml value was expanded into a list, got: {status}")
+                failed = True
+        # While base.args still holds the single value, it is every inverter's
+        for key in window_keys:
+            my_predbat.args[key] = "select.user_inv0_" + key
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" not in status:
+                print(f"ERROR: {test_name} - a single apps.yaml value nothing expanded should point inverter 1 at apps.yaml, got: {status}")
+                failed = True
+
         # A list with no entry for this inverter ([None]) is not the user's either
         my_predbat.args["inverter_type"] = ["GE"]
         for key in window_keys:
