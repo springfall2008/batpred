@@ -44,33 +44,43 @@
 // unconditionally, so loading one against this Python segfaults on the first prediction rather than
 // falling back. Bumping makes the loader reject it and use the Python engine, which is the whole
 // point of the check.
-// ABI 6: export limits moved from one packed double per window to three parallel arrays
-// (mode/target/power). The packed form put the target in the integer part, the export power in the
-// fraction and the mode in two reserved whole values, so the kernel had to unpack it by arithmetic -
-// and reconstructing the power as 1 - frac round-tripped through binary floating point on the hot
-// path.
-// ABI 7: export limits are packed as PkExportLimit structs (array-of-structs) rather than those
-// three arrays. Same three fields, but one buffer and one stride, with the (99.0, 100.0) gap gone
-// because mode is explicit (GH#4914).
-// ABI 8: io_credit, the bird-in-hand credit per step (prediction.py io_confirmed_credit), follows io_flag.
-// ABI 9: PkBatchJob::export_end_soc_out - the rounded SoC at the step each export window ends, so plan
+// ABI 5: PkContext gained inverter_freeze_export_discharge_rate and inverter_support_feedin_first for
+// the Freeze Export rework, changing the context layout.
+// ABI 6: two unrelated layout changes were made in parallel and both claimed this number - upstream
+// moved export limits from one packed double per window to three parallel arrays (mode/target/power),
+// while the car-solar branch added the car solar diversion fields to PkContext. Neither published
+// binary matches the other.
+// ABI 7: the same collision again - upstream repacked those export limits as PkExportLimit structs
+// (array-of-structs: one buffer, one stride, and the (99.0, 100.0) gap gone because mode is explicit,
+// GH#4914), while the car-solar branch used 7 for its own merge of ABI 5 and 6.
+// ABI 8: collided once more - the car-solar branch used it for the merge of both lines (car solar
+// diversion fields and the PkExportLimit form), while upstream added io_credit, the bird-in-hand
+// credit per step (prediction.py io_confirmed_credit), after io_flag.
+// ABI 9: the merge of both ABI 8 lines, so PkContext carries the car solar diversion fields, the
+// PkExportLimit form and io_credit. No binary built for an earlier ABI has the right layout, whichever
+// line it came from. Bumping makes the loader reject those and fall back to the Python engine.
+// ABI 9 (upstream): PkBatchJob::export_end_soc_out - the rounded SoC at the step each export window ends, so plan
 // scoring can floor pv10 export targets at where nominal reached without materialising the SoC series.
-// ABI 10: export_floor_soc on PkScenario and PkBatchJob - one SoC per export window that each target
+// ABI 10 (upstream): export_floor_soc on PkScenario and PkBatchJob - one SoC per export window that each target
 // export's target is raised to (as a whole percent, rounded down), mirroring floor_export_limits in
 // prediction_batch.py - and PkBatchJob::phase, so a batch can floor a job from its nominal twin's
 // export_end_soc_out within one call.
 // ABI 11: the ten scalar PkResult fields from final_metric to final_carbon_g are returned already
 // rounded to 4dp (round4_fast), and Python no longer rounds them. The layout is unchanged, but a binary
 // from before this returns them unrounded, so it must be refused rather than read.
+// ABI 13 (fork): the merge of the car-solar ABI 11 and upstream ABI 12 - car solar diversion fields alongside
+// the rounded PkResult scalars and the rate grid curves.
 // ABI 12 (car cancel branch): the car slot cancel table (cancel_count to cancel_penalty_rate) follows car_rate_flat in PkContext.
 // ABI 13 (car cancel branch): both of the above, plus cancel_floor_kw, each cancellable slot's car charge rate, after cancel_penalty_rate in PkContext.
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
-// ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-#define PK_ABI_VERSION 15
+// ABI 15 (fork): the fork's car-solar ABI 13 merged with upstream ABI 14 - car solar diversion fields alongside the car cancel table.
+// ABI 15 (main): inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
+// ABI 16: the fork's ABI 15 (car solar diversion fields) merged with main's ABI 15 (inverter_reserve_full_only_above_80).
+#define PK_ABI_VERSION 16
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
-// loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
+// loop (see the ABI 7 note); the floor a target exports to now reads the target field, matching
 // prediction.py.
 // Parity 15: in PV10, an Intelligent dispatch minute assumed gone (io_flag, beyond 30 minutes) no longer
 // holds the battery for the car. The car still charges at the rate nominal pays, kept off the battery
@@ -89,11 +99,14 @@
 // Parity 20 (main): below a manual_soc or alert floor the keep penalty's import rate, and above a manual_soc_max
 // ceiling its export rate, is at least PK_KEEP_TARGET_MIN_RATE, so a target in a free or negative-price
 // slot still costs something to miss (#5162).
+// Parity 24 (fork): the car-solar diversion model (fork parity 19) merged onto upstream parity 23.
 // Parity 22 (car cancel branch): the car cancel branch's parity 21 merged with main's parity 20.
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
-// Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 25 (fork): the fork's car-solar parity 24 merged with upstream's car-cancel parity 24.
+// Parity 25 (main): a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
+// Parity 26: the fork's parity 25 (car solar diversion) merged with main's parity 25 (Powerwall 81-96% hold).
+#define PK_PARITY_REVISION 26
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -365,6 +378,12 @@ struct PkContext {
     double car_charging_loss;
     double car_charging_limit[PK_MAX_CARS];
     double car_charging_soc[PK_MAX_CARS];
+    double car_charging_solar_max_power[PK_MAX_CARS];
+    double car_charging_solar_min_power[PK_MAX_CARS];
+    double car_charging_solar_power_step[PK_MAX_CARS];
+    double car_charging_solar_limit[PK_MAX_CARS];
+    double car_charging_solar_export_threshold[PK_MAX_CARS];
+    double car_charging_solar_min_soc;
     double iboost_max_energy;
     double iboost_max_power;
     double iboost_min_power;
@@ -391,6 +410,8 @@ struct PkContext {
     int32_t num_cars;
     int32_t car_energy_reported_load;
     int32_t car_charging_from_battery;
+    int32_t car_charging_solar[PK_MAX_CARS];
+    int32_t car_charging_plugged[PK_MAX_CARS];
     int32_t carbon_enable;
     int32_t iboost_enable;
     int32_t iboost_solar;
@@ -1035,6 +1056,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     double discharge_rate_now = c->discharge_rate_now;
     const bool car_enable = c->num_cars > 0;
     double car_soc[PK_MAX_CARS] = {0};
+    // Sun diverted into each car in the current step, so the planned grid top-up can be held to what the
+    // charger can still deliver on top of it - mirrors prediction.py car_solar_step
+    double car_solar_step[PK_MAX_CARS] = {0};
     for (int32_t car_n = 0; car_n < c->num_cars; car_n++) {
         car_soc[car_n] = c->car_charging_soc[car_n];
     }
@@ -1221,9 +1245,62 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         double car_gone_cost = 0; // ...and what it costs at the rate the nominal case pays for it
         if (car_enable) {
             for (int32_t car_n = 0; car_n < c->num_cars; car_n++) {
+                car_solar_step[car_n] = 0.0;
+            }
+            // Opportunistic solar (sun-following) diversion model - prediction.py:691-728. Applied BEFORE any
+            // planned grid charging so free solar is used first and a planned grid top-up only covers the remainder.
+            for (int32_t car_n = 0; car_n < c->num_cars; car_n++) {
+                // Only divert while selling the surplus pays less than the cheap charge it displaces
+                if (export_rate > c->car_charging_solar_export_threshold[car_n]) {
+                    continue;
+                }
+                if (c->car_charging_solar[car_n] && c->car_charging_plugged[car_n] && pv_now > 0 && car_soc[car_n] < c->car_charging_solar_limit[car_n]) {
+                    // Home battery priority: only divert to the car once the home battery SoC is above the threshold
+                    if (soc_max <= 0 || (soc * 100.0 / soc_max) >= c->car_charging_solar_min_soc) {
+                        // Only the PV left after the house load is served is available to the car
+                        const double surplus = std::max(pv_now - load_yesterday, 0.0);
+                        const double avail_power = std::min(surplus * 60.0 / step, c->car_charging_solar_max_power[car_n]);
+                        const double min_power = c->car_charging_solar_min_power[car_n];
+                        const double power_step = c->car_charging_solar_power_step[car_n];
+                        double charge_power;
+                        if (avail_power < min_power) {
+                            // Below the charger's minimum start power - nothing is diverted
+                            charge_power = 0;
+                        } else if (power_step > 0) {
+                            // Real chargers only switch in whole current steps, leaving a small remainder
+                            charge_power = min_power + static_cast<double>(static_cast<int64_t>((avail_power - min_power) / power_step)) * power_step;
+                        } else {
+                            charge_power = avail_power;
+                        }
+                        double car_solar_amount = charge_power * step / 60.0;
+                        if (car_solar_amount > 0) {
+                            // Cap by remaining capacity to the SOLAR limit (battery-side kWh -> PV-side draw via the charging loss)
+                            const double room = std::max(c->car_charging_solar_limit[car_n] - car_soc[car_n], 0.0);
+                            if (c->car_charging_loss > 0) {
+                                car_solar_amount = std::min(car_solar_amount, room / c->car_charging_loss);
+                            } else {
+                                car_solar_amount = std::min(car_solar_amount, room);
+                            }
+                            if (car_solar_amount > 0) {
+                                pv_now -= car_solar_amount;
+                                car_soc[car_n] += car_solar_amount * c->car_charging_loss;
+                                car_solar_step[car_n] = car_solar_amount;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Planned (grid) car charging - tops up toward the plan target (car_charging_limit), after solar
+            for (int32_t car_n = 0; car_n < c->num_cars; car_n++) {
                 const double car_load_now = c->car_load_flat[car_n * n_steps + k];
                 if (car_load_now > 0.0) {
                     double car_load_scale = car_load_now * step / 60.0;
+                    if (car_solar_step[car_n] > 0) {
+                        // One charger, one maximum: whatever mix of sun and grid it runs, it cannot deliver
+                        // more than car_charging_solar_max_power, so the top-up only gets what the sun left
+                        car_load_scale = std::min(car_load_scale, std::max(c->car_charging_solar_max_power[car_n] * step / 60.0 - car_solar_step[car_n], 0.0));
+                    }
                     car_load_scale = car_load_scale * c->car_charging_loss;
                     if (car_cancel) {
                         const int32_t cancel_j = c->cancel_slot_flat[car_n * n_steps + k];

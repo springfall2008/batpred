@@ -34,13 +34,13 @@ from utils import in_car_slot, in_iboost_slot
 
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
 # ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
-# PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
-# ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-KERNEL_ABI_VERSION = 15
+# PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both. ABI 15 (fork): the fork's car solar diversion fields alongside ABI 14.
+# ABI 15 (main): inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423). ABI 16: both.
+KERNEL_ABI_VERSION = 16
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
-# merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
-# Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-KERNEL_PARITY_REVISION = 25
+# merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both. Parity 25 (fork): the fork's car solar diversion on top.
+# Parity 25 (main): a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423). Parity 26: both.
+KERNEL_PARITY_REVISION = 26
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -121,6 +121,12 @@ class PkContext(ctypes.Structure):
         ("car_charging_loss", ctypes.c_double),
         ("car_charging_limit", ctypes.c_double * KERNEL_MAX_CARS),
         ("car_charging_soc", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_max_power", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_min_power", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_power_step", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_limit", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_export_threshold", ctypes.c_double * KERNEL_MAX_CARS),
+        ("car_charging_solar_min_soc", ctypes.c_double),
         ("iboost_max_energy", ctypes.c_double),
         ("iboost_max_power", ctypes.c_double),
         ("iboost_min_power", ctypes.c_double),
@@ -146,6 +152,8 @@ class PkContext(ctypes.Structure):
         ("num_cars", ctypes.c_int32),
         ("car_energy_reported_load", ctypes.c_int32),
         ("car_charging_from_battery", ctypes.c_int32),
+        ("car_charging_solar", ctypes.c_int32 * KERNEL_MAX_CARS),
+        ("car_charging_plugged", ctypes.c_int32 * KERNEL_MAX_CARS),
         ("carbon_enable", ctypes.c_int32),
         ("iboost_enable", ctypes.c_int32),
         ("iboost_solar", ctypes.c_int32),
@@ -892,6 +900,14 @@ def create_kernel_context(pred, static_cache=None):
         for car_n in range(num_cars):
             ctx.car_charging_limit[car_n] = pred.car_charging_limit[car_n]
             ctx.car_charging_soc[car_n] = pred.car_charging_soc[car_n]
+            ctx.car_charging_solar[car_n] = 1 if pred.car_charging_solar[car_n] else 0
+            ctx.car_charging_plugged[car_n] = 1 if pred.car_charging_plugged[car_n] else 0
+            ctx.car_charging_solar_max_power[car_n] = pred.car_charging_solar_max_power[car_n]
+            ctx.car_charging_solar_min_power[car_n] = pred.car_charging_solar_min_power[car_n]
+            ctx.car_charging_solar_power_step[car_n] = pred.car_charging_solar_power_step[car_n]
+            ctx.car_charging_solar_limit[car_n] = pred.car_charging_solar_limit[car_n]
+            ctx.car_charging_solar_export_threshold[car_n] = pred.car_charging_solar_export_threshold[car_n]
+        ctx.car_charging_solar_min_soc = pred.car_charging_solar_min_soc
         ctx.iboost_max_energy = pred.iboost_max_energy
         ctx.iboost_max_power = pred.iboost_max_power
         ctx.iboost_min_power = pred.iboost_min_power
@@ -1037,6 +1053,8 @@ def reset_kernel_run_state(pred):
     pred.predict_iboost_best = {}
     pred.predict_carbon_best = {}
     pred.predict_clipped_best = {}
+    pred.predict_car_solar_best = {}
+    pred.predict_car_solar_possible_best = {}
     pred.predict_car_hold_best = {}
     pred.iboost_running = False
     pred.iboost_running_solar = False

@@ -200,6 +200,7 @@ dtype
 dwindow
 Dykstra
 Dykstra's
+Easee
 eauth
 echargingpile
 ECONNRESET
@@ -253,6 +254,7 @@ etok
 euids
 EVAC
 evc
+evcc
 EVDC
 evergen
 evilspringfall
@@ -435,6 +437,8 @@ Liskov
 lmt
 loadml
 loadmlpower
+loadpoint
+loadpoints
 loadspower
 localdomain
 localfolder
@@ -475,6 +479,7 @@ middot
 milli
 minb
 minmax
+minpv
 minsoc
 minsocongrid
 minuteb
@@ -571,6 +576,7 @@ pac
 packettypes
 paho
 parseable
+Passat
 pava
 pbat
 pbgw
@@ -584,6 +590,7 @@ perc
 percnt
 peterhaban
 pgrid
+PHEV
 photovoltaics
 pipefail
 pitem
