@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** With `car_charging_cancel_for_export` on, every car's slots can be cancelled. Ohme, Hypervolt, Zappi and GivEnergy chargers hold their car off. A per-car `binary_sensor.predbat_car_charging_cancelled` lets users automate any other charger.
+**Goal:** With `car_charging_cancel_for_export` on, every car's slots can be cancelled. Ohme, Hypervolt and Zappi chargers hold an Octopus-led car off. GivEnergy chargers are not used with Intelligent Octopus, so they need no hold. A per-car `binary_sensor.predbat_car_charging_cancelled` lets users automate any other charger.
 
 **Architecture:**
 - `Plan.car_cancellable_cars()` returns all cars, less guest cars published by the charger components.
@@ -28,7 +28,7 @@
 ## Review Focus
 
 - **A charger the user had paused or stopped before the hold** stays paused or stopped after the hand-back. Tests: `*_force_hold_leaves_a_user_stop_alone` in Tasks 3–5.
-- **A hold saved across a restart:** every `saved` dict survives `json.dumps`/`json.loads` and still drives the resume. Tests: `*_force_saved_is_json` in Tasks 3–6.
+- **A hold saved across a restart:** every `saved` dict survives `json.dumps`/`json.loads` and still drives the resume. Tests: `*_force_saved_is_json` in Tasks 3–5.
 - **Guest charging switched on mid-hold:** the existing hold hands back, which is existing behaviour, and the car stops being cancellable. Test: `test_guest_car_not_cancellable` (Task 1).
 - **An Octopus-led car on a charger Predbat cannot hold,** with the switch on: its slots are cancellable and the sensor turns on. This is the release-note behaviour change. Tests: `test_every_car_cancellable` (Task 1) and `test_cancelled_sensor_state` (Task 2).
 - **A second car:** the sensor publishes `_1` with that car's own windows only. Test: `test_cancelled_sensor_per_car` (Task 2).
@@ -212,39 +212,11 @@ def test_cancelled_sensor_per_car(my_predbat):
 
 ---
 
-### Task 6: GivEnergy Cloud EV charger force hold
-
-**Files:**
-- Modify: `apps/predbat/gecloud.py`: add the hooks after `charger_control_release_one` (about line 3052)
-- Test: `apps/predbat/tests/test_ge_cloud.py`, following its EVC command tests (`async_send_evc_command` fakes)
-
-**Interfaces:**
-- `saved = {}`, as there is nothing to restore.
-
-| Hook | Behaviour |
-|---|---|
-| `can_force_hold(uuid)` | `bool(self.automatic)` |
-| `force_pause(uuid, saved)` | If `self.evc_charging_now(uuid)`: send `EVC_COMMAND_STOP`. A None result raises `EVCCommandFailed`, as `charger_control_send` does. Return `saved or {}`. |
-| `force_stopped(uuid, saved)` | `not self.evc_charging_now(uuid)` and the status is known (not None) |
-| `force_resume(uuid, saved)` | Nothing (the spec's accepted builder's call) |
-| `force_handed_back(uuid, saved)` | True |
-
-- [ ] **Step 1: Impact analysis.** `impact` on `charger_control_send` in gecloud.py.
-- [ ] **Step 2: Write the failing tests.**
-  - `test_gecloud_evc_force_hold_stops_and_restops`: a charging status sends stop; stopped once the status is preparing; a later charging status sends stop again.
-  - `test_gecloud_evc_force_hold_resume_sends_nothing`
-  - `test_gecloud_evc_force_hold_needs_automatic`
-  - `test_gecloud_evc_force_saved_is_json`
-- [ ] **Steps 3–5: Red, implement, green.** `--test ge_cloud` (check `--list` for the exact name).
-- [ ] **Step 6: Commit.** `feat(gecloud): hold an EV charger off for a slot cancelled for an export`.
-
----
-
-### Task 7: Documentation and full verification
+### Task 6: Documentation and full verification
 
 **Files:**
 - Modify: `docs/car-charging.md`, "Cancelling a car slot for an export" (about lines 1105–1165)
-- Modify: `docs/components.md`: the Ohme, Hypervolt, myenergi and GivEnergy Cloud sections, plus the Wallbox note at about line 1353
+- Modify: `docs/components.md`: the Ohme, Hypervolt and myenergi sections, plus the Wallbox note at about line 1353
 - Modify: `docs/customisation.md` (the switch's line, about 369)
 
 - [ ] **Step 1: Write the docs.**
@@ -257,7 +229,7 @@ def test_cancelled_sensor_per_car(my_predbat):
     | Ohme | slot left out | pause / resume | no |
     | Hypervolt | slot left out | stop / release | no |
     | Zappi | slot left out | Stopped / previous mode | no |
-    | GivEnergy charger | slot left out | stop-charge, repeated; no hand-back command | no |
+    | GivEnergy charger | slot left out | not supported by Intelligent Octopus | n/a |
     | Any other charger | your automation on the slot sensor | your automation on the cancelled sensor | n/a |
 
     - Say each "no" plainly: Octopus may override the stop, or may not restart the charge after the hand-back.

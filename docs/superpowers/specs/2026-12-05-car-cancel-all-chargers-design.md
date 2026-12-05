@@ -20,7 +20,8 @@ An Octopus-led car on an Ohme, Hypervolt, Zappi or GivEnergy charger, or on any 
   - Excluded, as today: a car already at its charge limit.
   - Newly excluded: a car whose charger integration has guest charging on.
 - **A new sensor** per car, `binary_sensor.predbat_car_charging_cancelled` (plus `_1`, `_2`…), for automations.
-- **A force hold for each of Ohme, Hypervolt, myenergi Zappi and GivEnergy Cloud chargers**, through the existing hooks.
+- **A force hold for each of Ohme, Hypervolt and myenergi Zappi**, through the existing hooks.
+- **Not GivEnergy chargers.** A hold is only needed when Octopus Intelligent drives the charger, and GivEnergy chargers are not supported by Intelligent Octopus (maintainer). Their Predbat-led slots already cancel by being left out of the plan.
 - **Docs that state which combinations of charger and driver are untested** on real hardware.
 
 ## Non-goals and anti-goals
@@ -68,16 +69,15 @@ Only one sensible approach: implement the five existing hooks per component. The
 `can_force_hold` is True only when the component's charger-N-is-car-N mapping is in force (see "Left to the builder"):
 
 - Ohme always serves car 0.
-- Hypervolt, Zappi and GivEnergy need their automatic configuration on, as Wallbox does.
+- Hypervolt and Zappi need their automatic configuration on, as Wallbox does.
 
 | Charger | First pause call records | Pause | Stopped when | Resume (only what the hold did) | Handed back when |
 |---|---|---|---|---|---|
 | Ohme | whether `charger_mode()` was already PAUSED | `async_pause_charge()` | mode is PAUSED, or status is UNPLUGGED/FINISHED | `async_resume_charge()` if the hold paused it | mode is not PAUSED, or the hold never paused it |
 | Hypervolt | `release_state` | `release_command(False)` unless already `released` | `release_state == "released"` | `release_command(True)` if the hold stopped it | `release_state == "default"`, or nothing to undo |
 | myenergi Zappi | `device.mode` | `set_mode(Stopped)` | `mode == Stopped` | `set_mode(saved mode)`, but Eco+ in place of Fast | mode is not Stopped |
-| GivEnergy | nothing | stop-charge while `evc_charging_now()` | not `evc_charging_now()` | nothing | always |
 
-- **GivEnergy hand-back:** start-charge is a one-off command, and sending it at the end of a hold could start a grid charge outside a dispatch. Octopus or the charger's own schedule starts the next session. (Builder's call, accepted.)
+- **Why the hold is only for Octopus-led cars:** a Predbat-led car's cancelled slot is left out of its plan, so Predbat-led control, or the user's own automation on the slot sensor, stops it. Car slots come only from Predbat's car plan, Octopus dispatches or `car_charging_now`, and the last of these is never cancelled.
 - **Stale or unreadable charger:** a step on a charger whose state is not known this cycle raises `ChargerControlDeferred`, as Wallbox's does.
 - **Predbat-led control on the same charger:** the shared loop already skips Predbat-led driving for a force-held charger (`charger_control_drive_one()`), so the two cannot fight.
 
@@ -111,5 +111,4 @@ Only one sensible approach: implement the five existing hooks per component. The
   - Ohme: always.
   - Hypervolt: `self.automatic` and a non-empty `car_order`.
   - myenergi: `self.automatic and self.automatic_zappi`.
-  - GivEnergy: `self.automatic`, plus whatever `controlled_evc_devices()` already relies on.
 - How each component's tests fake its transport, following the existing tests for that component.
