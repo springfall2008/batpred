@@ -3877,6 +3877,26 @@ chart.render();
             ]
 
             text += self.render_chart(series_data, f"Daily Savings ({self.currency_symbols[0]})", "Cost Savings Analysis", now_str, daily_chart=False, extra_yaxis=secondary_axis)
+        elif chart == "DailyCost":
+            # cost_yesterday is cost_today as it stood at 23:59, published from midnight, so it is moved back onto the day it covers
+            daily_cost_hist = history_attribute(self.get_history_wrapper(self.prefix + ".cost_yesterday", 28, required=False), daily=True, offset_days=-1, pounds=True, first=False)
+            # Today has no cost_yesterday yet, so show the running total from cost_today as its own bar
+            today_cost = {}
+            cost_today_now = self.get_state_wrapper(entity_id=self.prefix + ".cost_today", default=None)
+            try:
+                today_cost[self.now_utc.astimezone().strftime(TIME_FORMAT_DAILY)] = dp2(float(cost_today_now) / 100)
+            except (ValueError, TypeError):
+                pass
+
+            series_data = [
+                {"name": "Daily Actual Cost", "data": daily_cost_hist, "opacity": "1.0", "stroke_width": "2", "chart_type": "bar", "color": "#eb2323", "unit": self.currency_symbols[0]},
+                {"name": "Today So Far", "data": today_cost, "opacity": "0.5", "stroke_width": "2", "chart_type": "bar", "color": "#f5a442", "unit": self.currency_symbols[0]},
+            ]
+            if self.base.num_cars > 0:
+                daily_car_cost_hist = history_attribute(self.get_history_wrapper(self.prefix + ".cost_yesterday_car", 28, required=False), daily=True, offset_days=-1, pounds=True, first=False)
+                series_data.append({"name": "Daily Car Cost", "data": daily_car_cost_hist, "opacity": "1.0", "stroke_width": "2", "chart_type": "bar", "color": "#e377c2", "unit": self.currency_symbols[0]})
+
+            text += self.render_chart(series_data, f"Daily Cost ({self.currency_symbols[0]})", "Daily Actual Cost", now_str, daily_chart=False)
         elif chart == "BatteryDegradation":
             num_inverters = int(self.base.get_arg("num_inverters", 1))
             series_data = []
@@ -4062,6 +4082,7 @@ chart.render();
         text += f'<a href="./charts?chart=PV7" class="{"active" if chart == "PV7" else ""}">PV7</a>'
         text += f'<a href="./charts?chart=PVCalibration" class="{"active" if chart in ("PVCalibration", "PVAccuracy") else ""}">PVCalibration</a>'
         text += f'<a href="./charts?chart=Savings" class="{"active" if chart == "Savings" else ""}">Savings</a>'
+        text += f'<a href="./charts?chart=DailyCost" class="{"active" if chart == "DailyCost" else ""}">DailyCost</a>'
         text += f'<a href="./charts?chart=BatteryDegradation" class="{"active" if chart == "BatteryDegradation" else ""}">BatteryDegradation</a>'
         text += f'<a href="./charts?chart=MarginalCosts" class="{"active" if chart == "MarginalCosts" else ""}">MarginalCosts</a>'
         text += f'<a href="./charts?chart=Curves" class="{"active" if chart == "Curves" else ""}">Curves</a>'

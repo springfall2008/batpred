@@ -719,6 +719,33 @@ series:
       duration: 1day
 
 ###############################################
+# Daily actual cost chart
+# The last value of predbat.cost_today each day is that day's final actual cost (in pence),
+# and today's bar is the cost so far. A negative bar is a day you earned more from export
+# than you spent on import.
+###############################################
+type: custom:apexcharts-card
+header:
+  show: true
+  title: Daily Actual Cost
+  show_states: true
+  colorize_states: true
+graph_span: 7days
+span:
+  start: day
+  offset: '-6day'
+now:
+  show: true
+series:
+  - entity: predbat.cost_today
+    stroke_width: 1
+    type: column
+    name: actual cost
+    group_by:
+      func: last
+      duration: 1day
+
+###############################################
 # Total cost saving chart
 ###############################################
 type: custom:apexcharts-card

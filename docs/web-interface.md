@@ -141,6 +141,15 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
 - **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation
 - **PV7** - Similar to the PV chart, but shows actual solar power generation and forecast for the last 7 days including today
 - **PVCalibration** - Shows how PV calibration is working: whether it is on, the day factor applied (and before it was limited by the evidence), the settings in use and when the history was last scanned, then a chart of every stored day's actual / forecast ratio for each half hour against the calibration, the same for whole days, and a short table in two-hour bands. It replaces the PVAccuracy chart; old PVAccuracy links open it
+- **Savings** - Shows, as bars for each of the last 28 days, the daily Predbat saving (`predbat.savings_yesterday_predbat`), the daily PV/Battery saving (`predbat.savings_yesterday_pvbat`) and the daily actual cost (`predbat.cost_yesterday`), with the running Predbat and PV/Battery saving totals drawn as lines against a second axis on the right
+- **DailyCost** - Shows what your electricity actually cost each day, as a bar per day for the last 28 days. Each bar is that day's **Daily Actual Cost**: the import cost less export income, including the standing charge, for the whole day.
+This is `predbat.cost_today` as it stood at 23:59, which Predbat publishes as `predbat.cost_yesterday` from midnight; the chart puts it back on the day it belongs to.
+A negative bar is a day on which you earned more from export than you spent on import.
+The **Today So Far** bar is today's running cost from `predbat.cost_today`, which becomes that day's Daily Actual Cost after midnight.
+If you have a car configured, a **Daily Car Cost** bar (`predbat.cost_yesterday_car`) shows how much of each day's cost was car charging.
+The chart can only show as many days as Home Assistant keeps history for, which is 10 days unless you increase [purge_keep_days](apps-yaml.md#days_previous)
+- **BatteryDegradation** - Shows, for each inverter, the battery's nominal capacity, the usable capacity Predbat has calculated from your charging history (`sensor.predbat_soc_max_calculated`) and the difference as a degradation percentage, over the last 28 days.
+Below the chart it says whether [battery_scaling_auto](apps-yaml.md#battery-size-scaling) is enabled, which is what makes Predbat plan with the calculated capacity
 - **Load ML** - Shows the correlation between your actual house load and the [Load ML predictions](load-ml.md), charting current prediction, the 1 hour in the future prediction, and the 8 hours future prediction
 - **LoadMLPower** - Similar to the Load ML chart, but also plots actual PV production, predicted PV production and temperature predictions.
 - **MarginalCosts** - Shows the marginal cost of consuming extra electricity at different load levels (1, 2, 4, 8 kWh) across upcoming time windows.
