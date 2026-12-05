@@ -216,7 +216,7 @@ HISTORY_TABLE_SLOT_MINUTES = 5
 # A container this page has never been told about still reaches the summary (see
 # _discovery_glance_html), but test_component_discovery_places_every_container fails until it is placed.
 DISCOVERY_GLANCE_CONTAINERS = ("hardware_ids", "account_ids", "info", "ratings", "coverage", "tariff", "capabilities")
-DISCOVERY_FOLDED_CONTAINERS = ("entities",)
+DISCOVERY_FOLDED_CONTAINERS = ("entities", "extra_entities")
 
 # Status-map entries (Coordinator._component_status) for a component with nothing to show, in words:
 # the short form for a card's Discovery line, and a sentence for the pop-up. A load_error entry is filed
