@@ -127,6 +127,8 @@ class LoadMLComponent(ComponentBase):
         # Model and database file paths
         self.model_filepath = None
         self.database_filepath = None
+        self.model_filepath_p = None
+        self.database_filepath_p = None
 
         # Validate configuration
         if self.ml_enable and not self.ml_load_sensor:
@@ -144,13 +146,17 @@ class LoadMLComponent(ComponentBase):
         if self.config_root:
             self.model_filepath = os.path.join(self.config_root, "predbat_ml_model.npz")
             self.database_filepath = os.path.join(self.config_root, "predbat_ml_history.npz")
+            self.model_filepath_p = os.path.join(self.config_root_p, "predbat_ml_model.npz")
+            self.database_filepath_p = os.path.join(self.config_root_p, "predbat_ml_history.npz")
         else:
             self.model_filepath = None
             self.database_filepath = None
+            self.model_filepath_p = None
+            self.database_filepath_p = None
 
         # Try to load existing model
         if self.model_filepath and os.path.exists(self.model_filepath):
-            load_success = self.predictor.load(self.model_filepath)
+            load_success = self.predictor.load(self.model_filepath, self.model_filepath_p)
             if load_success:
                 self.log("ML Component: Loaded existing model")
                 # Until it next trains the model only predicts: keep the float16 copy and free the rest, which train() reloads from the file
@@ -919,7 +925,7 @@ class LoadMLComponent(ComponentBase):
             export_rate=dict_to_array(self.export_rates_data),
         )
         np.savez_compressed(self.database_filepath, **save_kwargs)
-        self.log("ML Component: Saved {} steps ({} days) of history to {}".format(total_steps, self.load_data_age_days, self.database_filepath))
+        self.log("ML Component: Saved {} steps ({} days) of history to {}".format(total_steps, self.load_data_age_days, self.database_filepath_p))
 
     async def load_database_history(self):
         """Load and time-shift historical channel data from the compressed binary database.
@@ -1090,7 +1096,7 @@ class LoadMLComponent(ComponentBase):
                     self.log("Warn: ML Component: Validation MAE ({:.4f}) exceeds threshold ({:.4f})".format(val_mae, self.ml_validation_threshold))
 
                 # Save model (fast - no lock needed), then free the training state until the next training reloads it from the file
-                if self.model_filepath and self.predictor.save(self.model_filepath):
+                if self.model_filepath and self.predictor.save(self.model_filepath, self.model_filepath_p):
                     self.predictor.release_training_state()
             else:
                 self.log("Warn: ML Component: Training failed")

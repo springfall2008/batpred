@@ -310,6 +310,7 @@ class LoadPredictor:
         self.training_state_released = False
         self.released_dtypes = None
         self.state_filepath = None
+        self.state_filepath_p = None
         self.state_file_stamp = None
 
     def _initialize_weights(self):
@@ -356,9 +357,10 @@ class LoadPredictor:
         except OSError:
             return None
 
-    def _remember_state_file(self, filepath):
+    def _remember_state_file(self, filepath, filepath_p=None):
         """Record that filepath now holds this model's full training state, as saved or loaded."""
         self.state_filepath = filepath
+        self.state_filepath_p = filepath_p or filepath
         self.state_file_stamp = self._file_stamp(filepath)
 
     def _forget_state_file(self):
@@ -423,8 +425,8 @@ class LoadPredictor:
                     self.training_state_released = False
                     return
         except Exception as e:
-            self.log("Warn: ML Predictor: Could not reload the training state from {}: {}".format(self.state_filepath, e))
-        self.log("Warn: ML Predictor: Model file {} has changed or gone since it was saved, continuing training from the float16 prediction weights".format(self.state_filepath))
+            self.log("Warn: ML Predictor: Could not reload the training state from {}: {}".format(self.state_filepath_p, e))
+        self.log("Warn: ML Predictor: Model file {} has changed or gone since it was saved, continuing training from the float16 prediction weights".format(self.state_filepath_p))
         dtypes = self.released_dtypes
         self.weights = [w.astype(dtype) for w, dtype in zip(self.weights, dtypes[:layer_count])]
         self.biases = [b.astype(dtype) for b, dtype in zip(self.biases, dtypes[layer_count:])]
@@ -2170,12 +2172,13 @@ class LoadPredictor:
 
         return result
 
-    def save(self, filepath):
+    def save(self, filepath, filepath_p=None):
         """
         Save model to file.
 
         Args:
             filepath: Path to save model (without extension)
+            filepath_p: Printable version of filepath to use in log messages (defaults to filepath)
         """
         if not self.model_initialized:
             self.log("Warn: ML Predictor: No model to save")
@@ -2227,27 +2230,28 @@ class LoadPredictor:
             save_dict["adam_t"] = np.array([self.adam_t])
 
             np.savez(filepath, **save_dict)
-            self._remember_state_file(filepath)
-            self.log("ML Predictor: Model saved to {}".format(filepath))
+            self._remember_state_file(filepath, filepath_p)
+            self.log("ML Predictor: Model saved to {}".format(filepath_p or filepath))
             return True
 
         except Exception as e:
             self.log("Error: ML Predictor: Failed to save model: {}".format(e))
             return False
 
-    def load(self, filepath):
+    def load(self, filepath, filepath_p=None):
         """
         Load model from file.
 
         Args:
             filepath: Path to model file
+            filepath_p: Printable version of filepath to use in log messages (defaults to filepath)
 
         Returns:
             True if successful, False otherwise
         """
         try:
             if not os.path.exists(filepath):
-                self.log("ML Predictor: No saved model found at {}".format(filepath))
+                self.log("ML Predictor: No saved model found at {}".format(filepath_p or filepath))
                 return False
 
             data = np.load(filepath, allow_pickle=True)
@@ -2330,11 +2334,11 @@ class LoadPredictor:
             self.dropout_rate = metadata.get("dropout_rate", 0.1)
 
             self.model_initialized = True
-            self._remember_state_file(filepath)
+            self._remember_state_file(filepath, filepath_p)
 
             self.log(
                 "ML Predictor: Model loaded from {} (trained {}, val_mae={:.4f}, val_bias={:+.4f})".format(
-                    filepath, self.training_timestamp.strftime("%Y-%m-%d %H:%M") if self.training_timestamp else "unknown", self.validation_mae if self.validation_mae else 0, self.validation_bias if self.validation_bias is not None else 0
+                    filepath_p or filepath, self.training_timestamp.strftime("%Y-%m-%d %H:%M") if self.training_timestamp else "unknown", self.validation_mae if self.validation_mae else 0, self.validation_bias if self.validation_bias is not None else 0
                 )
             )
             return True
