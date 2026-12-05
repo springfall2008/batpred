@@ -25,6 +25,8 @@ from mock_base import MockBase
 
 from hypervolt import (
     HYPERVOLT_API_URL,
+    HYPERVOLT_CONTROL_STATE,
+    HYPERVOLT_STORAGE_MODULE,
     HYPERVOLT_TOKEN_URL,
     HypervoltApiError,
     CHARGER_LIST_SECONDS,
@@ -1904,6 +1906,46 @@ def test_hypervolt_force_hold_runs_without_control():
     print("  ✓ A force hold runs with hypervolt_control off")
 
 
+def _restart_hold_component(storage, release_state, switch=True):
+    """A component with hypervolt_control off on the given storage, its charger in release_state, and car 0's slot cancelled now."""
+    component = _control_component({}, [_charger(release_state=release_state, pilot_status="C")], storage=storage, hypervolt_control=False)
+    component.update_car_order([V3_ID])
+    component.base.args["car_charging_cancel_for_export"] = switch
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    return component
+
+
+def test_hypervolt_force_hold_survives_a_restart():
+    """A hold is saved in Hypervolt's own document, so after a restart the charger the hold stopped is still let charge again."""
+    storage = _Storage()
+    component = _restart_hold_component(storage, "default")
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    document = storage.data[(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)]
+    assert document["force_holds"][V3_ID]["saved"] == {"release_state": "default"}, document
+    assert "released" in document and "control_enabled" in document, "the hold is saved alongside the existing state"
+    # Predbat restarts with the charger stopped, and the switch is turned off: the hold is handed back
+    restarted = _restart_hold_component(storage, "released", switch=False)
+    assert V3_ID in restarted.charger_control_force_holds, restarted.charger_control_force_holds
+    run_async(restarted.control_tick(CONTROL_NOW))
+    assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})], _requests(restarted)
+    print("  ✓ A force hold survives a restart and is handed back")
+
+
+def test_hypervolt_force_hold_waits_for_the_release_state():
+    """A charger fresh but whose release state is not known yet is left for the next cycle, so the hold records what it must undo."""
+    component, charger = _force_charger(None)
+    try:
+        run_async(component.charger_control_force_pause(charger, None))
+    except ChargerControlDeferred:
+        pass
+    else:
+        assert False, "expected ChargerControlDeferred"
+    assert _requests(component) == []
+    print("  ✓ A force hold waits for the release state")
+
+
 def test_hypervolt_force_hold_leaves_a_user_stop_alone():
     """A charger the user had stopped before the hold stays stopped after it."""
     component, charger = _force_charger("released")
@@ -2580,6 +2622,8 @@ def test_hypervolt(my_predbat=None):
     test_hypervolt_force_hold_leaves_a_user_stop_alone()
     test_hypervolt_force_hold_needs_automatic()
     test_hypervolt_force_hold_runs_without_control()
+    test_hypervolt_force_hold_survives_a_restart()
+    test_hypervolt_force_hold_waits_for_the_release_state()
     test_hypervolt_force_saved_is_json()
     test_hypervolt_force_stale_defers()
     test_released_charger_reads_connected_without_pilot()

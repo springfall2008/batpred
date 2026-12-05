@@ -22,6 +22,7 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
     RUN_EVERY,
@@ -402,8 +403,9 @@ class Output:
 
     def publish_car_cancelled(self, postfix, cancelled_slots, cancelled_for_export):
         """
-        Publish binary_sensor.<prefix>_car_charging_cancelled<postfix>: on while one of the car's slots the plan cancels
-        for an export is under way, for a user's own automation to hold a charger Predbat does not control off.
+        Publish binary_sensor.<prefix>_car_charging_cancelled<postfix>: on from FORCE_HOLD_LEAD_MINUTES before one of the
+        car's slots the plan cancels for an export to its end - when Predbat's own holds start - for a user's own
+        automation to hold a charger Predbat does not control off.
 
         cancelled_slots are the car's cancelled slots in time order, and cancelled_for_export their published windows.
         next_start and next_end are the cancelled slot under way, or else the next one.
@@ -413,7 +415,7 @@ class Output:
         for window in cancelled_slots:
             if window["end"] <= self.minutes_now:
                 continue
-            if window["start"] <= self.minutes_now:
+            if window["start"] - FORCE_HOLD_LEAD_MINUTES <= self.minutes_now:
                 state = True
             if next_slot is None:
                 next_slot = window

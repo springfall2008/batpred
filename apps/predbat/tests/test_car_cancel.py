@@ -1419,7 +1419,7 @@ def _cancelled_sensor(my_predbat, postfix=""):
 
 
 def test_cancelled_sensor_state(my_predbat):
-    """The cancelled sensor is off before a cancelled slot and on during it, with the windows and the next one for automations."""
+    """The cancelled sensor is off before a cancelled slot and on from 5 minutes before it to its end, with the windows and the next one for automations."""
     with _publish_scenario(my_predbat, export_over=(30, 60)) as base:
         my_predbat.publish_car_plan(after_plan=True)
         state, attributes = _cancelled_sensor(my_predbat)
@@ -1429,6 +1429,13 @@ def test_cancelled_sensor_state(my_predbat):
         assert attributes["cancelled_for_export"] == _sensor(my_predbat)[1]["cancelled_for_export"]
         assert attributes["next_start"] == a_start and attributes["next_end"] == a_end, attributes
         assert attributes["friendly_name"] == "Predbat car charging cancelled", attributes
+        # Within the 5 minute lead before slot A it is on already, as Predbat's own holds start then
+        my_predbat.minutes_now = base + 26
+        my_predbat.publish_car_plan(after_plan=True)
+        assert _cancelled_sensor(my_predbat)[0] == "on", "on within the lead"
+        my_predbat.minutes_now = base + 24
+        my_predbat.publish_car_plan(after_plan=True)
+        assert _cancelled_sensor(my_predbat)[0] == "off", "off before the lead"
         # Ten minutes into slot A
         my_predbat.minutes_now = base + 40
         my_predbat.publish_car_plan(after_plan=True)

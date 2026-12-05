@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import threading
 
 from component_base import writes
+from const import FORCE_HOLD_LEAD_MINUTES
 from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware
 
 
@@ -45,9 +46,6 @@ GUEST_CHARGING_MAX_HOURS = 12
 # say) is treated as cannot tell - warned about once, and a charger Predbat holds is handed back
 OCTOPUS_DISCOVERY_WAIT_MINUTES = 15
 
-# A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is
-# stopped before whoever drives it (Octopus, say) starts the charge
-FORCE_HOLD_LEAD_MINUTES = 5
 
 # A hand-back still not confirmed this long after a force hold's end is warned about - it goes on being retried
 FORCE_HOLD_SAFETY_MINUTES = 15

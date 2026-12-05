@@ -818,6 +818,10 @@ class Plan:
                     mask &= ~(1 << j)
         return cancelled_windows(slots, mask)
 
+    def car_in_cancelled_slot(self, car_n, minute):
+        """Whether minute falls inside one of car_n's slots the plan has cancelled for an export (car_cancelled_for_export)."""
+        return any(start <= minute < end for start, end in self.car_cancelled_for_export.get(car_n, []))
+
     def dynamic_load_car_target(self, car_n, minute, now, record=True):
         """
         Whether car_n's slots should be cancelled at minute and now (both on the exact clock).
@@ -828,8 +832,10 @@ class Plan:
         - Inside a slot, charging: trusted, straight away.
         - Inside a slot, not charging for the grace period (see dynamic_load_car_evidence()): cancelled.
         - Otherwise (still inside the grace period, or no evidence): unchanged, starting from the default.
-        - A car a charger is force-holding off (car_force_held()) is left alone: it is not charging because it
-          was told not to, so the check is paused and its grace clock cleared.
+        - A car a charger is force-holding off (car_force_held()), or inside one of its slots the plan cancelled for an
+          export (car_in_cancelled_slot()), is left alone: it is not charging because it was told not to - by a
+          charger component, or by the user's own automation on binary_sensor.predbat_car_charging_cancelled - so
+          the check is paused and its grace clock cleared.
 
         With record True the "not charging since" clock is started and cleared; with record False
         (compare.py runs) it is only read.
@@ -837,7 +843,7 @@ class Plan:
         active = self.dynamic_load_car_active(car_n)
         default_cancelled = active and not self.dynamic_load_car_trusted_by_default(car_n)
         cancelled = self.dynamic_load_car_cancelled.get(car_n, default_cancelled)
-        if self.car_force_held(car_n, now):
+        if self.car_force_held(car_n, now) or self.car_in_cancelled_slot(car_n, minute):
             if record:
                 self.dynamic_load_car_since.pop(car_n, None)
             return cancelled

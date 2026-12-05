@@ -1138,7 +1138,7 @@ What a cancellation looks like:
 
 - **binary_sensor.predbat_car_charging_slot** (and **binary_sensor.predbat_car_charging_slot_1** etc. for further cars) leaves a cancelled slot out of its `planned` attribute and its `kwh` and `cost` totals, and lists it in a `cancelled_for_export` attribute instead, as a `start` and `end` in the same format as `planned`.
 The sensor stays off during a cancelled slot, so a Predbat-led charger does not start, and a charger that can hold the car off reads the attribute to do so.
-- **binary_sensor.predbat_car_charging_cancelled** (and **binary_sensor.predbat_car_charging_cancelled_1** etc. for further cars) is on while one of the car's cancelled slots is under way.
+- **binary_sensor.predbat_car_charging_cancelled** (and **binary_sensor.predbat_car_charging_cancelled_1** etc. for further cars) is on from 5 minutes before one of the car's cancelled slots until its end, when Predbat's own holds start.
 Its `cancelled_for_export` attribute lists the same windows, and `next_start` and `next_end` give the cancelled slot under way, or else the next one. It is the sensor to automate a charger Predbat does not control with.
 - The sensor is also refreshed when new data is fetched, just before the plan is calculated. That refresh only keeps cancellations the plan has already made: a slot whose times have changed since, such as a dispatch Octopus has re-cut or extended, is listed in `planned` until the plan has looked at it again.
 - The plan table shows the slot's car kWh as cancelled, with a "?".
@@ -1152,13 +1152,14 @@ An Octopus Intelligent car is charged by Octopus, so the charger has to be held 
 | Charger | Predbat-led car | Octopus Intelligent car | Tested on real hardware |
 | ------- | --------------- | ----------------------- | ----------------------- |
 | Wallbox | the slot is left out of the plan | switched off OCPP, then paused; switched back at the end | Yes, with Octopus Intelligent |
-| Ohme | the slot is left out of the plan | paused; resumed at the end only if Predbat paused it | No |
-| Hypervolt | the slot is left out of the plan | stopped; let charge again at the end only if Predbat stopped it | No |
-| myenergi Zappi | the slot is left out of the plan | set to Stopped; put back in its own mode at the end (Eco+ in place of Fast) | No |
+| Ohme | the slot is left out of the plan, and the charger is held off as for an Octopus car | paused; resumed at the end only if Predbat paused it | No |
+| Hypervolt | the slot is left out of the plan, and the charger is held off as for an Octopus car | stopped; let charge again at the end only if Predbat stopped it | No |
+| myenergi Zappi | the slot is left out of the plan, and the charger is held off as for an Octopus car | set to Stopped; put back in its own mode at the end (Eco+ in place of Fast) | No |
 | GivEnergy EV charger | the slot is left out of the plan | not used with Octopus Intelligent | n/a |
 | Any other charger | your automation on **binary_sensor.predbat_car_charging_slot** | your automation on **binary_sensor.predbat_car_charging_cancelled** | n/a |
 
-- Predbat holds a charger from 5 minutes before the cancelled slot until its end, whether or not Predbat-led control (`<charger>_control`) is on. The Hypervolt and Zappi need their automatic configuration on (`hypervolt_automatic`, `myenergi_automatic` with the Zappi), which is what ties each charger to its car, and myenergi needs `myenergi_enable_controls`.
+- Predbat holds a charger from 5 minutes before the cancelled slot until its end, whether or not Predbat-led control (`<charger>_control`) is on.
+- Each charger needs its automatic configuration on, which is what ties the charger to its car: `ohme_automatic`, `hypervolt_automatic`, or `myenergi_automatic` with the Zappi (and myenergi also needs `myenergi_enable_controls`). Without it Predbat cannot hold that charger, but the car's slots are still cancelled, so treat it as a charger Predbat does not control and add the automation below.
 - **Untested:** only the Wallbox has been tried with Octopus Intelligent on real hardware. For the Ohme, Hypervolt and Zappi it is not known whether Octopus overrides the stop during a dispatch, or whether it starts the charge again after the hand-back. Watch the first few cancellations, and please report how it went.
 - **A charger Predbat does not control:** Predbat does nothing to it. With **car_charging_cancel_for_export** on, the plan still cancels the car's slots, so you must hold the charger off yourself, or the car charges anyway while the battery exports and the cancellation saves nothing. If you upgraded with the switch on and an Octopus Intelligent car on such a charger, add the automation or turn the switch off.
 
@@ -1185,7 +1186,8 @@ actions:
 mode: single
 ```
 
-Replace `switch.my_charger_charging` with whatever pauses and resumes your charger. The sensor is updated each time the plan runs, every 5 minutes.
+Replace `switch.my_charger_charging` with whatever pauses and resumes your charger. The sensor is updated each time the plan runs, every 5 minutes, and turns on 5 minutes before the cancelled slot so the charger is stopped before Octopus starts it.
+While a slot is cancelled, Predbat does not take the car not charging as the Intelligent dispatch failing, so the car's later slots, and their cheap rate, are kept.
 
 #### Cancelling for a high export rate
 

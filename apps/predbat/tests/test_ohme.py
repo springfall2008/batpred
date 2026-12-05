@@ -327,6 +327,7 @@ def test_ohme(my_predbat=None):
         ("force_hold_user_stop", _test_ohme_force_hold_leaves_a_user_stop_alone, "a hold leaves a charger the user paused paused"),
         ("force_saved_is_json", _test_ohme_force_saved_is_json, "a hold's saved state survives a restart"),
         ("force_unknown_defers", _test_ohme_force_unknown_status_defers, "a hold on a charger with no session read waits"),
+        ("force_needs_automatic", _test_ohme_force_hold_needs_automatic, "a hold needs ohme_automatic"),
         ("force_runs_without_control", _test_ohme_force_hold_runs_without_control, "a hold runs with ohme_control off"),
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
@@ -2167,6 +2168,16 @@ def _test_ohme_force_hold_runs_without_control(my_predbat=None):
     run_async(api.run(seconds=60, first=False))
     assert not any(request["url"].endswith("/stop") for request in api.client.request_log), api.client.request_log
     assert not api.charger_control_force_holds
+    return 0
+
+
+def _test_ohme_force_hold_needs_automatic(my_predbat=None):
+    """Without ohme_automatic the Ohme is not registered as car 0, so a slot cancelled for car 0 might be another car's charger"""
+    print("**** Running test_ohme_force_hold_needs_automatic ****")
+    api = _ohme_control_api()
+    assert api.charger_control_can_force_hold(api.client)
+    api.ohme_automatic = False
+    assert not api.charger_control_can_force_hold(api.client)
     return 0
 
 

@@ -501,8 +501,12 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             raise ChargerControlDeferred()
 
     def charger_control_can_force_hold(self, client):
-        """Can the Ohme be force-held off for a slot cancelled for an export - yes: an account has one charger, which follows car 0."""
-        return True
+        """Can the Ohme be force-held off for a slot cancelled for an export: with ohme_automatic, which registers it as car 0.
+
+        Without it the Ohme may be wired to another car by hand, so a slot cancelled for car 0 could hold off the
+        charger another car is on.
+        """
+        return bool(self.ohme_automatic)
 
     @writes
     async def charger_control_force_pause(self, client, saved):
