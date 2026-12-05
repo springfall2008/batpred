@@ -1084,6 +1084,10 @@ Integrates with Ohme EV chargers to monitor charging sessions and coordinate cha
 - Publishes `sensor.predbat_ohme_energy_today`, the energy delivered to the car today, and wires it to `car_charging_energy` when `ohme_automatic` is set.
   See [Ohme charge energy](car-charging.md#ohme-charge-energy)
 
+#### Holding a charger off for an export (ohme)
+
+With **car_charging_cancel_for_export** on, Predbat holds the Ohme off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `ohme_control` off. It needs `ohme_automatic`, which registers the Ohme as car 0. It pauses the charger from 5 minutes before the slot, and resumes it at the end only if Predbat paused it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+
 #### Configuration Options (ohme)
 
 | Option | Type | Required | Default | Config Key | Description |
@@ -1218,6 +1222,10 @@ While Predbat is in control the Zappi is in Fast or Stopped, and myenergi only a
 
 Outside a planned window the Zappi is Stopped, which means it will not divert surplus solar to the car either. If you would rather keep solar diversion, leave `myenergi_zappi_control` off and let the Zappi run its own modes.
 
+#### Holding a charger off for an export (myenergi)
+
+With **car_charging_cancel_for_export** on, Predbat holds a Zappi off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `myenergi_zappi_control` off. It needs `myenergi_automatic` with the Zappi and `myenergi_enable_controls`. It sets the Zappi to Stopped from 5 minutes before the slot, and puts back the mode it had at the end - Eco+ in place of Fast, which would start a grid charge outside a dispatch. A Zappi you had Stopped stays Stopped. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+
 #### Known limitation (myenergi)
 
 The session energy sensors reset to zero when a charging or heating session ends. Predbat expects that: it treats these sensors as incrementing counters and rebases the series whenever it sees one reset, so both the per-minute load subtraction and the daily `iboost_today` total come out right across any number of sessions in a day.
@@ -1350,7 +1358,7 @@ When **car_charging_cancel_for_export** is on and the plan cancels a car chargin
 Things to know:
 
 - Wallbox's cloud, and the Home Assistant Wallbox integration, can go on showing `Charging` for minutes after the charger has stopped. Predbat reads the charger afresh each cycle during a hold and tolerates this, but the sensor lags.
-- **car_charging_cancel_for_export** is off by default. With it on, the plan cancels a slot only when the export over it is worth more than buying the car's energy back (at least a full-rate charge for the slot) at 1.1 times the peak import rate, which in practice means events such as saving sessions, so most days nothing is held. The cancelled slots are listed in the `cancelled_for_export` attribute of the car's slot sensor; see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
+- **car_charging_cancel_for_export** is off by default. With it on, the plan cancels a slot only when the export over it is worth more than buying the car's energy back (at least a full-rate charge for the slot) at 1.1 times the peak import rate, which in practice means events such as saving sessions, so most days nothing is held. With **car_charging_cancel_export_rate** set, a slot under a high enough export rate can be cancelled on an ordinary day, see [Cancelling for a high export rate](car-charging.md#cancelling-for-a-high-export-rate). The cancelled slots are listed in the `cancelled_for_export` attribute of the car's slot sensor; see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export).
 - While Predbat is in read only mode or guest charging is on, the plan does not count the car as one a Wallbox can hold, so its slots are not cancelled unless Predbat leads its charging.
 - A car that is unplugged is not held, and nor is one while guest charging is on.
 
@@ -1454,6 +1462,10 @@ Things to know:
 - Put the charger in `boost` mode and turn off any schedule in the Hypervolt app. A schedule makes the charger wait for its own times even inside a Predbat slot, and the Eco modes only charge from spare solar.
 - While Predbat-led charging is on, Predbat follows its plan over the charge switch: it lets a stopped charger charge inside a planned slot even if you stopped it yourself, and stops a car you started outside a slot within a minute. Turn `switch.predbat_hypervolt_control` off first if you want to stop or start the charger by hand.
 - Some cars go to sleep when charging is stopped and do not wake when it is allowed again. If yours does, Predbat-led charging will not suit it.
+
+#### Holding a charger off for an export (hypervolt)
+
+With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a slot the plan cancels for an export, including a car Octopus Intelligent charges and with `hypervolt_control` off. It needs `hypervolt_automatic`, which ties each charger to its car. It stops the charger from 5 minutes before the slot, and lets it charge again at the end only if Predbat stopped it. This has not been tested with Octopus Intelligent on real hardware; see [Holding the charger off](car-charging.md#holding-the-charger-off).
 
 #### Configuration Options (hypervolt)
 

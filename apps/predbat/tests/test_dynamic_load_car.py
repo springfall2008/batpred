@@ -61,6 +61,7 @@ STATE_FIELDS = (
     "update_pending",
     "dynamic_load_car_since",
     "dynamic_load_car_cancelled",
+    "car_cancelled_for_export",
     "dynamic_load_car_sensors",
     "dynamic_load_car_warned",
     "dynamic_load_car_warned_iog_off",
@@ -135,6 +136,7 @@ def _reset(my_predbat):
     my_predbat.load_last_period = 3.0
     my_predbat.dynamic_load_car_since = {}
     my_predbat.dynamic_load_car_cancelled = {}
+    my_predbat.car_cancelled_for_export = {}
     my_predbat.dynamic_load_car_effective = {}
     my_predbat.update_pending = False
     my_predbat.octopus_intelligent_trust_slots = True
@@ -1771,6 +1773,28 @@ def _run_force_hold(my_predbat):
     return failed
 
 
+def _run_cancelled_for_export(my_predbat):
+    """
+    A car whose slot the plan has cancelled for an export is not charging because something - the user's own automation on
+    binary_sensor.predbat_car_charging_cancelled - is holding it off, so it is never judged a failed dispatch inside that slot.
+    """
+    failed = False
+    _reset(my_predbat)
+    _sensor(my_predbat, "off")
+    my_predbat.car_cancelled_for_export = {0: [(840, 870)]}
+    for minute, seconds in ((840, 10), (842, 10), (845, 0)):
+        changed = _cycle(my_predbat, minute, seconds)
+        failed |= _check("cancelled for export {}".format(minute), not changed and _kwh(my_predbat) == [3.5, 3.5], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    failed |= _check("cancelled for export clock", 0 not in my_predbat.dynamic_load_car_since, str(my_predbat.dynamic_load_car_since))
+    # Once the slot is no longer cancelled the check runs again, from a fresh grace period
+    my_predbat.car_cancelled_for_export = {}
+    changed = _cycle(my_predbat, 846, 0)
+    failed |= _check("after cancel first sighting", not changed and _kwh(my_predbat) == [3.5, 3.5])
+    changed = _cycle(my_predbat, 848, 10)
+    failed |= _check("after cancel grace passed", changed and _kwh(my_predbat) == [0, 0])
+    return failed
+
+
 def test_dynamic_load_car_not_charging(my_predbat):
     """
     Dynamic load cancels the car slots, and their cheap rate, while a car in its slot is not charging.
@@ -1784,6 +1808,7 @@ def test_dynamic_load_car_not_charging(my_predbat):
     try:
         failed = _run(my_predbat)
         failed |= _run_force_hold(my_predbat)
+        failed |= _run_cancelled_for_export(my_predbat)
         failed |= _run_live_load(my_predbat)
     finally:
         if had_load_power:

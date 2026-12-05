@@ -58,10 +58,18 @@ class _FakePredbat:
         self.comparisons = {}
         # As PredBat.__init__ sets it - fetch_rates() reads it for the Axle sessions (#4042)
         self.axle_sessions = []
+        # As PredBat.__init__ sets them - fetch_rates() puts the live values back for a side left on the live rates
+        self.rate_min_base = 0
+        self.rate_max_base = 0
 
     def log(self, msg):
         """Discard log messages."""
         pass
+
+    def rate_base_min_max(self, rates):
+        """Stub of Fetch.rate_base_min_max(): the rates unchanged, with their lowest and highest value."""
+        values = list(rates.values())
+        return dict(rates), (min(values) if values else 0), (max(values) if values else 0)
 
     def dashboard_item(self, *args, **kwargs):
         """Stub."""
@@ -1338,6 +1346,49 @@ def test_compare(my_predbat):
         failed += 1
     else:
         print("PASS T34: Axle sessions apply to every compared tariff and the existing tariff is still recognised during an event")
+
+    # ------------------------------------------------------------------
+    # T35: rate_min_base / rate_max_base follow the compared tariff. A side the tariff supplies its own
+    #      import rates for gets its own cheapest and dearest base rate (the car cancel buy-back and the
+    #      peak a cancelled dispatch reverts to read them); a tariff left on the live rates gets the live
+    #      cycle's values back, as an earlier tariff in the run may have replaced them
+    # ------------------------------------------------------------------
+    t35_errors = []
+    cmp, pb = _make_compare()
+    pb.minutes_now = 0
+    pb.forecast_minutes = 60
+    pb.rate_export_cost_threshold = 99
+    pb.rate_export_max = 15.0
+    pb.rate_scan = lambda rates, print=True: None
+    pb.rate_scan_export = lambda rates, print=True: None
+    pb.rate_min_forward_calc = lambda rates: {}
+    pb.rate_min_forward = {}
+    pb.rate_export_max_forward_calc = lambda rates: {}
+    pb.rate_export_max_forward = {}
+    pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+    pb.rate_export_min_base = None
+    pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
+    pb.set_rate_thresholds = lambda: None
+    pb.scan_export_windows = lambda alt_rates=None: (0, 0)
+    pb.find_low_rate_windows = lambda: None
+    pb.basic_rates = lambda info, *args, **kwargs: {minute: (info[0]["rate"] if minute < 30 else info[1]["rate"]) for minute in range(60)}
+    pb.rate_min_base = 7.0
+    pb.rate_max_base = 30.0
+    cmp.live_saving_state = {"import_min_base": 7.0, "import_max_base": 30.0}
+    live_import = {minute: (7.0 if minute < 30 else 30.0) for minute in range(60)}
+    live_export = {minute: 5.0 for minute in range(60)}
+    cmp.fetch_rates({"id": "agile", "name": "Agile", "rates_import": [{"rate": 12.0}, {"rate": 40.0}]}, dict(live_import), dict(live_export), {})
+    if (pb.rate_min_base, pb.rate_max_base) != (12.0, 40.0):
+        t35_errors.append("a tariff with its own import rates should have min/max base 12/40, got {}/{}".format(pb.rate_min_base, pb.rate_max_base))
+    cmp.fetch_rates({"id": "live", "name": "Live"}, dict(live_import), dict(live_export), {})
+    if (pb.rate_min_base, pb.rate_max_base) != (7.0, 30.0):
+        t35_errors.append("a tariff on the live rates should get the live min/max base 7/30 back, got {}/{}".format(pb.rate_min_base, pb.rate_max_base))
+    if t35_errors:
+        for error in t35_errors:
+            print("ERROR T35: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T35: the cheapest and dearest base import rates follow the compared tariff")
 
     if failed:
         print("**** compare tests FAILED: {} errors ****\n".format(failed))
