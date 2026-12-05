@@ -168,7 +168,6 @@ def _tesla_api(observer, live_status):
 
 def test_tesla_observations(failures):
     """Teslemetry observes only the response's own percentage_charged, never last_soc."""
-    stamp = datetime(2026, 11, 4, 10, 0, tzinfo=timezone.utc)
     timed = copy.deepcopy(LIVE_STATUS)
     timed["response"]["timestamp"] = "2026-11-04T10:00:00Z"
 
@@ -178,9 +177,12 @@ def test_tesla_observations(failures):
     _check(failures, ok is True, "tesla accepted returned {!r}".format(ok))
     _check(failures, len(observer.events) == 1, "tesla accepted: {} events".format(len(observer.events)))
     if observer.events:
-        _check_event(failures, "tesla accepted", observer.events[0], "123456", "live_status", "percentage_charged", 55.5, stamp)
+        _check_event(failures, "tesla accepted", observer.events[0], "123456", "live_status", "percentage_charged", 55.5, None)
         _check(failures, observer.events[0]["values"]["load_power"] == timed["response"]["load_power"], "tesla progress input differs from applied load")
         _check(failures, "energy_left" in observer.events[0]["held_fields"], "missing Tesla energy is not a measured input")
+
+    # The response timestamp is the request time, not the reading time, so it is never reported.
+    _check(failures, observer.events and observer.events[0]["sample_time"] is None, "tesla sample_time must not be the request timestamp")
 
     # Replay: the identical response is reported again, with no deduplication.
     run_async(api.fetch_live_status())

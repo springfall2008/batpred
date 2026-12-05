@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
-from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_number
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -599,8 +599,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         """Fetch live power flows and SOC, publishing power sensors.
 
         An optional telemetry observer receives the response's own percentage_charged, never the
-        last_soc fallback. Its sample_time is the response timestamp, which is Tesla server time,
-        not a Powerwall clock reading.
+        last_soc fallback. Its sample_time is None: the response timestamp is only the request time.
         """
         data = await self._request("GET", "/api/1/energy_sites/{}/live_status".format(self.site_id))
         if not data:
@@ -633,8 +632,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
 
         Only the response's own percentage_charged is observed, never the last_soc fallback the
         published sensor uses when the field is missing. A missing, null, non-finite or
-        out-of-range value emits nothing, and so does an error body. sample_time is the response's
-        timestamp, which is Tesla server time rather than a device clock, or None when absent.
+        out-of-range value emits nothing, and so does an error body. sample_time is always None: the
+        response timestamp is only the time of the request, while percentage_charged is refreshed
+        about every 5 minutes (see the comment above SOC_ESTIMATE_HORIZON_SECONDS), so the reading time is unknown.
         Repeated identical samples are reported: ordering and deduplication belong to the host.
         """
         if not isinstance(data, dict) or data.get("error"):
@@ -648,11 +648,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         percent = telemetry_number(raw_percent)
         if percent is None or percent < 0 or percent > 100:
             return
-        stamp = response.get("timestamp")
         fields = ("percentage_charged", "energy_left", "battery_power", "load_power", "grid_power", "solar_power")
         values = {field: telemetry_number(response.get(field)) for field in fields}
         values["percentage_charged"] = percent
-        self.report_telemetry(str(self.site_id), values, source="live_status", sample_time=telemetry_time(stamp), updated_fields={field for field in fields if values[field] is not None})
+        self.report_telemetry(str(self.site_id), values, source="live_status", sample_time=None, updated_fields={field for field in fields if values[field] is not None})
 
     async def fetch_site_info(self):
         """Fetch site info, publishing static config sensors and seeding control entity states.
