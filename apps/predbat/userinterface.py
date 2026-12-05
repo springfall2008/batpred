@@ -1638,6 +1638,25 @@ class UserInterface:
         self.log("New install detected")
         return True
 
+    def car_sibling_seed_value(self, item):
+        """
+        For an item with default_from that has no saved value yet, return the base item's current value, otherwise None
+
+        Before the per-car plan time and max price items existed every car used the base item, so a new install of
+        the siblings (an upgrade, or num_cars raised) starts each further car from that shared value, not from the
+        item default. apps.yaml values for the sibling still win, as the caller skips this for them.
+        """
+        base_name = item.get("default_from")
+        if not base_name:
+            return None
+        base_item = self.config_index.get(base_name)
+        if not base_item:
+            return None
+        value = base_item.get("value", None)
+        if value is not None:
+            self.log("Config item {} is new, starting it from {} = {}".format(item["name"], base_name, value))
+        return value
+
     def car_list_families(self):
         """
         Return the base names of the per-car config item families (name, name_1, ...)
@@ -1697,6 +1716,7 @@ class UserInterface:
 
         # Build config index
         car_families = self.car_list_families()
+        apps_defaults = set()
         for item in self.CONFIG_ITEMS:
             name = item["name"]
             self.config_index[name] = item
@@ -1709,9 +1729,11 @@ class UserInterface:
                 # A car item given as an apps.yaml list, each car takes its own entry
                 if car_default is not None:
                     item["default"] = car_default
+                    apps_defaults.add(name)
             elif name in self.args:
                 # If the item is in args, use it as the default
                 item["default"] = self.args[name]
+                apps_defaults.add(name)
 
         # Load current config from JSON file when explicitly requested via load_config=True.
         # This is done on the very first startup call (before HA state is read) so that
@@ -1759,6 +1781,10 @@ class UserInterface:
                 else:
                     # Leave current value until it's set during version discovery later
                     continue
+
+            # A new per-car sibling starts from the setting all the cars shared before it existed (GH#6428)
+            if ha_value is None and name not in apps_defaults:
+                ha_value = self.car_sibling_seed_value(item)
 
             # Default?
             if ha_value is None:
