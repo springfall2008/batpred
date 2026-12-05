@@ -300,12 +300,15 @@ class Output:
                 postfix = "_" + str(car_n)
             cancelled_windows = self.car_cancelled_for_export.get(car_n, [])
             cancelled_for_export = []
+            cancelled_slots = []
             live_slots = []
             for window in self.car_charging_slots[car_n]:
                 if (window["start"], window["end"]) in cancelled_windows:
                     cancelled_for_export.append({"start": self.time_abs_str(window.get("start_orig", window["start"])), "end": self.time_abs_str(window["end"])})
+                    cancelled_slots.append(window)
                 else:
                     live_slots.append(window)
+            self.publish_car_cancelled(postfix, cancelled_slots, cancelled_for_export)
             if not live_slots:
                 self.dashboard_item(
                     "binary_sensor." + self.prefix + "_car_charging_slot" + postfix,
@@ -396,6 +399,35 @@ class Output:
                         "icon": "mdi:home-lightning-bolt-outline",
                     },
                 )
+
+    def publish_car_cancelled(self, postfix, cancelled_slots, cancelled_for_export):
+        """
+        Publish binary_sensor.<prefix>_car_charging_cancelled<postfix>: on while one of the car's slots the plan cancels
+        for an export is under way, for a user's own automation to hold a charger Predbat does not control off.
+
+        cancelled_slots are the car's cancelled slots in time order, and cancelled_for_export their published windows.
+        next_start and next_end are the cancelled slot under way, or else the next one.
+        """
+        state = False
+        next_slot = None
+        for window in cancelled_slots:
+            if window["end"] <= self.minutes_now:
+                continue
+            if window["start"] <= self.minutes_now:
+                state = True
+            if next_slot is None:
+                next_slot = window
+        self.dashboard_item(
+            "binary_sensor." + self.prefix + "_car_charging_cancelled" + postfix,
+            state="on" if state else "off",
+            attributes={
+                "cancelled_for_export": cancelled_for_export,
+                "next_start": self.time_abs_str(next_slot.get("start_orig", next_slot["start"])) if next_slot else None,
+                "next_end": self.time_abs_str(next_slot["end"]) if next_slot else None,
+                "friendly_name": "Predbat car charging cancelled" + postfix,
+                "icon": "mdi:car-off",
+            },
+        )
 
     def publish_rates_export(self):
         """

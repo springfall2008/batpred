@@ -1412,6 +1412,64 @@ def _sensor(my_predbat):
     return entity["state"], entity["attributes"]
 
 
+def _cancelled_sensor(my_predbat, postfix=""):
+    """The published cancelled sensor for a car: (state, attributes)."""
+    entity = my_predbat.dashboard_values["binary_sensor." + my_predbat.prefix + "_car_charging_cancelled" + postfix]
+    return entity["state"], entity["attributes"]
+
+
+def test_cancelled_sensor_state(my_predbat):
+    """The cancelled sensor is off before a cancelled slot and on during it, with the windows and the next one for automations."""
+    with _publish_scenario(my_predbat, export_over=(30, 60)) as base:
+        my_predbat.publish_car_plan(after_plan=True)
+        state, attributes = _cancelled_sensor(my_predbat)
+        a_start, a_end = my_predbat.time_abs_str(base + 30), my_predbat.time_abs_str(base + 60)
+        assert state == "off", state
+        assert attributes["cancelled_for_export"] == [{"start": a_start, "end": a_end}], attributes
+        assert attributes["cancelled_for_export"] == _sensor(my_predbat)[1]["cancelled_for_export"]
+        assert attributes["next_start"] == a_start and attributes["next_end"] == a_end, attributes
+        assert attributes["friendly_name"] == "Predbat car charging cancelled", attributes
+        # Ten minutes into slot A
+        my_predbat.minutes_now = base + 40
+        my_predbat.publish_car_plan(after_plan=True)
+        state, attributes = _cancelled_sensor(my_predbat)
+        assert state == "on", state
+        assert attributes["next_start"] == a_start and attributes["next_end"] == a_end, attributes
+        # The slot sensor stays off during it
+        assert _sensor(my_predbat)[0] == "off"
+
+
+def test_cancelled_sensor_switch_off(my_predbat):
+    """With the switch off the cancelled sensor is off, with no windows."""
+    with _publish_scenario(my_predbat, export_over=(30, 60), switch=False):
+        my_predbat.publish_car_plan(after_plan=True)
+        state, attributes = _cancelled_sensor(my_predbat)
+        assert state == "off", state
+        assert attributes["cancelled_for_export"] == [] and attributes["next_start"] is None and attributes["next_end"] is None, attributes
+
+
+def test_cancelled_sensor_per_car(my_predbat):
+    """Each car has its own sensor with only its own windows: a second car's export leaves car 0's sensor off and empty."""
+    with _publish_scenario(my_predbat) as base:
+        my_predbat.num_cars = 2
+        my_predbat.car_charging_now_slots = [[], []]
+        my_predbat.car_planned_by_predbat = {0, 1}
+        my_predbat.car_charging_slots = [
+            [{"start": base + 90, "end": base + 120, "kwh": 6.0, "average": 10.0, "cost": 60.0, "octopus": False}],
+            [{"start": base + 30, "end": base + 60, "kwh": 4.0, "average": 10.0, "cost": 40.0, "octopus": False}],
+        ]
+        my_predbat.export_window_best = [{"start": base + 30, "end": base + 60, "average": 20.0}]
+        my_predbat.export_limits_best = [pack_export_limit(EXPORT_MODE_TARGET, 0)]
+        my_predbat.minutes_now = base + 40
+        my_predbat.publish_car_plan(after_plan=True)
+        state, attributes = _cancelled_sensor(my_predbat)
+        assert state == "off" and attributes["cancelled_for_export"] == [] and attributes["next_start"] is None, attributes
+        state, attributes = _cancelled_sensor(my_predbat, "_1")
+        assert state == "on", state
+        assert attributes["cancelled_for_export"] == [{"start": my_predbat.time_abs_str(base + 30), "end": my_predbat.time_abs_str(base + 60)}], attributes
+        assert attributes["friendly_name"] == "Predbat car charging cancelled_1", attributes
+
+
 def test_publish_cancelled_for_export(my_predbat):
     """A slot under a target export leaves the plan and is listed in cancelled_for_export, which the charger reader parses."""
     with _publish_scenario(my_predbat, export_over=(30, 60)) as base:
@@ -1713,6 +1771,9 @@ def run_car_cancel_tests(my_predbat):
     test_neither_car_now_cancelled()
     test_holdable_car_cancelled()
     test_publish_cancelled_for_export(my_predbat)
+    test_cancelled_sensor_state(my_predbat)
+    test_cancelled_sensor_switch_off(my_predbat)
+    test_cancelled_sensor_per_car(my_predbat)
     test_publish_export_rate_gate(my_predbat)
     test_publish_partial_overlap_whole_slot(my_predbat)
     test_publish_state_off_when_current_cancelled(my_predbat)
