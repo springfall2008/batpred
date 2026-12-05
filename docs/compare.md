@@ -47,6 +47,13 @@ Look through that page to find the right URL for usage charges in your DNO area
 
 Check the tariff results for the final URL, and in particular the *valid_from* and *valid_to* dates in the first few records returned.  These should be showing tariff prices for a few days in the future and for today.  If they do not, and the records are all for dates in the past then Octopus have expired the tariff and you'll need to repeat the process to find the correct tariff URL.
 
+Some tariffs have a day rate and a night rate rather than standard unit rates. These include current Intelligent Octopus Go products (for example `IOG-SMB-VAR-...` and `IOG-SMB-FIX-12M-...`) and Economy 7 (`E-2R-...` tariff codes). Their `standard-unit-rates` URL returns no results.
+You should still give Predbat the `standard-unit-rates` URL. Predbat then reads the `day-unit-rates` and `night-unit-rates` beside it, and applies the night rate in the tariff's off-peak window. That window is set by the tariff code:
+
+- Intelligent Octopus Go: 23:30-05:30 local time.
+- GO: 00:30-05:30 local time.
+- Economy 7: 00:30-07:30 UTC.
+
 As well as Octopus rate URLs (rates_import_octopus_url/rates_export_octopus_url) you can use manual rates (rates_import/rates_export),
 Octopus integration rates (metric_octopus_import/metric_octopus_export) and Energi Data service rates (metric_energidataservice_import/metric_energidataservice_export).
 
