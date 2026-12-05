@@ -195,13 +195,29 @@ function mdRenderHealth(d) {
   document.getElementById('mdHealthCards').innerHTML = h;
 }
 
+// Pence rounded to the whole penny shown on screen, so the sign and colour match the figure displayed
+// (-0.4p is "\u00A30.00", not a green "-\u00A30.00"). Halves round away from zero for both signs.
+// Non-numbers stay null.
+function mdPence(pence) { return (typeof pence === 'number' && isFinite(pence)) ? Math.sign(pence) * Math.round(Math.abs(pence)) : null; }
+// Money in pence -> "-\u00A31.23" (sign before the currency symbol, not "\u00A3-1.23").
+function mdMoney(curr, pence) {
+  var p = mdPence(pence);
+  if (p === null) return curr + '\u2014';
+  return (p < 0 ? '-' : '') + curr + mdFmt(Math.abs(p) / 100, 2);
+}
+// A negative cost means the house earned money: show it green. A positive cost is normal, not an error.
+function mdCostClass(pence) { var p = mdPence(pence); return (p !== null && p < 0) ? 'md-status-ok' : ''; }
+// A positive saving is good (green). A negative one stays neutral: the PredBat saving is not adjusted for the
+// battery's change in charge, so a day that ends with a fuller battery can read negative without any loss.
+function mdSavingClass(pence) { var p = mdPence(pence); return (p !== null && p > 0) ? 'md-status-ok' : ''; }
+
 function mdRenderCost(d) {
   var curr = d.currency_symbol || '\u00A3';
   var cards = [
-    {label:'Cost Today',       value: curr + mdFmt(d.cost_today / 100, 2),           cls: 'md-status-err'},
-    {label:'Savings Yesterday (PV+Bat)', value: curr + mdFmt(d.savings_today_pvbat / 100, 2),  cls: 'md-status-ok'},
-    {label:'Savings Yesterday (PredBat)', value: curr + mdFmt(d.savings_today_predbat / 100, 2), cls: 'md-status-ok'},
-    {label:'Cost Yesterday (Actual)', value: curr + mdFmt(d.savings_today_actual / 100, 2), cls: 'md-status-ok'},
+    {label:'Cost Today',       value: mdMoney(curr, d.cost_today),           cls: mdCostClass(d.cost_today)},
+    {label:'Savings Yesterday (PV+Bat)', value: mdMoney(curr, d.savings_today_pvbat),  cls: mdSavingClass(d.savings_today_pvbat)},
+    {label:'Savings Yesterday (PredBat)', value: mdMoney(curr, d.savings_today_predbat), cls: mdSavingClass(d.savings_today_predbat)},
+    {label:'Cost Yesterday (Actual)', value: mdMoney(curr, d.savings_today_actual), cls: mdCostClass(d.savings_today_actual)},
   ];
   var h = '';
   cards.forEach(function (c) {
