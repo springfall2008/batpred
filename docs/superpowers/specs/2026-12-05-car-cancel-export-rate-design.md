@@ -28,6 +28,14 @@ Some users want a simpler rule: cancel the car slot when the export rate during 
 
 **Setting.** `car_charging_cancel_export_rate` is an `input_number` in `config.py`, next to `car_charging_cancel_for_export`. It is in p/kWh, defaults to 0, runs from 0 to 100 in steps of 0.5, and is shown when `num_cars > 0`. Documented in `docs/customisation.md` and in "Cancelling a car slot for an export" in `docs/car-charging.md`.
 
+The docs must explain:
+
+- **What 0 means:** the current formula, buy-back at 1.1 x peak with no rate check.
+- **A worked example:** a 20p threshold with a 7p slot costs 13p for each kWh the car gives up, so cancelling starts at an export of about 20p.
+- **A setting is not a promise:** the plan still won't export if the battery is worth more covering the house later.
+- **Why the setting can't go below 0:** a negative buy-back price would make cancelling a slot a gain in itself, and the plan would export over car slots just to cancel them.
+- **How to get "cancel whenever the export pays":** use a small threshold such as 1p. The warning goes with it: the car may then miss charge it needs, because the plan assumes it can always charge again later.
+
 **Gate (threshold > 0).** `PredBat.car_cancel_slots()` (plan.py) drops a non-forced slot when the highest `rate_export` over the slot's span is below the threshold.
 
 - A forced slot (a charger already holding the car off) is kept whatever the rate, as today.
