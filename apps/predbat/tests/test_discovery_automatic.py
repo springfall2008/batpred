@@ -3099,6 +3099,25 @@ def test_accept_gecloud_ems_beats_gateway_aios():
     return 0
 
 
+def test_accept_gateway_ems_leaves_another_brand_to_its_own_source():
+    """A hub reading a GivEnergy EMS and a Solis inverter: Solis Cloud's record for the Solis inverter is not taken for one behind the EMS."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_ems_mixed")
+    ems = _hub_unit(status, "EM00000001", kind=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+    ems.ems.num_inverters = 1
+    _hub_unit(status, "CE00000002", battery=True)
+    _hub_unit(status, "SO00000009", kind=pb.INVERTER_TYPE_SOLIS_HYBRID, battery=True)
+    solis = _record("SO00000009", inverter_type="SolisCloud")
+    solis["device_id"] = "solis:SO00000009"
+    solis["connection"] = "cloud"
+    base, gw, lines = _gateway_site(status, records={"solis": [solis]})
+    coordinator = base.components.coordinator
+    assert coordinator.standby_records("solis") == [], coordinator.standby_records("solis")
+    assert sorted(base.args["inverter_type"]) == ["GWMQTT", "SolisCloud"], base.args.get("inverter_type")
+    print("PASS: accept gateway EMS leaves another brand to its own source")
+    return 0
+
+
 def test_accept_gateway_display_only():
     """A display-only hub configures nothing and does not opt in."""
     status = _hub_status()
@@ -3303,6 +3322,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_gateway_ems_beats_gecloud_ems()
     failures += test_accept_gateway_gateway_beats_gecloud_gateway()
     failures += test_accept_gecloud_ems_beats_gateway_aios()
+    failures += test_accept_gateway_ems_leaves_another_brand_to_its_own_source()
     failures += test_accept_gateway_display_only()
     failures += test_accept_gateway_user_override_wins()
     failures += test_accept_gateway_beats_givtcp_same_serial()

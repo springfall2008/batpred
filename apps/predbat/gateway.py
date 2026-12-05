@@ -2386,7 +2386,7 @@ class GatewayMQTT(ComponentBase):
         "gateway:{serial}" by the inverter's own serial: GivTCP and GE Cloud key the same hardware by the
         same serial, so the coordinator's duplicate_serial observation sees two integrations claiming
         one box. A Plant EMS or a GivEnergy Gateway driven in front of the AIOs is an "ems" or "gateway"
-        record listing the battery units it fronts. A battery-less unit counted for PV gets a solar-only
+        record listing the GivEnergy battery units it fronts (never another brand the hub also reads). A battery-less unit counted for PV gets a solar-only
         record with its generation and no inverter type (spec D12).
 
         An "ems" or "gateway" record always reports `hybrid` False: a GivEnergy Gateway fronts All-in-Ones or AC3s
@@ -2414,7 +2414,9 @@ class GatewayMQTT(ComponentBase):
         if not driven and not chargers:
             return None
         pv_only = set(self._pv_only_serials)
-        fronted = sorted(inv.serial for inv in status.inverters if inv.type not in GATEWAY_COORDINATOR_TYPES and inv.serial not in pv_only and inv.battery.ByteSize() > 0)
+        # A GivEnergy EMS or Gateway fronts every GivEnergy battery inverter on the site (one beside it that is not behind it is
+        # not supported), and never another brand the hub also reads, so only GivEnergy inverters are listed behind it
+        fronted = sorted(inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY and inv.serial not in pv_only and inv.battery.ByteSize() > 0)
         inverters = []
         for index, inv in enumerate(driven):
             composition = "direct"

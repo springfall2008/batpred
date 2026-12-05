@@ -285,6 +285,9 @@ inverters behind it - discovery configures it once, from one of them:
 - A record that describes how the hardware is driven more completely wins: an EMS record over a Gateway record over a plain
   inverter record, since driving the inverters behind an EMS or Gateway directly would fight it.
 - Then the local connection (`connection: local`, GivTCP) over the cloud (GE Cloud).
+- A GivEnergy EMS or Gateway record is taken to front every GivEnergy inverter on the site (a GivEnergy inverter beside an EMS
+  but not behind it is not supported automatically), and never an inverter of another brand: a Fox or Solis inverter on the
+  same site is configured by its own component.
 
 The other records wait on standby: they are not configured, and they are listed under `observations.bindings.standby` with the
 source configuring that inverter instead and the slot it uses. The log says so once:

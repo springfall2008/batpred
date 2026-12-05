@@ -2077,6 +2077,18 @@ class TestDiscovery:
         )
         self._agree_at(record, captured, 0)
 
+    def test_ems_record_fronts_only_givenergy_inverters(self):
+        """Another brand the hub also reads never sits behind a GivEnergy EMS, so the EMS record does not claim it."""
+        status = pb.GatewayStatus()
+        status.device_id = "pbgw_ems_mixed"
+        status.timestamp = 1741789200
+        self._unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        self._unit(status, "CE00000002", battery=True)
+        self._unit(status, "SO00000009", inv_type=pb.INVERTER_TYPE_SOLIS_HYBRID, battery=True)
+        gw, _ = self._configured(status)
+        record = self._contract().validated_inverters(gw.build_discovery())[0]
+        assert record["composition"] == "ems" and record["serials"] == ["CE00000002"], record["serials"]
+
     def test_pv_only_unit_record(self):
         """A battery-less PV inverter gets a solar-only record carrying its generation, with no inverter type (spec D12)."""
         status = pb.GatewayStatus()
