@@ -3825,8 +3825,8 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
     dummy_items["switch.scheduled_charge_enable"] = "on"
     my_predbat.args["inverter_type"] = ["GE"]
 
-    def run_update(component_names):
-        """Register the named inverter components, run one update with no window data, return its two statuses (charge, export)."""
+    def run_update(component_names, inverter_id=0):
+        """Register the named inverter components, run one update of inverter inverter_id with no window data, return its two statuses (charge, export)."""
         statuses = []
         original_record_status = my_predbat.record_status
 
@@ -3841,7 +3841,7 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
             for name in component_names:
                 my_predbat.components.components[name] = FakeInverterComponent(api_started=True, updated_recently=True)
                 my_predbat.components.component_tasks[name] = FakeComponentTask()
-            inv = Inverter(my_predbat, 0)
+            inv = Inverter(my_predbat, inverter_id)
             inv.sleep = dummy_sleep
             inv.inv_has_charge_enable_time = True
             inv.rest_api = None
@@ -3894,6 +3894,30 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
         if "check the discharge_start_time/discharge_end_time entities in apps.yaml" not in export_status:
             print(f"ERROR: {test_name} - an export window entity from apps.yaml should point at apps.yaml, got: {export_status}")
             failed = True
+
+        # A per-inverter apps.yaml list naming inverter 0 only says nothing about inverter 1, whose slot GivTCP bound
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        for key in window_keys:
+            my_predbat.args[key] = ["select.user_inv0_" + key, "select.predbat_givtcp_1_" + key]
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: ["select.user_inv0_" + key] for key in window_keys})
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - inverter 1's component-bound window should point at the component when apps.yaml lists inverter 0 only, got: {status}")
+                failed = True
+        charge_status, export_status = run_update(["givtcp"], inverter_id=0)
+        if "apps.yaml" not in charge_status or "apps.yaml" not in export_status:
+            print(f"ERROR: {test_name} - inverter 0's own apps.yaml entry should still point at apps.yaml, got: {charge_status} / {export_status}")
+            failed = True
+
+        # A list with no entry for this inverter ([None]) is not the user's either
+        my_predbat.args["inverter_type"] = ["GE"]
+        for key in window_keys:
+            my_predbat.args[key] = ["select.predbat_givtcp_0_" + key]
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: [None] for key in window_keys})
+        for status in run_update(["givtcp"]):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - an apps.yaml list of [None] should leave the window to the component, got: {status}")
+                failed = True
     finally:
         my_predbat.components = original_components
         if original_snapshot is None:

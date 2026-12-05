@@ -346,10 +346,17 @@ class Inverter(BatteryCurve):
         component then overwrote still counts as the user's, which is how it was judged before.
         A value apps.yaml did not give is the component's only when an inverter component is
         active; with none, nothing but the user's own config can have put it there.
+
+        A list is judged by this inverter's own entry, as user_configured_entity() judges it: a
+        list naming inverter 0 only, or [None], says nothing about inverter 1, whose slot a
+        component may have bound. A single value keeps the whole-key presence rule.
         """
         if arg not in self.base.args:
             return False
-        if (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg) is not None:
+        raw = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg)
+        if isinstance(raw, list):
+            raw = raw[self.id] if self.id < len(raw) else None
+        if raw is not None:
             return True
         return not self.inverter_source_active()
 
