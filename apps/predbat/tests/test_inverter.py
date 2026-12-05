@@ -3801,6 +3801,176 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
     return failed
 
 
+def test_window_warning_local_source(test_name, my_predbat, dummy_items):
+    """
+    Issue #6496: a window that a local source (GivTCP REST) fails to supply is not a credentials problem.
+
+    With inverter_type GE configured and GivTCP REST the only inverter source, the warning used to
+    read "GivEnergy returned no data, check the GivEnergy credentials and that the account still has
+    this inverter attached" - GivTCP has neither. It must name GivTCP REST and say what to check on
+    it. With a cloud source also active the credentials wording stays, and a window entity a
+    component bound itself is that component's to answer for, not something to check in apps.yaml.
+    """
+    from components import Components
+    from tests.test_infra import FakeComponentTask, FakeInverterComponent
+
+    failed = False
+    print(f"**** Running Test: {test_name} ****")
+
+    window_keys = ("charge_start_time", "charge_end_time", "discharge_start_time", "discharge_end_time")
+    saved_args = {key: my_predbat.args.pop(key, None) for key in ("inverter_type",) + window_keys}
+    original_snapshot = getattr(my_predbat, "args_from_apps_yaml", None)
+    original_components = my_predbat.components
+    original_charge_enable = dummy_items.get("switch.scheduled_charge_enable", None)
+    dummy_items["switch.scheduled_charge_enable"] = "on"
+    my_predbat.args["inverter_type"] = ["GE"]
+
+    def run_update(component_names, inverter_id=0, bindings=None):
+        """Register the named inverter components (and the coordinator's bindings), run one update of inverter inverter_id with no window data, return its two statuses (charge, export)."""
+        statuses = []
+        original_record_status = my_predbat.record_status
+
+        def recording_record_status(message, **kwargs):
+            """Record each status as well as setting it, since the export warning overwrites the charge one."""
+            statuses.append(message)
+            return original_record_status(message, **kwargs)
+
+        my_predbat.record_status = recording_record_status
+        try:
+            my_predbat.components = Components(my_predbat)
+            for name in component_names:
+                my_predbat.components.components[name] = FakeInverterComponent(api_started=True, updated_recently=True)
+                my_predbat.components.component_tasks[name] = FakeComponentTask()
+            my_predbat.components.coordinator.bindings = bindings
+            inv = Inverter(my_predbat, inverter_id)
+            inv.sleep = dummy_sleep
+            inv.inv_has_charge_enable_time = True
+            inv.rest_api = None
+            inv.rest_data = None
+            my_predbat.current_status = ""
+            try:
+                inv.update_status(my_predbat.minutes_now)
+            except ValueError as e:
+                print(f"ERROR: {test_name} - update_status should not raise while a configured source just hasn't returned data, got ValueError({e})")
+                statuses.append("raised")
+        finally:
+            my_predbat.record_status = original_record_status
+        return (statuses + ["", ""])[:2]
+
+    local_hint = "GivTCP REST returned no data, check that GivTCP is running, that its givtcp_rest URL is reachable from Predbat, and that it reports this inverter"
+    try:
+        # GivTCP REST alone, windows not bound (givtcp_automatic false, as reported)
+        for status in run_update(["givtcp"]):
+            if local_hint not in status or "credentials" in status:
+                print(f"ERROR: {test_name} - a GivTCP REST source should be named with its own hint, got: {status}")
+                failed = True
+
+        # A cloud source also active: not all local, so the credentials wording stays
+        for status in run_update(["gecloud", "givtcp"]):
+            if "check the GivEnergy credentials" not in status:
+                print(f"ERROR: {test_name} - with a cloud source also active the credentials wording should stay, got: {status}")
+                failed = True
+
+        # The same mixed fleet once discovery has bound each slot: each inverter is judged by its own source
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        mixed = {
+            "inverters": [
+                {"slot": 0, "origin": "discovered", "source": "givtcp", "settings": {}},
+                {"slot": 1, "origin": "discovered", "source": "gecloud", "settings": {}},
+            ]
+        }
+        for status in run_update(["gecloud", "givtcp"], inverter_id=0, bindings=mixed):
+            if local_hint not in status or "credentials" in status:
+                print(f"ERROR: {test_name} - inverter 0, bound to GivTCP REST, should get the GivTCP hint, got: {status}")
+                failed = True
+        for status in run_update(["gecloud", "givtcp"], inverter_id=1, bindings=mixed):
+            if "check the GivEnergy credentials" not in status:
+                print(f"ERROR: {test_name} - inverter 1, bound to GE Cloud, should get the credentials wording, got: {status}")
+                failed = True
+        my_predbat.args["inverter_type"] = ["GE"]
+
+        # Window entities a component bound itself (in args, not in apps.yaml) and reporting nothing
+        for key in window_keys:
+            my_predbat.args[key] = "select.predbat_givtcp_0_" + key
+        my_predbat.args_from_apps_yaml = {key: value for key, value in (original_snapshot or {}).items() if key not in window_keys}
+        for status in run_update(["givtcp"]):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - a component-bound window entity should point at the component, not apps.yaml, got: {status}")
+                failed = True
+
+        # The same entities with no inverter component active: nothing but the user's config can have set them
+        charge_status, export_status = run_update([])
+        if "apps.yaml" not in charge_status or "apps.yaml" not in export_status:
+            print(f"ERROR: {test_name} - with no component active the window entities are the user's to check, got: {charge_status} / {export_status}")
+            failed = True
+
+        # The same entities named in apps.yaml are the user's to check
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: my_predbat.args[key] for key in window_keys})
+        charge_status, export_status = run_update(["givtcp"])
+        if "check the charge_start_time/charge_end_time entities in apps.yaml" not in charge_status:
+            print(f"ERROR: {test_name} - a charge window entity from apps.yaml should point at apps.yaml, got: {charge_status}")
+            failed = True
+        if "check the discharge_start_time/discharge_end_time entities in apps.yaml" not in export_status:
+            print(f"ERROR: {test_name} - an export window entity from apps.yaml should point at apps.yaml, got: {export_status}")
+            failed = True
+
+        # A per-inverter apps.yaml list naming inverter 0 only says nothing about inverter 1, whose slot GivTCP bound
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        for key in window_keys:
+            my_predbat.args[key] = ["select.user_inv0_" + key, "select.predbat_givtcp_1_" + key]
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: ["select.user_inv0_" + key] for key in window_keys})
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - inverter 1's component-bound window should point at the component when apps.yaml lists inverter 0 only, got: {status}")
+                failed = True
+        charge_status, export_status = run_update(["givtcp"], inverter_id=0)
+        if "apps.yaml" not in charge_status or "apps.yaml" not in export_status:
+            print(f"ERROR: {test_name} - inverter 0's own apps.yaml entry should still point at apps.yaml, got: {charge_status} / {export_status}")
+            failed = True
+
+        # A single apps.yaml value that a component expanded into a per-inverter list is inverter 0's only
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: "select.user_inv0_" + key for key in window_keys})
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - inverter 1's window should point at the component when a single apps.yaml value was expanded into a list, got: {status}")
+                failed = True
+        # While base.args still holds the single value, it is every inverter's
+        for key in window_keys:
+            my_predbat.args[key] = "select.user_inv0_" + key
+        for status in run_update(["givtcp"], inverter_id=1):
+            if "apps.yaml" not in status:
+                print(f"ERROR: {test_name} - a single apps.yaml value nothing expanded should point inverter 1 at apps.yaml, got: {status}")
+                failed = True
+
+        # A list with no entry for this inverter ([None]) is not the user's either
+        my_predbat.args["inverter_type"] = ["GE"]
+        for key in window_keys:
+            my_predbat.args[key] = ["select.predbat_givtcp_0_" + key]
+        my_predbat.args_from_apps_yaml = dict(my_predbat.args_from_apps_yaml, **{key: [None] for key in window_keys})
+        for status in run_update(["givtcp"]):
+            if "apps.yaml" in status or local_hint not in status:
+                print(f"ERROR: {test_name} - an apps.yaml list of [None] should leave the window to the component, got: {status}")
+                failed = True
+    finally:
+        my_predbat.components = original_components
+        if original_snapshot is None:
+            if hasattr(my_predbat, "args_from_apps_yaml"):
+                del my_predbat.args_from_apps_yaml
+        else:
+            my_predbat.args_from_apps_yaml = original_snapshot
+        if original_charge_enable is None:
+            dummy_items.pop("switch.scheduled_charge_enable", None)
+        else:
+            dummy_items["switch.scheduled_charge_enable"] = original_charge_enable
+        for key, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
+
+    return failed
+
+
 def test_export_window_no_source_configured_raises(test_name, my_predbat, dummy_items):
     """With no source configured at all this is a real apps.yaml gap and must still raise.
 
@@ -7370,6 +7540,7 @@ charge_start_service:
     failed |= test_export_window_ge_cloud_configured_but_no_data_yet("export_window_ge_cloud_configured_but_no_data_yet", my_predbat, dummy_items)
     failed |= test_export_window_no_source_configured_raises("export_window_no_source_configured_raises", my_predbat, dummy_items)
     failed |= test_window_warning_names_components_when_type_unset("window_warning_names_components_when_type_unset", my_predbat, dummy_items)
+    failed |= test_window_warning_local_source("window_warning_local_source", my_predbat, dummy_items)
     failed |= test_short_per_inverter_list_gets_its_dummy_entity("short_per_inverter_list_gets_its_dummy_entity", my_predbat)
     failed |= test_create_missing_arg_does_not_fill_sibling_entries("create_missing_arg_does_not_fill_sibling_entries", my_predbat)
     failed |= test_create_missing_arg_keeps_inverter_0_single_value("create_missing_arg_keeps_inverter_0_single_value", my_predbat)
