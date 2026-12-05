@@ -1047,7 +1047,8 @@ NB2: If you have **car_charging_soc** set and working for your car SoC sensor in
 To set the starting values in `apps.yaml` instead, use either a key per car (`car_charging_rate: 11.0` and `car_charging_rate_1: 7.4`) or one list with an entry per car (`car_charging_rate: [11.0, 7.4]`).
 As with any Predbat setting these are only the initial values, once the input_number exists in Home Assistant its value is what Predbat uses.
 
-- Set **select.predbat_car_charging_plan_time** to the time you want the car charging to be completed by
+- Set **select.predbat_car_charging_plan_time** to the time you want the car charging to be completed by.
+If you have more than one car then **select.predbat_car_charging_plan_time_1** is the ready time for the second car etc., so each car can be planned to its own charge-by time.
 
 - **switch.predbat_car_charging_plan_smart** (On by default) makes Predbat use the cheapest slots before the charge-by time.
 When disabled (turned Off) all low-rate slots will be used in time order, so the car starts charging in the first low-rate slot after it is plugged in, even when cheaper slots come later.
@@ -1056,7 +1057,15 @@ By default this threshold is calculated automatically based upon future import r
 
 - You can set **input_number.predbat_car_charging_plan_max_price** if you want to set a maximum price in pence per kWh to charge your car (e.g. 10p).
 If you set this to zero, this feature is disabled, and all low-rate slots will be used.
-This may mean you need to use expert mode and change your low-rate threshold (**input_number.predbat_rate_low_threshold**) to configure which slots should be considered if you have a tariff with more than 2 import rates (e.g. Flux)
+This may mean you need to use expert mode and change your low-rate threshold (**input_number.predbat_rate_low_threshold**) to configure which slots should be considered if you have a tariff with more than 2 import rates (e.g. Flux).
+If you have more than one car then **input_number.predbat_car_charging_plan_max_price_1** is the maximum price for the second car etc.
+Each car is only offered the low-rate slots its own maximum price allows, so a car left at zero is not planned into a more expensive band just because another car's maximum price is higher.
+
+- The `_1`, `_2`... ready time and maximum price entities are only created for the cars you have, as set by **num_cars** in `apps.yaml`.
+To set their starting values in `apps.yaml`, use either a key per car (`car_charging_plan_time: "06:00:00"` and `car_charging_plan_time_1: "08:30:00"`) or one list with an entry per car
+(`car_charging_plan_time: ["06:00:00", "08:30:00"]`, `car_charging_plan_max_price: [10, 15]`).
+When a further car's entities are first created (on upgrading, or when you raise **num_cars**) they start from the first car's current ready time and maximum price, which is what every car used before these per-car entities were added, unless `apps.yaml` sets them.
+After that each car keeps its own value.
 
 - You can set **car_charging_now** in `apps.yaml` to a sensor that reports the car charging, so Predbat holds the house battery while it charges - including a charge you start by hand.
 It never adds a charging slot, so it cannot keep **binary_sensor.predbat_car_charging_slot** (and your automation) on.
