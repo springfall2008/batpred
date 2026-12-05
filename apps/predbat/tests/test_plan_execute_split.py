@@ -15,6 +15,8 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
+import pytz
+
 from fetch import LoadSourceMissing
 
 # Gives each recompute of the fake calculate_plan a plan no earlier one had
@@ -106,12 +108,15 @@ def _patch_pipeline(my_predbat, stack, inverter_ok=True, plan_valid_after=True, 
     Patch the fetch/plan/execute pipeline on my_predbat, returning a dict of the created mocks. real_time=True leaves update_time unpatched.
 
     A recompute makes a plan unlike any before it, unless same_plan=True. drop_head=True removes the head charge
-    window as the real calculate_plan does once that window has ended, recompute or not.
+    window as the real calculate_plan does once that window has ended, recompute or not. With update_time patched
+    the planning clock is the fixture's, not the wall clock, so the overrun check is pinned to "no overrun" as well.
     """
     mocks = {}
     names = ("save_current_config",) if real_time else ("update_time", "save_current_config")
     for name in names + ("download_predbat_releases", "fetch_config_options", "publish_rate_and_threshold", "save_plan"):
         mocks[name] = stack.enter_context(patch.object(my_predbat, name))
+    if not real_time:
+        mocks["planning_clock_overrun"] = stack.enter_context(patch.object(my_predbat, "planning_clock_overrun", return_value=0))
     mocks["fetch_sensor_data"] = stack.enter_context(patch.object(my_predbat, "fetch_sensor_data", return_value=False))
     mocks["dynamic_load"] = stack.enter_context(patch.object(my_predbat, "dynamic_load", return_value=False))
     mocks["fetch_inverter_data"] = stack.enter_context(patch.object(my_predbat, "fetch_inverter_data", return_value=inverter_ok))
@@ -753,6 +758,130 @@ def _scenario_update_pred_rejects_naive_plan_at(my_predbat):
     return failed
 
 
+def _scenario_planning_clock_overrun(my_predbat):
+    """test_planning_clock_overrun: whole steps the wall clock (with clock_skew) has moved past now_utc, 0 within the planned step."""
+    failed = 0
+    tz = pytz.timezone(my_predbat.args.get("timezone", "Europe/London"))
+    my_predbat.local_tz = tz
+    my_predbat.args.pop("clock_skew", None)
+    step = tz.localize(datetime(2026, 6, 15, 9, 0))
+    wall = step + timedelta(minutes=4, seconds=59)
+    my_predbat.now_utc = step
+    failed = _check(failed, my_predbat.planning_clock_overrun(now=wall) == 0, "test_planning_clock_overrun: 0 inside the step planned for")
+    failed = _check(failed, my_predbat.planning_clock_overrun(now=step + timedelta(minutes=5)) == 5, "test_planning_clock_overrun: 5 exactly at the next step boundary")
+    my_predbat.now_utc = step - timedelta(minutes=5)
+    failed = _check(failed, my_predbat.planning_clock_overrun(now=wall) == 5, "test_planning_clock_overrun: 5 one step later")
+    my_predbat.now_utc = step - timedelta(minutes=10)
+    failed = _check(failed, my_predbat.planning_clock_overrun(now=wall) == 10, "test_planning_clock_overrun: 10 two steps later")
+    my_predbat.args["clock_skew"] = 10
+    my_predbat.now_utc = step + timedelta(minutes=10)
+    failed = _check(failed, my_predbat.planning_clock_overrun(now=wall) == 0, "test_planning_clock_overrun: clock_skew applied as update_time applies it")
+    my_predbat.args.pop("clock_skew", None)
+    # Without now= it reads _wall_clock(), the same source update_time() reads
+    my_predbat.now_utc = step - timedelta(minutes=10)
+    with patch.object(my_predbat, "_wall_clock", return_value=wall):
+        failed = _check(failed, my_predbat.planning_clock_overrun() == 10, "test_planning_clock_overrun: reads _wall_clock() by default")
+        my_predbat.update_time(print=False)
+        failed = _check(failed, my_predbat.now_utc == step and my_predbat.planning_clock_overrun() == 0, "test_planning_clock_overrun: update_time() reads the same clock, so a fresh planning clock has no overrun")
+    return failed
+
+
+def _scenario_update_pred_slow_cycle_replans(my_predbat):
+    """test_update_pred_slow_cycle_replans: a cycle whose planning ran past its step plans again and executes on the current clock (#6358)."""
+    failed = 0
+    tz = pytz.timezone(my_predbat.args.get("timezone", "Europe/London"))
+    my_predbat.args.pop("clock_skew", None)
+    my_predbat.plan_valid = False
+    my_predbat.plan_last_updated = None
+    # The reported case: a cycle starting at 08:52:30 spends 10 minutes in the fetch and finishes planning at 09:02:42
+    clock = [tz.localize(datetime(2026, 6, 15, 8, 52, 30))]
+    planned_at = []
+    executed_at = []
+    logged = []
+
+    def slow_fetch():
+        """Record the planning clock, then move the wall clock on as a 10 minute fetch would."""
+        planned_at.append(my_predbat.now_utc)
+        clock[0] = tz.localize(datetime(2026, 6, 15, 9, 2, 42))
+        return False
+
+    def record_execute():
+        """Record the clock execution acts on."""
+        executed_at.append((my_predbat.now_utc, my_predbat.minutes_now))
+        return ("Demand", "")
+
+    with ExitStack() as stack:
+        mocks = _patch_pipeline(my_predbat, stack, real_time=True)
+        stack.enter_context(patch.object(my_predbat, "_wall_clock", side_effect=lambda: clock[0]))
+        mocks["fetch_sensor_data"].side_effect = slow_fetch
+        mocks["execute_plan"].side_effect = record_execute
+        stack.enter_context(patch.object(my_predbat, "log", side_effect=lambda message, *args, **kwargs: logged.append(str(message))))
+        result = my_predbat.update_pred(scheduled=True)
+
+    started = tz.localize(datetime(2026, 6, 15, 8, 50))
+    caught_up = tz.localize(datetime(2026, 6, 15, 9, 0))
+    failed = _check(failed, planned_at == [started, caught_up], "test_update_pred_slow_cycle_replans: planned at 08:50 then again at 09:00, got {}".format(planned_at))
+    failed = _check(failed, mocks["execute_plan"].call_count == 1, "test_update_pred_slow_cycle_replans: executed once")
+    failed = _check(failed, executed_at == [(caught_up, 9 * 60)], "test_update_pred_slow_cycle_replans: execution acts on the current clock (09:00, minutes_now 540), not the cycle's start, got {}".format(executed_at))
+    failed = _check(failed, any("planning again on the current clock" in line and "10 minutes" in line for line in logged), "test_update_pred_slow_cycle_replans: replan logged with the 10 minute overrun")
+    calls = mocks["calculate_plan"].call_args_list
+    failed = _check(failed, len(calls) == 2 and calls[0].kwargs.get("recompute") is True and calls[1].kwargs.get("recompute") is False, "test_update_pred_slow_cycle_replans: the fresh plan is reused on the new clock, not recomputed again")
+    failed = _check(
+        failed,
+        mocks["fetch_inverter_data"].call_count == 2,
+        "test_update_pred_slow_cycle_replans: inverter read once per pass, not again before executing the reused plan, got {}".format(mocks["fetch_inverter_data"].call_count),
+    )
+    failed = _check(failed, result == {"recomputed": True, "executed": True}, "test_update_pred_slow_cycle_replans: reports the recompute")
+    return failed
+
+
+def _scenario_update_pred_slow_cycle_replans_once(my_predbat):
+    """test_update_pred_slow_cycle_replans_once: a cycle that is always slow replans once then executes; a refused replan executes nothing."""
+    failed = 0
+    my_predbat.plan_valid = False
+    my_predbat.plan_last_updated = None
+    with ExitStack() as stack:
+        mocks = _patch_pipeline(my_predbat, stack)
+        mocks["planning_clock_overrun"].return_value = 10
+        result = my_predbat.update_pred(scheduled=True)
+    failed = _check(failed, mocks["update_time"].call_count == 2, "test_update_pred_slow_cycle_replans_once: planned twice, not more")
+    failed = _check(failed, mocks["planning_clock_overrun"].call_count == 1, "test_update_pred_slow_cycle_replans_once: overrun checked once")
+    failed = _check(failed, all(call.kwargs.get("now") is None for call in mocks["update_time"].call_args_list), "test_update_pred_slow_cycle_replans_once: both plans on the wall clock")
+    failed = _check(failed, mocks["execute_plan"].call_count == 1, "test_update_pred_slow_cycle_replans_once: executed once")
+    failed = _check(failed, mocks["fetch_inverter_data"].call_count == 2, "test_update_pred_slow_cycle_replans_once: a reused second pass is executed on its own inverter read, no third read")
+    failed = _check(failed, result == {"recomputed": True, "executed": True}, "test_update_pred_slow_cycle_replans_once: completed")
+
+    # A second pass that recomputes has spent time doing so, so the inverter is read again before executing
+    my_predbat.plan_valid = False
+    my_predbat.plan_last_updated = None
+    with ExitStack() as stack:
+        mocks = _patch_pipeline(my_predbat, stack)
+        mocks["planning_clock_overrun"].return_value = 10
+        mocks["dynamic_load"].side_effect = [False, True]
+        result = my_predbat.update_pred(scheduled=True)
+    calls = mocks["calculate_plan"].call_args_list
+    failed = _check(failed, len(calls) == 2 and calls[1].kwargs.get("recompute") is True, "test_update_pred_slow_cycle_replans_once: the second pass recomputed")
+    failed = _check(failed, mocks["fetch_inverter_data"].call_count == 3, "test_update_pred_slow_cycle_replans_once: a recomputing second pass re-reads the inverter before executing")
+    failed = _check(failed, result == {"recomputed": True, "executed": True}, "test_update_pred_slow_cycle_replans_once: recomputing second pass completed")
+
+    my_predbat.plan_valid = False
+    my_predbat.plan_last_updated = None
+    with ExitStack() as stack:
+        mocks = _patch_pipeline(my_predbat, stack)
+        mocks["planning_clock_overrun"].return_value = 10
+        mocks["fetch_inverter_data"].side_effect = [True, False]
+        result = my_predbat.update_pred(scheduled=True)
+    failed = _check(failed, result is None and mocks["execute_plan"].call_count == 0, "test_update_pred_slow_cycle_replans_once: a refused replan does not execute the stale plan")
+
+    my_predbat.args.pop("clock_skew", None)
+    with ExitStack() as stack:
+        mocks = _patch_pipeline(my_predbat, stack)
+        mocks["planning_clock_overrun"].return_value = 10
+        my_predbat.update_pred(scheduled=False, plan_at=datetime(2026, 6, 15, 11, 35, tzinfo=timezone.utc))
+    failed = _check(failed, mocks["planning_clock_overrun"].call_count == 0 and mocks["update_time"].call_count == 1, "test_update_pred_slow_cycle_replans_once: a caller's plan_at is never replanned")
+    return failed
+
+
 def run_embedding_lifecycle_tests(my_predbat):
     """Exercise host overrides, validation retries, accounting policy and stage timings."""
     from predbat import PredBat
@@ -892,6 +1021,9 @@ def test_plan_execute_split(my_predbat):
         failed += _scenario_update_pred_scheduled_reuses_fresh_plan(my_predbat)
         failed += _scenario_update_pred_scheduled_recomputes_old_plan(my_predbat)
         failed += _scenario_update_pred_rejects_naive_plan_at(my_predbat)
+        failed += _scenario_planning_clock_overrun(my_predbat)
+        failed += _scenario_update_pred_slow_cycle_replans(my_predbat)
+        failed += _scenario_update_pred_slow_cycle_replans_once(my_predbat)
     finally:
         _restore_state(my_predbat, saved)
     return failed
