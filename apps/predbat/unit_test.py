@@ -98,6 +98,7 @@ from tests.test_battery_accuracy import run_battery_accuracy_tests
 from tests.test_plugin_startup import test_plugin_startup_order
 from tests.test_active_flag import test_active_flag
 from tests.test_time_loop_guard import test_time_loop_guard
+from tests.test_states_refresh_on_reconnect import test_states_refresh_on_reconnect, test_refresh_states_after_reconnect, test_ha_core_running
 from tests.test_plan_execute_split import test_plan_execute_split
 from tests.test_savings_bookkeeping import run_savings_bookkeeping_tests
 from tests.test_component_health_status import (
@@ -753,6 +754,9 @@ def main():
         ("plugin_startup", test_plugin_startup_order, "Plugin startup order tests", False),
         ("active_flag", test_active_flag, "Active flag cleared on exception tests", False),
         ("time_loop_guard", test_time_loop_guard, "Run-loop guard reports a missing HA interface and sets fatal_error (#5135)", False),
+        ("states_refresh_on_reconnect", test_states_refresh_on_reconnect, "State cache refreshed after a web socket reconnect (#6355)", False),
+        ("refresh_states_after_reconnect", test_refresh_states_after_reconnect, "Reconnect state refresh waits for HA to start and stays owed on failure (#6355)", False),
+        ("ha_core_running", test_ha_core_running, "ha_core_running() reads Home Assistant start-up state (#6355)", False),
         ("plan_execute_split", test_plan_execute_split, "plan_once/execute_once split and update_pred characterisation tests", False),
         ("savings_bookkeeping", run_savings_bookkeeping_tests, "Daily savings totals, rollover and repeated-call tests", False),
         ("component_health_status", test_component_health_status, "Component errors fail the recorded run status tests", False),
