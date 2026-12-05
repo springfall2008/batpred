@@ -3055,6 +3055,50 @@ def test_accept_gateway_charger_only_report_then_inverters_no_warning():
     return 0
 
 
+def test_accept_gateway_ems_beats_gecloud_ems():
+    """The hub and GE Cloud both report the same EMS: the hub drives it, as the local source."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_ems")
+    ems = _hub_unit(status, "EM00000001", kind=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+    ems.ems.num_inverters = 2
+    _hub_unit(status, "CE00000002", battery=True)
+    _hub_unit(status, "CE00000003", battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("EM00000001", composition="ems", serials=["CE00000002", "CE00000003"])]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["num_inverters"] == 1 and base.args["inverter_type"] == ["GWMQTT"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert [entry["device_id"] for entry in base.components.coordinator.standby_records("gecloud")] == ["gecloud:EM00000001"]
+    print("PASS: accept gateway EMS beats GE Cloud's EMS")
+    return 0
+
+
+def test_accept_gateway_gateway_beats_gecloud_gateway():
+    """The hub and GE Cloud both report the same GivEnergy Gateway in front of two AIOs: the hub drives it."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_gateway")
+    _hub_unit(status, "GW00000001", kind=pb.INVERTER_TYPE_GIVENERGY_GATEWAY, primary=True)
+    _hub_unit(status, "CE00000002", primary=True, battery=True)
+    _hub_unit(status, "CE00000003", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("GW00000001", composition="gateway", serials=["CE00000002", "CE00000003"])]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["inverter_type"] == ["GWMQTT"], base.args.get("inverter_type")
+    assert [entry["device_id"] for entry in base.components.coordinator.standby_records("gecloud")] == ["gecloud:GW00000001"]
+    print("PASS: accept gateway Gateway beats GE Cloud's Gateway")
+    return 0
+
+
+def test_accept_gecloud_ems_beats_gateway_aios():
+    """GE Cloud reports the EMS and the hub only the AIOs behind it: GE Cloud's EMS drives them, the hub's records wait, and its checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE00000002", primary=True, battery=True)
+    _hub_unit(status, "CE00000003", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("EM00000001", composition="ems", serials=["CE00000002", "CE00000003"])]})
+    assert base.args["inverter_type"] == ["GEC"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert sorted(entry["device_id"] for entry in base.components.coordinator.standby_records("gateway")) == ["gateway:CE00000002", "gateway:CE00000003"]
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+    print("PASS: accept GE Cloud EMS beats the hub's AIOs")
+    return 0
+
+
 def test_accept_gateway_display_only():
     """A display-only hub configures nothing and does not opt in."""
     status = _hub_status()
@@ -3256,6 +3300,9 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_gateway_deferred_keeps_slots()
     failures += test_accept_gateway_new_inverter_keeps_existing_slots()
     failures += test_accept_gateway_charger_only_report_then_inverters_no_warning()
+    failures += test_accept_gateway_ems_beats_gecloud_ems()
+    failures += test_accept_gateway_gateway_beats_gecloud_gateway()
+    failures += test_accept_gecloud_ems_beats_gateway_aios()
     failures += test_accept_gateway_display_only()
     failures += test_accept_gateway_user_override_wins()
     failures += test_accept_gateway_beats_givtcp_same_serial()

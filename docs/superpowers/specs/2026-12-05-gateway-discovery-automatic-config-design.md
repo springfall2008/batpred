@@ -59,8 +59,10 @@ The entities themselves are still published.
 
 **D7. When the Hub and GivTCP report the same inverter, the Hub drives it.** Both report `connection: local`, so at the
 same composition rank the coordinator picks the source whose name sorts first, and `gateway` sorts before `givtcp`. A
-test pins this, so renaming a source cannot quietly change it. Against GE Cloud the Hub wins as the local source; a GE
-Gateway or EMS record outranks a direct one, as for any source.
+test pins this, so renaming a source cannot quietly change it. For the same device the local source wins: when the Hub and GE
+Cloud both report the same EMS, Gateway or inverter, the Hub drives it. Where GE Cloud reports an EMS or Gateway and the Hub
+only the inverters behind it, GE Cloud's EMS or Gateway drives them (maintainer, 5 Dec 2026). This is the coordinator's
+existing rule (composition, then local before cloud); acceptance tests pin all three cases.
 
 **D8. Choosing units is unchanged.** `automatic_config()` keeps every rule it has today: EMS, then a Gateway coordinating
 two or more AIOs, then the primary AIOs with a battery; `gateway_inverter_serial`; PV-only inverters; the deferred and
