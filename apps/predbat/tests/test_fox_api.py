@@ -8683,6 +8683,41 @@ def test_fox_publish_data_soc_without_observer(my_predbat):
     return False
 
 
+def test_fox_observed_soc_matches_published_soc(my_predbat):
+    """The SoC reported to an observer is the one publish_data publishes, for every kind of soc_* value."""
+    from types import SimpleNamespace
+
+    print("  - test_fox_observed_soc_matches_published_soc")
+    endpoint = "/op/v1/device/real/query"
+    serial = "TEST123456"
+    cases = {
+        "plain": ([40, "60"], 50.0),
+        "zero_ignored": ([40, 60, 0], 50.0),
+        "boolean_counts_as_one": ([True, 40], 20.0),
+        "infinite_is_accepted": ([float("inf"), 40], float("inf")),
+        "nan_ignored": ([float("nan"), 40], 40.0),
+        "text_ignored": (["bad", 40], 40.0),
+    }
+    for label, (socs, expected) in cases.items():
+        fox = MockFoxAPIWithRequests()
+        events = []
+        fox.base = SimpleNamespace(component_telemetry_observer=events.append)
+        fox.device_list = [{"deviceSN": serial}]
+        fox.device_detail[serial] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {}, "deviceType": "KH8", "stationName": "Test", "batteryList": []}
+        fox.fdpwr_max[serial] = 8000
+        fox.fdsoc_min[serial] = 10
+        fox.local_schedule[serial] = {}
+        datas = [{"name": "Battery {}".format(index), "variable": "soc_{}".format(index), "value": soc} for index, soc in enumerate(socs, 1)]
+        fox.set_mock_response(endpoint, [{"deviceSN": serial, "time": "2025-09-14 18:43:09 BST+0100", "datas": datas}])
+        asyncio.run(fox.get_real_time_data(serial))
+        assert events, label
+        observed = events[-1]["values"]["SoC"]
+        run_async(fox.publish_data())
+        published = fox.device_values[serial]["SoC"]["value"]
+        assert observed == published == expected, (label, observed, published, expected)
+    return False
+
+
 def test_fox_failing_observation_leaves_poll_unchanged(my_predbat):
     """An observation builder that raises is logged by type and cannot change the real-time poll."""
     from types import SimpleNamespace
@@ -9013,6 +9048,7 @@ def run_fox_api_tests(my_predbat):
         # Observation tests last, so a failure in them cannot hide the tests above
         failed |= test_fox_publish_data_soc_without_observer(my_predbat)
         failed |= test_fox_telemetry_observations(my_predbat)
+        failed |= test_fox_observed_soc_matches_published_soc(my_predbat)
         failed |= test_fox_failing_observation_leaves_poll_unchanged(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")

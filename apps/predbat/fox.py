@@ -84,16 +84,22 @@ def _sample_time(value):
 
 
 def _combined_soc(values):
-    """Return the rounded mean of positive battery SoCs and its contributing field names."""
+    """Return the rounded mean of the positive soc_* battery values and the names that contributed.
+
+    The one definition of Fox's combined SoC, used by publish_data and by the telemetry observer so
+    the two cannot drift. A value counts when float() accepts it and it is above zero, so a boolean
+    True counts as 1.0 and an infinite value is accepted, exactly as publish_data always has.
+    A value float() rejects with ValueError is skipped. Returns (None, set()) when none contribute.
+    """
     parts = {}
     for key, item in values.items():
         if key.lower().startswith("soc_"):
             try:
-                value = float(item.get("value"))
-                if not isinstance(item.get("value"), bool) and math.isfinite(value) and value > 0:
-                    parts[key] = value
-            except (TypeError, ValueError, OverflowError):
-                pass
+                value = float(item.get("value", None))
+            except ValueError:
+                continue
+            if value > 0:
+                parts[key] = value
     return (round(sum(parts.values()) / len(parts), 0), set(parts)) if parts else (None, set())
 
 
@@ -1011,8 +1017,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         values = {key: entry.get("value") for key, entry in self.device_values[deviceSN].items()}
         soc, inputs = _combined_soc(self.device_values[deviceSN])
         if inputs:
-            # Aggregate SoC like publish_data, but the helper ignores non-finite and boolean inputs, so the observed
-            # value can differ from the published one for such values. Never renew an input held from a previous response.
+            # The same aggregate publish_data publishes. Never renew an input held from a previous response.
             updated = {key for key in updated if key.lower() != "soc"}
             values = {key: value for key, value in values.items() if key.lower() != "soc"}
             values["SoC"] = soc
@@ -2065,26 +2070,14 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
         # If we have soc_x sensors then sum them for total soc and store as _soc so that Predbat gets a single SOC value
         for sn in self.device_values:
-            soc_total = 0
-            soc_total_count = 0
-            for item_name in self.device_values[sn]:
-                if item_name.lower().startswith("soc_"):
-                    item = self.device_values[sn][item_name]
-                    soc = item.get("value", None)
-                    try:
-                        soc = float(soc)
-                    except ValueError:
-                        soc = None
-                    if soc is not None and soc > 0:
-                        soc_total += soc
-                        soc_total_count += 1
-            if soc_total_count > 0:
+            soc_total, soc_inputs = _combined_soc(self.device_values[sn])
+            if soc_inputs:
                 # Remove the SOC dictionary key (any case) otherwise we might create a duplicate (different case)
                 for key in list(self.device_values[sn].keys()):
                     if key.lower() == "soc":
                         del self.device_values[sn][key]
                 # Add total SOC
-                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": round(soc_total / soc_total_count, 0)}
+                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": soc_total}
 
         # Publish device values
         for sn in self.device_values:
