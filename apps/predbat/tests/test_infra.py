@@ -220,8 +220,9 @@ class DummyInverter:
         self.count_register_writes = 0
         self.reserve = 0
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.isCharging = isCharging
         self.isExporting = isExporting
 
