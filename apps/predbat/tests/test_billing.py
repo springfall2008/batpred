@@ -778,11 +778,21 @@ def test_octopus_billing_enabled_by_default(my_predbat):
     if api.billing_enable is not True:
         print("ERROR: billing should be enabled by default")
         return True
+    published = []
+    real_dashboard_item = api.dashboard_item
+
+    def recording_dashboard_item(entity_id, *args, **kw):
+        """Note any billing sensor published; an earlier test may have left one in the state, so the state alone proves nothing."""
+        if entity_id == "sensor.predbat_billing":
+            published.append(entity_id)
+        return real_dashboard_item(entity_id, *args, **kw)
+
+    api.dashboard_item = recording_dashboard_item
     _run_octopus_twice_without_random_delay(my_predbat, api)
     if not any("measurements" in query for query in api.queries):
         print("ERROR: the default should still read billing")
         return True
-    if my_predbat.get_state_wrapper("sensor.predbat_billing") is None:
+    if not published:
         print("ERROR: the default should still publish sensor.predbat_billing")
         return True
     return False
