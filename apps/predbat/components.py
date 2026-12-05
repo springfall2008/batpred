@@ -30,6 +30,9 @@ to tell "a source is configured but has not answered yet" - transient, retry nex
 apart from "no source is configured at all", which is a setup gap that will never resolve.
 Before the tag existed that question was asked as "givtcp_rest or ge_cloud_direct", which
 was simply the two sources that happened to have been wired up when the check was written.
+Give it an "inverter_hint" when it talks to the inverter locally or through its own hub, with no
+vendor account to check: what the user should check when it returns no data, used in place of
+"check the credentials" (#6496).
 
 Set "align_minute": True on an entry whose run() acts on minute-resolution schedule edges, so its
 loop runs just after each wall-clock minute boundary instead of every 60 seconds from process start
@@ -418,6 +421,7 @@ COMPONENT_LIST = {
         "class": "givtcp.GivTCPComponent",
         "name": "GivTCP REST",
         "inverter": True,
+        "inverter_hint": "check that GivTCP is running, that its givtcp_rest URL is reachable from Predbat, and that it reports this inverter",
         "event_filter": "predbat_givtcp_",
         "args": {
             "rest_urls": {
@@ -788,6 +792,7 @@ COMPONENT_LIST = {
         "class": "dummy_inverter.DummyInverter",
         "name": "Dummy Inverter",
         "inverter": True,
+        "inverter_hint": "check the log for errors from the Dummy Inverter component, which simulates this inverter",
         "event_filter": "predbat_dummy_",
         # A simulated inverter and battery for demos and log replay, enabled by a dummy_inverter apps.yaml block.
         # Defaults for every setting in the block live in dummy_inverter.py beside the model that uses them.
@@ -892,6 +897,7 @@ COMPONENT_LIST = {
         "class": "gateway.GatewayMQTT",
         "name": "PredBat Gateway",
         "inverter": True,
+        "inverter_hint": "check that the PredBat Gateway hub is powered and online (its gateway_online sensor) and that Predbat is connected to its MQTT broker",
         "event_filter": "predbat_gateway_",
         "args": {
             "gateway_device_id": {"required": True, "secret": True, "config": "gateway_device_id"},
@@ -1273,11 +1279,54 @@ class Components:
         question rather than a per-inverter one: a component serves whichever inverters it
         discovered, and Inverter only needs to know whether to keep waiting.
         """
-        return any(COMPONENT_LIST.get(name, {}).get("inverter", False) and component and serves_inverter(component) for name, component in self.components.items())
+        return bool(self.active_inverter_sources())
 
-    def inverter_source_names(self):
-        """The display names of every active inverter component, for user-facing messages."""
-        return [COMPONENT_LIST[name]["name"] for name, component in self.components.items() if component and COMPONENT_LIST.get(name, {}).get("inverter", False) and serves_inverter(component)]
+    def inverter_source_names(self, inverter_id=None):
+        """The display names of the inverter components supplying inverter_id (see inverter_sources_for()), for user-facing messages."""
+        return [info["name"] for info in self.inverter_sources_for(inverter_id)]
+
+    def inverter_sources_for(self, inverter_id=None):
+        """
+        The COMPONENT_LIST entries of the components supplying inverter inverter_id.
+
+        When the coordinator's last automatic pass bound that slot to a component, that one
+        component: bindings["inverters"] holds one entry per slot, and its "slot" is the index
+        Inverter.id reads every per-inverter arg at. Otherwise - no inverter_id, no automatic pass
+        yet (bindings None), a hand-configured or free slot (source None), or a source not in the
+        registry - every active inverter source, as nothing maps that inverter to one of them.
+        """
+        if inverter_id is not None:
+            entries = (self.coordinator.bindings or {}).get("inverters", [])
+            entry = next((entry for entry in entries if entry.get("slot") == inverter_id), {})
+            info = COMPONENT_LIST.get(entry.get("source"))
+            if info:
+                return [info]
+        return self.active_inverter_sources()
+
+    def active_inverter_sources(self):
+        """
+        The COMPONENT_LIST entries of every active inverter component.
+
+        Active means constructed, tagged "inverter", and serving inverter state in this configuration
+        (serves_inverter). The one filter behind inverter_source_active(), inverter_source_names() and
+        inverter_source_local_hint(), so the three cannot disagree about which sources count.
+        """
+        return [COMPONENT_LIST[name] for name, component in self.components.items() if component and COMPONENT_LIST.get(name, {}).get("inverter", False) and serves_inverter(component)]
+
+    def inverter_source_local_hint(self, inverter_id=None):
+        """
+        What to check when every source supplying inverter_id is a local one, or None.
+
+        A local source such as GivTCP REST has no account or credentials, so "check the
+        credentials" sends its user to the wrong place (#6496). Its registry entry carries its own
+        hint instead. The sources are inverter_sources_for(inverter_id): the component the
+        coordinator bound to that slot, else every active one. None when there is none, or when
+        any of them is a cloud one, so the caller keeps the credentials wording.
+        """
+        hints = [info.get("inverter_hint") for info in self.inverter_sources_for(inverter_id)]
+        if hints and all(hints):
+            return "; ".join(hints)
+        return None
 
     def get_all(self):
         all_components = [name for name in self.components.keys()]
