@@ -2092,6 +2092,8 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
 - An inverter you configured by hand with a `givtcp_rest` entry (for example from the GivTCP template) is taken over by the GivTCP
   inverter at that URL, so it is not configured twice. `givtcp_rest` itself is never changed.
 - `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`.
+- A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
+  inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
   GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
   EMS yet; the log says so.

@@ -572,7 +572,9 @@ With `ge_cloud_automatic` on, GE Cloud hands its inverter configuration to Predb
 inverter it finds takes an inverter slot after any you configured by hand, keeps that slot while Predbat runs, and takes over a manual slot
 that names the same serial (with a warning). The options above still apply - `ge_cloud_load_today_ignore` leaves `load_today` alone, your
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
-the result matches what its previous automatic configuration would have written. GE Cloud is the only component converted so far. See
+the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
+does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud is the only component converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -949,6 +951,8 @@ Select control my battery for 'Events Only'.
 - Alert notification sent when Predbat adds a new Axle VPP event to the Predbat plan
 - When **axle_control** is enabled (set to `true` in `apps.yaml`), Predbat will enter read-only mode during active VPP events (default is `false`)
     - Read-only mode prevents Predbat from controlling the inverter while VPP events are running
+    - Predbat judges whether an event is running from its start and end times in `event_current`, rather than waiting for the binary sensor's state to change. With an API key (BYOK), read-only starts on the plan cycle at the event's start time and ends on the cycle at its end time
+    - In managed mode, `event_current` only holds the half-hour price slot that was active at the last price-curve fetch (every 10 minutes). Read-only still ends on the cycle at that slot's end time, but it starts for a new slot only once a fetch has published that slot, which can be up to 10 minutes into it
     - Status will show as "Read-Only (Axle)" when this feature is active
 
 #### Configuration Options (axle)
@@ -1534,7 +1538,7 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 - With `fox_automatic: true`, Fox configures its inverters through discovery, as GE Cloud does (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)). Each Fox device with a battery, the scheduler and a capacity is one Predbat inverter. An inverter you configured by hand in `apps.yaml` keeps its slot: if you moved from the Fox Modbus template to Fox Cloud, remove the old `FoxESS` inverter from `apps.yaml`, or the same inverter is counted and driven twice. Predbat logs a warning naming that slot
 - A Fox device with PV and no battery is counted in `pv_today` and `pv_power` when some Fox battery inverter has no PV of its own, or when Fox has no battery inverter at all (Fox solar beside another make's battery, whether discovery or `apps.yaml` configures that battery). A Fox battery inverter that sees its own PV usually meters such a PV inverter already, so it is not counted twice
 - A third-party generator a Fox inverter meters (its CT2 readings) is counted alongside the inverter's own PV
-- Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Fallback settings](discovery-catalogue.md#automatic-configuration))
+- Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Settings a record does not bind](discovery-catalogue.md#automatic-configuration))
 - When no Fox device has a battery, the scheduler and a capacity, Fox configures no inverter. If every Fox device is solar only, beside another make's battery, that is expected and logged as Info; otherwise Fox logs a warning. Predbat runs as long as another source, or `apps.yaml`, configures an inverter; otherwise it stops with its own "inverter_type is not set" error
 - With `fox_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: off for an AC1 or AC3, on for an H1, H3 or KH, and left alone for any other model or when the two model fields (`deviceType`, `productType`) disagree (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
