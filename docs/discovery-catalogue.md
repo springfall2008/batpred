@@ -457,9 +457,10 @@ configures, usually the same inverter left over from a Solis Modbus template.
 The PredBat Hub does the same, logging `GatewayMQTT: discovery configuration matches the previous automatic
 configuration` or a `Warn: GatewayMQTT: discovery ...` line per difference. A value of yours that was kept
 is an `Info` line, and the energy totals and `pv_power` are compared by what they count rather than their
-order. A unit the hub starts reading later takes the next free slot, while the old configuration re-sorted
-every slot by serial; the hub finds each unit's slot from discovery, so its rate caps and the inverters it
-tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
+order. A unit the hub starts reading later takes the next free slot while Predbat runs, where the old
+configuration re-sorted every slot by serial at once; after a restart the hub's units are placed in serial
+order again, so a per-slot list in `apps.yaml` applies to the restart's order. The hub finds each unit's slot
+from discovery, so its rate caps and the inverters it tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
 reads them; the sensors are still published.
 
 ## What is, and is not, redacted

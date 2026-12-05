@@ -2436,6 +2436,31 @@ class TestCheckAutomaticConfig:
         assert gw.check_automatic_config([]) == []
         assert any(line.startswith("Info") and "inverter_limit" in line for line in lines), lines
 
+    def test_user_list_for_a_setting_the_hub_left_unset_is_info(self):
+        """apps.yaml gives pause_mode as a list for the hub's slot: the old configuration set it to None, discovery keeps the user's - Info, not Warn."""
+
+        def change(args):
+            """The user's pause entity at slot 0."""
+            args["pause_mode"] = ["select.mine_pause"]
+
+        gw, lines = self._checked(apps_yaml={"pause_mode": ["select.mine_pause"]}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "pause_mode" in line for line in lines), lines
+
+    def test_manual_slot_value_before_the_hub_is_not_a_difference(self):
+        """A hand-configured inverter holds slot 0 with its own pause entity; the hub's slot 1 is unset, as the old configuration set it."""
+        gw, lines = self._checked()
+        serial = gw._inverter_slot_serials[0]
+        shifted = {}
+        for setting, value in gw.base.args.items():
+            shifted[setting] = ["manual.{}".format(setting)] + value if isinstance(value, list) else value
+        shifted["pause_mode"] = ["select.manual_pause", None]
+        shifted["idle_start_time"] = ["select.manual_idle_start", None]
+        gw.base.args = shifted
+        gw.discovery_slot_map = lambda: {"gateway:{}".format(serial): 1}
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
     def test_summed_setting_order_does_not_matter(self):
         """Summed settings are totals: the same entities in another order is no difference."""
 
@@ -6031,6 +6056,15 @@ class TestCheckCommandedSerials:
         self._run(gw._check_commanded_serials())
         self._run(gw._check_commanded_serials())
         assert gw._published == [("set_commanded_serials", {"serials": ["CH2330G098", "FD2321G797"]})]
+
+    def test_declares_the_units_with_a_slot_when_one_has_none(self):
+        """A chosen unit with no PredBat slot (on standby, or no slot left) does not stop the declaration for the units the hub drives."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["CH2330G098", "FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:CH2330G098": 0}
+        gw.base.inverters = [self._inverter(0)]
+        self._run(gw._check_commanded_serials())
+        assert gw._published == [("set_commanded_serials", {"serials": ["CH2330G098"]})], gw._published
 
     def test_resent_when_the_set_changes(self):
         gw = self._make_gateway()

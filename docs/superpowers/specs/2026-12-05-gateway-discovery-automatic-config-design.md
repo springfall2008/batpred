@@ -79,7 +79,12 @@ or a difference is known, and a Warn line otherwise. Both are removed in roadmap
   Hub's value. Until now it was silently overwritten.
 - The `ems_total_*` settings are no longer written.
 - A new inverter that appears after start-up takes the next free inverter slot instead of re-sorting every slot by
-  serial. This is the coordinator's normal rule; existing inverters keep their slots.
+  serial, and existing inverters keep their slots while Predbat runs. After a restart the slots follow serial order
+  again (the coordinator starts with no previous slots), so a site that grew keeps one reordering, at the next restart
+  instead of when the inverter appeared.
+- An `apps.yaml` started from the GivTCP template and then pointed at the Hub keeps the template's entities: they now
+  win over the Hub's (D1). The checker logs each such setting at Info. This is not a predbat.com case, where no per-inverter
+  setting is written for a Hub site.
 
 ## Rollout
 

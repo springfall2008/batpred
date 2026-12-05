@@ -2530,10 +2530,10 @@ class GatewayMQTT(ComponentBase):
 
         # AC-coupled vs hybrid is not set here either: build_discovery() reports hybrid on each record from
         # inv.model and the discovery coordinator sets the inverter_hybrid switch from the records
-        if self.allow_automatic_config(keep_user_settings=GATEWAY_KEEP_USER_SETTINGS, include_pv_only=True):
-            # The coordinator configures args when it has this component's report; file it now rather than at the end of the cycle
-            self.refresh_discovery()
-        elif not self._automatic_unavailable_warned:
+        # File this choice's report first: the coordinator does not configure a component that has not opted in, so the
+        # opt-in's pass then runs once, on the report just filed, rather than on the previous one (which may name no inverter)
+        self.refresh_discovery()
+        if not self.allow_automatic_config(keep_user_settings=GATEWAY_KEEP_USER_SETTINGS, include_pv_only=True) and not self._automatic_unavailable_warned:
             self._automatic_unavailable_warned = True
             self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
 
@@ -2786,8 +2786,8 @@ class GatewayMQTT(ComponentBase):
         found by its device_id (gateway:{serial}) in discovery_slot_map(), so slot order does not matter (slots, the
         coordinator's per-record list, is accepted for the interface and not needed). A unit on the coordinator's standby
         list is skipped, and while any is, so are the site and summed settings: the source driving it binds those. Legacy
-        entry n is compared with args at unit n's slot; SUMMED_SETTINGS as totals (each legacy entity present, in any
-        order); SITE_SETTINGS and scalars directly; num_inverters not at all. A difference where apps.yaml gives the slot
+        entry n is compared with args at unit n's slot (a setting the old code set to None as None at each of the hub's slots);
+        SUMMED_SETTINGS as totals (each legacy entity present, in any order); SITE_SETTINGS and other scalars directly; num_inverters not at all. A difference where apps.yaml gives the slot
         a value (or one single value for every slot) is the user's value kept, and one on a GATEWAY_KNOWN_DIFFERENCES key
         is known: both Info. Any other is a Warn line, returned. Each distinct line is logged once per process.
 
@@ -2842,11 +2842,16 @@ class GatewayMQTT(ComponentBase):
             if setting == "num_inverters":
                 continue
             live = args.get(setting)
-            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS):
                 continue
-            if setting in SITE_SETTINGS or not isinstance(value, list):
+            if setting in SITE_SETTINGS or (not isinstance(value, list) and value is not None):
                 if live != value:
                     differs(setting, setting, live, value)
+            elif value is None:
+                # Set to None for every unit: only the hub's own slots are compared, so a hand-configured slot's entry is not a difference
+                for n, slot in sorted(slots.items()):
+                    if slot_value(live, slot) is not None:
+                        differs(setting, "{}[{}]".format(setting, slot), slot_value(live, slot), None, slot=slot)
             elif setting in SUMMED_SETTINGS:
                 # Totals: each entity the old configuration summed is summed now, wherever it sits in the list
                 live_entries = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
@@ -3318,7 +3323,7 @@ class GatewayMQTT(ComponentBase):
             return
         inverters = getattr(self.base, "inverters", None)
         hub_inverters = [inv for inv in inverters if getattr(inv, "inverter_type", None) == "GWMQTT"] if isinstance(inverters, (list, tuple)) else []
-        if len(hub_inverters) != len(self._inverter_slot_serials):
+        if len(hub_inverters) != len(self._slot_serials()):
             return  # PredBat's hub inverters and the hub's slots disagree mid-rebuild: a subset would drop units
         serials = self._driven_serials()
         if not serials:

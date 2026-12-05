@@ -3033,6 +3033,28 @@ def test_accept_gateway_new_inverter_keeps_existing_slots():
     return 0
 
 
+def test_accept_gateway_charger_only_report_then_inverters_no_warning():
+    """An EV charger reported while the first status defers, then the inverters: no "reported no inverter" warning (the report is filed before the opt-in)."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True)
+    ev = status.ev_chargers.add()
+    ev.connected = True
+    ev.charge_point_id = "CP1"
+    base, gw, lines = _gateway_site(status)
+    gw.refresh_discovery()  # run() files the charger-only report after the deferred cycle
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    ev = status.ev_chargers.add()
+    ev.connected = True
+    ev.charge_point_id = "CP1"
+    gw._last_status = status
+    gw.automatic_config()
+    assert not [line for line in lines if "reported no inverter" in line], [line for line in lines if "reported no inverter" in line]
+    assert base.args["charge_rate"] == ["number.predbat_gateway_456789_charge_rate"], base.args.get("charge_rate")
+    print("PASS: accept gateway charger-only report then inverters, no warning")
+    return 0
+
+
 def test_accept_gateway_display_only():
     """A display-only hub configures nothing and does not opt in."""
     status = _hub_status()
@@ -3233,6 +3255,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_gateway_battery_size_arrives_later()
     failures += test_accept_gateway_deferred_keeps_slots()
     failures += test_accept_gateway_new_inverter_keeps_existing_slots()
+    failures += test_accept_gateway_charger_only_report_then_inverters_no_warning()
     failures += test_accept_gateway_display_only()
     failures += test_accept_gateway_user_override_wins()
     failures += test_accept_gateway_beats_givtcp_same_serial()
