@@ -21,7 +21,7 @@ from datetime import timedelta
 import yaml
 
 from const import PREDICT_STEP, TIME_FORMAT
-from fetch import BATTERY_TEMPERATURE_HISTORY_DAYS
+from const import BATTERY_TEMPERATURE_HISTORY_DAYS
 
 TEMP_SENSOR = "sensor.battery_temperature_test"
 
