@@ -1297,6 +1297,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
             self.local_schedule[deviceSN]["charge"] = {}
             self.local_schedule[deviceSN]["charge"]["start_time"] = "{:02d}:{:02d}:00".format(charge_group.get("startHour", 0), charge_group.get("startMinute", 0))
             self.local_schedule[deviceSN]["charge"]["end_time"] = "{:02d}:{:02d}:00".format(end_hour, end_minute)
+            # maxSoc is floored at the device's maxsoc minimum on write (#6543), so a target below it reads back as that minimum.
+            # That is intended: don't switch this read to fdSoc, groups written from the Fox app use fdSoc and maxSoc for different things.
             self.local_schedule[deviceSN]["charge"]["soc"] = charge_group.get("maxSoc", 100)
             self.local_schedule[deviceSN]["charge"]["power"] = int(charge_group.get("fdPwr", fdPwr_max))
             self.local_schedule[deviceSN]["charge"]["enable"] = 1 if charge_group.get("enable", 0) else 0
