@@ -1158,6 +1158,11 @@ class HAInterface(ComponentBase):
         window of a power sensor is tens of megabytes of JSON, and holding all three
         representations of it at once dominated the peak memory of a plan cycle.
 
+        The exception is a chunked read that may have come back short (a chunk with data after an
+        empty one, #6240): the window is fetched again in one request, which pays the whole-window
+        peak that chunking avoids, alongside any history already gathered from the chunks before it.
+        It happens only on windows longer than chunk_days, such as a cold read after a restart.
+
         :param sensor: The sensor to get the history for.
         :param now: Current time, the end of the window.
         :param days: How many days of history to fetch.
@@ -1185,9 +1190,25 @@ class HAInterface(ComponentBase):
 
         history = []
         cursor = start
+        empty_chunk = None
+        refetched = False
         while cursor < end:
             window_end = min(cursor + timedelta(days=chunk_days), end)
             res = self.get_history_window(sensor, cursor, window_end)
+            if not res:
+                if empty_chunk is None:
+                    empty_chunk = (cursor, window_end)
+            elif empty_chunk and not refetched:
+                # Home Assistant answers an older bounded window with nothing, not an error, when its
+                # check for states before that window fails, though one request ending now returns the
+                # same days (#6240). Data after an empty chunk means this read may have come back short,
+                # and a short read would be cached as complete, so fetch the window again in one request.
+                refetched = True
+                self.log("Info: History for {} came back empty for {} - {} but has later data, fetching the window in one request".format(sensor, empty_chunk[0], empty_chunk[1]))
+                full = self.get_history_window(sensor, start, end)
+                if full:
+                    return full
+                self.log("Warn: History for {} could not be fetched in one request, keeping the chunked history".format(sensor))
             if res:
                 for item in res[0]:
                     # Home Assistant opens every window with the state in effect at start_time.
