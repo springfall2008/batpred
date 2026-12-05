@@ -4806,6 +4806,10 @@ class Octopus:
         """
         Decode car_n's dispatches into slots cut clear of each other, sorted by start, as
         (start, end, kwh, source, location, dispatch_start, dispatch_end, held).
+
+        The part of a dispatch before midnight is kept as a slot with no load: the plan starts at midnight, but the
+        midday-to-midday cap does not, so last night's dispatches use this morning's budget, as rate_add_io_slots()
+        counts them (#6483). Like the rates, a completed dispatch that delivered nothing is left out.
         """
         slots_decoded = []
         # Decode the slots
@@ -4821,6 +4825,12 @@ class Octopus:
             dispatch_start, dispatch_end, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
             held = slot.get("held", False)
             parts = []
+            if dispatch_start < 0:
+                # Decoded as rate_add_io_slots() decodes it, so the same dispatches are dropped as empty or as never having happened
+                raw_start, raw_end, raw_kwh, _, _ = self.decode_octopus_slot(car_n, slot, raw=True)
+                part_start, part_end = max(raw_start, -96 * 60), min(raw_end, 0)  # As far back as the rates go
+                if part_end > part_start and (raw_end > self.minutes_now or raw_kwh > 0):
+                    parts.append((part_start, part_end, 0))
             if kwh == 0 and start_minutes <= self.minutes_now < end_minutes:
                 remaining_minutes = end_minutes - self.minutes_now
                 kwh = remaining_minutes * self.car_charging_rate[car_n] / 60.0
