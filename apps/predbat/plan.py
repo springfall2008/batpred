@@ -741,14 +741,32 @@ class Plan:
         """Whether a car slot may be cancelled for an export: the switch is on and there are cars."""
         return bool(self.get_arg("car_charging_cancel_for_export", False)) and self.num_cars > 0
 
+    def car_cancel_export_rate(self):
+        """
+        The car_charging_cancel_export_rate threshold in p/kWh, never below 0. At 0 any export rate may cancel a slot
+        and the car's energy is bought back at the margin over peak; above 0 a slot is cancellable only when its export
+        rate from now on reaches the threshold, and the car's energy is bought back at the dearest cancellable slot's
+        import rate plus the margin, or the cheapest base import rate if higher, never below 0
+        (car_cancel.build_car_cancel_table()).
+        """
+        try:
+            threshold = float(self.get_arg("car_charging_cancel_export_rate", 0.0))
+        except (TypeError, ValueError):
+            threshold = 0.0
+        return max(threshold, 0.0)
+
     def car_cancellable_cars(self):
         """The cars whose slots an export may cancel: those Predbat plans and those a charger can force-hold off."""
         if not self.car_cancel_enabled():
             return set()
         return self.car_planned_by_predbat | set(self.car_force_holdable)
 
-    def car_cancel_slots(self):
-        """The car slots an export may cancel this cycle, see car_cancel.cancellable_slots()."""
+    def car_cancel_slots(self, threshold=None):
+        """
+        The car slots an export may cancel this cycle, see car_cancel.cancellable_slots(). threshold is the export rate
+        threshold to gate on, read from car_cancel_export_rate() when None; calculate_plan() reads it once and passes
+        the same value to build_car_cancel_table().
+        """
         if not self.car_cancel_enabled():
             return []
         held_until = {}
@@ -762,7 +780,18 @@ class Plan:
         # would do it: its slots keep the hard block. A hold under way on it still keeps the slots it covers.
         soc, limit = self.car_charging_soc, self.car_charging_limit
         cancellable_cars = {car_n for car_n in self.car_cancellable_cars() if not (car_n < len(soc) and car_n < len(limit) and soc[car_n] >= limit[car_n])}
-        return cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        slots = cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        if threshold is None:
+            threshold = self.car_cancel_export_rate()
+        if threshold > 0:
+            # Only slots whose export rate reaches the threshold somewhere from now on may be cancelled (an export over
+            # any part cancels the whole slot). A slot under way is judged from now, as not every source trims its
+            # start, and an event already over cannot pay for the rest. A forced one is held off already. Filtered
+            # after the CAR_CANCEL_MAX_SLOTS cap, which can only matter with more than 64 cancellable slots
+            rate_export = self.rate_export
+            minutes_now = self.minutes_now
+            slots = [slot for slot in slots if slot.forced or max((rate_export.get(minute, 0) for minute in range(max(slot.start, minutes_now), slot.end, PREDICT_STEP)), default=0) >= threshold]
+        return slots
 
     def car_cancelled_for_export_windows(self, after_plan=True):
         """
@@ -2618,12 +2647,14 @@ class Plan:
             self.calculate_history_days()
 
         # The car slots an export may cancel this cycle, which the detailed passes' export gate lets through
-        cancel_slots = self.car_cancel_slots()
+        # The export rate threshold is read once, so the slots and the buy-back price come from the same setting
+        cancel_threshold = self.car_cancel_export_rate()
+        cancel_slots = self.car_cancel_slots(threshold=cancel_threshold)
         self.car_cancel_keys = frozenset((slot.car_n, slot.index) for slot in cancel_slots)
 
         # Creation prediction object, with the table that lets its target exports cancel those slots (None with the switch off)
         car_slots_model = self.car_charging_slots_model()
-        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots)
+        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
         self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
         # The kernel spreads one batched fan-out across threads with the GIL released for the whole
         # call, so these are real cores - unlike a Python ThreadPool, which peaked at 1.15x on two
