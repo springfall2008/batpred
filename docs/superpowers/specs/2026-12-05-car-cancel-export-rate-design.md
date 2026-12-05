@@ -10,7 +10,7 @@ Some users want a simpler rule: cancel the car slot when the export rate during 
 
 - A new setting, `car_charging_cancel_export_rate` (p/kWh), defaulting to 0.
 - 0 keeps today's behaviour exactly: no gate, buy-back at 1.1 x `rate_max_base`.
-- Above 0, a slot can be cancelled only when the export rate during it reaches the threshold, and an export at about that rate is enough to make the cancel pay.
+- Above 0, a slot can be cancelled only when the export rate during it reaches the threshold. The car's energy is then valued at the cheapest import rate, where it will recharge, so the cancel itself costs about nothing and the plan only weighs the export against keeping the battery.
 
 ## Non-goals and anti-goals
 
@@ -31,10 +31,10 @@ Some users want a simpler rule: cancel the car slot when the export rate during 
 The docs must explain:
 
 - **What 0 means:** the current formula, buy-back at 1.1 x peak with no rate check.
-- **A worked example:** a 20p threshold with a 7p slot costs 13p for each kWh the car gives up, so cancelling starts at an export of about 20p.
+- **A worked example:** with a 20p threshold and a 7p Intelligent rate, a slot under a 20p export may be cancelled. The car's energy is counted as bought back at 7p later, and the plan cancels when exporting the battery at 20p beats keeping the charge.
 - **A setting is not a promise:** the plan still won't export if the battery is worth more covering the house later.
 - **Why the setting can't go below 0:** a negative buy-back price would make cancelling a slot a gain in itself, and the plan would export over car slots just to cancel them.
-- **How to get "cancel whenever the export pays":** use a small threshold such as 1p. The warning goes with it: the car may then miss charge it needs, because the plan assumes it can always charge again later.
+- **What a set threshold assumes:** that the car can always charge again later at the cheapest rate. The warning goes with it: the car may miss charge it needs before it leaves. A small threshold such as 1p lets any export that pays cancel a slot.
 
 **Gate (threshold > 0).** `PredBat.car_cancel_slots()` (plan.py) drops a non-forced slot when the highest `rate_export` over the slot's span is below the threshold.
 
@@ -42,19 +42,27 @@ The docs must explain:
 - The gate goes in `car_cancel_slots()`, not in the plan search, so the plan and `car_cancelled_for_export_windows()` (the published `cancelled_for_export` attribute) stay in agreement.
 - A slot that fails the gate stays blocked, exactly like a slot of a car that cannot be cancelled: no export is planned over it.
 
-**Buy-back price (threshold > 0).** In `build_car_cancel_table()` (car_cancel.py), `penalty_rate` becomes the threshold itself instead of `rate_max_base * CAR_CANCEL_PENALTY_MARGIN`.
+**Buy-back price (threshold > 0).** In `build_car_cancel_table()` (car_cancel.py), `penalty_rate` becomes `max(rate_min_base, 0)`, the tariff's cheapest base import rate, instead of `rate_max_base * CAR_CANCEL_PENALTY_MARGIN`.
 
-- The plan then counts each kWh the car gives up as costing (threshold - slot rate). With a 20p threshold and a 7p slot that is 13p.
-- The minimum (`floor_kw`) still charges at least the car's full charge rate. With a 7.4kW car and a 5kW battery export, this works out to cancelling at about 19p.
-- Together with the gate, cancelling happens at an export of roughly the threshold, and never below it.
-- The threshold is one number, so it fits the existing single `cancel_penalty_rate` in the kernel.
+- The prediction never replans the car's later charge, so removing a cancelled slot's import, with nothing added back, is a phantom saving. Adding the energy back at the cheapest rate, where the car will recharge, nets a 7p slot to about zero.
+- The cancel then rests on the rate check plus whether exporting the battery beats keeping its charge. The user's 20p export over a 7p slot cancels whenever the battery has charge to spare.
+- The floor of 0 stops a negative (Agile) cheapest rate making a cancel a gain in itself.
+- A slot dearer than the cheapest rate shows a real saving when cancelled.
+- `floor_kw` still applies.
+- It is still one scalar, so the kernel is unchanged.
+
+**Rejected during build:**
+
+- **Penalty = threshold.** It was costed per car kWh while the export earns per exported kWh, less the battery refill cost. In the end-to-end test a 15p threshold cancelled only at 26p, and a 20p threshold never cancelled up to 30p.
+- **Penalty = 0.** It would turn the removed import into a phantom saving, and the plan would put token exports over slots just to cancel them.
 
 **Tests (test-first).**
 
 - 0 keeps the current table and penalty (regression).
 - Above 0, a slot whose export rate is below the threshold is not cancellable, and one at or above it is.
 - A forced slot passes the gate whatever its rate.
-- Above 0, `penalty_rate` equals the threshold.
+- Above 0, `penalty_rate` equals `max(rate_min_base, 0)`.
+- End to end: a 20p threshold cancels a 7p slot under a 20p export.
 - Python and kernel predictions agree with the threshold set (the existing parity test pattern).
 
 ## Left to the builder

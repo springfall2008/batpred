@@ -28,7 +28,8 @@ CAR_CANCEL_MAX_SLOTS = 64
 # The buy-back penalty on each cancelled kWh is rate_max_base times this. Without a margin a slot already at the peak
 # rate costs nothing to cancel, and the plan cancels it through an export of next to nothing just to stop the battery
 # holding for the car, ignoring that the car's later charge holds it again. The penalty is also charged on at least the
-# car's full charge rate over the slot (floor_kw), as the battery it frees grows with the slot's length, not its energy
+# car's full charge rate over the slot (floor_kw), as the battery it frees grows with the slot's length, not its energy.
+# With car_charging_cancel_export_rate above 0 the penalty is the cheapest base import rate instead (see build_car_cancel_table())
 CAR_CANCEL_PENALTY_MARGIN = 1.1
 
 
@@ -112,7 +113,8 @@ class CarCancelTable:
     - need_mask: per step, the bits of the cancellable dispatches covering it (rounded out to half hours).
     - trusted: per step, 1 when a dispatch that cannot be cancelled covers it, so its rate stays cheap.
     - revert_rate: per step, rate_max_base where a cancelled dispatch would go back to peak, else -1.
-    - penalty_rate: what each cancelled kWh costs to buy back, rate_max_base times CAR_CANCEL_PENALTY_MARGIN.
+    - penalty_rate: what each cancelled kWh costs to buy back, rate_max_base times CAR_CANCEL_PENALTY_MARGIN, or the
+      cheapest base import rate (never below 0) when car_charging_cancel_export_rate is above 0.
     - floor_kw: per slot, the car's charge rate; a cancelled step is charged the penalty on at least this.
     """
 
@@ -184,7 +186,14 @@ def build_car_cancel_table(base, car_slots_model, slots):
                     trusted[k] = 1
 
     peak_rate = float(base.rate_max_base)
-    penalty_rate = peak_rate * CAR_CANCEL_PENALTY_MARGIN
+    # With an export rate threshold above 0, car_cancel_slots() has already dropped the slots exporting below it, and the
+    # car is assumed to charge again later at the tariff's cheapest rate. The prediction never replans that later charge,
+    # so the energy is added back at that rate: dropping the slot's import with nothing added back would be a phantom
+    # saving the plan would chase with token exports. Never below 0, so a negative rate cannot make a cancel a gain
+    if base.car_cancel_export_rate() > 0:
+        penalty_rate = max(float(base.rate_min_base), 0.0)
+    else:
+        penalty_rate = peak_rate * CAR_CANCEL_PENALTY_MARGIN
     revert_rate = [-1.0] * n_steps
     if not base.dispatch_billing_window():
         io_adjusted = base.io_adjusted

@@ -761,6 +761,48 @@ def test_valuation_ready_time_not_free(my_predbat):
         _assert_close("cost", cancelled[0], no_car[0])
 
 
+def _penalty_with_threshold(my_predbat, threshold, rate_min_base=OFF_PEAK):
+    """Cancel a 7p car slot under a 25p export with the threshold set; return the table and the metric_keep rise over no car."""
+    saved_rate = my_predbat.get_arg(EXPORT_RATE_SETTING, 0.0)
+    saved_min = my_predbat.rate_min_base
+    try:
+        with _engine_scenario(my_predbat):
+            _set_export_rate(my_predbat, threshold)
+            my_predbat.rate_min_base = rate_min_base
+            my_predbat.rate_import = {minute: (OFF_PEAK if 1080 <= minute < 1110 else PEAK) for minute in range(MINUTES_NOW + HORIZON)}
+            my_predbat.rate_export = {minute: (25.0 if 1080 <= minute < 1110 else 0.0) for minute in range(MINUTES_NOW + HORIZON)}
+            my_predbat.car_charging_slots = [[_car(1080, 1110, octopus=False)]]
+            window = [{"start": 1080, "end": 1110}]
+            cancelled, table = _predict(my_predbat, window)
+            my_predbat.car_charging_slots = [[]]
+            no_car, _ = _predict(my_predbat, window, with_table=False)
+            return table, cancelled[8] - no_car[8]
+    finally:
+        _set_export_rate(my_predbat, saved_rate)
+        my_predbat.rate_min_base = saved_min
+
+
+def test_penalty_threshold(my_predbat):
+    """With a threshold set the car's energy is bought back at the cheapest import rate, where it will charge again."""
+    table, rise = _penalty_with_threshold(my_predbat, 20.0)
+    assert table is not None and table.penalty_rate == OFF_PEAK, table and table.penalty_rate
+    _assert_close("metric_keep rise", rise, CAR_KWH * OFF_PEAK)
+
+
+def test_penalty_threshold_zero(my_predbat):
+    """With the threshold at 0 the buy-back stays at the margin over peak, whatever the cheapest rate."""
+    table, rise = _penalty_with_threshold(my_predbat, 0.0)
+    assert table is not None and table.penalty_rate == PENALTY, table and table.penalty_rate
+    _assert_close("metric_keep rise", rise, CAR_KWH * PENALTY)
+
+
+def test_penalty_negative_min_rate(my_predbat):
+    """A negative cheapest rate (Agile) buys back at 0, so cancelling a slot is never a gain in itself."""
+    table, rise = _penalty_with_threshold(my_predbat, 20.0, rate_min_base=-5.0)
+    assert table is not None and table.penalty_rate == 0.0, table and table.penalty_rate
+    _assert_close("metric_keep rise", rise, 0.0)
+
+
 MARGINAL_NAMES = (
     "prediction",
     "charge_limit_best",
@@ -888,12 +930,13 @@ def _plan_scenario(export_rate, octopus=False, slot_rate=OFF_PEAK):
     }
 
 
-def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=frozenset({0}), holdable=None, best_keep=None, freeze=False, export_calls=None, slot_rate=OFF_PEAK):
+def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=frozenset({0}), holdable=None, best_keep=None, freeze=False, export_calls=None, slot_rate=OFF_PEAK, export_rate_threshold=0.0):
     """
     Plan the scenario on a fresh PredBat with the switch on; return it and the cancellable slots. The car is
     Predbat-led unless planned says otherwise, and holdable is car_force_holdable. best_keep, a list, gets the
     metric_keep of every save="best" run. freeze turns set_export_freeze on, and export_calls, a list, gets
     (start, end, allow_freeze, freeze_only) for every optimise_export() call, with the window as it is tried.
+    export_rate_threshold sets car_charging_cancel_export_rate.
     """
     # Imported here: unit_test imports this module, so a top level import would be circular
     from unit_test import create_predbat
@@ -910,6 +953,7 @@ def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=f
         apply_scenario_to_predbat(plan_predbat, _plan_scenario(export_rate, octopus=octopus, slot_rate=slot_rate))
         plan_predbat.battery_rate_max_export = 10.0 / 60.0
         plan_predbat.rate_max_base = PEAK
+        plan_predbat.rate_min_base = OFF_PEAK
         plan_predbat.car_charging_now_slots = [[]]
         plan_predbat.car_planned_by_predbat = set(planned)
         plan_predbat.car_force_holdable = dict(holdable or {})
@@ -926,6 +970,7 @@ def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=f
         plan_predbat.plan_valid = False
         plan_predbat.debug_enable = False
         _set_switch(plan_predbat, switch)
+        _set_export_rate(plan_predbat, export_rate_threshold)
         if publish_calls is not None:
             real_publish = plan_predbat.publish_car_plan
             plan_predbat.publish_car_plan = lambda **kwargs: (publish_calls.append(kwargs), real_publish(**kwargs))[1]
@@ -1008,6 +1053,31 @@ def test_valuation_peak_slot_not_cancelled():
     plan_predbat, slots = _plan(5.0, slot_rate=PEAK)
     assert slots, "the slot should be cancellable"
     assert cancelled_mask(slots, plan_predbat.export_window_best, plan_predbat.export_limits_best) == 0, "the peak-rate slot was cancelled: {}".format(_exports_over_slot(plan_predbat))
+
+
+def test_valuation_threshold_cancels():
+    """
+    The case the setting is for: a 20p export over a 7p car slot does not pay against buying back at 33p a kWh, but with
+    a 20p threshold the car's energy is bought back at the 7p cheapest rate and exporting the spare battery wins.
+    """
+    plan_predbat, slots = _plan(20.0, export_rate_threshold=20.0)
+    assert slots, "the slot should be cancellable"
+    assert _exports_over_slot(plan_predbat), "no target export over the slot: {}".format(list(zip(plan_predbat.export_window_best, plan_predbat.export_limits_best)))
+    assert cancelled_mask(slots, plan_predbat.export_window_best, plan_predbat.export_limits_best) == 1
+
+
+def test_valuation_threshold_above_export():
+    """A threshold above the slot's 20p export rate leaves it uncancellable, so no export is planned over it."""
+    plan_predbat, slots = _plan(20.0, export_rate_threshold=25.0)
+    assert slots == [], slots
+    assert not _exports_over_slot(plan_predbat), "a target export over the slot: {}".format(_exports_over_slot(plan_predbat))
+
+
+def test_valuation_threshold_zero_still_loses():
+    """With the threshold at 0 a 20p export still loses to buying the car's energy back at 33p, as before the setting."""
+    plan_predbat, slots = _plan(20.0)
+    assert slots, "the slot should be cancellable"
+    assert cancelled_mask(slots, plan_predbat.export_window_best, plan_predbat.export_limits_best) == 0, "cancelled: {}".format(_exports_over_slot(plan_predbat))
 
 
 def test_no_freeze_over_cancellable_slot():
@@ -1468,11 +1538,17 @@ def run_car_cancel_tests(my_predbat):
     test_penalty_floor_respects_car_full(my_predbat)
     test_penalty_floor_uncancelled_slot_unchanged(my_predbat)
     test_valuation_ready_time_not_free(my_predbat)
+    test_penalty_threshold(my_predbat)
+    test_penalty_threshold_zero(my_predbat)
+    test_penalty_negative_min_rate(my_predbat)
     test_switch_off_identical(my_predbat)
     test_marginal_costs_keep_cancellation(my_predbat)
     test_valuation_saving_session_wins()
     test_valuation_normal_export_loses()
     test_valuation_peak_slot_not_cancelled()
+    test_valuation_threshold_cancels()
+    test_valuation_threshold_above_export()
+    test_valuation_threshold_zero_still_loses()
     test_no_freeze_over_cancellable_slot()
     test_plan_republishes_car_plan_only_when_enabled()
     test_cancel_set_consistent()

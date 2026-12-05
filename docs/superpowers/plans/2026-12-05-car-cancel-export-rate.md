@@ -2,12 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A `car_charging_cancel_export_rate` setting (p/kWh, default 0). Above 0, it only lets a car slot be cancelled when the export rate during it reaches the threshold, and it values the car's energy at the threshold rather than at 1.1 x peak.
+**Goal:** A `car_charging_cancel_export_rate` setting (p/kWh, default 0). Above 0, it only lets a car slot be cancelled when the export rate during it reaches the threshold, and it values the car's energy at the cheapest import rate, `max(rate_min_base, 0)`, rather than at 1.1 x peak.
 
 **Architecture:**
 - A new `PredBat.car_cancel_export_rate()` reads and clamps the setting.
 - `car_cancel_slots()` (plan.py) drops slots whose export rate is below the threshold. The plan, the export gate (`car_cancel_keys`) and the published `cancelled_for_export` attribute already derive from this, so they stay in agreement.
-- `build_car_cancel_table()` (car_cancel.py) uses the threshold as `penalty_rate`. It is still one scalar, so the C++ kernel is unchanged.
+- `build_car_cancel_table()` (car_cancel.py) uses `max(rate_min_base, 0)` as `penalty_rate` when the threshold is set. It is still one scalar, so the C++ kernel is unchanged.
 
 **Tech Stack:** Python 3, the Predbat test harness (`coverage/run_all`), MkDocs docs.
 
@@ -121,7 +121,9 @@ git commit -m "feat(car): only cancel a car slot when the export rate reaches ca
 
 ---
 
-### Task 2: Buy-back priced at the threshold
+### Task 2: Buy-back priced at the cheapest import rate
+
+> Revised 2026-12-05 after the first build: the penalty is `max(rate_min_base, 0)`, not the threshold (see the spec's "Rejected during build"). The tests assert penalty_rate == the cheapest rate (OFF_PEAK in the fixtures), and `test_penalty_negative_min_rate` asserts a negative rate_min_base gives 0.
 
 **Files:**
 - Modify: `apps/predbat/car_cancel.py`, in `build_car_cancel_table()` (about line 186) and the `CarCancelTable` docstring line for `penalty_rate`
@@ -130,7 +132,7 @@ git commit -m "feat(car): only cancel a car slot when the export rate reaches ca
 
 **Interfaces:**
 - Consumes: `base.car_cancel_export_rate() -> float` (Task 1).
-- Produces: `CarCancelTable.penalty_rate` is `threshold` when `threshold > 0`, otherwise `rate_max_base * CAR_CANCEL_PENALTY_MARGIN`.
+- Produces: `CarCancelTable.penalty_rate` is `max(rate_min_base, 0)` when `threshold > 0`, otherwise `rate_max_base * CAR_CANCEL_PENALTY_MARGIN`.
 - `_plan(...)` in the tests gains a keyword argument, `export_rate_threshold=0.0`. It sets the setting through `expose_config` before `calculate_plan`.
 
 - [ ] **Step 1: Run impact analysis**
@@ -148,7 +150,7 @@ def test_penalty_threshold_zero(my_predbat):
     # Same with threshold 0: table.penalty_rate == PENALTY
 
 def test_valuation_threshold_cancels():
-    # _plan(20.0, export_rate_threshold=15.0): _exports_over_slot non-empty and cancelled_mask(...) == 1
+    # _plan(20.0, export_rate_threshold=20.0): _exports_over_slot non-empty and cancelled_mask(...) == 1
 
 def test_valuation_threshold_above_export():
     # _plan(20.0, export_rate_threshold=25.0): slots == [] and no export over the slot
