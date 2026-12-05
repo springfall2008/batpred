@@ -10,7 +10,7 @@ Some users want a simpler rule: cancel the car slot when the export rate during 
 
 - A new setting, `car_charging_cancel_export_rate` (p/kWh), defaulting to 0.
 - 0 keeps today's behaviour exactly: no gate, buy-back at 1.1 x `rate_max_base`.
-- Above 0, a slot can be cancelled only when the export rate during it reaches the threshold. The car's energy is then valued at the cheapest import rate, where it will recharge, so the cancel itself costs about nothing and the plan only weighs the export against keeping the battery.
+- Above 0, a slot can be cancelled only when the export rate during it reaches the threshold. The car's energy is then valued at about its own slot price, so the cancel itself costs little and the plan mainly weighs the export against keeping the battery.
 
 ## Non-goals and anti-goals
 
@@ -50,6 +50,18 @@ The docs must explain:
 - A slot dearer than the cheapest rate shows a real saving when cancelled.
 - `floor_kw` still applies.
 - It is still one scalar, so the kernel is unchanged.
+
+**Revised after the final review:** the buy-back is `max(rate_min_base, dearest non-forced cancellable slot's import rate x CAR_CANCEL_PENALTY_MARGIN, 0)`, chosen by the maintainer as option A.
+
+- With `rate_min_base` alone, a slot priced above it (Agile, or a Predbat slot outside the cheapest band) was a gain to cancel, and a token export cancelled it.
+- Without the margin, a 30p slot under a 1p export was still cancelled, because the cancel frees the battery hold for the house.
+- A per-slot buy-back price (option B) would be exact, but needs a kernel ABI change.
+
+Also fixed in that pass:
+
+- The gate scans from `max(slot.start, minutes_now)`.
+- The threshold is read once per plan and passed to both functions.
+- Compare sets `rate_min_base` and `rate_max_base` per tariff.
 
 **Rejected during build:**
 

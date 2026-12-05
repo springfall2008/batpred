@@ -29,7 +29,8 @@ CAR_CANCEL_MAX_SLOTS = 64
 # rate costs nothing to cancel, and the plan cancels it through an export of next to nothing just to stop the battery
 # holding for the car, ignoring that the car's later charge holds it again. The penalty is also charged on at least the
 # car's full charge rate over the slot (floor_kw), as the battery it frees grows with the slot's length, not its energy.
-# With car_charging_cancel_export_rate above 0 the penalty is the cheapest base import rate instead (see build_car_cancel_table())
+# With car_charging_cancel_export_rate above 0 the penalty is the dearest cancellable slot's import rate times this margin,
+# or the cheapest base import rate if higher, instead (see build_car_cancel_table())
 CAR_CANCEL_PENALTY_MARGIN = 1.1
 
 
@@ -113,8 +114,9 @@ class CarCancelTable:
     - need_mask: per step, the bits of the cancellable dispatches covering it (rounded out to half hours).
     - trusted: per step, 1 when a dispatch that cannot be cancelled covers it, so its rate stays cheap.
     - revert_rate: per step, rate_max_base where a cancelled dispatch would go back to peak, else -1.
-    - penalty_rate: what each cancelled kWh costs to buy back, rate_max_base times CAR_CANCEL_PENALTY_MARGIN, or the
-      cheapest base import rate (never below 0) when car_charging_cancel_export_rate is above 0.
+    - penalty_rate: what each cancelled kWh costs to buy back, rate_max_base times CAR_CANCEL_PENALTY_MARGIN, or, when
+      car_charging_cancel_export_rate is above 0, the highest of the cheapest base import rate, the dearest non-forced
+      cancellable slot's import rate (slot_import_rate()) times CAR_CANCEL_PENALTY_MARGIN, and 0.
     - floor_kw: per slot, the car's charge rate; a cancelled step is charged the penalty on at least this.
     """
 
@@ -139,9 +141,23 @@ def step_range(minutes_now, n_steps, start, end):
     return range(first, last)
 
 
-def build_car_cancel_table(base, car_slots_model, slots):
+def slot_import_rate(base, car_slot):
+    """
+    The dearest rate a car slot buys its energy at from now on: the step's import rate, or for an Octopus dispatch
+    its average if higher, as a dispatch above the cap is billed at that (the prediction's car_rate_premium).
+    """
+    rate_import = base.rate_import
+    rate = max((rate_import.get(minute, 0) for minute in range(max(car_slot["start"], base.minutes_now), car_slot["end"], PREDICT_STEP)), default=0)
+    if car_slot.get("octopus", False):
+        rate = max(rate, car_slot.get("average", 0))
+    return float(rate)
+
+
+def build_car_cancel_table(base, car_slots_model, slots, threshold=None):
     """
     The cancel table for this plan, or None when no slot can be cancelled.
+
+    threshold is the car_charging_cancel_export_rate the slots were gated on, read from the base when None.
 
     car_slots_model is the list the prediction models (car_charging_slots_model()), which slots index into.
     A dispatch is a slot marked octopus. A step reverts to rate_max_base only when it is io_adjusted, outside
@@ -188,10 +204,16 @@ def build_car_cancel_table(base, car_slots_model, slots):
     peak_rate = float(base.rate_max_base)
     # With an export rate threshold above 0, car_cancel_slots() has already dropped the slots exporting below it, and the
     # car is assumed to charge again later at the tariff's cheapest rate. The prediction never replans that later charge,
-    # so the energy is added back at that rate: dropping the slot's import with nothing added back would be a phantom
-    # saving the plan would chase with token exports. Never below 0, so a negative rate cannot make a cancel a gain
-    if base.car_cancel_export_rate() > 0:
-        penalty_rate = max(float(base.rate_min_base), 0.0)
+    # so the energy is added back: dropping the slot's import with nothing added back would be a phantom saving the plan
+    # would chase with token exports. Added back at no less than the dearest slot's own rate plus the margin, so no slot
+    # is cheaper to cancel than to keep: without the margin a cancel nets to nothing but still frees the battery from
+    # holding for the car, which a token export would buy. A cheaper slot costs a little more to cancel, the cautious
+    # side. Never below 0. A forced slot is cancelled in every plan, so its rate cannot change a decision and does not count
+    if threshold is None:
+        threshold = base.car_cancel_export_rate()
+    if threshold > 0:
+        dearest_slot = max((slot_import_rate(base, car_slots_model[slot.car_n][slot.index]) for slot in slots if not slot.forced), default=0.0)
+        penalty_rate = max(float(base.rate_min_base), dearest_slot * CAR_CANCEL_PENALTY_MARGIN, 0.0)
     else:
         penalty_rate = peak_rate * CAR_CANCEL_PENALTY_MARGIN
     revert_rate = [-1.0] * n_steps
