@@ -3222,14 +3222,33 @@ class GatewayMQTT(ComponentBase):
                 self._inverter_reset_done.add(serial)
                 self.log(f"Info: GatewayMQTT: inverter_reset sent for inverter {serial}")
 
+    def _slot_serials(self):
+        """{PredBat inverter slot: hub serial} for the units the hub drives.
+
+        The discovery coordinator places each unit's record (gateway:{serial}) in a slot and keeps it there, after any
+        inverter configured by hand, so slot N is the serial its slot map gives - not the Nth of the sorted
+        _inverter_slot_serials. Until a pass has given the hub's units a slot (or with no coordinator), slot N is the Nth
+        chosen serial, as automatic_config() bound them before discovery configured the hub.
+        """
+        chosen = set(self._inverter_slot_serials)
+        slot_of = {}
+        try:
+            slot_of = self.discovery_slot_map()
+        except Exception:
+            slot_of = {}
+        placed = {slot: device_id[len("gateway:") :] for device_id, slot in slot_of.items() if isinstance(device_id, str) and device_id.startswith("gateway:") and device_id[len("gateway:") :] in chosen and isinstance(slot, int)}
+        if placed:
+            return placed
+        return dict(enumerate(self._inverter_slot_serials))
+
     def _inverter_rate_caps(self):
         """Return {serial: (charge_w, discharge_w)} - the rate cap of each inverter the hub drives.
 
         The cap is the inverter's own battery_rate_max_charge / discharge, which is already
         limited by inverter_limit_charge / inverter_limit_discharge and battery_rate_max.
 
-        Which serial an inverter is comes from auto-config, which binds PredBat inverter slot N
-        to a hub inverter (_inverter_slot_serials). An inverter of another type has no hub slot
+        Which serial an inverter is comes from the slot the discovery coordinator gave each hub
+        unit (_slot_serials()). An inverter of another type has no hub slot
         and is left out, as is one whose limits PredBat has not read yet - a cap of 0 would
         tell the hub there is no cap.
         """
@@ -3237,32 +3256,34 @@ class GatewayMQTT(ComponentBase):
         if not isinstance(inverters, (list, tuple)):
             return {}
         caps = {}
+        serial_at = self._slot_serials()
         for inverter in inverters:
             slot = getattr(inverter, "id", None)
-            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or not 0 <= slot < len(self._inverter_slot_serials):
+            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or slot not in serial_at:
                 continue
             charge_cap_w = int(round((inverter.battery_rate_max_charge or 0) * MINUTE_WATT))
             discharge_cap_w = int(round((inverter.battery_rate_max_discharge or 0) * MINUTE_WATT))
             if charge_cap_w <= 0 or discharge_cap_w <= 0:
                 continue
-            caps[self._inverter_slot_serials[slot]] = (charge_cap_w, discharge_cap_w)
+            caps[serial_at[slot]] = (charge_cap_w, discharge_cap_w)
         return caps
 
     def _driven_serials(self):
         """Return the sorted serials of the inverters PredBat drives through the hub.
 
-        Auto-config binds PredBat inverter slot N to a hub inverter (_inverter_slot_serials);
+        The discovery coordinator gives each hub unit a PredBat inverter slot (_slot_serials());
         an inverter of another type has no hub slot and is left out.
         """
         inverters = getattr(self.base, "inverters", None)
         if not isinstance(inverters, (list, tuple)):
             return []
         serials = set()
+        serial_at = self._slot_serials()
         for inverter in inverters:
             slot = getattr(inverter, "id", None)
-            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or not 0 <= slot < len(self._inverter_slot_serials):
+            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or slot not in serial_at:
                 continue
-            serial = self._inverter_slot_serials[slot]
+            serial = serial_at[slot]
             if serial:
                 serials.add(serial)
         return sorted(serials)

@@ -2267,8 +2267,9 @@ class _LegacyApplyingCoordinator:
     """
 
     def __init__(self, gw):
-        """Apply for this gateway."""
+        """Apply for this gateway; no pass has given a slot yet."""
         self.gw = gw
+        self.slot_map = {}
 
     def allow_automatic(self, component_name, **options):
         """Write the old configuration and accept the opt-in."""
@@ -6219,6 +6220,32 @@ class TestCheckRateCaps:
             ("set_rate_cap", {"serial": "CH2330G098", "charge_cap_w": 3000, "discharge_cap_w": 3600}),
             ("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 2600, "discharge_cap_w": 5000}),
         ]
+
+    def test_caps_follow_the_coordinator_slots(self):
+        """The discovery coordinator keeps a slot when a unit joins, so slot N is the serial its slot map says, not the Nth sorted serial."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["CH2330G098", "FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:CH2330G098": 1, "gateway:FD2321G797": 0}
+        gw.base.inverters = [self._inverter(0, 3000, 3600), self._inverter(1, 2600, 5000)]
+
+        self._run(gw._check_rate_caps())
+
+        assert sorted(gw._published, key=lambda sent: sent[1]["serial"]) == [
+            ("set_rate_cap", {"serial": "CH2330G098", "charge_cap_w": 2600, "discharge_cap_w": 5000}),
+            ("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 3000, "discharge_cap_w": 3600}),
+        ], gw._published
+
+    def test_cap_for_a_hub_inverter_after_a_manual_slot(self):
+        """A hand-configured inverter of another make holds slot 0, so the hub's only inverter is slot 1 and still gets its cap."""
+        gw = self._make_gateway()
+        gw._inverter_slot_serials = ["FD2321G797"]
+        gw.discovery_slot_map = lambda: {"gateway:FD2321G797": 1}
+        gw.base.inverters = [self._inverter(0, 4000, 4000, inverter_type="GE"), self._inverter(1, 2600, 5000)]
+
+        self._run(gw._check_rate_caps())
+
+        assert gw._published == [("set_rate_cap", {"serial": "FD2321G797", "charge_cap_w": 2600, "discharge_cap_w": 5000})], gw._published
+        assert gw._driven_serials() == ["FD2321G797"]
 
     def test_serial_follows_the_slot_not_list_order(self):
         """The serial comes from the inverter's slot id, whatever order PredBat lists its inverters in."""
