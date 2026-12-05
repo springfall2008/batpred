@@ -2833,6 +2833,7 @@ APPS_SCHEMA = {
     "ge_cloud_evc_direct": {"type": "boolean"},
     "ge_cloud_inverter_control": {"type": "boolean"},
     "ge_cloud_poll_settings": {"type": "boolean"},
+    "ge_cloud_status_poll_minutes": {"type": "integer", "min": 5, "max": 30},
     "ge_cloud_automatic_shared_ct": {"type": "boolean"},
     "ge_cloud_automatic_split_ct": {"type": "boolean"},
     "ge_cloud_automatic_split_pv": {"type": "boolean"},

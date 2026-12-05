@@ -45,7 +45,7 @@ from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_c
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
-from control_monitor import MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
 """
 Execute Predbat plan
@@ -614,7 +614,10 @@ class Execute:
             mode, start_minutes, end_minutes, target_percent = slot
             slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
             slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
-            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now)
+            # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
+            # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
+            grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
+            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
 
     def expected_battery_rates(self, inverter):
         """

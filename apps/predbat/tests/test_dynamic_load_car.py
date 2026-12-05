@@ -1771,6 +1771,119 @@ def _run_force_hold(my_predbat):
     return failed
 
 
+def _run_stale_load(my_predbat):
+    """
+    A cloud inverter polled every 15 minutes (#6471): a low window with no reading newer than its start is no evidence,
+    so the reading from before a dispatch cannot cancel a car that has started charging. A grace period already running is
+    kept through such a window, and the next newer reading decides it.
+    """
+    failed = False
+    dispatch = [{"start": 840, "end": 960, "kwh": 14.0, "octopus": True}]
+    had_skew = "clock_skew" in my_predbat.args
+    saved_skew = my_predbat.args.pop("clock_skew", None)
+    saved_reading_at = my_predbat.load_reading_at
+    try:
+        midnight = my_predbat.midnight_utc
+
+        print("Test 80: low load and no reading since before the dispatch does not cancel")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        # The last poll was at 13:59, before the dispatch started at 14:00
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=839), 2100)}
+        for minute in (845, 850, 855):
+            changed = _cycle(my_predbat, minute, slots=dispatch)
+            failed |= _check("t80 {} not cancelled".format(minute), (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t80 no clock", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+
+        print("Test 81: a newer low reading starts the grace period, a stale window keeps it, the next newer low reading cancels")
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        since = my_predbat.dynamic_load_car_since.get(0)
+        failed |= _check("t81 clock started", since == midnight + timedelta(minutes=855), "since {}".format(since))
+        for minute in (860, 865):
+            changed = _cycle(my_predbat, minute, slots=dispatch)
+            failed |= _check("t81 {} kept".format(minute), (not changed) and my_predbat.dynamic_load_car_since.get(0) == since, "changed {} since {}".format(changed, my_predbat.dynamic_load_car_since.get(0)))
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
+        changed = _cycle(my_predbat, 870, slots=dispatch)
+        failed |= _check("t81 cancelled", changed and _kwh(my_predbat) == [0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+
+        print("Test 82: a newer reading that is not low ends the grace period")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        _cycle(my_predbat, 860, slots=dispatch)
+        my_predbat.load_last_period = 7.0
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=869), 2100)}
+        changed = _cycle(my_predbat, 870, slots=dispatch)
+        failed |= _check("t82 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t82 clock cleared", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+
+        print("Test 83: the window is on the real clock - load_minutes is built from the skewed now against real history times")
+        my_predbat.args["clock_skew"] = 2
+        _at(my_predbat, 870)
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        failed |= _check("t83 fresh", my_predbat.dynamic_load_car_load_age() == "fresh", my_predbat.dynamic_load_car_load_age())
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=864, seconds=30), 2100)}
+        failed |= _check("t83 awaiting", my_predbat.dynamic_load_car_load_age() == "awaiting", my_predbat.dynamic_load_car_load_age())
+        my_predbat.args.pop("clock_skew", None)
+        my_predbat.load_reading_at = {}
+        failed |= _check("t83 no cloud source", my_predbat.dynamic_load_car_load_age() == "fresh")
+
+        print("Test 83b: a component thread adding or removing its entry mid-check does not break the check")
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=865, seconds=30), 2100)}
+        expected = my_predbat.dynamic_load_car_load_age()
+        real_minutes_of = my_predbat.dynamic_load_car_minutes_of
+
+        def minutes_of_while_inserting(read_at):
+            """Stand in for the GE Cloud thread writing the dict while the plan thread is part way through it."""
+            my_predbat.load_reading_at["other"] = (read_at, 2100)
+            return real_minutes_of(read_at)
+
+        my_predbat.dynamic_load_car_minutes_of = minutes_of_while_inserting
+        try:
+            age = my_predbat.dynamic_load_car_load_age()
+            failed |= _check("t83b concurrent write", age == expected, "{} expected {}".format(age, expected))
+        except RuntimeError as e:
+            failed |= _check("t83b concurrent write", False, "raised {}".format(e))
+        finally:
+            del my_predbat.dynamic_load_car_minutes_of
+
+        print("Test 84: a source that has stopped reporting is no evidence, and restarts a running grace period")
+        _reset(my_predbat)
+        _sensor(my_predbat, None)
+        my_predbat.car_energy_reported_load = True
+        my_predbat.car_charging_threshold = 6.0 / 60.0
+        my_predbat.battery_rate_max_discharge = 8.0 / 60.0
+        my_predbat.load_last_period = 0.6
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=854), 2100)}
+        _cycle(my_predbat, 855, slots=dispatch)
+        failed |= _check("t84 clock started", my_predbat.dynamic_load_car_since.get(0) is not None, str(my_predbat.dynamic_load_car_since))
+        # 35 minutes on with no newer reading (a 429 hold, say): down
+        changed = _cycle(my_predbat, 895, slots=dispatch)
+        failed |= _check("t84 down", my_predbat.dynamic_load_car_load_age() == "down", my_predbat.dynamic_load_car_load_age())
+        failed |= _check("t84 not cancelled", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+        failed |= _check("t84 clock restarted", my_predbat.dynamic_load_car_since.get(0) is None, str(my_predbat.dynamic_load_car_since))
+        # The first reading after it is low: a fresh grace period, not an instant cancellation
+        my_predbat.load_reading_at = {"gecloud": (midnight + timedelta(minutes=899), 2100)}
+        changed = _cycle(my_predbat, 900, slots=dispatch)
+        failed |= _check("t84 fresh start", (not changed) and _kwh(my_predbat) == [14.0], "changed {} kwh {}".format(changed, _kwh(my_predbat)))
+    finally:
+        my_predbat.load_reading_at = saved_reading_at
+        my_predbat.args.pop("clock_skew", None)
+        if had_skew:
+            my_predbat.args["clock_skew"] = saved_skew
+    return failed
+
+
 def test_dynamic_load_car_not_charging(my_predbat):
     """
     Dynamic load cancels the car slots, and their cheap rate, while a car in its slot is not charging.
@@ -1785,6 +1898,7 @@ def test_dynamic_load_car_not_charging(my_predbat):
         failed = _run(my_predbat)
         failed |= _run_force_hold(my_predbat)
         failed |= _run_live_load(my_predbat)
+        failed |= _run_stale_load(my_predbat)
     finally:
         if had_load_power:
             my_predbat.args["load_power"] = saved_load_power

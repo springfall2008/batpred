@@ -444,8 +444,10 @@ class Plan:
         Whether car_n, inside a dispatch running dispatch_start to dispatch_end, is not charging at minute
         (exact) / now, and how long that must hold before its slots are cancelled.
 
-        Returns (not_charging, grace_minutes, timed_at): not_charging is True (not charging), False
-        (charging) or None (no evidence either way), and timed_at is the clock the grace is measured on.
+        Returns (not_charging, grace_minutes, timed_at, awaiting): not_charging is True (not charging), False
+        (charging) or None (no evidence either way), timed_at is the clock the grace is measured on, and awaiting
+        is True when there is no evidence only because the load test is waiting for a newer reading (see
+        dynamic_load_car_load_stale()) - a grace period already running is kept rather than restarted.
 
         car_charging_now is used whenever it names a real entity - a static literal in apps.yaml can never
         report the car stopping. An "unknown"/"unavailable" reading is no evidence, rather than a stop. A
@@ -464,41 +466,56 @@ class Plan:
         A low load_last_period alone is not enough where load_power is set: it lags a car that is still
         ramping up, and a cloud inverter's late readings, so a car at full power can read low (GH#5461).
         The live load has to be low too. Live load that is not low, or has no reading, makes a low window
-        no evidence either way - it neither cancels the car nor resumes it.
+        no evidence either way - it neither cancels the car nor resumes it. So does a low window with no reading
+        newer than its start from a cloud inverter polled less often than the plan runs (#6471), but that one
+        keeps a grace period running: the next newer reading decides it.
         """
         if self.dynamic_load_any_car_charging_now():
-            return False, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+            return False, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
         if car_n in self.dynamic_load_car_sensors:
             charging = self.car_charging_now_reading(car_n)
             if charging is None:
-                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
             if minute < dispatch_start + DYNAMIC_LOAD_CAR_START_MINUTES:
-                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
-            return True, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now
+                return None, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
+            return True, DYNAMIC_LOAD_CAR_SENSOR_MINUTES, now, False
         grid_now = self.midnight_utc + timedelta(minutes=self.minutes_now)
         if self.car_energy_reported_load:
             # No load history (e.g. a load_forecast-only install, where load_last_period is a hard-coded
             # 0) is not low load - it is no reading at all
             if self.minutes_now <= 5 or not self.load_minutes:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
             if self.minutes_now - PREDICT_STEP < dispatch_start or self.minutes_now > dispatch_end:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-            low = self.dynamic_load_car_load_low(car_n)
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
+            age = self.dynamic_load_car_load_age()
+            low = self.dynamic_load_car_load_low(car_n, age=age)
             if low is None:
-                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-            return low, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
-        return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now
+                return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, age == "awaiting"
+            return low, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
+        return None, DYNAMIC_LOAD_CAR_LOAD_MINUTES, grid_now, False
 
-    def dynamic_load_car_load_low(self, car_n, log=True):
+    def dynamic_load_car_load_low(self, car_n, log=True, age=None):
         """
         Whether the house load says car_n, inside the CT clamp, is not charging: True when load_last_period is
         low (see dynamic_load_classify()) and so is the live load, False when load_last_period is not low (the
         car may be charging), None when only the window is low - the live load is not, or has no reading, so it
-        is no evidence either way (see dynamic_load_car_evidence()). The caller checks the window is the one
-        it means. With log True the low reading is logged.
+        is no evidence either way (see dynamic_load_car_evidence()). A low window is also no evidence while the
+        load is from a cloud inverter that has not delivered a reading since the window began, or has stopped
+        reporting (see dynamic_load_car_load_age(), whose answer the caller can pass as age). The caller checks the
+        window is the one it means. With log True the low reading is logged.
         """
         if self.dynamic_load_classify() != "low":
             return False
+        if age is None:
+            age = self.dynamic_load_car_load_age()
+        if age != "fresh":
+            if log:
+                self.log(
+                    "Octopus Intelligent: car {} load last period {:.2f}kW is low, but {} - no evidence".format(
+                        car_n, self.load_last_period, "no new load reading has arrived since the window began" if age == "awaiting" else "the cloud load readings have stopped"
+                    )
+                )
+            return None
         live_configured, live_load = self.dynamic_load_car_live_load()
         live_low = not live_configured or (live_load is not None and live_load < self.dynamic_load_car_low_kw())
         if log:
@@ -508,6 +525,32 @@ class Plan:
                 )
             )
         return True if live_low else None
+
+    def dynamic_load_car_load_age(self):
+        """
+        How the house load the low-load test judges compares with its window (the PREDICT_STEP minutes up to
+        minutes_now): "fresh", "awaiting" or "down".
+
+        A cloud inverter that is polled less often than the plan runs (GE Cloud with ge_cloud_status_poll_minutes above 5, #6471)
+        records in load_reading_at, as (read_at, max_age_seconds), when its latest complete load reading was taken.
+        Until one taken after the window began arrives ("awaiting"), the load_today counter is flat across the window
+        and the live load is the reading from before it, so a car that started charging since would read as not
+        charging. A reading older than max_age_seconds means the source has stopped reporting ("down": a 429 hold,
+        access denied, the component stopped): still no evidence, but no grace period is carried across it either.
+        Sources that do not record a time are always "fresh".
+        """
+        age = "fresh"
+        window_start = self.minutes_now - PREDICT_STEP
+        # A copy: the GE Cloud component thread adds and removes its entry while the plan thread reads it
+        for read_at, max_age_seconds in list(self.load_reading_at.values()):
+            # load_minutes is built back from now_utc, which carries clock_skew, against the real timestamps of the
+            # history, so the window is midnight_utc + minutes_now on the real clock: no skew to take off
+            if self.dynamic_load_car_minutes_of(read_at) >= window_start:
+                continue
+            if (self.now_utc_real - read_at).total_seconds() > max_age_seconds:
+                return "down"
+            age = "awaiting"
+        return age
 
     def dynamic_load_any_car_charging_now(self):
         """
@@ -824,7 +867,7 @@ class Plan:
         if record:
             self.dynamic_load_car_run[car_n] = {"start": dispatch_start, "end": dispatch_end}
 
-        not_charging, grace_minutes, timed_at = self.dynamic_load_car_evidence(car_n, minute, now, dispatch_start, dispatch_end)
+        not_charging, grace_minutes, timed_at, awaiting = self.dynamic_load_car_evidence(car_n, minute, now, dispatch_start, dispatch_end)
         if not_charging is False:
             if record:
                 self.dynamic_load_car_since.pop(car_n, None)
@@ -858,9 +901,12 @@ class Plan:
             since = self.dynamic_load_car_since.setdefault(car_n, timed_at) if record else self.dynamic_load_car_since.get(car_n)
             if since is not None and (timed_at - since).total_seconds() >= grace_minutes * 60:
                 return True
-        elif record:
+        elif record and not awaiting:
             # No evidence: the car may have been charging through it, so a "not charging" reading after
-            # it starts a fresh grace period rather than counting the unknown stretch towards the old one
+            # it starts a fresh grace period rather than counting the unknown stretch towards the old one.
+            # Not while only waiting for a cloud inverter's next reading: the stretch is the same reading as
+            # the low one before it, and the next reading confirms or ends the grace period. A source that has
+            # stopped reporting ("down") does restart it, so a long gap never counts towards the grace period
             self.dynamic_load_car_since.pop(car_n, None)
         return cancelled
 
