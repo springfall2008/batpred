@@ -3825,8 +3825,8 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
     dummy_items["switch.scheduled_charge_enable"] = "on"
     my_predbat.args["inverter_type"] = ["GE"]
 
-    def run_update(component_names, inverter_id=0):
-        """Register the named inverter components, run one update of inverter inverter_id with no window data, return its two statuses (charge, export)."""
+    def run_update(component_names, inverter_id=0, bindings=None):
+        """Register the named inverter components (and the coordinator's bindings), run one update of inverter inverter_id with no window data, return its two statuses (charge, export)."""
         statuses = []
         original_record_status = my_predbat.record_status
 
@@ -3841,6 +3841,7 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
             for name in component_names:
                 my_predbat.components.components[name] = FakeInverterComponent(api_started=True, updated_recently=True)
                 my_predbat.components.component_tasks[name] = FakeComponentTask()
+            my_predbat.components.coordinator.bindings = bindings
             inv = Inverter(my_predbat, inverter_id)
             inv.sleep = dummy_sleep
             inv.inv_has_charge_enable_time = True
@@ -3869,6 +3870,24 @@ def test_window_warning_local_source(test_name, my_predbat, dummy_items):
             if "check the GivEnergy credentials" not in status:
                 print(f"ERROR: {test_name} - with a cloud source also active the credentials wording should stay, got: {status}")
                 failed = True
+
+        # The same mixed fleet once discovery has bound each slot: each inverter is judged by its own source
+        my_predbat.args["inverter_type"] = ["GE", "GE"]
+        mixed = {
+            "inverters": [
+                {"slot": 0, "origin": "discovered", "source": "givtcp", "settings": {}},
+                {"slot": 1, "origin": "discovered", "source": "gecloud", "settings": {}},
+            ]
+        }
+        for status in run_update(["gecloud", "givtcp"], inverter_id=0, bindings=mixed):
+            if local_hint not in status or "credentials" in status:
+                print(f"ERROR: {test_name} - inverter 0, bound to GivTCP REST, should get the GivTCP hint, got: {status}")
+                failed = True
+        for status in run_update(["gecloud", "givtcp"], inverter_id=1, bindings=mixed):
+            if "check the GivEnergy credentials" not in status:
+                print(f"ERROR: {test_name} - inverter 1, bound to GE Cloud, should get the credentials wording, got: {status}")
+                failed = True
+        my_predbat.args["inverter_type"] = ["GE"]
 
         # Window entities a component bound itself (in args, not in apps.yaml) and reporting nothing
         for key in window_keys:

@@ -160,13 +160,15 @@ class Inverter(BatteryCurve):
         the user to look at credentials for hardware they may not even own. Falls back to the
         active component names when the type has no display name.
 
-        The exception is when every active source is a local one such as GivTCP REST: the type's
-        name ("GivEnergy") then reads as its cloud, which that install is not using, so the
-        component is named instead (#6496).
+        The exception is when every source supplying this inverter is a local one such as GivTCP
+        REST: the type's name ("GivEnergy") then reads as its cloud, which that install is not
+        using, so the component is named instead (#6496). The sources are the component the
+        discovery coordinator bound to this slot, else every active one
+        (Components.inverter_sources_for()).
         """
         components = getattr(self.base, "components", None)
-        names = components.inverter_source_names() if components else []
-        if names and components.inverter_source_local_hint():
+        names = components.inverter_source_names(self.id) if components else []
+        if names and components.inverter_source_local_hint(self.id):
             # A local source (GivTCP REST) is named itself rather than by its type: "GivEnergy
             # returned no data" reads as the cloud, which a GivTCP install is not using (#6496).
             return ", ".join(names)
@@ -179,13 +181,14 @@ class Inverter(BatteryCurve):
         """
         What the user should go and check when a configured source returns no data.
 
-        Normally that is the named source's credentials. When every active inverter source is a local
-        one, such as GivTCP REST, there is no account or credentials to check, so it returns that
-        source's own local wording from COMPONENT_LIST's "inverter_hint" instead
-        (Components.inverter_source_local_hint(), #6496).
+        Normally that is the named source's credentials. When every source supplying this inverter
+        is a local one, such as GivTCP REST, there is no account or credentials to check, so it
+        returns that source's own local wording from COMPONENT_LIST's "inverter_hint" instead
+        (Components.inverter_source_local_hint(), #6496). The sources are the component the
+        discovery coordinator bound to this slot, else every active one.
         """
         components = getattr(self.base, "components", None)
-        local_hint = components.inverter_source_local_hint() if components else None
+        local_hint = components.inverter_source_local_hint(self.id) if components else None
         if local_hint:
             # A local source has no credentials or account to check, so it says what to check (#6496)
             return local_hint

@@ -408,6 +408,27 @@ def test_inverter_source_local_hint(my_predbat):
     assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "an EV-charger-only GE Cloud is not an inverter source"
     comps.components["gecloud"].inverter_source = True
     assert comps.inverter_source_local_hint() is None, "a cloud source alongside means not all local"
+    # Before the coordinator's first automatic pass (bindings None) each inverter gets the fleet-wide answer
+    assert comps.coordinator.bindings is None
+    assert comps.inverter_source_local_hint(0) is None, "with no bindings inverter 0 falls back to the fleet-wide answer"
+    assert sorted(comps.inverter_source_names(0)) == sorted([COMPONENT_LIST["givtcp"]["name"], COMPONENT_LIST["gecloud"]["name"]]), "with no bindings every active source is named"
+    # A mixed fleet: discovery bound slot 0 to GivTCP REST and slot 1 to GE Cloud, so each inverter is judged by its own source
+    comps.coordinator.bindings = {
+        "inverters": [
+            {"slot": 0, "origin": "discovered", "source": "givtcp", "settings": {}},
+            {"slot": 1, "origin": "discovered", "source": "gecloud", "settings": {}},
+            {"slot": 2, "origin": "manual", "source": None, "settings": {}},
+        ]
+    }
+    assert comps.inverter_source_local_hint(0) == COMPONENT_LIST["givtcp"]["inverter_hint"], "inverter 0 is bound to GivTCP REST, a local source"
+    assert comps.inverter_source_names(0) == [COMPONENT_LIST["givtcp"]["name"]], "inverter 0 names only its own source"
+    assert comps.inverter_source_local_hint(1) is None, "inverter 1 is bound to GE Cloud, which has credentials to check"
+    assert comps.inverter_source_names(1) == [COMPONENT_LIST["gecloud"]["name"]], "inverter 1 names only its own source"
+    # A hand-configured slot, a slot past the bindings and the fleet-wide call keep the fleet-wide answer
+    for inverter_id in (2, 3, None):
+        assert comps.inverter_source_local_hint(inverter_id) is None, "slot {} has no bound source, so the fleet-wide answer stands".format(inverter_id)
+        assert len(comps.inverter_source_names(inverter_id)) == 2, "slot {} has no bound source, so every active source is named".format(inverter_id)
+    comps.coordinator.bindings = None
     local = sorted(name for name, info in COMPONENT_LIST.items() if info.get("inverter_hint"))
     assert local == ["givtcp"], "only components with no account or credentials carry their own hint: {}".format(local)
     print("✓ Test passed: inverter_source_local_hint")

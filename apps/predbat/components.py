@@ -1279,9 +1279,27 @@ class Components:
         """
         return bool(self.active_inverter_sources())
 
-    def inverter_source_names(self):
-        """The display names of every active inverter component, for user-facing messages."""
-        return [info["name"] for info in self.active_inverter_sources()]
+    def inverter_source_names(self, inverter_id=None):
+        """The display names of the inverter components supplying inverter_id (see inverter_sources_for()), for user-facing messages."""
+        return [info["name"] for info in self.inverter_sources_for(inverter_id)]
+
+    def inverter_sources_for(self, inverter_id=None):
+        """
+        The COMPONENT_LIST entries of the components supplying inverter inverter_id.
+
+        When the coordinator's last automatic pass bound that slot to a component, that one
+        component: bindings["inverters"] holds one entry per slot, and its "slot" is the index
+        Inverter.id reads every per-inverter arg at. Otherwise - no inverter_id, no automatic pass
+        yet (bindings None), a hand-configured or free slot (source None), or a source not in the
+        registry - every active inverter source, as nothing maps that inverter to one of them.
+        """
+        if inverter_id is not None:
+            entries = (self.coordinator.bindings or {}).get("inverters", [])
+            entry = next((entry for entry in entries if entry.get("slot") == inverter_id), {})
+            info = COMPONENT_LIST.get(entry.get("source"))
+            if info:
+                return [info]
+        return self.active_inverter_sources()
 
     def active_inverter_sources(self):
         """
@@ -1293,16 +1311,17 @@ class Components:
         """
         return [COMPONENT_LIST[name] for name, component in self.components.items() if component and COMPONENT_LIST.get(name, {}).get("inverter", False) and serves_inverter(component)]
 
-    def inverter_source_local_hint(self):
+    def inverter_source_local_hint(self, inverter_id=None):
         """
-        What to check when every active inverter source is a local one, or None.
+        What to check when every source supplying inverter_id is a local one, or None.
 
         A local source such as GivTCP REST has no account or credentials, so "check the
         credentials" sends its user to the wrong place (#6496). Its registry entry carries its own
-        hint instead. None when no source is active, or when any active source is a cloud one,
-        so the caller keeps the credentials wording.
+        hint instead. The sources are inverter_sources_for(inverter_id): the component the
+        coordinator bound to that slot, else every active one. None when there is none, or when
+        any of them is a cloud one, so the caller keeps the credentials wording.
         """
-        hints = [info.get("inverter_hint") for info in self.active_inverter_sources()]
+        hints = [info.get("inverter_hint") for info in self.inverter_sources_for(inverter_id)]
         if hints and all(hints):
             return "; ".join(hints)
         return None
