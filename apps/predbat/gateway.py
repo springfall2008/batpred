@@ -22,6 +22,7 @@ from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MOD
 import pytz as _pytz
 
 from component_base import ComponentBase, writes
+from bindings import BINDING_SETTINGS, SITE_SETTINGS
 from coordinator import charger_with_stub_car, inverter_record
 from live_display import live_display_payload, validated_binding, visibility_payload
 
@@ -226,6 +227,11 @@ GATEWAY_CAPABILITIES = {
     "target_soc_used_for_discharge": False,
 }
 # Where the discovery record of each inverter in gateway_inverter_serial is kept (see _update_discovery)
+# The settings whose apps.yaml value wins over the hub's at every slot: every binding and site setting. On a hub site
+# the inverter settings are almost never set by hand, so a value apps.yaml gives (or a predbat.com override) is a
+# deliberate override. inverter_type and num_inverters are the coordinator's: a hub inverter only works as GWMQTT.
+GATEWAY_KEEP_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS | SITE_SETTINGS))
+
 GATEWAY_STORAGE_MODULE = "gateway"
 # How long a failed save of the discovery records waits before it is tried again
 GATEWAY_DISCOVERY_SAVE_RETRY_SECONDS = 5 * 60
@@ -420,6 +426,7 @@ class GatewayMQTT(ComponentBase):
     _pv_only_serials = ()
     _pv_only_counters = ()
     _coordinator_seen = False
+    _automatic_unavailable_warned = False
     _inverter_slot_serials = ()
     _slots_without_capacity = frozenset()
     _ev_last_soc = {}  # replaced, never changed in place
@@ -2491,32 +2498,23 @@ class GatewayMQTT(ComponentBase):
         return chargers, cars
 
     def automatic_config(self):
-        """Register gateway entities with PredBat's inverter model.
+        """Hand the hub's inverters to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Called on first telemetry and re-run when a new inverter serial appears
-        (see ``_needs_reconfigure``). Chooses the units it drives (``_choose_units``),
-        then writes the configuration ``_legacy_bindings`` describes, the settings that
-        are not bindings, and the EV charger as a car.
+        Called on first telemetry and re-run when a new inverter serial appears (see ``_needs_reconfigure``). Chooses
+        the units it drives (``_choose_units``), writes the settings that are not bindings, opts in to the coordinator
+        with every binding and site setting kept where apps.yaml gives it a value (GATEWAY_KEEP_USER_SETTINGS), files the
+        report, and registers the EV charger as a car. The hub never writes an inverter binding itself:
+        check_automatic_config() compares the coordinator's result with ``_legacy_bindings``. With no coordinator (a
+        bare base) it logs one warning and configures no inverter.
         """
         if not self._choose_units():
             return
         status = self._last_status
         num_inverters = len(self._inverter_slot_serials)
 
-        for setting, value in self._legacy_bindings().items():
-            self.set_arg(setting, value)
-
-        # EMS aggregate entities (GivEnergy EMS only)
         units = {inv.serial: inv for inv in status.inverters}
         inv0 = self._discovery_unit(self._inverter_slot_serials[0], units)
         if inv0.type == pb.INVERTER_TYPE_GIVENERGY_EMS and inv0.ems.num_inverters > 0:
-            pfx = f"{self.prefix}_gateway"
-            self.set_arg("ems_total_soc", f"sensor.{pfx}_ems_total_soc")
-            self.set_arg("ems_total_charge", f"sensor.{pfx}_ems_total_charge")
-            self.set_arg("ems_total_discharge", f"sensor.{pfx}_ems_total_discharge")
-            self.set_arg("ems_total_grid", f"sensor.{pfx}_ems_total_grid")
-            self.set_arg("ems_total_pv", f"sensor.{pfx}_ems_total_pv")
-            self.set_arg("ems_total_load", f"sensor.{pfx}_ems_total_load")
             self.log(f"Info: GatewayMQTT: EMS mode with {inv0.ems.num_inverters} sub-inverters")
 
         self.set_arg("givtcp_rest", None)
@@ -2525,8 +2523,14 @@ class GatewayMQTT(ComponentBase):
         self.set_arg("ge_cloud_data", False)
         self.set_arg("ge_cloud_direct", False)
 
-        # AC-coupled vs hybrid is not set here: build_discovery() reports hybrid on each record from
+        # AC-coupled vs hybrid is not set here either: build_discovery() reports hybrid on each record from
         # inv.model and the discovery coordinator sets the inverter_hybrid switch from the records
+        if self.allow_automatic_config(keep_user_settings=GATEWAY_KEEP_USER_SETTINGS, include_pv_only=True):
+            # The coordinator configures args when it has this component's report; file it now rather than at the end of the cycle
+            self.refresh_discovery()
+        elif not self._automatic_unavailable_warned:
+            self._automatic_unavailable_warned = True
+            self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
 
         # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
         # inverter config so a failure here never blocks battery control.

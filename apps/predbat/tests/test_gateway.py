@@ -441,6 +441,7 @@ class TestInjectEntities:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -1072,6 +1073,7 @@ class TestBoundEntitiesAreWritten:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -1208,6 +1210,7 @@ class TestDebugLogging:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {"gateway_debug": True}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._debug is True
@@ -1219,6 +1222,7 @@ class TestDebugLogging:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._debug is False
@@ -1931,7 +1935,10 @@ class TestDiscovery:
         for name, value in attrs.items():
             setattr(gw, name, value)
         gw._last_status = status
-        captured = self._contract().capture_automatic_config(gw)
+        # The hub configures through the coordinator, so what it would bind is _legacy_bindings(), which the test
+        # coordinator (_legacy_harness) writes on opt-in; the settings that are not bindings are the hub's own writes
+        gw.automatic_config()
+        captured = dict(gw._args)
         return gw, captured
 
     @staticmethod
@@ -2224,11 +2231,12 @@ class TestLegacyBindings:
         fixtures.append(("no battery size yet", TestAutomaticConfig()._basic_status(serial="CE123456789", capacity_wh=0), {}))
         return fixtures
 
-    def test_legacy_bindings_are_the_automatic_config_writes(self):
-        """For every layout, _legacy_bindings() equals the binding, site, inverter_type and num_inverters writes, value for value."""
+    def test_legacy_bindings_cover_every_layout(self):
+        """For every layout: inverter_type, num_inverters, the site setting and every None reset are there, and nothing that is not a binding."""
         from bindings import BINDING_SETTINGS, SITE_SETTINGS
 
         configured = BINDING_SETTINGS | SITE_SETTINGS | {"inverter_type", "num_inverters"}
+        resets = {"idle_start_time", "idle_end_time", "charge_rate_percent", "discharge_rate_percent", "pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"}
         for name, status, attrs in self._fixtures():
             gw = TestAutomaticConfig()._make_gateway()
             for attr, value in attrs.items():
@@ -2236,15 +2244,131 @@ class TestLegacyBindings:
             gw._last_status = status
             gw.automatic_config()
             assert gw._auto_configured, name
-            written = {key: value for key, value in gw._args.items() if key in configured}
             legacy = gw._legacy_bindings()
-            assert legacy == written, "{}: legacy {} written {}".format(name, sorted(set(legacy) ^ set(written)), [(key, legacy.get(key), written.get(key)) for key in sorted(written) if legacy.get(key) != written.get(key)])
+            assert set(legacy) <= configured, "{}: {}".format(name, sorted(set(legacy) - configured))
+            assert legacy["inverter_type"] == ["GWMQTT"] * legacy["num_inverters"], name
+            assert legacy["battery_temperature_history"].endswith("_battery_temperature"), name
+            assert all(legacy[setting] is None for setting in resets), name
+            assert len(legacy["soc_percent"]) == legacy["num_inverters"], name
 
     def test_legacy_bindings_empty_before_units_are_chosen(self):
         """Nothing is chosen yet, so there is nothing the old configuration would write."""
         gw = TestAutomaticConfig()._make_gateway()
         gw._last_status = TestAutomaticConfig()._basic_status()
         assert gw._legacy_bindings() == {}
+
+
+class _LegacyApplyingCoordinator:
+    """Stands in for the discovery coordinator in the hub's unit tests.
+
+    On each opt-in it writes what _legacy_bindings() describes through the gateway's own set_arg, as automatic_config()
+    did before discovery configured the hub, so the tests of how units are chosen keep reading the configuration from
+    args. The real coordinator's result is tested through it in test_discovery_automatic.py.
+    """
+
+    def __init__(self, gw):
+        """Apply for this gateway."""
+        self.gw = gw
+
+    def allow_automatic(self, component_name, **options):
+        """Write the old configuration and accept the opt-in."""
+        for setting, value in self.gw._legacy_bindings().items():
+            self.gw.set_arg(setting, value)
+        return True
+
+    def report(self, name, report):
+        """Reports are not needed here."""
+
+
+def _legacy_harness(gw):
+    """A base.components (a MagicMock, as before) whose coordinator writes the gateway's _legacy_bindings() on opt-in."""
+    from unittest.mock import MagicMock
+
+    components = MagicMock()
+    components.coordinator = _LegacyApplyingCoordinator(gw)
+    return components
+
+
+class _RecordingCoordinator:
+    """Stands in for the discovery coordinator: records each opt-in and report."""
+
+    def __init__(self):
+        """No opt-ins or reports yet."""
+        self.opt_ins = []
+        self.reports = []
+
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
+        """Record the opt-in and accept it."""
+        self.opt_ins.append({"component_name": component_name, "skip_settings": skip_settings, "keep_user_settings": keep_user_settings, "include_pv_only": include_pv_only, "reset_settings": reset_settings})
+        return True
+
+    def report(self, name, report):
+        """Record a filed report."""
+        self.reports.append((name, report))
+
+
+class TestDiscoveryOptIn:
+    """automatic_config() hands the hub's inverters to the discovery coordinator (spec D1, D4-D6)."""
+
+    def _gateway(self, status=None, coordinator=True):
+        """A configured-to-be gateway on a base whose coordinator is a recorder (or none at all)."""
+        from types import SimpleNamespace
+
+        gw = TestAutomaticConfig()._make_gateway()
+        gw.component_name = "gateway"
+        gw.base.components = SimpleNamespace(coordinator=_RecordingCoordinator()) if coordinator else None
+        gw._last_status = status or TestAutomaticConfig()._basic_status(serial="CE123456789")
+        return gw
+
+    def test_opts_in_with_keep_user_settings(self):
+        """The hub opts in under its registry name, keeping the user's value for every setting and counting PV-only units."""
+        from gateway import GATEWAY_KEEP_USER_SETTINGS
+
+        gw = self._gateway()
+        gw.automatic_config()
+        coordinator = gw.base.components.coordinator
+        assert coordinator.opt_ins == [{"component_name": "gateway", "skip_settings": (), "keep_user_settings": GATEWAY_KEEP_USER_SETTINGS, "include_pv_only": True, "reset_settings": ()}], coordinator.opt_ins
+        assert [name for name, _ in coordinator.reports] == ["gateway"], "the report is filed at once"
+        assert gw._auto_configured
+
+    def test_writes_no_binding_setting(self):
+        """Only the settings that are not bindings are written by the hub itself."""
+        gw = self._gateway()
+        gw.automatic_config()
+        assert set(gw._args) == {"ge_cloud_data", "ge_cloud_direct", "givtcp_rest"}, sorted(gw._args)
+        assert gw._args["ge_cloud_data"] is False and gw._args["ge_cloud_direct"] is False and gw._args["givtcp_rest"] is None
+
+    def test_ems_total_not_written(self):
+        """The ems_total_* settings are not written: nothing reads them (spec D6)."""
+        status = TestLegacyBindings._status("pbgw_ems")
+        ems = TestDiscovery._unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        ems.ems.num_inverters = 2
+        TestDiscovery._unit(status, "CE00000002", battery=True)
+        gw = self._gateway(status)
+        gw.automatic_config()
+        assert gw._auto_configured
+        assert not [key for key in gw._args if key.startswith("ems_total")], sorted(gw._args)
+
+    def test_no_coordinator_configures_nothing(self):
+        """With no coordinator nothing is configured, said once (spec D4)."""
+        from bindings import BINDING_SETTINGS
+
+        gw = self._gateway(coordinator=False)
+        gw.automatic_config()
+        gw.automatic_config()
+        assert not set(gw._args) & (BINDING_SETTINGS | {"inverter_type", "num_inverters"}), sorted(gw._args)
+        warnings = [call.args[0] for call in gw.log.call_args_list if "needs the discovery coordinator" in call.args[0]]
+        assert warnings == ["Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"], warnings
+        assert gw._auto_configured
+
+    def test_keep_user_settings_has_no_coordinator_owned_keys(self):
+        """Every binding and site setting is the user's when apps.yaml gives it; inverter_type and num_inverters never are."""
+        from bindings import BINDING_SETTINGS, SITE_SETTINGS
+        from gateway import GATEWAY_KEEP_USER_SETTINGS
+
+        assert set(GATEWAY_KEEP_USER_SETTINGS) == BINDING_SETTINGS | SITE_SETTINGS
+        assert "inverter_type" not in GATEWAY_KEEP_USER_SETTINGS and "num_inverters" not in GATEWAY_KEEP_USER_SETTINGS
+        assert "battery_temperature_history" in GATEWAY_KEEP_USER_SETTINGS
 
 
 class TestAutomaticConfig:
@@ -2256,6 +2380,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -2582,12 +2707,14 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token")
         assert gw.gateway_shared_ct is True
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token", gateway_shared_ct=False)
         assert gw.gateway_shared_ct is False
@@ -2619,28 +2746,6 @@ class TestAutomaticConfig:
     # ------------------------------------------------------------------
     # EMS mode
     # ------------------------------------------------------------------
-
-    def test_ems_mode_sets_aggregate_args(self):
-        """GivEnergy EMS inverters register ems_total_* and idle_*_time args."""
-        gw = self._make_gateway()
-        status = pb.GatewayStatus()
-        status.device_id = "pbgw_ems"
-        status.firmware = "1.0.0"
-        status.schema_version = 1
-
-        inv = self._make_inverter(status, serial="EM123456", primary=True, inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS)
-        inv.ems.num_inverters = 2
-
-        gw._last_status = status
-        gw.automatic_config()
-
-        pfx = "predbat_gateway"
-        assert gw._args["ems_total_soc"] == f"sensor.{pfx}_ems_total_soc"
-        assert gw._args["ems_total_charge"] == f"sensor.{pfx}_ems_total_charge"
-        assert gw._args["ems_total_discharge"] == f"sensor.{pfx}_ems_total_discharge"
-        assert gw._args["ems_total_grid"] == f"sensor.{pfx}_ems_total_grid"
-        assert gw._args["ems_total_pv"] == f"sensor.{pfx}_ems_total_pv"
-        assert gw._args["ems_total_load"] == f"sensor.{pfx}_ems_total_load"
 
     def test_non_ems_does_not_set_aggregate_args(self):
         """Standard GivEnergy inverter does NOT register ems_* args."""
@@ -2820,6 +2925,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_inverter_serial="CE123456789")
         assert gw.gateway_inverter_serial == ["CE123456789"]
@@ -2831,6 +2937,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_inverter_serial=None)
         assert gw.gateway_inverter_serial == []
@@ -2843,6 +2950,7 @@ class TestAutomaticConfig:
         for value in ("", " ", "   ", "\t\r\n"):
             gw = GatewayMQTT.__new__(GatewayMQTT)
             gw.base = MagicMock()
+            gw.base.components = _legacy_harness(gw)
             gw.args = {}
             gw.initialize(
                 gateway_device_id="pbgw_test",
@@ -2859,6 +2967,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2875,6 +2984,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2891,6 +3001,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2907,6 +3018,7 @@ class TestAutomaticConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -2925,6 +3037,7 @@ class TestAutomaticConfig:
         raw = "[not valid json"
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(
             gateway_device_id="pbgw_test",
@@ -3988,6 +4101,7 @@ class TestGatewayUnitControlBinding:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._debug = False
@@ -5785,6 +5899,7 @@ class TestCheckCommandedSerials:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         self._set_mode(gw, mode)
         gw.base.set_read_only = False
@@ -5964,6 +6079,7 @@ class TestCheckRateCaps:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         gw._inverter_slot_serials = []
 
@@ -6657,6 +6773,7 @@ class TestEvTelemetry:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._dashboard_calls = {}  # entity_id → (state, attributes)
@@ -6900,6 +7017,7 @@ class TestEvAutoConfig:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw.gateway_evc_automatic = ev_enable
@@ -7063,6 +7181,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_evc_automatic=True)
         assert gw.gateway_evc_automatic is True
@@ -7074,6 +7193,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw.gateway_evc_automatic is False
@@ -7085,6 +7205,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok", gateway_evc_control=True)
         assert gw.gateway_evc_control is True
@@ -7096,6 +7217,7 @@ class TestEvInitialize:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw.gateway_evc_control is False
@@ -7184,6 +7306,7 @@ class TestEvControl:
         gw._last_ev_status_time = 0
         gw._ev_unknown_warned = False
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.set_read_only = False
         gw.published = []
 
@@ -8557,6 +8680,7 @@ class TestCommandAck:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example.com", mqtt_token="tok")
         assert gw._command_id > 1_000_000_000_000
@@ -8696,6 +8820,7 @@ class TestIntegratePower:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.log = MagicMock()
         gw.prefix = "predbat"
         gw._last_status = None
@@ -8995,12 +9120,14 @@ class TestIntegratePower:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token")
         assert gw.gateway_integrate_power is False
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.args = {}
         gw.initialize(gateway_device_id="pbgw_test", mqtt_host="mqtt.example", mqtt_token="token", gateway_integrate_power=True)
         assert gw.gateway_integrate_power is True
@@ -9161,6 +9288,7 @@ class TestGatewayOnlineTopic:
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.log = MagicMock()
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.inverters = []
         gw.prefix = "predbat"
         gw.topic_status = "predbat/devices/pbgw_test/status"
@@ -9226,6 +9354,7 @@ class TestGatewayOnlineTopic:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.prefix = "predbat"
         gw.args = {}
         gw.log = MagicMock()
@@ -9365,6 +9494,7 @@ class TestGatewayClockSeams:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.prefix = "predbat"
         gw.args = {}
         gw.log = MagicMock()
@@ -9523,6 +9653,7 @@ class TestGatewayClockSeams:
 
         gw = GatewayMQTT.__new__(GatewayMQTT)
         gw.base = MagicMock()
+        gw.base.components = _legacy_harness(gw)
         gw.base.component_clock = clock
         gw.prefix = "predbat"
         gw.args = {}
@@ -9948,6 +10079,7 @@ def run_gateway_tests(my_predbat=None):
         TestInjectEntities,
         TestDebugLogging,
         TestLegacyBindings,
+        TestDiscoveryOptIn,
         TestAutomaticConfig,
         TestDiscovery,
         TestIntegratePower,
