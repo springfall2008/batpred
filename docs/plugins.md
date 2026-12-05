@@ -43,3 +43,35 @@ This plugin system enables:
 - Fully backward compatible - no changes to existing functionality
 - Plugin system is optional and gracefully handles failures
 - Existing code continues to work unchanged
+
+## Plugin pages and navigation
+
+Plugins can add one or more pages to the **Plugins** dropdown in Predbat's web navigation.
+Register the page's GET endpoint first, then explicitly add it to the menu with
+`register_page()`. Only pages registered this way are shown; API endpoints are not
+automatically exposed.
+
+```python
+def on_web_start(self):
+    web = self.base.components.get_component("web")
+    if not web:
+        return
+
+    web.register_endpoint("/tariff_savings", self.web_page, "GET")
+    web.register_endpoint("/api/tariff_savings", self.web_api, "GET")
+
+    web.register_page(
+        page_id="tariff_savings",
+        title="Tariff Savings",
+        path="/tariff_savings",
+        icon="currency-pound",  # Optional Material Design Icons name
+    )
+```
+
+The `page_id` must be unique across loaded plugins and contain only letters,
+numbers, underscores or hyphens. The page path must be a local absolute path
+matching a previously registered GET endpoint; `/api/` paths cannot be added
+to navigation. The optional `icon` is a Material Design Icons name without
+the `mdi-` prefix. Omit it for a text-only menu entry.
+
+A plugin may call `register_page()` more than once to add multiple screens.

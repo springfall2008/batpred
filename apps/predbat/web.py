@@ -591,6 +591,7 @@ class WebInterface(ComponentBase):
 
         # Plugin registration system
         self.registered_endpoints = []
+        self.registered_pages = {}
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
@@ -643,6 +644,25 @@ class WebInterface(ComponentBase):
         """
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
+
+    def register_page(self, page_id, title, path, icon=None):
+        """Register a plugin page in the dashboard Plugins menu."""
+        if not isinstance(page_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", page_id):
+            raise ValueError("Invalid plugin page id")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Plugin page title must not be empty")
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
+            raise ValueError("Plugin page path must be an absolute local path")
+        if path.startswith("/api/"):
+            raise ValueError("API endpoints cannot be registered as navigation pages")
+        if not any(endpoint["path"] == path and endpoint["method"] == "GET" for endpoint in self.registered_endpoints):
+            raise ValueError(f"Plugin page path {path} must be registered as a GET endpoint first")
+        if page_id in self.registered_pages or any(page["path"] == path for page in self.registered_pages.values()):
+            raise ValueError("Plugin page id and path must be unique")
+        if icon is not None and (not isinstance(icon, str) or not re.fullmatch(r"[a-zA-Z0-9-]+", icon)):
+            raise ValueError("Icon must be a Material Design Icons name without mdi- prefix")
+        self.registered_pages[page_id] = {"id": page_id, "title": title.strip(), "path": path, "icon": icon}
+        self.log(f"Registered plugin page: {title.strip()} ({path})")
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -2013,7 +2033,7 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values()))
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
