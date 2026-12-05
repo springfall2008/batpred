@@ -158,7 +158,7 @@ SCENARIO_STATE_ATTRS = [
     "iboost_plan",
     "end_record",
     "car_planned_by_predbat",
-    "car_force_holdable",
+    "car_charging_guest",
     "car_force_hold_until",
     "rate_import_saving_minutes",
     "rate_max_base",
@@ -400,17 +400,16 @@ def apply_random_car_cancel(my_predbat, rng):
     enable = my_predbat.num_cars > 0 and rng.random() < 0.3
     set_car_cancel_switch(my_predbat, enable)
     set_car_cancel_export_rate(my_predbat, 0.0)
+    my_predbat.car_charging_guest = {}
     if not enable:
         return None, None
 
     minutes_now = my_predbat.minutes_now
     num_cars = my_predbat.num_cars
     my_predbat.car_planned_by_predbat = {car_n for car_n in range(num_cars) if rng.random() < 0.7}
-    my_predbat.car_force_holdable = {}
     my_predbat.car_force_hold_until = {}
     if rng.random() < 0.3:
         held = rng.randrange(num_cars)
-        my_predbat.car_force_holdable = {held: "Fake"}
         my_predbat.car_force_hold_until = {held: my_predbat.midnight_utc + timedelta(minutes=minutes_now + rng.randrange(5, 8 * 60, 5))}
 
     my_predbat.rate_max_base = rng.choice([my_predbat.rate_max, round(rng.uniform(20, 60), 2)])
@@ -444,6 +443,8 @@ def apply_random_car_cancel(my_predbat, rng):
     # Sometimes an export rate threshold, which drops slots below it and sets the buy-back price. Drawn last, so the
     # draws above stay as they were for every seed
     set_car_cancel_export_rate(my_predbat, rng.choice([0.0, 0.0, round(rng.uniform(5, 40), 1)]))
+    # Every car is cancellable but a guest's, so sometimes one car is a guest's. Drawn last, as the threshold is
+    my_predbat.car_charging_guest = {rng.randrange(num_cars): "Fake"} if rng.random() < 0.3 else {}
 
     car_slots_model = my_predbat.car_charging_slots_model()
     return car_slots_model, build_car_cancel_table(my_predbat, car_slots_model, my_predbat.car_cancel_slots())
@@ -1043,7 +1044,7 @@ def car_cancel_edge_cases(my_predbat):
         "car_charging_from_battery": False,
         "car_charging_now_slots": [[], [], [], []],
         "car_planned_by_predbat": {0},
-        "car_force_holdable": {},
+        "car_charging_guest": {},
         "car_force_hold_until": {},
         "rate_import_saving_minutes": set(),
         "rate_max_base": 30.0,
@@ -1087,7 +1088,6 @@ def car_cancel_edge_cases(my_predbat):
     forced = dict(
         base,
         car_planned_by_predbat=set(),
-        car_force_holdable={0: "Fake"},
         car_force_hold_until={0: my_predbat.midnight_utc + timedelta(minutes=1200)},
         car_charging_slots=[[car(1080, 1140, 7.0), car(1260, 1320, 7.0)], [], [], []],
         **dispatches([(1080, 1140), (1260, 1320)]),
