@@ -4087,7 +4087,7 @@ chart.render();
 
     def predheat_charts_enabled(self):
         """Whether the PredHeat charts belong in the Charts menu: PredHeat is configured in apps.yaml and switched on."""
-        return getattr(self.base, "predheat", None) is not None and bool(self.base.get_arg("predheat_enable", False))
+        return self.base.predheat is not None and bool(self.get_arg("predheat_enable", False))
 
     def get_predheat_results(self, entity_id):
         """
@@ -4118,11 +4118,11 @@ chart.render();
         The PredHeat charts: Temperature, Heating Cost and Calibration, the three charts in
         templates/example_chart_predheat.yaml_template drawn natively.
         """
-        predheat = getattr(self.base, "predheat", None)
+        predheat = self.base.predheat
         if predheat is None:
             return "<br><h2>PredHeat is not configured &mdash; add a predheat section to apps.yaml to use these charts</h2>"
-        prefix = getattr(predheat, "prefix", "predheat") + "."
-        temp_unit = getattr(predheat, "display_unit", "°C")
+        prefix = predheat.prefix + "."
+        temp_unit = predheat.display_unit
         now_str = self.now_utc.strftime(TIME_FORMAT)
 
         def energy_axis(series_data):
