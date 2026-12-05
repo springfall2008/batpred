@@ -759,8 +759,8 @@ class Plan:
         """
         The cars whose slots an export may cancel: every car, less any on a charger whose component has guest charging
         on (car_charging_guest), as a guest's car is not ours to plan. A Predbat-led car's charger follows its plan, a
-        charger component holds an Octopus-led car off where it can (car_force_holdable), and for any other charger the
-        user's own automation on binary_sensor.predbat_car_charging_cancelled must.
+        charger component holds an Octopus-led car off where it can (charger_control_can_force_hold()), and for any other
+        charger the user's own automation on binary_sensor.predbat_car_charging_cancelled must.
         """
         if not self.car_cancel_enabled():
             return set()

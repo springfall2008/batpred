@@ -41,13 +41,13 @@ Only one sensible approach: implement the five existing hooks per component. The
 
 - `car_cancellable_cars()` returns every car `0..num_cars-1` when the switch is on, minus `car_charging_guest`.
 - The full-car exclusion in `car_cancel_slots()` is unchanged.
-- `car_force_holdable` no longer gates cancellation. It is still published, but is now only used for logs.
+- `car_force_holdable` no longer gates cancellation, so it was removed (PR review): `charger_control_publish_holdable()` became `charger_control_publish_guest_cars()`, which publishes only the guest map.
 
 **Guest cars.**
 
-- `charger_control_publish_holdable()` also publishes a car-to-owner map, `base.car_charging_guest`, under the same lock.
+- `charger_control_publish_guest_cars()` publishes a car-to-owner map, `base.car_charging_guest`, under the force hold lock.
 - It lists the cars a component serves while its guest charging is on, and removes them when guest charging goes off or the car is no longer served.
-- `PredBat` initialises it to `{}`, as it does `car_force_holdable`.
+- `PredBat` initialises it to `{}`, as it does `car_force_hold_until`.
 
 **Sensor (output.py, `publish_car_plan()`).** Published for every car on each publish, as `binary_sensor.<prefix>_car_charging_cancelled<postfix>`.
 
@@ -103,7 +103,7 @@ Only one sensible approach: implement the five existing hooks per component. The
   - the Zappi never comes back in Fast;
   - GivEnergy re-sends stop if the charger restarts;
   - a stale charger defers.
-- **`charger_control_publish_holdable()`** publishes and clears `car_charging_guest`.
+- **`charger_control_publish_guest_cars()`** publishes and clears `car_charging_guest`.
 
 ## Left to the builder
 

@@ -1643,9 +1643,8 @@ class MockOhmeBase:
         self.components = MockComponents()
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
-        # As reset() leaves them: no car force-held off by a charger, none a charger can hold, no guest's car
+        # As reset() leaves them: no car force-held off by a charger, no guest's car
         self.car_force_hold_until = {}
-        self.car_force_holdable = {}
         self.car_charging_guest = {}
 
     def load_previous_value_from_ha(self, entity, attribute=None):

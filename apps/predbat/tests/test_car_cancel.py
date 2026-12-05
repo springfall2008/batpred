@@ -103,13 +103,12 @@ def _set_switch(my_predbat, value):
 
 def test_car_cancellable_cars(my_predbat):
     """Only with the switch on, and then every car - Predbat-led, holdable or neither."""
-    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
+    names = ("num_cars", "car_planned_by_predbat", "car_charging_guest")
     saved = {name: getattr(my_predbat, name) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
         my_predbat.num_cars = 3
         my_predbat.car_planned_by_predbat = {0}
-        my_predbat.car_force_holdable = {1: "Fake"}
         my_predbat.car_charging_guest = {}
         _set_switch(my_predbat, False)
         assert my_predbat.car_cancellable_cars() == set()
@@ -126,13 +125,12 @@ def test_car_cancellable_cars(my_predbat):
 
 def test_every_car_cancellable(my_predbat):
     """A car neither Predbat-led nor on a charger Predbat can hold is cancellable too: the user's automation holds it."""
-    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
+    names = ("num_cars", "car_planned_by_predbat", "car_charging_guest")
     saved = {name: getattr(my_predbat, name) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
         my_predbat.num_cars = 3
         my_predbat.car_planned_by_predbat = {0}
-        my_predbat.car_force_holdable = {}
         my_predbat.car_charging_guest = {}
         _set_switch(my_predbat, True)
         assert my_predbat.car_cancellable_cars() == {0, 1, 2}, my_predbat.car_cancellable_cars()
@@ -146,13 +144,12 @@ def test_every_car_cancellable(my_predbat):
 
 def test_guest_car_not_cancellable(my_predbat):
     """A car whose charger component has guest charging on is someone else's, so its slots are left alone."""
-    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
+    names = ("num_cars", "car_planned_by_predbat", "car_charging_guest")
     saved = {name: getattr(my_predbat, name) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
         my_predbat.num_cars = 2
         my_predbat.car_planned_by_predbat = set()
-        my_predbat.car_force_holdable = {}
         my_predbat.car_charging_guest = {1: "Fake"}
         _set_switch(my_predbat, True)
         assert my_predbat.car_cancellable_cars() == {0}, my_predbat.car_cancellable_cars()
@@ -164,7 +161,7 @@ def test_guest_car_not_cancellable(my_predbat):
 
 def test_car_cancel_slots(my_predbat):
     """The PredBat wrapper puts now slots ahead, and converts the hold end to a minute."""
-    names = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now")
+    names = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_hold_until", "minutes_now")
     saved = {name: getattr(my_predbat, name) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
@@ -174,7 +171,6 @@ def test_car_cancel_slots(my_predbat):
         my_predbat.car_charging_now_slots = [[_slot(60, 90)]]
         my_predbat.car_charging_slots = [[_slot(60, 90), _slot(120, 150), _slot(180, 210)]]
         my_predbat.car_planned_by_predbat = {0}
-        my_predbat.car_force_holdable = {}
         # Held until 02:30:30 after midnight: ceil gives minute 151 so the slots at 60 and 120 are forced
         my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=150, seconds=30)}
         slots = my_predbat.car_cancel_slots()
@@ -190,7 +186,7 @@ def test_car_cancel_slots(my_predbat):
 
 def test_full_car_not_cancellable(my_predbat):
     """A car already at its charge limit keeps the hard block, so cancelling its slot is never free; a held one keeps its forced slots."""
-    names = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now", "car_charging_soc", "car_charging_limit", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
+    names = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_hold_until", "minutes_now", "car_charging_soc", "car_charging_limit", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
     saved = {name: copy.deepcopy(getattr(my_predbat, name)) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
@@ -205,7 +201,6 @@ def test_full_car_not_cancellable(my_predbat):
         assert [(s.start, s.forced) for s in my_predbat.car_cancel_slots()] == [(60, False), (120, False)]
         # A full car a charger is holding off keeps the slot the hold covers, and nothing else
         my_predbat.car_charging_soc = [51.0]
-        my_predbat.car_force_holdable = {0: "Fake"}
         my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=90)}
         assert [(s.start, s.forced) for s in my_predbat.car_cancel_slots()] == [(60, True)], my_predbat.car_cancel_slots()
     finally:
@@ -215,7 +210,7 @@ def test_full_car_not_cancellable(my_predbat):
 
 
 EXPORT_RATE_SETTING = "car_charging_cancel_export_rate"
-EXPORT_RATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now", "car_charging_soc", "car_charging_limit", "rate_export")
+EXPORT_RATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_hold_until", "minutes_now", "car_charging_soc", "car_charging_limit", "rate_export")
 
 
 def _set_export_rate(my_predbat, value):
@@ -242,11 +237,9 @@ def _export_rate_scenario(my_predbat, slots, rate_export, threshold, hold_until=
         my_predbat.car_charging_soc = [0.0]
         my_predbat.car_charging_limit = [100.0]
         my_predbat.car_planned_by_predbat = {0}
-        my_predbat.car_force_holdable = {}
         my_predbat.car_force_hold_until = {}
         if hold_until is not None:
             my_predbat.car_planned_by_predbat = set()
-            my_predbat.car_force_holdable = {0: "Fake"}
             my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=hold_until)}
         my_predbat.rate_export = rate_export
         yield
@@ -327,7 +320,7 @@ def test_export_rate_negative_is_zero(my_predbat):
                 my_predbat.args[EXPORT_RATE_SETTING] = saved
 
 
-GATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest", "car_force_hold_until", "minutes_now", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
+GATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_charging_guest", "car_force_hold_until", "minutes_now", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
 
 
 def _gate_setup(my_predbat, slots, planned, switch=True):
@@ -340,7 +333,6 @@ def _gate_setup(my_predbat, slots, planned, switch=True):
     my_predbat.car_charging_now_slots = [[]]
     my_predbat.car_charging_slots = [slots]
     my_predbat.car_planned_by_predbat = {0} if planned else set()
-    my_predbat.car_force_holdable = {}
     my_predbat.car_charging_guest = {} if planned else {0: "Fake"}
     my_predbat.car_force_hold_until = {}
     my_predbat.car_charging_from_battery = False
@@ -453,43 +445,16 @@ def test_levels_and_freeze_unchanged(my_predbat):
             setattr(my_predbat, name, value)
 
 
-def test_force_hold_tick_publishes_holdable():
-    """The component publishes the cars it can hold, before its early return, and removes only its own."""
-    component = FakeComponent([FakeCharger("a")])
-    name = component.charger_control_log_name
-    base = component.base
-    base.car_force_holdable = {}
-    now = None
-    run_async(component.charger_control_force_hold_tick(now))
-    assert base.car_force_holdable == {0: name}, base.car_force_holdable
-    component.args["car_charging_cancel_for_export"] = False
-    run_async(component.charger_control_force_hold_tick(now))
-    assert base.car_force_holdable == {}, base.car_force_holdable
-    # Another component's entry is left alone
-    base.car_force_holdable = {0: "Other"}
-    run_async(component.charger_control_force_hold_tick(now))
-    assert base.car_force_holdable == {0: "Other"}
-    component.args["car_charging_cancel_for_export"] = True
-    run_async(component.charger_control_force_hold_tick(now))
-    assert base.car_force_holdable == {0: name}, "the switch on takes the car over"
-    base.car_force_holdable = {0: name}
-    component.chargers[0].can_force = False
-    run_async(component.charger_control_force_hold_tick(now))
-    assert base.car_force_holdable == {}
-
-
 def test_guest_published_and_cleared():
     """The component publishes the cars it serves while guest charging is on, and clears only its own when it goes off or stops."""
     component = FakeComponent([FakeCharger("a")])
     name = component.charger_control_log_name
     base = component.base
-    base.car_force_holdable = {}
     base.car_charging_guest = {}
     now = None
     component.charger_control_guest = True
     run_async(component.charger_control_force_hold_tick(now))
     assert base.car_charging_guest == {0: name}, base.car_charging_guest
-    assert base.car_force_holdable == {}, "a guest's car is not held"
     component.charger_control_guest = False
     run_async(component.charger_control_force_hold_tick(now))
     assert base.car_charging_guest == {}, base.car_charging_guest
@@ -503,7 +468,7 @@ def test_guest_published_and_cleared():
     run_async(component.charger_control_force_hold_tick(now))
     component.charger_control_stopped()
     assert base.car_charging_guest == {}, base.car_charging_guest
-    # A base without the dict is tolerated, as for car_force_holdable
+    # A base without the dict is tolerated, as a component test's own base may not have it
     del base.car_charging_guest
     run_async(component.charger_control_force_hold_tick(now))
     assert base.car_charging_guest == {0: name}
@@ -611,7 +576,6 @@ def _scenario_values(num_cars, soc_kw):
         "car_charging_slots": [[] for _ in range(num_cars)],
         "car_charging_now_slots": [[] for _ in range(num_cars)],
         "car_planned_by_predbat": {0},
-        "car_force_holdable": {},
         "car_charging_guest": {},
         "car_force_hold_until": {},
         "iboost_enable": False,
@@ -1067,10 +1031,10 @@ def _plan_scenario(export_rate, octopus=False, slot_rate=OFF_PEAK):
     }
 
 
-def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=frozenset({0}), holdable=None, best_keep=None, freeze=False, export_calls=None, slot_rate=OFF_PEAK, export_rate_threshold=0.0):
+def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=frozenset({0}), best_keep=None, freeze=False, export_calls=None, slot_rate=OFF_PEAK, export_rate_threshold=0.0):
     """
     Plan the scenario on a fresh PredBat with the switch on; return it and the cancellable slots. The car is
-    Predbat-led unless planned says otherwise, and holdable is car_force_holdable. best_keep, a list, gets the
+    Predbat-led unless planned says otherwise. best_keep, a list, gets the
     metric_keep of every save="best" run. freeze turns set_export_freeze on, and export_calls, a list, gets
     (start, end, allow_freeze, freeze_only) for every optimise_export() call, with the window as it is tried.
     export_rate_threshold sets car_charging_cancel_export_rate.
@@ -1093,7 +1057,6 @@ def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=f
         plan_predbat.rate_min_base = OFF_PEAK
         plan_predbat.car_charging_now_slots = [[]]
         plan_predbat.car_planned_by_predbat = set(planned)
-        plan_predbat.car_force_holdable = dict(holdable or {})
         plan_predbat.car_force_hold_until = {}
         plan_predbat.car_charging_from_battery = False
         plan_predbat.car_energy_reported_load = True
@@ -1337,16 +1300,6 @@ def test_neither_car_now_cancelled():
     assert _car_sensor(plan_predbat)["cancelled_for_export"] == [{"start": start, "end": end}], _car_sensor(plan_predbat)
 
 
-def test_holdable_car_cancelled():
-    """The same car on a charger that can force-hold it has its slot cancelled for the saving session, and published."""
-    plan_predbat, slots = _plan(200.0, octopus=True, planned=frozenset(), holdable={0: "wallbox"})
-    assert [(slot.car_n, slot.start, slot.end) for slot in slots] == [(0, PLAN_SLOT[0], PLAN_SLOT[1])], slots
-    assert _exports_over_slot(plan_predbat), "no target export over the slot: {}".format(list(zip(plan_predbat.export_window_best, plan_predbat.export_limits_best)))
-    assert plan_predbat.car_cancelled_for_export_windows() == {0: [PLAN_SLOT]}
-    start, end = (plan_predbat.time_abs_str(minute) for minute in PLAN_SLOT)
-    assert _car_sensor(plan_predbat)["cancelled_for_export"] == [{"start": start, "end": end}], _car_sensor(plan_predbat)
-
-
 # ---------------------------------------------------------------------------
 # Publishing, the plan display and the execute hold
 # ---------------------------------------------------------------------------
@@ -1356,7 +1309,6 @@ PUBLISH_NAMES = (
     "car_charging_slots",
     "car_charging_now_slots",
     "car_planned_by_predbat",
-    "car_force_holdable",
     "car_force_hold_until",
     "minutes_now",
     "export_window_best",
@@ -1381,7 +1333,6 @@ def _publish_scenario(my_predbat, export_over=None, switch=True, minutes_now=Non
         my_predbat.num_cars = 1
         my_predbat.car_charging_now_slots = [[]]
         my_predbat.car_planned_by_predbat = {0}
-        my_predbat.car_force_holdable = {}
         my_predbat.car_force_hold_until = {}
         my_predbat.car_cancelled_for_export = {}
         my_predbat.car_charging_slots = [
@@ -1591,7 +1542,6 @@ def test_publish_fetch_time_forced(my_predbat):
     """A slot a charger is holding off is cancelled at fetch, though no publish has cancelled it before."""
     with _publish_scenario(my_predbat) as base:
         my_predbat.car_planned_by_predbat = set()
-        my_predbat.car_force_holdable = {0: "Fake"}
         my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=base + 60)}
         my_predbat.car_cancelled_for_export = {}
         my_predbat.publish_car_plan()
@@ -1613,7 +1563,6 @@ def test_publish_held_car(my_predbat):
     """A car a charger is holding off lists the slot ending by the time the hold does, with no export at all."""
     with _publish_scenario(my_predbat) as base:
         my_predbat.car_planned_by_predbat = set()
-        my_predbat.car_force_holdable = {0: "Fake"}
         my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=base + 60)}
         my_predbat.publish_car_plan()
         _, attributes = _sensor(my_predbat)
@@ -1628,7 +1577,6 @@ def test_publish_held_car_slot_past_hold_not_forced(my_predbat):
     """
     with _publish_scenario(my_predbat) as base:
         my_predbat.car_planned_by_predbat = set()
-        my_predbat.car_force_holdable = {0: "Fake"}
         # Held to T = base + 40; slot A runs from base + 30 to T + 20, slot B from T + 50
         my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=base + 40)}
         assert [(slot.start, slot.forced) for slot in my_predbat.car_cancel_slots()] == [(base + 30, False), (base + 90, False)]
@@ -1651,7 +1599,6 @@ def test_hold_not_extended_by_its_own_slot(my_predbat):
     """
     with _publish_scenario(my_predbat, export_over=(-10, 20)) as base:
         my_predbat.car_planned_by_predbat = set()
-        my_predbat.car_force_holdable = {0: "Fake"}
         slot = my_predbat.car_charging_slots[0][0]
         slot.update({"start": base - 10, "end": base + 20, "octopus": True})
         component = FakeComponent([FakeCharger("a")])
@@ -1743,7 +1690,6 @@ def run_car_cancel_tests(my_predbat):
     test_gate_mixed_slots(my_predbat)
     test_gate_cap(my_predbat)
     test_levels_and_freeze_unchanged(my_predbat)
-    test_force_hold_tick_publishes_holdable()
     test_guest_published_and_cleared()
     test_revert_outside_offpeak(my_predbat)
     test_revert_inside_offpeak(my_predbat)
@@ -1776,7 +1722,6 @@ def run_car_cancel_tests(my_predbat):
     test_plan_republishes_car_plan_only_when_enabled()
     test_cancel_set_consistent()
     test_neither_car_now_cancelled()
-    test_holdable_car_cancelled()
     test_publish_cancelled_for_export(my_predbat)
     test_cancelled_sensor_state(my_predbat)
     test_cancelled_sensor_switch_off(my_predbat)

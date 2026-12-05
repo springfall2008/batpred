@@ -50,7 +50,7 @@ OCTOPUS_DISCOVERY_WAIT_MINUTES = 15
 # A hand-back still not confirmed this long after a force hold's end is warned about - it goes on being retried
 FORCE_HOLD_SAFETY_MINUTES = 15
 
-# Serialises the charger components' updates to the base's car_force_hold_until and car_force_holdable. Each update
+# Serialises the charger components' updates to the base's car_force_hold_until and car_charging_guest. Each update
 # builds a new dict and rebinds it rather than changing the one in place, as the planner iterates them on another
 # thread (plan.py car_cancel_slots()), and a dict changing size under that loop raises; the lock stops two
 # components' copies from each dropping the other's change
@@ -692,8 +692,9 @@ class CarChargerControl:
 
     def charger_control_force_tick_wanted(self):
         """Should a component whose Predbat-led control is off still run charger_control_force_tick(): the hold is
-        wanted (the switch on, not read only), or a hold is still under way and must be handed back."""
-        return bool(self.charger_control_force_holds) or self.charger_control_force_hold_wanted()
+        wanted (the switch on, not read only), a hold is still under way and must be handed back, or guest charging
+        is on - from a switch left over from when control was on - so the guest's car must reach the planner."""
+        return bool(self.charger_control_force_holds) or self.charger_control_force_hold_wanted() or bool(self.charger_control_guest)
 
     async def charger_control_force_tick(self, now):
         """Run only the force hold part of a cycle, for a component that does not tick while Predbat-led control is off.
@@ -706,6 +707,11 @@ class CarChargerControl:
             await self.charger_control_load_enabled()
         if self.charger_control_save_pending:
             await self.charger_control_save()
+        if self.charger_control_guest:
+            # Guest charging ends on the same terms as with control on, where charger_control_tick_control() checks it
+            why = self.charger_control_guest_over(now)
+            if why:
+                self.charger_control_set_guest(False, why)
         if self.charger_control_loaded:
             await self.charger_control_force_hold_tick(now)
 
@@ -1023,42 +1029,33 @@ class CarChargerControl:
                 hold_until[car_n] = end.astimezone(timezone.utc)
             self.base.car_force_hold_until = hold_until
 
-    def charger_control_publish_holdable(self, wanted, chargers, car_count):
-        """Tell the planner which cars this component can force-hold off, and which are a guest's, whose slots are never cancelled.
+    def charger_control_publish_guest_cars(self, chargers, car_count):
+        """Tell the planner which cars are on a charger of this component's with guest charging on, whose slots are never cancelled.
 
-        Unlike car_force_hold_until a base without the dicts is tolerated, as every charger component publishes this
+        Unlike car_force_hold_until a base without the dict is tolerated, as every charger component publishes this
         each tick, switch on or off, so it runs against every component test's own base - most never plan for cars.
+        Copy-on-write, so the planner can read the dict without the lock.
         """
         with FORCE_HOLD_PUBLISH_LOCK:
-            current = getattr(self.base, "car_force_holdable", None) or {}
-            current_guest = getattr(self.base, "car_charging_guest", None) or {}
-            holdable = dict(current)
-            guest = dict(current_guest)
+            current = getattr(self.base, "car_charging_guest", None) or {}
+            guest = dict(current)
             name = self.charger_control_log_name
             served = set()
-            for car_n, (_key, handle) in enumerate(chargers[:car_count]):
+            for car_n, (_key, _handle) in enumerate(chargers[:car_count]):
                 served.add(car_n)
-                if wanted and self.charger_control_can_force_hold(handle):
-                    holdable[car_n] = name
-                elif holdable.get(car_n) == name:
-                    del holdable[car_n]
                 if self.charger_control_guest:
                     guest[car_n] = name
                 elif guest.get(car_n) == name:
                     del guest[car_n]
-            # A car beyond the chargers or num_cars is no longer ours to hold, nor a guest's on our charger
-            for car_n in [car_n for car_n, owner in holdable.items() if owner == name and car_n not in served]:
-                del holdable[car_n]
+            # A car beyond the chargers or num_cars is no longer a guest's on our charger
             for car_n in [car_n for car_n, owner in guest.items() if owner == name and car_n not in served]:
                 del guest[car_n]
-            if holdable != current:
-                self.base.car_force_holdable = holdable
-            if guest != current_guest or not hasattr(self.base, "car_charging_guest"):
+            if guest != current or not hasattr(self.base, "car_charging_guest"):
                 self.base.car_charging_guest = guest
 
     def charger_control_stopped(self):
-        """The component is stopping: tell the planner it can no longer hold any car off, as only its tick would otherwise."""
-        self.charger_control_publish_holdable(False, [], 0)
+        """The component is stopping: tell the planner none of its cars is a guest's any more, as only its tick would otherwise."""
+        self.charger_control_publish_guest_cars([], 0)
 
     async def charger_control_force_hold_tick(self, now):
         """Start, keep and hand back the force holds for slots the plan has cancelled for an export.
@@ -1073,7 +1070,7 @@ class CarChargerControl:
         wanted = self.charger_control_force_hold_wanted()
         chargers = self.charger_control_chargers()
         car_count = self.charger_control_car_count()
-        self.charger_control_publish_holdable(wanted, chargers, car_count)
+        self.charger_control_publish_guest_cars(chargers, car_count)
         if not wanted and not self.charger_control_force_holds:
             return
         # Before the steps, so a listed charger's hold on the same car sets the planner's hold back up this tick

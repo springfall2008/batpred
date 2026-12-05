@@ -1252,6 +1252,31 @@ def test_force_tick_holds_without_control():
     assert "a" in component.charger_control_force_holds
 
 
+def test_force_tick_publishes_guest_without_control():
+    """With control off, guest charging switched on - from a switch left over from when control was on - still reaches the planner."""
+    component = _held_component()
+    component.charger_control_active = False
+    component.base.car_charging_guest = {}
+    component.charger_control_guest = True
+    assert component.charger_control_force_tick_wanted(), "a guest must be published even though no hold is wanted"
+    run_async(component.charger_control_force_tick(_at(1, 0)))
+    assert component.base.car_charging_guest == {0: component.charger_control_log_name}, component.base.car_charging_guest
+    assert _force_commands(component) == [], "a guest's car is never held"
+
+
+def test_force_tick_ends_guest_on_time_without_control():
+    """With control off, guest charging still ends after GUEST_CHARGING_MAX_HOURS, as the full tick ends it."""
+    component = _held_component()
+    component.charger_control_active = False
+    component.base.car_charging_guest = {}
+    component.charger_control_set_guest(True)
+    run_async(component.charger_control_force_tick(_at(0, 0)))
+    assert component.charger_control_guest is True and component.base.car_charging_guest == {0: component.charger_control_log_name}
+    run_async(component.charger_control_force_tick(_at(0, 0) + datetime.timedelta(hours=GUEST_CHARGING_MAX_HOURS)))
+    assert component.charger_control_guest is False, "guest charging should have timed out"
+    assert component.base.car_charging_guest == {}, component.base.car_charging_guest
+
+
 def test_force_tick_wanted():
     """The force tick is wanted while the switch is on, or a hold is still under way to hand back."""
     component = _held_component()
@@ -1550,13 +1575,13 @@ class _StoppingBase(FakeBase):
     """FakeBase with what ComponentBase.__init__ reads."""
 
     def __init__(self):
-        """A base with a log and the planner's holdable cars."""
+        """A base with a log and the planner's guest cars."""
         super().__init__()
         self.local_tz = LONDON
         self.prefix = "predbat"
         self.args = {}
         self.logs = []
-        self.car_force_holdable = {}
+        self.car_charging_guest = {}
 
     def log(self, message):
         """Record a log line."""
@@ -1571,19 +1596,19 @@ class _StoppingComponent(ComponentBase, CarChargerControl):
         self.charger_control_setup("Fake", "charger")
 
 
-def test_stop_withdraws_holdable():
-    """A component that stops tells the planner it can no longer hold its cars, leaving another component's alone."""
+def test_stop_withdraws_guest_cars():
+    """A component that stops tells the planner none of its cars is a guest's any more, leaving another component's alone."""
     base = _StoppingBase()
     component = _StoppingComponent(base)
-    base.car_force_holdable = {0: "Fake", 1: "Other", 2: "Fake"}
+    base.car_charging_guest = {0: "Fake", 1: "Other", 2: "Fake"}
     run_async(component.stop())
-    assert base.car_force_holdable == {1: "Other"}, base.car_force_holdable
-    # A base that never heard of holdable cars is left without them
+    assert base.car_charging_guest == {1: "Other"}, base.car_charging_guest
+    # A base that never heard of guest cars is left with none
     base = _StoppingBase()
-    del base.car_force_holdable
+    del base.car_charging_guest
     component = _StoppingComponent(base)
     run_async(component.stop())
-    assert getattr(base, "car_force_holdable", {}) == {}
+    assert getattr(base, "car_charging_guest", {}) == {}
 
 
 def test_force_hold_busy():
@@ -1678,21 +1703,24 @@ def test_force_hold_until_kept_while_hand_back_unconfirmed():
 def test_force_hold_publishes_new_dicts():
     """The planner's dicts are replaced, never changed in place, so a plan iterating one on another thread never sees it change size."""
     component = _held_component()
-    component.base.car_force_holdable = {1: "Other"}
+    component.base.car_charging_guest = {1: "Other"}
     until_before = component.base.car_force_hold_until
-    holdable_before = component.base.car_force_holdable
     run_async(component.charger_control_tick(_at(2, 0)))
     assert component.base.car_force_hold_until == {0: _at(2, 30)}, component.base.car_force_hold_until
     assert until_before == {}, "the dict the planner had is left as it was, got {}".format(until_before)
-    assert component.base.car_force_holdable == {0: "Fake", 1: "Other"}, component.base.car_force_holdable
-    assert holdable_before == {1: "Other"}, holdable_before
-    # Nothing to change, so nothing is replaced
-    holdable_now = component.base.car_force_holdable
-    run_async(component.charger_control_tick(_at(2, 5)))
-    assert component.base.car_force_holdable is holdable_now
     held = component.base.car_force_hold_until
     run_async(component.charger_control_tick(_at(2, 30)))
     assert component.base.car_force_hold_until == {} and held == {0: _at(2, 30)}, (component.base.car_force_hold_until, held)
+    # Guest charging comes on: the guest map is replaced, not changed in place
+    guest_before = component.base.car_charging_guest
+    component.charger_control_guest = True
+    run_async(component.charger_control_tick(_at(2, 31)))
+    assert component.base.car_charging_guest == {0: "Fake", 1: "Other"}, component.base.car_charging_guest
+    assert guest_before == {1: "Other"}, guest_before
+    # Nothing to change, so nothing is replaced
+    guest_now = component.base.car_charging_guest
+    run_async(component.charger_control_tick(_at(2, 32)))
+    assert component.base.car_charging_guest is guest_now
 
 
 def test_force_hold_needs_the_base_hold_until():
@@ -1833,6 +1861,8 @@ def run_car_charger_control_tests(my_predbat=None):
     test_force_hold_waits_for_the_lead_time()
     test_force_tick_holds_without_control()
     test_force_tick_wanted()
+    test_force_tick_publishes_guest_without_control()
+    test_force_tick_ends_guest_on_time_without_control()
     test_force_hold_needs_the_switch_and_no_read_only()
     test_force_hold_skips_unplugged_and_incapable()
     test_force_hold_repeats_pause_until_stopped()
@@ -1852,7 +1882,7 @@ def run_car_charger_control_tests(my_predbat=None):
     test_force_held_charger_is_not_driven_by_the_plan()
     test_force_hold_runs_with_control_off()
     test_force_hold_sets_and_clears_base_hold_until()
-    test_stop_withdraws_holdable()
+    test_stop_withdraws_guest_cars()
     test_force_hold_busy()
     test_end_force_hold_drops_without_a_resume()
     test_drop_force_hold_tolerates_a_hold_already_gone()
