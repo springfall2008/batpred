@@ -13,6 +13,7 @@ GivTCP, and an InverterRestState to hold the snapshot - the same stand-in GivTCP
 """
 
 import copy
+from datetime import datetime, timezone
 
 from givtcp_rest import GivTCPRest, InverterRestState
 from tests.test_infra import run_async
@@ -813,6 +814,34 @@ def test_requests_use_the_owners_session_and_waits_yield(my_predbat=None):
     return 1 if failed else 0
 
 
+def test_last_updated_and_gateway_aio_serials(my_predbat=None):
+    """last_updated() parses Stats.Last_Updated_Time; gateway_aio_serials() lists a Gateway's AIOs and nothing for an inverter."""
+    print("**** Testing last_updated and gateway_aio_serials ****")
+    _, state, _, client = _client([_blob()])
+    state.rest_data = {"Stats": {"Last_Updated_Time": "2026-12-04T08:00:00+00:00"}}
+    assert client.last_updated() == datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc), client.last_updated()
+    for data in ({}, {"Stats": {"Last_Updated_Time": "garbage"}}, None):
+        state.rest_data = data
+        assert client.last_updated() is None, data
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "Gateway"}, "Inverters": {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}, "AIO_2": {"AIO_2_Serial_Number": "BB222222"}, "AIO_3": {"AIO_3_Serial_Number": ""}}}
+    assert client.gateway_aio_serials() == ["AA111111", "BB222222"], client.gateway_aio_serials()
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "All_in_one"}, "Inverters": {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}}}
+    assert client.gateway_aio_serials() == [], client.gateway_aio_serials()
+    # The AIO count comes from the Gateway's own details, which GivTCP always writes; the AIO sections only appear once
+    # each AIO has charged that day (GivTCP processGatewayInfo())
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "Gateway", "Parallel_Total_AIO_Number": 2}}
+    assert client.is_gateway() and client.gateway_aio_count() == 2 and client.gateway_aio_serials() == [], (client.gateway_aio_count(), client.gateway_aio_serials())
+    state.rest_data = {"Invertor_Details": {"Invertor_Type": "Gateway"}}
+    assert client.is_gateway() and client.gateway_aio_count() is None
+    # Without the Gateway type an AIO section says nothing: no fallback guesses a Gateway from it
+    state.rest_data = {"Inverters": {"AIO_1": {"AIO_1_Serial_Number": "AA111111"}}}
+    assert not client.is_gateway() and client.gateway_aio_serials() == [] and client.gateway_aio_count() is None
+    state.rest_data = None
+    assert client.gateway_aio_serials() == []
+    print("PASS: last_updated and gateway_aio_serials")
+    return 0
+
+
 def run_givtcp_rest_tests(my_predbat):
     """Run every GivTCPRest test, returning a non-zero count on failure."""
     failed = 0
@@ -829,4 +858,5 @@ def run_givtcp_rest_tests(my_predbat):
     failed += test_transport_success_paths(my_predbat)
     failed += test_get_data_rejects_a_200_that_is_not_json(my_predbat)
     failed += test_requests_use_the_owners_session_and_waits_yield(my_predbat)
+    failed += test_last_updated_and_gateway_aio_serials(my_predbat)
     return failed
