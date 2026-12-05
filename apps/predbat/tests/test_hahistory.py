@@ -1212,6 +1212,72 @@ def test_hahistory_empty_vs_failed_reads(my_predbat=None):
     return failed
 
 
+def test_hahistory_clock(my_predbat=None):
+    """An optional clock supplies the time that stamps history_checked and starts refresh windows; unset, the wall clock is used"""
+    from ha import HISTORY_REFRESH_OVERLAP_SECONDS
+
+    print("\n=== Testing HAHistory injectable clock ===")
+    failed = 0
+
+    def check(condition, message):
+        """Count and report one expectation"""
+        nonlocal failed
+        if condition:
+            print("✓ " + message)
+        else:
+            print("ERROR: " + message)
+            failed += 1
+
+    mock_base = MockBase()
+    ha_history = HAHistory(mock_base)
+    ha_history.initialize()
+    ha = ScriptedHAInterface()
+    mock_base.components.register_component("ha", ha)
+    entity_id = "sensor.clocked"
+
+    # No clock set: the wall clock, in the local timezone
+    check(ha_history.clock is None, "no clock is set by default")
+    before = datetime.now(mock_base.local_tz)
+    now = ha_history._now()
+    after = datetime.now(mock_base.local_tz)
+    check(before <= now <= after and now.tzinfo is not None, "_now() is the wall clock when no clock is set")
+
+    # A fixed clock, well away from the wall clock, stamps the check time of a full read
+    fixed = mock_base.local_tz.localize(datetime(2026, 3, 1, 12, 0, 0))
+    ha_history.clock = lambda: fixed
+    check(ha_history._now() == fixed, "_now() returns the clock's time when a clock is set")
+    first_record = fixed - timedelta(hours=2)
+    ha.answers[entity_id] = [[{"state": "1", "last_updated": first_record.isoformat(), "attributes": {}}]]
+    ha_history.get_history(entity_id, days=1)
+    check(ha.get_history_calls[-1]["now"] == fixed, "a full read is made at the clock's time")
+    check(ha_history.history_checked.get(entity_id) == fixed.timestamp(), "history_checked is stamped with the clock's time")
+
+    # The refresh window starts at the clock's time less the overlap, and the next check is stamped from the clock too
+    later = fixed + timedelta(minutes=30)
+    ha_history.clock = lambda: later
+    ha.answers[entity_id] = lambda from_time: [[{"state": "1", "last_updated": from_time.isoformat(), "attributes": {}}]]
+
+    async def refresh():
+        """One 2-minute refresh"""
+        return await ha_history.run(seconds=120, first=False)
+
+    run_async(refresh())
+    call = ha.get_history_calls[-1]
+    check(call["now"] == later, "a refresh is made at the clock's time")
+    check(abs(call["from_time"].timestamp() - (fixed.timestamp() - HISTORY_REFRESH_OVERLAP_SECONDS)) < 1, "the refresh window starts at the clock's earlier check less the overlap")
+    check(ha_history.history_checked[entity_id] == later.timestamp(), "a refresh stamps history_checked with the clock's time")
+
+    # Once more, so the window start is derived from a check stamped by the clock
+    even_later = later + timedelta(minutes=1)
+    ha_history.clock = lambda: even_later
+    run_async(refresh())
+    call = ha.get_history_calls[-1]
+    check(abs(call["from_time"].timestamp() - (later.timestamp() - HISTORY_REFRESH_OVERLAP_SECONDS)) < 1, "the window starts at the clock's earlier check minus the overlap")
+    check(ha_history.history_checked[entity_id] == even_later.timestamp(), "history_checked follows the clock")
+
+    return failed
+
+
 def test_hahistory_refresh_window_quiet_store(my_predbat=None):
     """A tracked store refreshes from its last record or its last check less the overlap, whichever is later"""
     from ha import HISTORY_REFRESH_OVERLAP_SECONDS
@@ -1434,6 +1500,7 @@ def run_hahistory_tests(my_predbat):
     failed += test_hahistory_expand_from_7_to_30_days(my_predbat)
     failed += test_hahistory_empty_vs_failed_reads(my_predbat)
     failed += test_hahistory_refresh_window_quiet_store(my_predbat)
+    failed += test_hahistory_clock(my_predbat)
 
     # Data management tests
     failed += test_hahistory_update_entity_filter_attributes(my_predbat)
