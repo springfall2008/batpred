@@ -50,6 +50,7 @@ from utils import (
     round_out_to_period,
     filter_payment_method,
     is_edge_block_body,
+    is_entity_id,
     Backoff,
     parse_retry_after,
     TOKEN_MINT_BACKOFF_BASE_SECONDS,
@@ -4242,17 +4243,37 @@ class Octopus:
 
         An explicit apps.yaml octopus_slot_max always wins. Otherwise IOG-SMB tariffs, which
         Octopus enforces a 6-hour daily cap on, default to 12 slots; every other tariff
-        (including the older INTELLI-VAR) stays uncapped.
+        (including the older INTELLI-VAR) stays uncapped. The tariff code comes from
+        octopus_import_tariff_code().
         """
         if "octopus_slot_max" in self.args:
             return self.get_arg("octopus_slot_max", OCTOPUS_SLOT_MAX_DEFAULT)
 
+        if OctopusAPI.has_six_hour_cap(self.octopus_import_tariff_code()):
+            return OCTOPUS_SLOT_MAX_CAPPED
+        return OCTOPUS_SLOT_MAX_DEFAULT
+
+    def octopus_import_tariff_code(self):
+        """
+        The Octopus import tariff code, or None if it is not known.
+
+        Taken from the Octopus Direct component when there is one. Otherwise (rates from the Octopus
+        Energy integration, #6478) from the metric_octopus_import entity's tariff attribute, falling
+        back to tariff_code, the same attributes import_export_is_agile() reads in futurerate.py.
+        """
         components = getattr(self, "components", None)
         octopus_api = components.get_component("octopus") if components else None
         tariff_code = octopus_api.tariffs.get("import", {}).get("tariffCode") if octopus_api else None
-        if OctopusAPI.has_six_hour_cap(tariff_code):
-            return OCTOPUS_SLOT_MAX_CAPPED
-        return OCTOPUS_SLOT_MAX_DEFAULT
+        if tariff_code:
+            return tariff_code
+
+        import_entity = self.get_arg("metric_octopus_import", default=None, indirect=False)
+        if not is_entity_id(import_entity):
+            return None
+        tariff_code = self.get_state_wrapper(import_entity, attribute="tariff")
+        if not tariff_code:
+            tariff_code = self.get_state_wrapper(import_entity, attribute="tariff_code")
+        return tariff_code if isinstance(tariff_code, str) and tariff_code else None
 
     def get_octopus_cap_minutes(self):
         """

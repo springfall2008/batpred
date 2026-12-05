@@ -15,7 +15,7 @@ from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
-from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, apply_legacy_bindings, discovery_review_lines
+from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS, apply_legacy_bindings, discovery_review_lines
 from utils import dp4, givenergy_model_is_hybrid
 from control_monitor import CONFIRM_READINGS, GRACE_S, MODE_EXPORTING, ControlMonitor
 import asyncio
@@ -8596,7 +8596,7 @@ def _test_switch_on_opts_in_and_writes_no_binding(my_predbat):
     if "ge_cloud_serial" in ge.config_args or "ge_cloud_serial" in written:
         print("ERROR: GE Cloud Data takes its serial from discovery, so ge_cloud_serial should not be written, got {}".format(ge.config_args.get("ge_cloud_serial")))
         failed = 1
-    if calls != [("allow", {"skip_settings": (), "keep_user_settings": ("inverter_mode", "export_limit"), "include_pv_only": False}), ("refresh", None)]:
+    if calls != [("allow", {"skip_settings": (), "keep_user_settings": ("inverter_mode", "export_limit"), "include_pv_only": False, "reset_settings": GE_CLOUD_RESET_SETTINGS}), ("refresh", None)]:
         print("ERROR: expected an opt-in with the default options and then the report filed, got {}".format(calls))
         failed = 1
     if ge.base.ha_interface.external_states or "GECloud: Automatic configuration complete" not in ge.log_messages:

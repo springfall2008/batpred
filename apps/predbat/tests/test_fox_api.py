@@ -8604,6 +8604,16 @@ def test_fox_automatic_config_solar_only_is_info(my_predbat):
     return 0
 
 
+def test_fox_keeps_settings_its_record_never_binds(my_predbat):
+    """Fox names no fallback or reset settings: what its record never binds (battery_charge_today, inverter_mode, ...) keeps the user's value by the coordinator's default."""
+    print("**** test_fox_keeps_settings_its_record_never_binds ****")
+    fox = _fox_driven_mock()
+    options = fox._automatic_options()
+    assert "fallback_user_settings" not in options and "reset_settings" not in options, options
+    print("PASS: Fox leaves settings its record never binds to the coordinator's default")
+    return 0
+
+
 def run_fox_api_tests(my_predbat):
     """
     Run all Fox API tests
@@ -8903,6 +8913,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
         failed |= test_fox_automatic_config_solar_only_is_info(my_predbat)
+        failed |= test_fox_keeps_settings_its_record_never_binds(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

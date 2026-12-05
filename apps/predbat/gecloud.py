@@ -355,6 +355,40 @@ GE_CLOUD_DUMMIED_SETTINGS = {
 # binds through set_arg_auto(..., overwrite=False), and what it passes the coordinator as keep_user_settings
 GE_CLOUD_KEEP_USER_SETTINGS = ("inverter_mode", "export_limit")
 
+# The per-inverter settings the previous automatic configuration wrote (_legacy_bindings()), less the kept and summed ones
+# and inverter_type. It wrote each for every device, None where a device lacks the register, so discovery clears these at
+# a slot whose record does not bind them (allow_automatic_config's reset_settings): a GivTCP template's entity for a
+# control the device lacks does not stay bound. Every other setting keeps the user's own apps.yaml value, as before.
+GE_CLOUD_RESET_SETTINGS = (
+    "battery_power",
+    "battery_rate_max",
+    "battery_scaling",
+    "battery_temperature",
+    "charge_end_time",
+    "charge_limit",
+    "charge_limit_enable",
+    "charge_rate",
+    "charge_rate_percent",
+    "charge_start_time",
+    "discharge_end_time",
+    "discharge_rate",
+    "discharge_rate_percent",
+    "discharge_start_time",
+    "discharge_target_soc",
+    "grid_power",
+    "inverter_limit",
+    "inverter_time",
+    "load_power",
+    "pause_end_time",
+    "pause_mode",
+    "pause_start_time",
+    "reserve",
+    "scheduled_charge_enable",
+    "scheduled_discharge_enable",
+    "soc_max",
+    "soc_percent",
+)
+
 # Where the configuration the coordinator builds from the discovery records knowingly differs from the one
 # _legacy_bindings() gives, with the reason. check_automatic_config() logs these at Info, never as a warning.
 # Only differences a coordinator run really shows belong here (test_ge_cloud.py _test_known_differences_are_real):
@@ -2097,7 +2131,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         skip_settings = ("load_today",) if self.get_arg("ge_cloud_load_today_ignore", default=False) else ()
         include_pv_only = bool(self.get_arg("ge_cloud_automatic_split_pv", default=False))
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GE_CLOUD_KEEP_USER_SETTINGS, include_pv_only=include_pv_only):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GE_CLOUD_KEEP_USER_SETTINGS, include_pv_only=include_pv_only, reset_settings=GE_CLOUD_RESET_SETTINGS):
             self._note_kept_user_settings(bound)
             # The coordinator configures args when it has this component's report. File it now rather than at the
             # end of the cycle: run() reads the control registers next, and finds them by the entities args name

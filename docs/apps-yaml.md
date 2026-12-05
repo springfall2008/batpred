@@ -1796,11 +1796,14 @@ the supplied Huawei and Sofar templates do this. A fixed value tells Predbat wha
 but Predbat cannot then change the reserve, so `switch.predbat_set_reserve_enable` has nothing to write to and Predbat logs a
 warning if something tries. This is true of any setting given a fixed value in place of an entity name.
 - **battery_temperature** - Defined the temperature of the battery in degrees C (default is 20 if not set).
-- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter, default 1.0.
+- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter.
 GivTCP does not report DoD, so set this if your battery cannot use its full nameplate capacity (e.g. 0.8 for an 80% DoD
-battery). Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
+battery). It defaults to 1.0, except for a directly connected All-in-One (device type code 80xx), where it defaults to
+13.5 divided by the capacity GivTCP reports, because GivTCP reports the AIO's gross capacity. Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
 `battery_dod_soh`, which `battery_scaling` is pointed at - so the planned battery size is design capacity x SoH x DoD.
 SoH comes from the per-module `Battery_Capacity` vs `Battery_Design_Capacity` the BMS reports under `Battery_Details`.
+A `battery_scaling` you set in `apps.yaml` wins over this: Predbat then plans with your value and ignores the reported SoH and `givtcp_battery_dod`.
+A `battery_scaling` of 1.0 (as older templates shipped) counts as not set, so discovery still applies.
 - **battery_calibration** - Optional sensor name reporting whether the battery is currently being calibrated (`on`/`off`).
 A calibration cycle deliberately drives the battery outside its normal SoC range, so while one is running any plan would be
 wrong and Predbat disables itself for that inverter. Leave unset if your inverter does not report this - an absent sensor
@@ -2080,6 +2083,8 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
 - An inverter you configured by hand with a `givtcp_rest` entry (for example from the GivTCP template) is taken over by the GivTCP
   inverter at that URL, so it is not configured twice. `givtcp_rest` itself is never changed.
 - `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`.
+- A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
+  inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
   GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
   EMS yet; the log says so.
@@ -2898,6 +2903,9 @@ so set battery_scaling to 0.8 to report the correct usable capacity figure to Pr
 
 *TIP:* Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
 it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
+Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
+If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself
+(see **givtcp_battery_dod**), so you can leave battery_scaling out or at 1.0. Any other battery_scaling you set is kept.
 
 If you are going to chart your battery SoC in Home Assistant then you may want to use **predbat.soc_kw_h0** as your current SoC (as this will be scaled)
 rather than the usual *givtcp_SERIAL_NUMBER_soc* GivTCP entity so everything lines up.
