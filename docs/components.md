@@ -899,6 +899,8 @@ Select control my battery for 'Events Only'.
 - Alert notification sent when Predbat adds a new Axle VPP event to the Predbat plan
 - When **axle_control** is enabled (set to `true` in `apps.yaml`), Predbat will enter read-only mode during active VPP events (default is `false`)
     - Read-only mode prevents Predbat from controlling the inverter while VPP events are running
+    - Predbat judges whether an event is running from its start and end times in `event_current`, rather than waiting for the binary sensor's state to change. With an API key (BYOK), read-only starts on the plan cycle at the event's start time and ends on the cycle at its end time
+    - In managed mode, `event_current` only holds the half-hour price slot that was active at the last price-curve fetch (every 10 minutes). Read-only still ends on the cycle at that slot's end time, but it starts for a new slot only once a fetch has published that slot, which can be up to 10 minutes into it
     - Status will show as "Read-Only (Axle)" when this feature is active
 
 #### Configuration Options (axle)

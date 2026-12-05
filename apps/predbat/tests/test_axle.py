@@ -148,6 +148,8 @@ def test_axle(my_predbat=None):
         ("load_slot_import", _test_axle_load_slot_import, "Load slot import integration"),
         ("byok_export_boosts_import", _test_axle_byok_export_event_boosts_import_rate, "BYOK export event boosts import rate"),
         ("active_function", _test_axle_active_function, "Active status checking"),
+        ("active_from_event_window", _test_axle_active_from_event_window, "Active status follows the event window, not the stale state"),
+        ("read_only_at_event_start", _test_axle_read_only_at_event_start, "Read-only on the plan cycle at the event start and off at the end"),
         ("managed_init", _test_axle_managed_initialization, "Managed mode initialisation"),
         ("managed_price_curve", _test_axle_managed_price_curve_processing, "Managed mode price curve processing"),
         ("managed_dedup", _test_axle_managed_event_dedup, "Managed mode event deduplication"),
@@ -1396,6 +1398,110 @@ def _test_axle_active_function(my_predbat=None):
 
     print("✓ fetch_axle_active function test passed")
     return False
+
+
+def _test_axle_active_from_event_window(my_predbat=None):
+    """fetch_axle_active follows the event window at the caller's clock, not the last published on/off state (GH#6522)"""
+    from axle import fetch_axle_active
+
+    failed = False
+    start = datetime(2026, 12, 4, 15, 30, 0, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    axle = MockAxleAPI()
+    axle.config_args["axle_session"] = "binary_sensor.predbat_axle_event"
+    axle.current_event = {"start_time": start.strftime(TIME_FORMAT), "end_time": end.strftime(TIME_FORMAT), "import_export": "export", "pence_per_kwh": 100}
+
+    # The Axle loop last published a minute before the start, so the sensor still reads "off"
+    axle._now_utc = start - timedelta(minutes=1)
+    axle.publish_axle_event()
+    if axle.dashboard_items["binary_sensor.predbat_axle_event"]["state"] != "off":
+        print("ERROR: setup expected the sensor to be published 'off' before the event")
+        failed = True
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be False before the event starts")
+        failed = True
+
+    # The plan cycle at the start reads that stale "off" state but the window says the event is running
+    axle._now_utc = start
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be True at the event start even though the published state is still 'off'")
+        failed = True
+
+    # The Axle loop last published a minute before the end, so the sensor still reads "on"
+    axle._now_utc = end - timedelta(minutes=1)
+    axle.publish_axle_event()
+    if axle.dashboard_items["binary_sensor.predbat_axle_event"]["state"] != "on":
+        print("ERROR: setup expected the sensor to be published 'on' during the event")
+        failed = True
+    axle._now_utc = end
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be False at the event end even though the published state is still 'on'")
+        failed = True
+
+    # A sensor without the event_current attribute falls back to its on/off state
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "on", "attributes": {}}
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the 'on' state when the sensor has no event_current")
+        failed = True
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "off", "attributes": {}}
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the 'off' state when the sensor has no event_current")
+        failed = True
+
+    # Unreadable event times also fall back to the state
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "on", "attributes": {"event_current": [{"start_time": "not a time", "end_time": "nor this"}]}}
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the state when the event times cannot be parsed")
+        failed = True
+
+    return failed
+
+
+def _test_axle_read_only_at_event_start(my_predbat=None):
+    """fetch_config_options() goes read-only on the plan cycle at the event start, and leaves it on the cycle at the end (GH#6522)"""
+    if my_predbat is None:
+        print("Skipped: needs a PredBat instance")
+        return False
+
+    failed = False
+    entity_id = "binary_sensor.predbat_axle_event"
+    saved_args = dict(my_predbat.args)
+    saved_now_utc = my_predbat.now_utc
+    saved_item = my_predbat.ha_interface.dummy_items.get(entity_id)
+    try:
+        my_predbat.args["axle_control"] = True
+        my_predbat.args["axle_session"] = entity_id
+        my_predbat.load_user_config()
+
+        start = my_predbat.now_utc
+        end = start + timedelta(hours=1)
+        event = {"start_time": start.strftime(TIME_FORMAT), "end_time": end.strftime(TIME_FORMAT), "import_export": "export", "pence_per_kwh": 100}
+
+        # Start of the event: the Axle loop has not yet republished, so the state is still "off"
+        my_predbat.ha_interface.set_state(entity_id, "off", attributes={"event_current": [event], "event_history": []})
+        my_predbat.fetch_config_options()
+        if not (my_predbat.set_read_only and my_predbat.set_read_only_axle):
+            print("ERROR: the plan cycle at the event start should be read-only, got set_read_only {} set_read_only_axle {}".format(my_predbat.set_read_only, my_predbat.set_read_only_axle))
+            failed = True
+
+        # End of the event: the state is still "on" but the window has closed
+        my_predbat.now_utc = end
+        my_predbat.ha_interface.set_state(entity_id, "on", attributes={"event_current": [event], "event_history": [event]})
+        my_predbat.fetch_config_options()
+        if my_predbat.set_read_only or my_predbat.set_read_only_axle:
+            print("ERROR: the plan cycle at the event end should not be read-only, got set_read_only {} set_read_only_axle {}".format(my_predbat.set_read_only, my_predbat.set_read_only_axle))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.now_utc = saved_now_utc
+        if saved_item is None:
+            my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+        else:
+            my_predbat.ha_interface.dummy_items[entity_id] = saved_item
+        my_predbat.fetch_config_options()
+
+    return failed
 
 
 def _test_axle_managed_initialization(my_predbat=None):
