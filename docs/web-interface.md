@@ -134,9 +134,9 @@ The chart also shows where charging is planned under the Base and Best scenarios
 If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
 Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
 There is no predicted SoC per battery, as Predbat plans all your batteries as one
-- **Power** - Shows actual power so far today and predicted power for the plan duration. The predicted lines cover battery charge and discharge, solar generation (PV), house load, iBoost load, car charging load, and grid import/export.
+- **Power** - Shows actual power so far today and predicted power for the plan duration. The predicted lines cover battery charge and discharge, solar generation (PV), house load, car charging load, and grid import/export.
 The actual lines (battery, PV, grid and load, from midnight to now) come from the history of `predbat.battery_power`, `predbat.pv_power`, `predbat.grid_power` and `predbat.load_power`, and share the colour of the predicted line they lead into.
-Battery is positive when discharging and grid is positive when importing, on both the actual and the predicted lines. There is no actual iBoost line, as Predbat has no iBoost power sensor to read
+Battery is positive when discharging and grid is positive when importing, on both the actual and the predicted lines
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load

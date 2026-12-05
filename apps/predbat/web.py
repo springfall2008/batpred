@@ -3620,7 +3620,6 @@ chart.render();
         pv_power_best = self.get_entity_results(self.prefix + ".pv_power_best")
         grid_power_best = self.get_entity_results(self.prefix + ".grid_power_best")
         load_power_best = self.get_entity_results(self.prefix + ".load_power_best")
-        iboost_best = self.get_entity_results(self.prefix + ".iboost_best")
         metric = self.get_entity_results(self.prefix + ".metric")
         best_metric = self.get_entity_results(self.prefix + ".best_metric")
         best10_metric = self.get_entity_results(self.prefix + ".best10_metric")
@@ -3689,8 +3688,8 @@ chart.render();
             # Predbat publishes each cycle, read back from history, so the chart covers today from midnight.
             # Each actual line shares its plan line's colour, so the two read as one line across now.
             # grid_power is positive when exporting but grid_power_best (load - battery - pv) is positive
-            # when importing, so the actual grid line is negated to match. There is no actual iBoost line:
-            # Predbat has no iBoost power sensor to read.
+            # when importing, so the actual grid line is negated to match. There is no iBoost line: iboost_best
+            # is the day's cumulative iBoost energy in kWh, not power, so it does not belong on this kW axis.
             series_data = [
                 {"name": "battery actual", "data": self.get_power_today(self.prefix + ".battery_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
                 {"name": "pv actual", "data": self.get_power_today(self.prefix + ".pv_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
@@ -3700,7 +3699,6 @@ chart.render();
                 {"name": "pv", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
                 {"name": "grid", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
                 {"name": "load", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
-                {"name": "iboost", "data": iboost_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#9b59b6"},
             ]
             text += self.render_chart(series_data, "kW", "Best Power", now_str)
         elif chart == "Cost":

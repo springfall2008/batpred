@@ -117,6 +117,8 @@ def run_power_chart_actual_tests(my_predbat):
             prefix + ".pv_power_best": {"attributes": {"results": {plan_stamp: 2.0}}},
             prefix + ".grid_power_best": {"attributes": {"results": {plan_stamp: 0.5}}},
             prefix + ".load_power_best": {"attributes": {"results": {plan_stamp: 0.7}}},
+            # Cumulative iBoost energy in kWh, not power: it must stay off the kW Power chart
+            prefix + ".iboost_best": {"attributes": {"results": {plan_stamp: 3.0}}},
         }
 
         yesterday = (midnight - timedelta(hours=1)).isoformat()
@@ -174,6 +176,10 @@ def run_power_chart_actual_tests(my_predbat):
                 failed += 1
         if captured.get("grid", {}).get("data") != {plan_stamp: 0.5}:
             print(f"  ERROR: Power chart plan series 'grid' should be grid_power_best unchanged, got {captured.get('grid')}")
+            failed += 1
+        iboost_series = [name for name in captured if "iboost" in name.lower()]
+        if iboost_series:
+            print(f"  ERROR: Power chart should not plot iboost_best (cumulative kWh, not kW), got series {iboost_series}")
             failed += 1
 
         # No history at all (a fresh install, or the recorder excludes the sensors): the plan lines still draw
