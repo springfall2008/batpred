@@ -697,7 +697,7 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset()}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset(), "reset_settings": frozenset()}
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
@@ -1738,6 +1738,49 @@ def test_accept_template_takeover():
     return 0
 
 
+def test_accept_gecloud_keeps_hand_set_settings_it_does_not_bind():
+    """Settings GE Cloud never configures keep the user's apps.yaml values, as the previous automatic configuration left them."""
+    apps_yaml = {"battery_size_power": [3.6], "battery_voltage": ["sensor.my_voltage"], "soc_kw": ["sensor.my_soc_kwh"]}
+    old, new, log = run_old_and_new(*_one_battery(), apps_yaml=apps_yaml)
+    _assert_accepted(old, new, log)
+    assert new["battery_size_power"] == [3.6], new.get("battery_size_power")
+    assert new["soc_kw"] == ["sensor.my_soc_kwh"], new.get("soc_kw")
+    print("PASS: accept GE Cloud keeps hand-set settings it does not bind")
+    return 0
+
+
+def test_accept_gecloud_template_controls_the_device_lacks_are_cleared():
+    """A GivTCP template's pause and charge-limit switch on a GE Cloud device without those registers are cleared, as the previous configuration cleared them."""
+    devices, _, info = _one_battery()
+    lacking = ("Pause_Battery", "Pause_Battery_Start_Time", "Enable_AC_Charge_Upper_Percent_Limit")
+    settings = {"battery001": {key: value for key, value in GEC_FULL_REGISTERS.items() if value["name"] not in lacking}}
+    apps_yaml = dict(_template_apps_yaml("battery001"), charge_limit_enable=["switch.ge_inverter_battery001_enable_charge_target"])
+    old, new, log = run_old_and_new(devices, settings, info, apps_yaml=apps_yaml)
+    assert _normal(new.get("pause_mode")) is None, new.get("pause_mode")
+    assert _normal(new.get("charge_limit_enable")) is None, new.get("charge_limit_enable")
+    differences = compare_configuration(old, new)
+    assert differences == [], "\n".join(differences)
+    assert not [line for line in log if line.startswith("Warn: GECloud: discovery set")], log
+    print("PASS: accept GE Cloud clears template controls the device lacks")
+    return 0
+
+
+def test_gecloud_reset_settings_are_what_the_old_configuration_wrote():
+    """GE_CLOUD_RESET_SETTINGS is every per-inverter setting the previous automatic configuration wrote, less its kept and summed ones, and never one it left alone."""
+    from gecloud import GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS
+
+    ge = _AutoGECloud(_Base(args={}, apps_yaml={}))
+    devices, settings, info = _one_battery()
+    _install(ge, devices, settings, info, (5000, ["battery001"]))
+    wrote = set(ge._legacy_bindings(ge.devices_dict))
+    assert set(GE_CLOUD_RESET_SETTINGS) == (wrote & BINDING_SETTINGS) - set(GE_CLOUD_KEEP_USER_SETTINGS) - set(SUMMED_SETTINGS) - {"inverter_type"}, sorted(set(GE_CLOUD_RESET_SETTINGS) ^ ((wrote & BINDING_SETTINGS) - set(GE_CLOUD_KEEP_USER_SETTINGS) - set(SUMMED_SETTINGS) - {"inverter_type"}))
+    assert list(GE_CLOUD_RESET_SETTINGS) == sorted(GE_CLOUD_RESET_SETTINGS), GE_CLOUD_RESET_SETTINGS
+    for setting in ("battery_size_power", "battery_voltage", "soc_kw", "idle_start_time"):
+        assert setting not in GE_CLOUD_RESET_SETTINGS, setting
+    print("PASS: GE Cloud resets what its old configuration wrote")
+    return 0
+
+
 def _assert_gateway_template_collapse(gateway):
     """The two-serial givenergy_cloud.yaml bindings with a gateway in front of both batteries: one GEC slot, the gateway's, and it stays that way."""
     devices, _, info = _two_batteries(None, gateway=gateway)
@@ -2185,6 +2228,19 @@ def test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind():
         assert base.args.get(key) == value, (key, base.args.get(key))
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
     print("PASS: accept GivTCP keeps user values the inverter cannot bind")
+    return 0
+
+
+def test_accept_givtcp_keeps_hand_set_settings_it_does_not_bind():
+    """Settings GivTCP never configures keep the user's apps.yaml values, as the previous configuration left them, and the checker stays quiet."""
+    from tests.test_givtcp_component import _aged_blob
+
+    apps_yaml = {"battery_min_soc": [4], "battery_size_power": [3.6]}
+    base, _, lines = _givtcp_site([_aged_blob(1, serial="AB123456")], apps_yaml=apps_yaml)
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    print("PASS: accept GivTCP keeps hand-set settings it does not bind")
     return 0
 
 
@@ -2783,6 +2839,9 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_single_kept_values_two_batteries()
     failures += test_accept_manual_plus_discovered()
     failures += test_accept_template_takeover()
+    failures += test_accept_gecloud_keeps_hand_set_settings_it_does_not_bind()
+    failures += test_accept_gecloud_template_controls_the_device_lacks_are_cleared()
+    failures += test_gecloud_reset_settings_are_what_the_old_configuration_wrote()
     failures += test_accept_template_gateway()
     failures += test_accept_template_short_gateway()
     failures += test_accept_template_unexpanded()
@@ -2804,6 +2863,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_with_real_gecloud_checkers_quiet()
     failures += test_accept_real_gateway_capture()
     failures += test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind()
+    failures += test_accept_givtcp_keeps_hand_set_settings_it_does_not_bind()
     failures += test_accept_givtcp_native_entities_beat_template_values()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()

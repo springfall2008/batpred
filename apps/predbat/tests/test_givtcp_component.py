@@ -3684,10 +3684,11 @@ class _RecordingCoordinator:
         self.calls = []
         self.slot_map = {}
 
-    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
+    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=(), reset_settings=()):
         """Record the opt-in and accept it."""
         self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
         self.fallbacks = tuple(fallback_user_settings)
+        self.resets = tuple(reset_settings)
         self.calls.append("allow")
         return True
 
