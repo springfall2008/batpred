@@ -2473,6 +2473,19 @@ class TestCheckAutomaticConfig:
         assert gw.check_automatic_config([]) == []
         assert not [line for line in lines if line.startswith("Warn")], lines
 
+    def test_site_setting_from_a_lower_slot_of_another_source_is_not_compared(self):
+        """Another source holds slot 0, so the coordinator takes battery_temperature_history from its record: not a difference (PR #6535 review)."""
+        gw, lines = self._checked()
+        serial = gw._inverter_slot_serials[0]
+        shifted = {}
+        for setting, value in gw.base.args.items():
+            shifted[setting] = ["fox.{}".format(setting)] + value if isinstance(value, list) else value
+        shifted["battery_temperature_history"] = "sensor.predbat_fox_x_battemperature"
+        gw.base.args = shifted
+        gw.discovery_slot_map = lambda: {"fox:X": 0, "gateway:{}".format(serial): 1}
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
     def test_summed_setting_order_does_not_matter(self):
         """Summed settings are totals: the same entities in another order is no difference."""
 

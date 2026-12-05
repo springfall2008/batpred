@@ -2787,7 +2787,9 @@ class GatewayMQTT(ComponentBase):
         Called by the coordinator after a configure pass that wrote one of this component's slots. Each driven unit is
         found by its device_id (gateway:{serial}) in discovery_slot_map(), so slot order does not matter (slots, the
         coordinator's per-record list, is accepted for the interface and not needed). A unit on the coordinator's standby
-        list is skipped, and while any is, so are the site and summed settings: the source driving it binds those. Legacy
+        list is skipped, and while any is, so are the site and summed settings: the source driving it binds those. A site
+        setting is not compared either while another source's discovered unit holds a lower slot than the hub's first unit, since
+        the coordinator takes it from that unit's record. Legacy
         entry n is compared with args at unit n's slot (a setting the old code set to None as None at each of the hub's slots);
         SUMMED_SETTINGS as totals (each legacy entity present, in any order); SITE_SETTINGS and other scalars directly; num_inverters not at all. A difference where apps.yaml gives the slot
         a value (or one single value for every slot) is the user's value kept, and one on a GATEWAY_KNOWN_DIFFERENCES key
@@ -2822,6 +2824,10 @@ class GatewayMQTT(ComponentBase):
             if device_id in slot_of:
                 slots[n] = slot_of[device_id]
         any_standby = any("gateway:{}".format(serial) in standby for serial in self._inverter_slot_serials)
+        # The coordinator takes a site setting from the lowest discovered slot whose record carries it, so the hub's own
+        # (from its first unit) is only expected when no other source's discovered unit sits in a lower slot
+        first_slot = slot_of.get("gateway:{}".format(self._inverter_slot_serials[0]))
+        site_elsewhere = first_slot is None or any(slot < first_slot for device_id, slot in slot_of.items() if not str(device_id).startswith("gateway:"))
         args = self.base.args
         warnings = []
         known = []
@@ -2845,6 +2851,8 @@ class GatewayMQTT(ComponentBase):
                 continue
             live = args.get(setting)
             if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS):
+                continue
+            if setting in SITE_SETTINGS and site_elsewhere:
                 continue
             if setting in SITE_SETTINGS or (not isinstance(value, list) and value is not None):
                 if live != value:

@@ -3118,6 +3118,23 @@ def test_accept_gateway_ems_leaves_another_brand_to_its_own_source():
     return 0
 
 
+def test_accept_gateway_after_fox_checker_quiet():
+    """Fox Cloud (which sorts first) and the hub drive different inverters: battery_temperature_history comes from Fox's slot 0, and the hub's checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    entities = dict(_entities("FX0000001"))
+    entities["battery_temperature_history"] = _ro("sensor.predbat_fox_fx0000001_battemperature")
+    fox = _record("FX0000001", entities=entities, inverter_type="FoxCloud")
+    fox["device_id"] = "fox:FX0000001"
+    fox["connection"] = "cloud"
+    base, gw, lines = _gateway_site(status, records={"fox": [fox]})
+    assert base.args["battery_temperature_history"] == "sensor.predbat_fox_fx0000001_battemperature", base.args.get("battery_temperature_history")
+    assert base.args["inverter_type"] == ["FoxCloud", "GWMQTT"], base.args.get("inverter_type")
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+    print("PASS: accept gateway after Fox, checker quiet")
+    return 0
+
+
 def test_accept_gateway_display_only():
     """A display-only hub configures nothing and does not opt in."""
     status = _hub_status()
@@ -3323,6 +3340,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_gateway_gateway_beats_gecloud_gateway()
     failures += test_accept_gecloud_ems_beats_gateway_aios()
     failures += test_accept_gateway_ems_leaves_another_brand_to_its_own_source()
+    failures += test_accept_gateway_after_fox_checker_quiet()
     failures += test_accept_gateway_display_only()
     failures += test_accept_gateway_user_override_wins()
     failures += test_accept_gateway_beats_givtcp_same_serial()
