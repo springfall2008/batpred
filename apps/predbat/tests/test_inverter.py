@@ -1979,6 +1979,22 @@ def test_rate_tolerances(test_name, inv):
     return failed
 
 
+def test_export_cap_rounds_current_down(ha, inv):
+    """A capped write must clear the deadband and round current down instead of up."""
+    ha.dummy_items["number.discharge_rate"] = 255
+    ha.dummy_items["number.timed_discharge_current"] = 5.1
+    percent_arg = inv.base.args.pop("discharge_rate_percent", None)
+    try:
+        applied = inv.adjust_discharge_rate(248, strict_limit=True)
+    finally:
+        if percent_arg is not None:
+            inv.base.args["discharge_rate_percent"] = percent_arg
+    if not applied or ha.get_state("number.discharge_rate") != 248 or ha.get_state("number.timed_discharge_current") != 4.9:
+        print("ERROR: Expected the 248 W discharge cap to be written as 4.9 A")
+        return True
+    return False
+
+
 def test_current_reasserted_on_unchanged_rate(test_name, ha, inv, prev_current, rate, discharge=False):
     """
     Test that timed_charge_current / timed_discharge_current is re-asserted on every call to
@@ -6875,6 +6891,7 @@ def run_inverter_tests(my_predbat_dummy):
     # just when the rate itself changes
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
+    failed |= test_export_cap_rounds_current_down(ha, inv)
     if failed:
         return failed
 

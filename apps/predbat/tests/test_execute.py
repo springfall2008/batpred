@@ -147,7 +147,7 @@ class ActiveTestInverter:
         if target_soc < 100:
             self.immediate_discharge_power = self.discharge_rate
 
-    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None):
+    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None, discharge_rate_limit=None):
         self.force_export = force_export
         if new_start_time is not None:
             delta = new_start_time - self.midnight_utc
@@ -202,10 +202,16 @@ class ActiveTestInverter:
         # Mirrors the real signature so tests can assert that balancing writes stay silent
         self.charge_rate_notify = notify
 
-    def adjust_discharge_rate(self, discharge_rate, notify=True):
+    def limit_export_rate(self, watts):
+        """Use a one-watt minimum for the test inverter."""
+        return watts
+
+    def adjust_discharge_rate(self, discharge_rate, notify=True, strict_limit=False):
         self.discharge_rate = discharge_rate
         self.discharge_rate_now = discharge_rate
         self.discharge_rate_notify = notify
+        self.discharge_rate_strict = strict_limit
+        return True
 
 
 # Expected rates must be worked out the way execute.py writes them: apply_inverter_rates() truncates with int(), floating point
@@ -4581,7 +4587,7 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=0,
-        assert_force_export=True,
+        assert_force_export=False,
         assert_discharge_start_time_minutes=my_predbat.minutes_now + 30,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
     )
@@ -4594,7 +4600,7 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=0,
-        assert_force_export=True,
+        assert_force_export=False,
         assert_discharge_start_time_minutes=my_predbat.minutes_now + 15,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
     )
@@ -4960,6 +4966,58 @@ def run_execute_tests(my_predbat):
         assert_discharge_start_time_minutes=my_predbat.minutes_now,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
     )
+    if failed:
+        return failed
+
+    # A 6.3 kW inverter can use more than the remaining 0.325 kWh before the next plan.
+    saved_efficiency = my_predbat.battery_loss_discharge
+    my_predbat.battery_loss_discharge = 1.0
+    try:
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_near_reserve",
+            export_window_best=export_window_best,
+            export_limits_best=export_limits_best,
+            assert_force_export=True,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.75,
+            reserve=2,
+            assert_status="Exporting",
+            assert_immediate_soc_target=0,
+            assert_discharge_start_time_minutes=my_predbat.minutes_now,
+            assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+            battery_max_rate=6300,
+            assert_discharge_rate=3250,
+        )
+        for inverter in my_predbat.inverters:
+            if inverter.immediate_discharge_power != 3250 or not inverter.discharge_rate_strict:
+                print("ERROR: The discharge service must start with the capped rate")
+                failed = True
+        saved_balance = my_predbat.balance_inverters_enable
+        my_predbat.balance_inverters_enable = True
+        try:
+            my_predbat.rebalance_inverter_rates()
+            for inverter in my_predbat.inverters:
+                if inverter.discharge_rate > 3250 or not inverter.discharge_rate_strict:
+                    print("ERROR: Quick balance must respect the export cap")
+                    failed = True
+        finally:
+            my_predbat.balance_inverters_enable = saved_balance
+
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_without_reserve_headroom",
+            export_window_best=export_window_best,
+            export_limits_best=export_limits_best,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.062,
+            reserve=2,
+            assert_status="Hold exporting",
+        )
+    finally:
+        my_predbat.battery_loss_discharge = saved_efficiency
     if failed:
         return failed
 
