@@ -320,6 +320,7 @@ gndean
 gnueabihf
 GOELEC
 goldens
+gpgsign
 gridcharge
 gridcode
 gridcolor
@@ -534,6 +535,7 @@ nordpool
 noreferrer
 nosc
 nosuchrun
+NOSYSTEM
 notgithub
 notsn
 nrgheat
