@@ -2854,7 +2854,7 @@ Configure all the timers to start at 00:00.
 | 5     | 00:00 |
 | 6     | 00:00 |
 
-> **Note**: By default you can only set a timer with a 5 minute off-set, so set Timer 1 to 00:00, allow it to save then change Timer 2 to 00:00, allow it to save again before repating for the other timers. This is a limitation of the Sunsynk HA Modbus app.
+> **Note**: By default you can only set a timer with a 5 minute off-set from the Kellerza addon, so set Timer 1 to 00:00, allow it to save then change Timer 2 to 00:00, allow it to save again before repeating for the other timers. This is a limitation of the Sunsynk HA Modbus app. Alternatively, you can set the timers directly on the Sunsynk inverter.
 
 Predbat is going to control the last timer slot (Timer 6), using charge_start_service/charge_stop_service & discharge_start_service/discharge_stop_service.
 It will configure the "Load Limit" to either Zero Export to Allow Export, depending on charge/export states.
