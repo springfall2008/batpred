@@ -879,6 +879,26 @@ There are two modes:
 
 In simulated mode the replay also prints the RMS difference between its simulated SoC and the logged SoC, a single number for how faithfully it is tracking the real battery.
 
+#### What if the solar had come in differently
+
+`--replay_pv_outcome pv10|pv50|pv90` asks what the day would have cost had the solar matched one of the forecast's cases. It turns on `--replay_simulate`, then feeds the simulated battery the yaml's own PV10, PV50 or PV90 forecast in place of the PV the log recorded. Every re-plan still uses the forecasts the live system had at the time, so Predbat keeps re-planning every 5 minutes as it did live, but against solar that does not arrive as expected. `actual` keeps the logged PV, and `all` runs the four outcomes in turn and prints a table. Each outcome shows:
+
+- the grid import and export since the yaml, and what they cost at the tariff in force (not the planner's metric, which can add car and dispatch-risk terms);
+- the PV fed in;
+- the battery left at the end;
+- the cost after crediting that battery at the value the planner gives it (`metric_battery_value_scaling` times `battery_value_rate`), so outcomes that end with different SoCs can be compared.
+
+That value is what the energy would cost to replace at the cheapest coming rate, so it is only a fair credit at the end of the day. A replay stopped mid-afternoon, before an expensive evening that battery would have covered, undervalues it. An outcome that exported more earlier can then look cheaper than it really is. Replay past the evening peak, ideally to the next cheap charge, where the log reaches that far. Otherwise price the end SoC at the evening import rate yourself.
+
+```bash
+cd coverage
+./run_all --debug_file <predbat_debug.yaml> --replay_log <predbat.log> --replay_until 16:00 --replay_pv_outcome all --override pv_metric90_weight=0.5
+```
+
+Combine it with `--override` to judge a setting across days rather than on one, for example a clipping-prone system's `pv_metric90_weight` on a dull day as well as a bright one. With `all`, `--replay_json` and `--replay_chart` write one file per outcome, named with the outcome (`replay_pv10.json`). The forecasts do not follow the outcome: a PV10 run is a day when the forecast was wrong all day, the worst case, since on a real dull day the forecast would usually come down during the morning.
+
+The replay prints a note when an outcome cannot be what it says. That happens when the yaml has no forecast for the case, or when the replay runs past the forecast's end, so no PV is fed from there on. It also happens when there is no separate PV90: the forecast source has no p90, or the dump predates it. PV90 then falls back to PV50, as live does. Under a PV outcome the SoC and plans are meant to differ from the log, so the SoC RMS line is replaced by a line saying so.
+
 The replay carries on across midnight, so a yaml from late evening can be replayed through the whole of the next day. At midnight it moves everything held as minutes from midnight (rates, forecasts, plan windows) back a day, and the start-of-day re-plan happens as it does live. Rates the live system fetched after the yaml was written, such as the next day-ahead prices, are not in the yaml. The replay takes them from the log's `Replay input: rates changed` lines; a log without those lines plans on rates that run out early. `--replay_until HH:MM` stops at the first such time after the yaml.
 
 Where the replay matches the log it can be used for what-if experiments; where it does not, the first run that diverges shows what the log carries that the yaml did not. The log should come from a similar Predbat version; a version change part way through is marked, and the plans after it are counted separately.
