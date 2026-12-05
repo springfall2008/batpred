@@ -1148,7 +1148,7 @@ The sensor stays off during a cancelled slot, so a Predbat-led charger does not 
 At 0 cancellation works as described above. Set above 0:
 
 - A slot can be cancelled only if the export rate reaches the setting at some point from now to the end of the slot. A slot whose export rate stays below the setting is not cancelled, and no export is planned over it.
-A slot a charger is already holding off stays held until the hold ends, whatever the rate.
+- A slot a charger is already holding off stays held until the hold ends, whatever the rate.
 - The car's energy is counted as bought back later at the price of the dearest car slot that could be cancelled, plus 10%, or at your tariff's cheapest import rate if that is higher (never less than 0), rather than at 1.1 times the peak rate.
 On a tariff where every car slot is at the cheap rate, cancelling a slot then costs the plan only that 10%: the car pays the cheap rate later instead of now.
 - No slot is cheaper to cancel than to keep. The extra 10% also stops the plan cancelling a slot just to let the battery run the house during it. When car slots have different prices, the cheaper ones cost a little more to cancel.

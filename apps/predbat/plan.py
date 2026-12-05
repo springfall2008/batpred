@@ -745,8 +745,9 @@ class Plan:
         """
         The car_charging_cancel_export_rate threshold in p/kWh, never below 0. At 0 any export rate may cancel a slot
         and the car's energy is bought back at the margin over peak; above 0 a slot is cancellable only when its export
-        rate from now on reaches the threshold, and the car's energy is bought back at the cheapest import rate, or the
-        dearest cancellable slot's rate if higher (car_cancel.build_car_cancel_table()).
+        rate from now on reaches the threshold, and the car's energy is bought back at the dearest cancellable slot's
+        import rate plus the margin, or the cheapest base import rate if higher, never below 0
+        (car_cancel.build_car_cancel_table()).
         """
         try:
             threshold = float(self.get_arg("car_charging_cancel_export_rate", 0.0))
