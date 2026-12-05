@@ -540,6 +540,23 @@ class ComponentBase(ABC):
         return datetime.now(self.local_tz)
 
     @property
+    def plan_now(self):
+        """Get the base's plan clock in the local timezone
+
+        This is base.now_utc_real, the instant the plan is being made at: the wall clock in normal
+        running, or the instant a host chose with update_time(now=...) / plan_once(plan_at=...).
+        Falls back to the wall clock when the base has no timezone-aware plan clock yet. A naive
+        datetime is never used (it would be read in the process timezone and cannot be compared with
+        the aware times history is read with), and is not raised on either, because this is read
+        from background refresh loops that must keep running; update_time() already rejects a naive
+        now at the point a host supplies one.
+        """
+        plan_time = getattr(self.base, "now_utc_real", None)
+        if isinstance(plan_time, datetime) and plan_time.tzinfo is not None:
+            return plan_time.astimezone(self.local_tz)
+        return self.now_utc_exact
+
+    @property
     def minutes_now(self):
         """Get the current time in minutes since midnight
 

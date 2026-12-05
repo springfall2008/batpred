@@ -315,16 +315,16 @@ class HAHistory(ComponentBase):
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
         self.history_lock = threading.Lock()
-        # Optional callable returning the current time, so an embedding host or a test can supply the clock
-        self.clock = None
 
     def _now(self):
         """
-        Current time used to stamp history_checked and to start refresh windows
+        Time used to stamp history_checked, to read and refresh history up to, and to prune from.
+        This is the base's plan clock (see ComponentBase.plan_now), so a host that plans at an instant
+        of its own choosing has history read and aged relative to that instant. In normal running it
+        follows the wall clock to within the base's once-a-minute update. When it lags, stamps and
+        windows are only slightly earlier, so a refresh re-reads a little more overlap and never skips data.
         """
-        if self.clock is not None:
-            return self.clock()
-        return datetime.now(self.local_tz)
+        return self.plan_now
 
     def add_entity(self, entity_id, days):
         """
