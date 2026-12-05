@@ -76,6 +76,11 @@ from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask
 # picks up value further out at a proportional cost in planning time.
 PLAN_PASS_WINDOW_BUDGET = 8
 
+# The central-forecast gain a same-price later export move must make to be kept against a worse blended
+# metric (#4292). An exact tie buys nothing and still costs the PV10 scenario, so it is not enough. It is
+# kept small on purpose: the move behind #4292 gains only 0.05p on the central forecast, and 0.1p refuses it.
+SWAP_GATE_MIN_GAIN = 0.01
+
 
 def resolve_batch_threads(threads, cpu_count_value):
     """Map the threads setting onto how many kernel lanes one batch may use.
@@ -2179,6 +2184,35 @@ class Plan:
             self.end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh, soc90=soc90, cost90=cost90, final_iboost90=final_iboost90
         )
         return metric, battery_value, cost, metric_keep, battery_cycle, final_carbon_g, import_kwh_battery + import_kwh_house, export_kwh
+
+    def get_run_prediction_gates(self, handles):
+        """
+        Return the metric of a trial queued with launch_run_prediction_metric in the central forecast and in the PV90
+        scenario, as (gate, gate90); gate90 is None when PV90 is not simulated
+
+        Each is export_gate_metric plus that scenario's metric_keep. The gate leaves keep out so that holding the
+        battery up cannot pass for a saving when choosing whether to export at all (#2984); comparing two plans that
+        export the same amount at the same price, a move that takes the battery below best_soc_keep must still count.
+
+        Reads the scenarios the trial already simulated, so it costs no extra simulation. The PV10 handle is not read.
+        """
+        gates = []
+        for handle in (handles[0], handles[2]):
+            if handle is None:
+                gates.append(None)
+                continue
+            cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, metric_keep, final_iboost, final_carbon_g = handle.get()
+            gates.append(dp4(self.export_gate_metric(self.end_record, cost, soc, final_iboost, battery_cycle, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh) + metric_keep))
+        return gates[0], gates[1]
+
+    def run_prediction_gates(self, export_window, export_limits):
+        """
+        Return the central-forecast and PV90 gate metrics of a plan with the current charge windows, as
+        get_run_prediction_gates does for a trial; gate90 is None when PV90 is not simulated. PV10 is not run.
+        """
+        handle = self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, export_window, export_limits, PV_SCENARIO_NOMINAL, end_record=self.end_record)
+        handle90 = self.launch_run_prediction_single(self.charge_limit_best, self.charge_window_best, export_window, export_limits, PV_SCENARIO_PV90, end_record=self.end_record) if self.pv_metric90_weight > 0 else None
+        return self.get_run_prediction_gates((handle, None, handle90))
 
     def in_charge_window(self, charge_window, minute_abs):
         """
@@ -4854,10 +4888,65 @@ class Plan:
     def optimise_swap_export(self, record_charge_windows, record_export_windows, drop=False, debug_mode=False):
         """
         Swap optimisation tries to move export windows later
+
+        A same-price later move can be kept on the central forecast and PV90 against a worse blended metric (#4292).
+        Each such move gains on the central forecast, but it lowers the blended metric the rest of the pass compares
+        against, and a later blended move can then spend central and PV90 to win back what PV10 lost. So when the pass
+        kept any such move, it is run again without them. Its own plan is kept only if it is no worse in PV90 than that
+        plan, and either beats it by more than SWAP_GATE_MIN_GAIN on the central forecast or is no worse on the central
+        forecast and the blended metric.
+        """
+        start_starts = [window["start"] for window in self.export_window_best]
+        start_limits = list(self.export_limits_best)
+        gate_accepts, gated_metric = self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=True)
+        if not gate_accepts:
+            return
+
+        gated_starts = [window["start"] for window in self.export_window_best]
+        gated_limits = list(self.export_limits_best)
+        gated_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
+
+        self.set_export_plan(start_starts, start_limits)
+        _, plain_metric = self.optimise_swap_export_pass(record_charge_windows, record_export_windows, drop=drop, allow_gate=False)
+        plain_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
+
+        central_gain = gated_gates[0] < plain_gates[0] - SWAP_GATE_MIN_GAIN
+        no_worse = gated_gates[0] <= plain_gates[0] and gated_metric <= plain_metric
+        keep_gated = (central_gain or no_worse) and (gated_gates[1] is None or gated_gates[1] <= plain_gates[1])
+        self.log(
+            "Swap export same-price moves {}, final metric {}: central {} against {} without them, PV90 {} against {}, metric {} against {} (#4292)".format(
+                "kept" if keep_gated else "dropped",
+                gated_metric if keep_gated else plain_metric,
+                gated_gates[0],
+                plain_gates[0],
+                gated_gates[1],
+                plain_gates[1],
+                gated_metric,
+                plain_metric,
+            )
+        )
+        if keep_gated:
+            self.set_export_plan(gated_starts, gated_limits)
+
+    def set_export_plan(self, starts, limits):
+        """
+        Put the export windows back to the given starts and limits, saved from export_window_best and export_limits_best
+        """
+        for window_n, start in enumerate(starts):
+            set_window_start(self.export_window_best[window_n], start)
+            self.export_limits_best[window_n] = limits[window_n]
+
+    def optimise_swap_export_pass(self, record_charge_windows, record_export_windows, drop=False, allow_gate=True):
+        """
+        One run of the export swap optimisation, returning how many same-price later moves it kept on the central
+        forecast and PV90 rather than the blended metric, and the blended metric of the plan it ends with.
+        allow_gate=False leaves those moves out
         """
         swapped_target = {}
         curr = self.currency_symbols[1]
         first = True
+        gate_accepts = 0
+        selected_metric = None
 
         if self.calculate_best_export and record_export_windows >= 2:
             swapped = True
@@ -4865,6 +4954,8 @@ class Plan:
                 selected_metric, selected_battery_value, selected_cost, selected_keep, selected_cycle, selected_carbon, selected_import, select_export = self.run_prediction_metric(
                     self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record
                 )
+                # Central and PV90 gate metrics of the selected plan, simulated only when an equal-price move needs them
+                selected_gates = None
                 if first:
                     self.log(
                         "Swap export optimisation started metric {}{}, cost {}{}, battery_value {}kWh, min_improvement_swap {}{}".format(
@@ -4926,6 +5017,7 @@ class Plan:
                             selected_cycle = best_cycle_drop
                             selected_carbon = best_carbon_drop
                             selected_import = best_import_drop
+                            selected_gates = None
                             swapped = True
                             export_limit_target = pack_export_limit(EXPORT_MODE_IDLE)
                         else:
@@ -4946,7 +5038,8 @@ class Plan:
                     # partner is tried against the same plan: build each on its own copy of the limits
                     # and of the two windows it moves, queue them all as one batch, then read the results
                     # in partner order and keep the first that passes - the swap a one-at-a-time search
-                    # would have stopped at.
+                    # would have stopped at. Only if none passes on the blended metric are they read again
+                    # for a same-price later move judged on the central forecast and PV90 (#4292).
                     trials = []
                     for window_n in range(max(window_n_target - 32, 0), max(window_n_target, 0), 1):
                         previous_end = 0
@@ -5018,10 +5111,12 @@ class Plan:
                             handles = self.launch_run_prediction_metric(self.charge_limit_best, self.charge_window_best, try_export_window, try_export_limits, self.end_record)
                             trials.append((window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles))
 
-                    for window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles in trials:
+                    for gate_pass, (window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles) in [(False, trial) for trial in trials] + (
+                        [(True, trial) for trial in trials] if allow_gate else []
+                    ):
                         best_metric, best_battery_value, best_cost, best_keep, best_cycle, best_carbon, best_import, best_export = self.get_run_prediction_metric(handles)
 
-                        if self.debug_enable:
+                        if self.debug_enable and not gate_pass:
                             self.log(
                                 "Try to swap export combine {} window {} {}-{} previous end {} window_length {} limit {} with {} => {}-{} previous_end_target {} length_target {} limit_target {} metric {} (current best {}) cost {} keep {} cycle {} carbon {} import {}".format(
                                     is_combined,
@@ -5047,7 +5142,33 @@ class Plan:
                                 )
                             )
 
-                        if ((selected_metric - best_metric) >= self.metric_min_improvement_swap) and (best_metric <= selected_metric or ((export_mode_of(export_limit_target) == EXPORT_MODE_IDLE or is_combined))):
+                        moves_later = export_mode_of(export_limit_target) == EXPORT_MODE_IDLE or is_combined
+                        accept = not gate_pass and ((selected_metric - best_metric) >= self.metric_min_improvement_swap) and (best_metric <= selected_metric or moves_later)
+
+                        # Moving export to a later window at the same price keeps the option to stop it, which the earlier
+                        # export gives up once sold (#4292). The PV10 scenario simulates the plan with no replanning, so it
+                        # charges the later export for running the battery dry under high load, although the next replan
+                        # would see the load and trim or stop the export. Such a move is judged on the central forecast and
+                        # PV90 instead, leaving PV10 out: PV90 stays, as high solar on a battery held full is clipping that
+                        # replanning cannot recover. Partners are read a second time (gate_pass) for this, so it never
+                        # pre-empts a partner the blended metric keeps.
+                        trial_gates = None
+                        if gate_pass and moves_later and self.export_window_best[window_n]["average"] == self.export_window_best[window_n_target]["average"]:
+                            if selected_gates is None:
+                                selected_gates = self.run_prediction_gates(self.export_window_best, self.export_limits_best)
+                            trial_gates = self.get_run_prediction_gates(handles)
+                            # A central gain above SWAP_GATE_MIN_GAIN: a tie or a tiny gain buys nothing and still costs PV10
+                            accept = trial_gates[0] < selected_gates[0] - SWAP_GATE_MIN_GAIN and (trial_gates[1] is None or trial_gates[1] <= selected_gates[1])
+
+                        if accept:
+                            if trial_gates is not None:
+                                gate_accepts += 1
+                            if self.debug_enable and trial_gates is not None:
+                                self.log(
+                                    "Swap export window {} to {} at the same price judged on the central forecast {} (was {}) and PV90 {} (was {}), not the blended metric (#4292)".format(
+                                        window_n, window_n_target, trial_gates[0], selected_gates[0], trial_gates[1], selected_gates[1]
+                                    )
+                                )
                             if self.debug_enable:
                                 self.log(
                                     "Swap export window {} {}-{} limit {} with {} => {}-{} metric {}{}, selected_metric {}{}, min_improvement_swap {}, cost {}{}, keep {}kWh, cycle {}kWh, carbon {}kg, import {}kWh".format(
@@ -5086,6 +5207,7 @@ class Plan:
                             selected_cycle = best_cycle
                             selected_carbon = best_carbon
                             selected_import = best_import
+                            selected_gates = trial_gates
                             swapped = True
                             swapped_target[window_n_target] = True
                             break
@@ -5095,6 +5217,7 @@ class Plan:
                     dp2(selected_metric), curr, dp2(selected_cost), curr, dp2(selected_keep), dp2(selected_cycle), dp0(selected_carbon), dp2(selected_import)
                 )
             )
+        return gate_accepts, selected_metric
 
     def optimise_swap_charge(self, record_charge_windows, debug_mode=False):
         """

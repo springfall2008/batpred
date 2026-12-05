@@ -278,6 +278,375 @@ def _test_full_combine(my_predbat):
     return failed
 
 
+def _run_swap_with_penalties(my_predbat, later_price, blended_penalty, central_penalty, pv90_penalty=0.0, pv90_weight=0.1, whole=False):
+    """Run the swap pass on an export in window 0 with an idle later window at later_price, adding
+    blended_penalty to the blended metric, central_penalty to the central gate metric and pv90_penalty
+    to the PV90 gate metric of every plan that has made the move (window 0 off). Returns the final
+    export limits.
+
+    By default this runs one optimise_swap_export_pass, so the per-move rule is tested on its own; with
+    whole=True it runs optimise_swap_export, including the check of the pass's plan against a plain rerun.
+
+    The penalties stand in for a scenario mix where the move is worse under the PV10 forecast than
+    under the central one (#4292), without having to build a load profile that produces it. They are
+    keyed on the plan rather than on how it was queued, so a trial, the pass's own baseline and its
+    final check of the same plan all see the same numbers. PV90 is simulated (pv_metric90_weight > 0) so that its gate is
+    read, unless pv90_weight is 0."""
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 15.0},
+        {"start": now + 30, "end": now + 60, "average": later_price},
+    ]
+    saved_pv90_weight = my_predbat.pv_metric90_weight
+    my_predbat.pv_metric90_weight = pv90_weight
+    setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_OFF])
+    real_launch = my_predbat.launch_run_prediction_single
+    real_get = my_predbat.get_run_prediction_metric
+    real_gates = my_predbat.get_run_prediction_gates
+    real_metric = my_predbat.run_prediction_metric
+    # Handles of simulations of a plan with window 0 off, kept alive so that an id is never reused
+    moved = {}
+
+    def metric(charge_limit, charge_window, export_window, export_limits, *args, **kwargs):
+        """The pass's own baseline metric, made worse by blended_penalty when the plan has made the move"""
+        result = list(real_metric(charge_limit, charge_window, export_window, export_limits, *args, **kwargs))
+        if export_mode_of(export_limits[0]) == EXPORT_MODE_IDLE:
+            result[0] += blended_penalty
+        return tuple(result)
+
+    def launch(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, *args, **kwargs):
+        """Queue a scenario, noting it when the plan has moved the export out of window 0"""
+        handle = real_launch(charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, *args, **kwargs)
+        if export_mode_of(export_limits[0]) == EXPORT_MODE_IDLE:
+            moved[id(handle)] = handle
+        return handle
+
+    def get(handles):
+        """Read a trial's metric, made worse by blended_penalty when it has made the move"""
+        result = list(real_get(handles))
+        if id(handles[0]) in moved:
+            result[0] += blended_penalty
+        return tuple(result)
+
+    def gates(handles):
+        """Read the central and PV90 gate metrics, shifted by the penalties when the plan has made the move"""
+        gate, gate90 = real_gates(handles)
+        if id(handles[0]) in moved:
+            gate += central_penalty
+            if gate90 is not None:
+                gate90 += pv90_penalty
+        return gate, gate90
+
+    my_predbat.launch_run_prediction_single = launch
+    my_predbat.get_run_prediction_metric = get
+    my_predbat.get_run_prediction_gates = gates
+    my_predbat.run_prediction_metric = metric
+    try:
+        if whole:
+            my_predbat.optimise_swap_export(0, len(export_window_best))
+        else:
+            my_predbat.optimise_swap_export_pass(0, len(export_window_best))
+    finally:
+        del my_predbat.launch_run_prediction_single
+        del my_predbat.get_run_prediction_metric
+        del my_predbat.get_run_prediction_gates
+        del my_predbat.run_prediction_metric
+        my_predbat.pv_metric90_weight = saved_pv90_weight
+    return my_predbat.export_limits_best
+
+
+def _test_equal_price_judged_on_central(my_predbat):
+    """Moving an export to a later window at the same price is judged on the central forecast and PV90,
+    not PV10 (#4292).
+
+    The PV10 scenario runs the plan with no replanning, so it charges a later export for running the
+    battery dry under high load although the next replan would stop it. A move that gains on the central
+    forecast and is no worse in PV90 must be kept however much worse the blended metric says it is; a move
+    to a differently priced window, one that only ties on the central forecast, or one that is worse on the
+    central forecast or PV90, still is not."""
+    failed = False
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-1.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]:
+        print("ERROR: an equal-price move that gains on the central forecast should be kept despite a worse blended metric, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-1.0, whole=True)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]:
+        print("ERROR: an equal-price move that gains on the central forecast should survive the check against a plain rerun, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=0.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: an equal-price move that only ties on the central forecast buys nothing and should be refused, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-0.005)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: an equal-price move less than SWAP_GATE_MIN_GAIN cheaper on the central forecast should be refused, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=1.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: an equal-price move worse on the central forecast should be refused, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-1.0, pv90_penalty=1.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: an equal-price move worse in the PV90 scenario (clipping replanning cannot recover) should be refused, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=15.0, blended_penalty=1.0, central_penalty=-1.0, pv90_weight=0.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]:
+        print("ERROR: with PV90 not simulated an equal-price move that gains on the central forecast should be kept, got limits {}".format(limits))
+        failed = True
+
+    limits = _run_swap_with_penalties(my_predbat, later_price=14.0, blended_penalty=1.0, central_penalty=-1.0)
+    if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+        print("ERROR: a move to a differently priced window should still be judged on the blended metric, got limits {}".format(limits))
+        failed = True
+    return failed
+
+
+def _test_equal_price_move_refused_when_it_clips_in_pv90(my_predbat):
+    """A same-price later move that leaves the battery full through a PV90 solar surplus must be refused (#4292).
+
+    Replanning can stop a later export when load runs high, but it cannot recover solar clipped against the
+    export limit while the battery is held full. With no solar in the central forecast the move costs nothing
+    there; in PV90 the morning export makes room for the midday surplus and the afternoon one does not."""
+    failed = False
+    now = my_predbat.minutes_now
+    export_window_best = [
+        {"start": now, "end": now + 30, "average": 15.0},
+        {"start": now + 300, "end": now + 330, "average": 15.0},
+    ]
+    reset_inverter(my_predbat)
+    changed = ("pv_metric90_weight", "export_limit", "inverter_limit", "pv_forecast_minute90_step", "load_minutes_step90", "prediction")
+    saved = {name: my_predbat.__dict__[name] for name in changed if name in my_predbat.__dict__}
+    my_predbat.pv_metric90_weight = 0.5
+    try:
+        setup_swap_export(my_predbat, export_window_best, export_limits_best=[EXPORT_FULL, EXPORT_OFF])
+        my_predbat.export_limit = 6.0 / 60.0
+        my_predbat.inverter_limit = 20.0 / 60.0
+        pv_step = my_predbat.pv_forecast_minute_step
+        pv90_step = {}
+        for minute in range(0, my_predbat.forecast_minutes, 5):
+            pv90_step[minute] = 10.0 / (60 / 5) if 60 <= minute < 240 else 0.0
+        my_predbat.pv_forecast_minute90_step = pv90_step
+        my_predbat.load_minutes_step90 = my_predbat.load_minutes_step
+        my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, my_predbat.load_minutes_step, my_predbat.load_minutes_step, pv90_step, my_predbat.load_minutes_step)
+        real_gates = my_predbat.get_run_prediction_gates
+
+        def gates(handles):
+            """Give each trial (it has a PV10 handle) a central-forecast gain, so only the PV90 check can refuse the move"""
+            gate, gate90 = real_gates(handles)
+            return (gate - 1.0 if handles[1] is not None else gate), gate90
+
+        my_predbat.get_run_prediction_gates = gates
+        try:
+            my_predbat.optimise_swap_export_pass(0, len(export_window_best))
+        finally:
+            del my_predbat.get_run_prediction_gates
+        limits = my_predbat.export_limits_best
+        if [export_mode_of(limit) for limit in limits] != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]:
+            print("ERROR: a same-price later move that clips solar in PV90 should be refused, got limits {}".format(limits))
+            failed = True
+    finally:
+        for name in changed:
+            if name in saved:
+                setattr(my_predbat, name, saved[name])
+            else:
+                my_predbat.__dict__.pop(name, None)
+    return failed
+
+
+def _test_equal_price_move_does_not_preempt_a_better_partner(my_predbat):
+    """A same-price later move judged on the central forecast must not take a target from a partner the
+    blended metric keeps (#4292).
+
+    The pass keeps the first partner that passes for each target. Window 0 (15p) moving into the idle
+    window 2 (15p) is refused on the blended metric but gains on the central forecast; window 1 (14p)
+    moving there gains on the blended metric. Window 1's move must win although window 0 is read first.
+
+    So that the check cannot pass vacuously, the same setup with window 1 not exporting must make window
+    0's move: it is a real candidate for the central-forecast rule, only outranked by window 1's."""
+
+    def run(export_limits_best):
+        """Run one swap pass from export_limits_best and return the final export modes"""
+        now = my_predbat.minutes_now
+        export_window_best = [
+            {"start": now, "end": now + 30, "average": 15.0},
+            {"start": now + 30, "end": now + 60, "average": 14.0},
+            {"start": now + 60, "end": now + 90, "average": 15.0},
+        ]
+        saved_pv90_weight = my_predbat.pv_metric90_weight
+        my_predbat.pv_metric90_weight = 0.1
+        setup_swap_export(my_predbat, export_window_best, export_limits_best=export_limits_best)
+        real_launch = my_predbat.launch_run_prediction_metric
+        real_get = my_predbat.get_run_prediction_metric
+        real_gates = my_predbat.get_run_prediction_gates
+        # Trials that turn window 0 off, kept alive so that an id is never reused
+        window0_idle = {}
+
+        def launch(charge_limit, charge_window, export_window, export_limits, end_record):
+            """Queue a trial, noting the ones that turn window 0 off"""
+            handles = real_launch(charge_limit, charge_window, export_window, export_limits, end_record)
+            if export_mode_of(export_limits[0]) == EXPORT_MODE_IDLE:
+                window0_idle[id(handles[0])] = handles
+            return handles
+
+        def get(handles):
+            """Read a trial's metric, made much worse when it turns window 0 off"""
+            result = list(real_get(handles))
+            if id(handles[0]) in window0_idle:
+                result[0] += 10.0
+            return tuple(result)
+
+        def gates(handles):
+            """Read the gate metrics, a central-forecast gain when the trial turns window 0 off"""
+            gate, gate90 = real_gates(handles)
+            if id(handles[0]) in window0_idle:
+                gate -= 1.0
+            return gate, gate90
+
+        my_predbat.launch_run_prediction_metric = launch
+        my_predbat.get_run_prediction_metric = get
+        my_predbat.get_run_prediction_gates = gates
+        try:
+            my_predbat.optimise_swap_export_pass(0, len(export_window_best))
+        finally:
+            del my_predbat.launch_run_prediction_metric
+            del my_predbat.get_run_prediction_metric
+            del my_predbat.get_run_prediction_gates
+            my_predbat.pv_metric90_weight = saved_pv90_weight
+        return [export_mode_of(limit) for limit in my_predbat.export_limits_best]
+
+    failed = False
+    modes = run([EXPORT_FULL, EXPORT_OFF, EXPORT_OFF])
+    if modes != [EXPORT_MODE_IDLE, EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]:
+        print("ERROR: with no better partner the same-price export in window 0 should move to window 2 on its central gain, got modes {}".format(modes))
+        failed = True
+    modes = run([EXPORT_FULL, EXPORT_FULL, EXPORT_OFF])
+    if modes != [EXPORT_MODE_TARGET, EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]:
+        print("ERROR: the 14p export should move into the later 15p window ahead of the same-price one, got modes {}".format(modes))
+        failed = True
+    return failed
+
+
+def _test_gates_include_metric_keep(my_predbat):
+    """The equal-price swap check counts the best_soc_keep penalty, which export_gate_metric leaves out (#4292).
+
+    Without it a same-price later move that takes the battery below keep would look free on the central forecast."""
+
+    class _Handle:
+        """A queued prediction whose result is already known."""
+
+        def __init__(self, cost, metric_keep):
+            """Hold a prediction result with the given cost and keep penalty."""
+            self.result = (cost, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, metric_keep, 0.0, 0.0)
+
+        def get(self):
+            """Return the held prediction result."""
+            return self.result
+
+    without_keep = my_predbat.get_run_prediction_gates((_Handle(100.0, 0.0), None, _Handle(50.0, 0.0)))
+    with_keep = my_predbat.get_run_prediction_gates((_Handle(100.0, 3.0), None, _Handle(50.0, 2.0)))
+    if abs(with_keep[0] - without_keep[0] - 3.0) > 1e-6 or abs(with_keep[1] - without_keep[1] - 2.0) > 1e-6:
+        print("ERROR: get_run_prediction_gates should add each scenario's metric_keep, got {} without keep and {} with".format(without_keep, with_keep))
+        return True
+    if my_predbat.get_run_prediction_gates((_Handle(100.0, 0.0), None, None))[1] is not None:
+        print("ERROR: get_run_prediction_gates should return None for PV90 when it is not simulated")
+        return True
+    return False
+
+
+def _test_pass_result_checked_against_a_plain_pass(my_predbat):
+    """When the pass kept a same-price later move, its plan is checked against a rerun without such moves (#4292).
+
+    Each such move gains on the central forecast, but it lowers the blended metric the rest of the pass is
+    compared against, so later blended moves can spend central and PV90 to win back PV10. The pass's plan must be
+    kept only when it beats the plain rerun on the central forecast and is no worse in PV90; the rerun must start
+    from the plan the pass started from; and with no such move kept there must be no rerun at all.
+
+    The two runs are stubbed: the gated run moves window 0's start and exports in window 1, the plain run exports
+    in window 2, and each final plan's gates are looked up from the window that exports."""
+    failed = False
+    now = my_predbat.minutes_now
+    start_windows = [{"start": now, "end": now + 30, "average": 15.0}, {"start": now + 30, "end": now + 60, "average": 15.0}, {"start": now + 60, "end": now + 90, "average": 15.0}]
+
+    def run(gated_gates, plain_gates, gate_accepts=1, gated_metric=101.0, plain_metric=100.0):
+        """Run optimise_swap_export with stubbed passes and gates; return (final limits, final window 0 start, calls).
+        By default the gated plan is worse on the blended metric, as a same-price move judged without PV10 usually is"""
+        my_predbat.export_window_best = [dict(window) for window in start_windows]
+        my_predbat.export_limits_best = [EXPORT_FULL, EXPORT_OFF, EXPORT_OFF]
+        calls = []
+
+        def stub_pass(record_charge_windows, record_export_windows, drop=False, allow_gate=True):
+            """Record the plan the run starts from, then leave the run's own plan"""
+            calls.append((allow_gate, my_predbat.export_window_best[0]["start"], list(my_predbat.export_limits_best)))
+            if allow_gate:
+                my_predbat.export_window_best[0]["start"] = now + 10
+                my_predbat.export_limits_best[:] = [EXPORT_OFF, EXPORT_FULL, EXPORT_OFF]
+                return gate_accepts, gated_metric
+            my_predbat.export_limits_best[:] = [EXPORT_OFF, EXPORT_OFF, EXPORT_FULL]
+            return 0, plain_metric
+
+        def stub_gates(export_window, export_limits):
+            """Gates of the gated or the plain plan"""
+            return gated_gates if export_mode_of(export_limits[1]) == EXPORT_MODE_TARGET else plain_gates
+
+        my_predbat.optimise_swap_export_pass = stub_pass
+        my_predbat.run_prediction_gates = stub_gates
+        try:
+            my_predbat.optimise_swap_export(0, len(start_windows))
+        finally:
+            del my_predbat.optimise_swap_export_pass
+            del my_predbat.run_prediction_gates
+        return [export_mode_of(limit) for limit in my_predbat.export_limits_best], my_predbat.export_window_best[0]["start"], calls
+
+    gated = [EXPORT_MODE_IDLE, EXPORT_MODE_TARGET, EXPORT_MODE_IDLE]
+    plain = [EXPORT_MODE_IDLE, EXPORT_MODE_IDLE, EXPORT_MODE_TARGET]
+
+    modes, start0, calls = run((99.0, 50.0), (100.0, 50.0))
+    if modes != gated or start0 != now + 10:
+        print("ERROR: a pass plan that gains on the central forecast and ties in PV90 should be kept, got modes {} window 0 start {}".format(modes, start0))
+        failed = True
+    if len(calls) != 2 or calls[1][1:] != (now, [EXPORT_FULL, EXPORT_OFF, EXPORT_OFF]) or calls[1][0]:
+        print("ERROR: the plain rerun should start from the plan the pass started from, got calls {}".format(calls))
+        failed = True
+
+    for label, gated_gates, plain_gates in (
+        ("worse on the central forecast", (101.0, 50.0), (100.0, 50.0)),
+        ("only tied on the central forecast", (100.0, 50.0), (100.0, 50.0)),
+        ("less than SWAP_GATE_MIN_GAIN better on the central forecast", (99.995, 50.0), (100.0, 50.0)),
+        ("worse in PV90", (99.0, 51.0), (100.0, 50.0)),
+    ):
+        modes, start0, _ = run(gated_gates, plain_gates)
+        if modes != plain or start0 != now:
+            print("ERROR: a pass plan {} than the plain rerun should give way to it, got modes {} window 0 start {}".format(label, modes, start0))
+            failed = True
+
+    modes, start0, _ = run((99.995, 50.0), (100.0, 50.0), gated_metric=99.0)
+    if modes != gated:
+        print("ERROR: a pass plan no worse on the central forecast and better on the blended metric should be kept, got modes {}".format(modes))
+        failed = True
+
+    modes, start0, _ = run((99.995, 51.0), (100.0, 50.0), gated_metric=99.0)
+    if modes != plain:
+        print("ERROR: a pass plan worse in PV90 should give way however good its blended metric, got modes {}".format(modes))
+        failed = True
+
+    modes, start0, _ = run((99.0, None), (100.0, None))
+    if modes != gated:
+        print("ERROR: with PV90 not simulated a pass plan that gains on the central forecast should be kept, got modes {}".format(modes))
+        failed = True
+
+    modes, start0, calls = run((101.0, 50.0), (100.0, 50.0), gate_accepts=0)
+    if len(calls) != 1 or modes != gated:
+        print("ERROR: a pass that kept no same-price move should not be rerun, got calls {} modes {}".format(calls, modes))
+        failed = True
+    return failed
+
+
 def run_optimise_swap_export_tests(my_predbat):
     """Run the pairwise export-window swap optimisation tests and return True on failure."""
     print("**** Running Optimise swap export tests ****")
@@ -360,6 +729,15 @@ def run_optimise_swap_export_tests(my_predbat):
     # Full combine: a trimmed target with room for the whole partner absorbs it
     # ---------------------------------------------------------------------------------------------
     failed |= _test_full_combine(my_predbat)
+
+    # ---------------------------------------------------------------------------------------------
+    # Equal-price later moves are judged on the central forecast and PV90, leaving out the no-replan PV10 scenario (#4292)
+    # ---------------------------------------------------------------------------------------------
+    failed |= _test_equal_price_judged_on_central(my_predbat)
+    failed |= _test_equal_price_move_refused_when_it_clips_in_pv90(my_predbat)
+    failed |= _test_gates_include_metric_keep(my_predbat)
+    failed |= _test_equal_price_move_does_not_preempt_a_better_partner(my_predbat)
+    failed |= _test_pass_result_checked_against_a_plain_pass(my_predbat)
 
     # ---------------------------------------------------------------------------------------------
     # Ordering regression (#4478): the export swap must run after every pass that can enable an

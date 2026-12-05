@@ -476,6 +476,9 @@ The value is in pence per slot of export time.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
+A move to a later slot at the same export rate that this setting refuses is still made if it is more than 0.01p cheaper on the central forecast, counting the `best_soc_keep` penalty if it takes the battery below that level, and no worse in the PV90 scenario.
+That move is judged without the PV10 scenario: PV10 assumes no replanning, so it charges a later export for running the battery dry under high load, when in practice Predbat would see the load and stop the export.
+The finished plan is then compared with the plan Predbat would have made without such moves, and is used only if it is no worse in PV90 and either more than 0.01p cheaper on the central forecast or no worse on both the central forecast and the overall metric.
 
 **input_number.predbat_rate_low_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future import rates in the plan
 and determine the import rate threshold below which a slot will be considered to be a potential charging slot.<BR>
