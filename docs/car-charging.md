@@ -1108,7 +1108,10 @@ Some exports are worth far more than charging the car at the same time, an Octop
 With **switch.predbat_car_charging_from_battery** Off, Predbat never plans an export over a car charging slot.
 Turn on **switch.predbat_car_charging_cancel_for_export** (default Off) to let the plan export over a car slot instead; the car then does not charge in that slot.
 
-What a cancellation costs:
+By default the cost of cancelling is high, so only an exceptional export, such as a saving session, wins.
+If you would rather give up a car slot whenever the export rate is high, set **input_number.predbat_car_charging_cancel_export_rate** to the lowest export rate you want to cancel for, see [Cancelling for a high export rate](#cancelling-for-a-high-export-rate).
+
+What a cancellation costs, with **car_charging_cancel_export_rate** at 0 (the default):
 
 - The plan values the car energy given up as if it had to be bought back at 1.1 times the highest base import rate in the forecast, which leaves out saving sessions, free sessions, Intelligent dispatches and rate overrides.
 A cancelled 10kWh slot with a 30p peak rate adds 10 x 33p = 330p to the plan's metric. The car no longer buying its 10kWh at the slot rate comes off the cost, so the export has to earn more than the difference.
@@ -1138,6 +1141,27 @@ The sensor stays off during a cancelled slot, so a Predbat-led charger does not 
 - The sensor is also refreshed when new data is fetched, just before the plan is calculated. That refresh only keeps cancellations the plan has already made: a slot whose times have changed since, such as a dispatch Octopus has re-cut or extended, is listed in `planned` until the plan has looked at it again.
 - The plan table shows the slot's car kWh as cancelled, with a "?".
 - Predbat does not hold the house battery for the car during a cancelled slot, as the car is not charging.
+
+#### Cancelling for a high export rate
+
+**input_number.predbat_car_charging_cancel_export_rate** (default 0) sets the lowest export rate, in pence per kWh, at which a car slot may be given up.
+At 0 cancellation works as described above. Set above 0:
+
+- A slot can be cancelled only if the export rate reaches the setting at some point from now to the end of the slot. A slot whose export rate stays below the setting is not cancelled, and no export is planned over it.
+- A slot a charger is already holding off stays held until the hold ends, whatever the rate.
+- The car's energy is counted as bought back later at the price of the dearest car slot that could be cancelled, plus 10%, or at your tariff's cheapest import rate if that is higher (never less than 0), rather than at 1.1 times the peak rate.
+On a tariff where every car slot is at the cheap rate, cancelling a slot then costs the plan only that 10%: the car pays the cheap rate later instead of now.
+- No slot is cheaper to cancel than to keep. The extra 10% also stops the plan cancelling a slot just to let the battery run the house during it. When car slots have different prices, the cheaper ones cost a little more to cancel.
+- The plan still decides. A cancellation happens only when exporting the battery at that rate is worth more than keeping the charge, for example to cover the house through the evening peak.
+
+For example, on Intelligent Octopus Go (7p) with the setting at 20p, a car slot under a 20p or higher export rate may be given up when the battery has charge to spare.
+The car's energy is counted at 7.7p, and the car is then expected to charge in a later cheap slot.
+A slot under a 15p export is not cancelled.
+
+The setting stops at 0 because 0 turns it off, leaving the buy-back at 1.1 times the peak rate.
+A small setting such as 1p lets any export that pays cancel a slot.
+
+Bear in mind the plan assumes the car can always charge again later at the cheap rate. With the setting above 0 the car may miss charge it needs before it leaves, so it suits cars that are usually plugged in overnight.
 
 ## Charging from solar surplus
 
@@ -1322,6 +1346,7 @@ e.g. you are using Intelligent Octopus or you use the car slots in Predbat to co
   *Note:* If **switch.predbat_car_energy_reported_load** is set to Off (car outside the CT clamp), this setting has no effect as the battery cannot supply the car directly. Predbat will automatically treat the car as being supplied from the grid/export.
 
 - **switch.predbat_car_charging_cancel_for_export** (default Off) - lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back at the peak rate - see [Cancelling a car slot for an export](#cancelling-a-car-slot-for-an-export).
+- **input_number.predbat_car_charging_cancel_export_rate** (default 0) - the lowest export rate, in pence per kWh, at which a car slot may be cancelled. Above 0, the car's energy is counted as bought back at about the car slots' own price - see [Cancelling for a high export rate](#cancelling-for-a-high-export-rate).
 
 - **input_number.predbat_car_charging_loss** gives the percentage amount of energy lost when charging the car (load in the home vs energy added to the battery).
 A good setting is 0.08 which is 8%.
