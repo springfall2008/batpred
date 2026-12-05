@@ -2462,8 +2462,8 @@ These are described in detail in [Energy Rates](energy-rates.md) and are listed 
 - **axle_api_key** - API key to communicate with Axle Energy VPP (Virtual Power Plant) service. *Recommended: store in `secrets.yaml` and use `!secret axle_api_key`*
 - **axle_pence_per_kwh** - Payment rate in pence per kWh for Axle Energy VPP events (default: 100)
 - **axle_automatic** - Optional, whether to use the default entity name **binary_sensor.predbat_axle_event** for axle event details (default `true`, use the default entity name)
-- **axle_session** - Optional, enables manual override of the Axle event entity name
-- **axle_control** - Optional, whether to switch Predbat to read-only mode during active Axle VPP events (default: false)
+- **axle_session** - Optional, the entity Predbat reads Axle event details from. Only needed if **axle_automatic** is `false`; otherwise Predbat sets it to **binary_sensor.predbat_axle_event** for you
+- **axle_control** - Optional, whether to switch Predbat to read-only mode during active Axle VPP events (default: false). Only needed if Axle controls your inverter itself, see [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event)
 - **kraken_provider** - Defines whether you are an EDF or Eon.Next customer
 - **kraken_account_id** - Kraken account id (EDF or Eon.Next customers only)
 - **kraken_export_account_id** - Separate export account id (if required) for Kraken

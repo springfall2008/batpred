@@ -483,22 +483,22 @@ Add the following entries to `apps.yaml` to define the pattern of rates over 24 
   rates_import:
     - start: "HH:MM:SS"
       end: "HH:MM:SS"
-      rate: pence
+      rate: currency minor unit (pence, cents, etc)
   rates_export:
     - start: "HH:MM:SS"
       end: "HH:MM:SS"
-      rate: pence
+      rate: currency minor unit (pence, cents, etc)
   rates_gas:
     - start: "HH:MM:SS"
       end: "HH:MM:SS"
-      rate: pence
+      rate: currency minor unit (pence, cents, etc)
 ```
 
 **start** and **end** are in the time format of "HH:MM:SS" e.g. "12:30:00" and should be aligned to 30 minute slots normally, i.e. end with ":30:00" or ":00:00".
 If you have set a different [plan interval duration](#plan-interval) for your energy provider, e.g. 15 minute intervals, then make sure the start and end times align with the interval periods.
 
 The start and end times for the different rates **must** cover the whole 24 hour period with no gaps!
-**rate** is in pence e.g. 4.2
+**rate** is in currency minor unit (pence, cents, etc) e.g. 4.2
 
 **day_of_week** Can also be used to control rates on specific days. You can specify one day or multiple days split by a comma.
 Note: Day 1 = Monday, 2 = Tuesday .... 7 = Sunday
@@ -593,12 +593,12 @@ or edit `apps.yaml` manually to set the appropriate rate over-ride dates and tim
     - date: "YYYY-MM-DD"
       start: "HH:MM:SS"
       end: "HH:MM:SS"
-      rate: pence
+      rate: currency minor unit (pence, cents, etc)
   rates_export_override:
     - date: "YYYY-MM-DD"
       start: "HH:MM:SS"
       end: "HH:MM:SS"
-      rate: pence
+      rate: currency minor unit (pence, cents, etc)
 ```
 
 Optionally you can add a predicted load scaling factor for these periods using **load_scaling**, for example:
@@ -648,8 +648,8 @@ If a date is specified then the rate override applies to that specific date, oth
 - **start** and **end** must be specified in "HH:MM:SS" time format e.g. "12:30:00"
 - **load_scaling** is an optional percentage change factor in house load for the period - 1.0 would be no change, 0.8 is 80% of nominal house load,
 2.0 would be a 100% increase (i.e. 2x) on normal historic house load
-- **rate** is an optional figure in pence to override the rate for the specific period
-- **rate_increment** is optional and is the number of pence to add (or subtract) to the reported energy rates during this period
+- **rate** is an optional figure in currency minor unit (pence, cents, etc) to override the rate for the specific period
+- **rate_increment** is optional and is the number of currency minor unit (pence, cents, etc) to add (or subtract) to the reported energy rates during this period
 
 ## Rate offsets
 
@@ -721,26 +721,27 @@ The forecast is only applied to your Agile import/export rates, not to gas or to
 
 [Axle in the UK](https://vpp.axle.energy/landing) provide a Virtual Power Plant (VPP) service to the National Grid. In times of strain in the energy grid, Axle will command inverters to export, and in return you get paid £1/kWh.
 
-If you sign up to the Axle VPP service (currently only available for Fox, GivEnergy and SigEnergy inverters), Predbat can automatically retrieve details of the Axle event and include the necessary export within the Predbat plan.
+Axle connects to your inverter rather than your battery, and the list of brands it works with keeps growing. Check [Axle's list of supported batteries](https://vpp.axle.energy/batteries) to see whether yours is included.
+If you sign up to the Axle VPP service, Predbat can automatically retrieve details of the Axle event and include the necessary export within the Predbat plan.
 
-You should sign up for the Axle 'Events Only' service, not 'Full Control' which provides a service similar to Predbat (except not as good of course !)
+When you sign up, the Axle app asks how it should control your battery: 'Optimiser', 'Events Only' or 'Self Despatch'. Don't choose 'Optimiser', which provides a service similar to Predbat (except not as good of course !). 'Self Despatch' is recommended, and 'Events Only' also works; see [who controls your inverter during an Axle event](#who-controls-your-inverter-during-an-axle-event).
 
-Once signed up to Axle, Predbat's [Axle Energy VPP component](https://springfall2008.github.io/batpred/components/#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
+Once signed up to Axle, Predbat's [Axle Energy VPP component](components.md#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
 
 During an Axle export event, **axle_pence_per_kwh** is added to both your export rate and your import rate for the event period. This reflects that importing (charging) instead of exporting during the event carries the same opportunity cost as missing out on the payment, so Predbat will not plan to charge cheaply through an event just because your normal import rate happens to be low at that time.
 
 The same boost is applied to every tariff in the [tariff comparison](compare.md#running-a-comparison), so an Axle event doesn't make your current tariff look better than the others.
 
-The following configuration options for the Axle VPP can be set in `apps.yaml`:
+To use the Axle VPP service only **axle_api_key** is required to be configured in `apps.yaml`. The other options (**axle_pence_per_kwh**, **axle_automatic** and **axle_control**) are optional and are described in the [Axle component's configuration options](components.md#configuration-options-axle).
 
-- **axle_api_key** - Sets your API key to communicate with the Axle Energy VPP (Virtual Power Plant) service
-- **axle_pence_per_kwh** - Sets the payment rate in pence per kWh for Axle Energy VPP events (optional, default: 100)
-- **axle_automatic** - When `true` (default) Predbat will automatically use **binary_sensor.predbat_axle_event** to record details of current and historic Axle events
-- **axle_session** - Optional, enables you to manually configure the Axle binary sensor name if you don't wish to use the Predbat default name
-- **axle_control** - Optional, when set to `true` will set Predbat into Read-Only mode for the duration of the Axle session so Axle can control your inverter. The Predbat status will show "Read-Only (Axle)" when this is active in an Axle session.
-Defaults to `false` so Predbat will control export of your inverter according to the Axle event details.
+### Who controls your inverter during an Axle event
 
-To use the Axle VPP service only **axle_api_key** is required to be configured in `apps.yaml`, the other configuration options are optional.
+Only one system should control your inverter during an event. There are two ways to set this up:
+
+- **Recommended: let Predbat do the export.** In the Axle app, choose 'Self Despatch' rather than 'Events Only' or 'Optimiser', so Axle tells Predbat about the event but doesn't send its own commands to your inverter. Leave **axle_control** at its default of `false`.
+Predbat then plans and carries out the export itself, valuing it at the Axle event price, and there's nothing else trying to control the inverter.
+- **Alternative: let Axle do the export.** If you choose 'Events Only', Axle controls your inverter during events, so set **axle_control** to `true`. Predbat then goes into Read-Only mode for the duration of each Axle event, so the two don't fight over the inverter, and the Predbat status shows "Read-Only (Axle)".
+This was the only option before Axle offered Self Despatch. Be aware that Axle doesn't always hand control of your inverter back straight away when an event finishes: its own settings can stay in place for a while after the end, when Predbat has already resumed control, so the two might still clash.
 
 Energy usage during an event:
 
