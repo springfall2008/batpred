@@ -27,7 +27,7 @@ import random
 from urllib.parse import urlsplit
 from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
 from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
-from coordinator import charger_with_stub_car, inverter_record
+from coordinator import ONLINE_MAX_AGE, charger_with_stub_car, inverter_record
 from mock_base import CoordinatorHarness, MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin
 
@@ -355,6 +355,40 @@ GE_CLOUD_DUMMIED_SETTINGS = {
 # binds through set_arg_auto(..., overwrite=False), and what it passes the coordinator as keep_user_settings
 GE_CLOUD_KEEP_USER_SETTINGS = ("inverter_mode", "export_limit")
 
+# The per-inverter settings the previous automatic configuration wrote (_legacy_bindings()), less the kept and summed ones
+# and inverter_type. It wrote each for every device, None where a device lacks the register, so discovery clears these at
+# a slot whose record does not bind them (allow_automatic_config's reset_settings): a GivTCP template's entity for a
+# control the device lacks does not stay bound. Every other setting keeps the user's own apps.yaml value, as before.
+GE_CLOUD_RESET_SETTINGS = (
+    "battery_power",
+    "battery_rate_max",
+    "battery_scaling",
+    "battery_temperature",
+    "charge_end_time",
+    "charge_limit",
+    "charge_limit_enable",
+    "charge_rate",
+    "charge_rate_percent",
+    "charge_start_time",
+    "discharge_end_time",
+    "discharge_rate",
+    "discharge_rate_percent",
+    "discharge_start_time",
+    "discharge_target_soc",
+    "grid_power",
+    "inverter_limit",
+    "inverter_time",
+    "load_power",
+    "pause_end_time",
+    "pause_mode",
+    "pause_start_time",
+    "reserve",
+    "scheduled_charge_enable",
+    "scheduled_discharge_enable",
+    "soc_max",
+    "soc_percent",
+)
+
 # Where the configuration the coordinator builds from the discovery records knowingly differs from the one
 # _legacy_bindings() gives, with the reason. check_automatic_config() logs these at Info, never as a warning.
 # Only differences a coordinator run really shows belong here (test_ge_cloud.py _test_known_differences_are_real):
@@ -365,7 +399,7 @@ GE_CLOUD_KNOWN_DIFFERENCES = {
     "pause_start_time": GE_CLOUD_FLEET_GATED,
     "pause_end_time": GE_CLOUD_FLEET_GATED,
     "discharge_target_soc": GE_CLOUD_FLEET_GATED,
-    "givtcp_rest": "the previous automatic configuration deletes the whole key, discovery clears only its own inverter slots",
+    "givtcp_rest": "the previous automatic configuration deletes the whole key, discovery never writes it (component startup and restart read it)",
 }
 
 # Why the review expects an invert setting the previous automatic configuration left unset to be all-False now. Not a
@@ -386,6 +420,19 @@ GE_CLOUD_CLOCK_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 
 # The whole inverter configuration: what the command-line review prints and compares, old against new
 GE_CLOUD_CONFIGURATION_SETTINGS = ("num_inverters", "inverter_type") + tuple(sorted(BINDING_SETTINGS | SITE_SETTINGS))
+
+
+def status_fresh(status, now):
+    """Whether a device's last status (async_get_inverter_status()) is fresh: its time no older than ONLINE_MAX_AGE before now; False when missing or unparsable."""
+    if not isinstance(status, dict) or not isinstance(status.get("time"), str):
+        return False
+    try:
+        stamp = datetime.fromisoformat(status["time"].replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        return False
+    return now - stamp <= ONLINE_MAX_AGE
 
 
 def apply_legacy_bindings(bound, args, apps_yaml):
@@ -2084,7 +2131,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         skip_settings = ("load_today",) if self.get_arg("ge_cloud_load_today_ignore", default=False) else ()
         include_pv_only = bool(self.get_arg("ge_cloud_automatic_split_pv", default=False))
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GE_CLOUD_KEEP_USER_SETTINGS, include_pv_only=include_pv_only):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=GE_CLOUD_KEEP_USER_SETTINGS, include_pv_only=include_pv_only, reset_settings=GE_CLOUD_RESET_SETTINGS):
             self._note_kept_user_settings(bound)
             # The coordinator configures args when it has this component's report. File it now rather than at the
             # end of the cycle: run() reads the control registers next, and finds them by the entities args name
@@ -2376,7 +2423,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         the slot of each of this component's driven records in report order (None for one given no slot),
         so legacy logical inverter i is compared with args at slots[i]. A legacy logical inverter given no slot
         (slots[i] None, or slots too short) is one Warn line of its own and its per-slot entries are not
-        compared. Per-slot lists are compared entry by entry, a legacy None meaning every one of this
+        compared. A legacy logical inverter another source configures (on the coordinator's standby list,
+        discovery_standby()) is one Info line naming that source; it is not compared, and while any inverter is on
+        standby neither are the site totals and site settings it would have fed. Per-slot lists are compared entry by entry, a legacy None meaning every one of this
         component's slots is None or absent; SUMMED_SETTINGS by order (the legacy entries, None left out,
         appear in the arg's list in the same order); scalars and SITE_SETTINGS directly; num_inverters not at
         all. A skipped setting is never compared: the legacy plan leaves load_today out exactly when
@@ -2417,8 +2466,17 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         legacy_types = legacy.get("inverter_type") or []
         warnings = []
         known = []
+        # Inverters another source reports and configures (the coordinator's standby): nothing of this component's is bound
+        # for them, so their slot and the site totals they would have fed are not compared
+        standby = {entry.get("device_id"): entry.get("active_source") for entry in self.discovery_standby()}
+        standby_indexes = set()
 
         for index, device in enumerate(facts["batteries"]):
+            active = standby.get("gecloud:{}".format(device))
+            if active is not None:
+                standby_indexes.add(index)
+                self._log_check_once("Info: GECloud: inverter {} ({}) is configured from {}, which reports the same inverter".format(index, device, active))
+                continue
             if slot_value(slots, index) is None:
                 line = "Warn: GECloud: discovery gave inverter {} ({}) no slot, the previous automatic configuration would configure it".format(index, device)
                 warnings.append(line)
@@ -2455,6 +2513,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     entries = live if isinstance(live, (list, tuple)) else [live]
                     if any(entry is not None for position, entry in enumerate(entries) if position not in slots):
                         differs(setting, setting, live, None)
+            elif standby_indexes and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+                continue
             elif setting in SITE_SETTINGS or not isinstance(value, list):
                 if live != value:
                     differs(setting, setting, live, value)
@@ -2717,9 +2777,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         Whether the battery devices `serials` make a hybrid record, from each one's own model (utils.givenergy_model_is_hybrid).
 
-        A direct or EMS record passes its own device; a gateway record passes the batteries it fronts, since the
-        gateway's own model says nothing about them. False when any is not hybrid, True when every one whose model is
-        known is hybrid, None (the record leaves hybrid out) when no model is known.
+        Used for a direct record, which passes its own device (an "ems" or "gateway" record is never hybrid). False
+        when any is not hybrid, True when every one whose model is known is hybrid, None (the record leaves hybrid
+        out) when no model is known.
         """
         known = []
         for serial in serials:
@@ -2764,9 +2824,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         binds for them under ge_cloud_automatic_split_pv, reported whether or not that is set
         (spec D11, D12).
 
-        Each controlled record reports `hybrid` from the model (_device_hybrid()): its own device's, or for a
-        gateway record the batteries it fronts; the discovery coordinator sets inverter_hybrid from it. PV-only
-        records carry none.
+        Each controlled record reports `hybrid`: an "ems" or "gateway" record is always False (a GivEnergy Gateway
+        fronts All-in-Ones or AC3s and an EMS AC-coupled inverters, none of them hybrid), and a direct record takes
+        it from its own device's model (_device_hybrid()); the discovery coordinator sets inverter_hybrid from it.
+        PV-only records carry none.
 
         Reporting is independent of self.automatic: the catalogue records what hardware GE Cloud
         found, not whether this component wired Predbat's apps.yaml to it - that distinction is
@@ -2803,6 +2864,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "gecloud:{}".format(device),
+                    connection="cloud",
+                    online=status_fresh(self.status.get(device), self.now_utc_exact),
                     inverter_type=inverter_type,
                     composition=composition,
                     measures_meter=self._meter_cross_link(devices, device),
@@ -2813,7 +2876,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     info=info,
                     ratings=ratings,
                     entities=self._device_entities(devices, controlled, index, inverter_type),
-                    hybrid=self._device_hybrid(fronted_serials or [device]),
+                    # A GivEnergy Gateway fronts All-in-Ones or AC3s and an EMS AC-coupled inverters: never hybrid
+                    hybrid=False if composition in ("ems", "gateway") else self._device_hybrid([device]),
                 )
             )
 
@@ -2823,6 +2887,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "gecloud:{}".format(device),
+                    connection="cloud",
                     composition="direct",
                     functions=["solar"],
                     hardware_ids={"serial": device},

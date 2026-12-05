@@ -1555,6 +1555,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "growatt:{}".format(sn),
+                    connection="cloud",
                     inverter_type="GrowattCloud",
                     control=self.control_enable,
                     composition="direct",

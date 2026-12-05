@@ -1394,6 +1394,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             info["firmware"] = firmware
         record = inverter_record(
             "teslemetry:{}".format(serial) if serial else "teslemetry:site:{}".format(self.site_id),
+            connection="cloud",
             inverter_type="TESLA",
             composition="gateway" if batteries else "direct",
             serials=batteries,

@@ -1321,6 +1321,7 @@ class HanchuAPI(ComponentBase):
             inverters.append(
                 inverter_record(
                     "hanchu:{}".format(sn),
+                    connection="cloud",
                     inverter_type="HanchuCloud",
                     composition="direct",
                     functions=functions,

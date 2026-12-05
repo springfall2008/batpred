@@ -1411,6 +1411,7 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             inverters.append(
                 inverter_record(
                     "deye:{}".format(sn),
+                    connection="cloud",
                     inverter_type="DeyeCloud",
                     composition="direct",
                     functions=["solar", "battery"],

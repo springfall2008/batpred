@@ -15,7 +15,7 @@ from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
-from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, apply_legacy_bindings, discovery_review_lines
+from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS, apply_legacy_bindings, discovery_review_lines
 from utils import dp4, givenergy_model_is_hybrid
 from control_monitor import CONFIRM_READINGS, GRACE_S, MODE_EXPORTING, ControlMonitor
 import asyncio
@@ -426,6 +426,9 @@ def test_ge_cloud(my_predbat=None):
         ("opt_in_options_follow_config", _test_opt_in_options_follow_config, "opt-in options follow ge_cloud_load_today_ignore and ge_cloud_automatic_split_pv"),
         ("switch_on_control_registers", _test_switch_on_configures_before_control_registers, "args configured by the coordinator before the control registers are read"),
         ("checker_clean", _test_checker_clean, "check_automatic_config: matching args"),
+        ("status_fresh", _test_status_fresh, "status_fresh follows the status time"),
+        ("discovery_online", _test_discovery_online, "record online follows the status time"),
+        ("checker_standby", _test_checker_standby_is_info, "check_automatic_config: standby inverter is Info"),
         ("checker_reports_difference", _test_checker_reports_difference, "check_automatic_config: a differing slot is a warning"),
         ("checker_slot_offset", _test_checker_slot_offset, "check_automatic_config: compares at the coordinator's slot"),
         ("checker_known_difference", _test_checker_known_difference_is_info, "check_automatic_config: a known difference is Info"),
@@ -8121,7 +8124,9 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
             "GECloud: Automatic configuration complete",
         ],
-        "hybrid": True,
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
     },
     "load_today_ignore": {
         "captured": {
@@ -8279,7 +8284,9 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
             "GECloud: Automatic configuration complete",
         ],
-        "hybrid": True,
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
     },
     "site_export_limit": {
         "captured": {
@@ -8589,7 +8596,7 @@ def _test_switch_on_opts_in_and_writes_no_binding(my_predbat):
     if "ge_cloud_serial" in ge.config_args or "ge_cloud_serial" in written:
         print("ERROR: GE Cloud Data takes its serial from discovery, so ge_cloud_serial should not be written, got {}".format(ge.config_args.get("ge_cloud_serial")))
         failed = 1
-    if calls != [("allow", {"skip_settings": (), "keep_user_settings": ("inverter_mode", "export_limit"), "include_pv_only": False}), ("refresh", None)]:
+    if calls != [("allow", {"skip_settings": (), "keep_user_settings": ("inverter_mode", "export_limit"), "include_pv_only": False, "reset_settings": GE_CLOUD_RESET_SETTINGS}), ("refresh", None)]:
         print("ERROR: expected an opt-in with the default options and then the report filed, got {}".format(calls))
         failed = 1
     if ge.base.ha_interface.external_states or "GECloud: Automatic configuration complete" not in ge.log_messages:
@@ -8748,6 +8755,42 @@ def _test_switch_on_configures_before_control_registers(my_predbat):
     if not failed:
         print("PASS: the report is filed on opting in, so the control registers are read from configured args")
     return failed
+
+
+def _test_status_fresh(my_predbat):
+    """status_fresh(): a status time within ONLINE_MAX_AGE of now is fresh; older, missing or unparsable is not."""
+    from gecloud import status_fresh
+
+    now = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+    assert status_fresh({"time": "2026-12-04T08:55:00Z"}, now) is True
+    assert status_fresh({"time": "2026-12-04T08:49:00Z"}, now) is False
+    assert status_fresh({"time": "garbage"}, now) is False and status_fresh({}, now) is False and status_fresh(None, now) is False
+    print("PASS: status_fresh follows the status time")
+    return 0
+
+
+def _test_discovery_online(my_predbat):
+    """A record's online follows its device's status time."""
+    devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {"battery001": [1001]}}
+    ge = _record_component(devices, {"battery001": dict(GEC_FULL_REGISTERS)}, info={"battery001": GEC_INFO})
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is True
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is False
+    print("PASS: GE Cloud record online follows the status time")
+    return 0
+
+
+def _test_checker_standby_is_info(my_predbat):
+    """An inverter another source configures (standby) is one Info line, not the no-slot warning, and nothing is compared."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    ge.discovery_standby = lambda: [{"source": "gecloud", "device_id": "gecloud:battery001", "active_source": "givtcp"}]
+    result = ge.check_automatic_config([None])
+    assert result == [], result
+    assert "Info: GECloud: inverter 0 (battery001) is configured from givtcp, which reports the same inverter" in ge.log_messages, ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    print("PASS: the checker accepts a standby inverter")
+    return 0
 
 
 def _test_checker_clean(my_predbat):
@@ -9390,11 +9433,46 @@ def _test_evc_control(my_predbat):
 
 
 def _test_givenergy_model_is_hybrid(my_predbat):
-    """utils.givenergy_model_is_hybrid(): False for an AC, AIO or All-in-One model, True for any other model, None when there is no model."""
+    """utils.givenergy_model_is_hybrid(): True for a model that names a hybrid (including an AIO Hybrid), False for an AC, AIO or All-in-One model, None otherwise."""
     cases = [
         ("GIV-HY5.0", True),
         ("GIV-HY3.6", True),
         ("Hybrid HV Gen3", True),
+        # GE Cloud device models seen in the field
+        ("GIV-HY-8.0-G3-HV", True),
+        ("GIV-HY-10.0-G3-HV", True),
+        ("GIV-3HY-11", True),
+        ("ALPS HY-6.0-GL", True),
+        ("GIV-AIO-AC-13.5-12.0", False),
+        ("GIV-AIO-GW2", False),
+        ("All-In-One", False),
+        # Gateway hub model classes
+        ("Hybrid Gen1", True),
+        ("Hybrid Gen3+", True),
+        ("Hybrid Gen4", True),
+        ("Hybrid 3ph", True),
+        ("Polar", None),
+        ("AC Gen2+", False),
+        ("AIO Commercial", False),
+        ("AIO Hybrid", True),
+        # Every model string the Gateway hub's network scanner writes into inv.model (network_scanner.cpp): the
+        # GivEnergy ones are scan names, never a model class, and the other brands' only state a range
+        ("Solis Hybrid", True),
+        ("Solis AC-Coupled", False),
+        ("GivEnergy", None),
+        ("GivEnergy (no serial)", None),
+        ("GivEnergy EMS WE2208G123", None),
+        ("GivEnergy Gateway WK2316G484", None),
+        ("Sofar G3", None),
+        ("Growatt SPH", None),
+        ("Deye/Sunsynk", None),
+        ("Unknown Inverter", None),
+        ("Modbus Device", None),
+        # Names that say nothing about the coupling: unknown, so the user's switch is left alone
+        ("GivEnergy WJ2330G027", None),
+        ("Unknown", None),
+        ("PV", None),
+        ("GIV-PV-3.6-G3", None),
         ("GIV-AC3.0", False),
         ("GIV-AC3.0-RACK", False),
         ("AC 3ph", False),
@@ -9446,12 +9524,9 @@ def _test_hybrid_detection(my_predbat):
     assert records_for({"INV001": ""})[1] == {"gecloud:INV001": "absent"}
     # A PV-only record carries no hybrid, whatever its model
     assert records_for({"INV001": "GIV-HY3.6"}, pv={"PV001": "GIV-PV"})[1] == {"gecloud:INV001": True, "gecloud:PV001": "absent"}
-    # A gateway record: False when any fronted battery is not hybrid, True when every known one is, else left out
-    assert records_for({"INV001": "GIV-AIO", "INV002": "GIV-AIO"}, gateway="GW001")[1] == {"gecloud:GW001": False}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": "GIV-AC3.0"}, gateway="GW001")[1] == {"gecloud:GW001": False}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": "GIV-HY5.0"}, gateway="GW001")[1] == {"gecloud:GW001": True}
-    assert records_for({"INV001": "GIV-HY5.0", "INV002": ""}, gateway="GW001")[1] == {"gecloud:GW001": True}
-    assert records_for({"INV001": "", "INV002": ""}, gateway="GW001")[1] == {"gecloud:GW001": "absent"}
+    # A gateway record is never hybrid - a GivEnergy Gateway fronts All-in-Ones or AC3s - whatever the fronted models say
+    for models in ({"INV001": "GIV-AIO", "INV002": "GIV-AIO"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-AC3.0"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-HY5.0"}, {"INV001": "", "INV002": ""}):
+        assert records_for(models, gateway="GW001")[1] == {"gecloud:GW001": False}, models
 
     # async_automatic_config() writes no inverter_hybrid switch and logs no model detection: discovery owns the switch
     for model in ("GIV-HY3.6", "GIV-AC3.0", ""):
