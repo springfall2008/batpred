@@ -4000,6 +4000,8 @@ def givenergy_model_is_hybrid(model):
     if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None
+
+
 # Import and export already metered in the current net settlement window, handed by today_cost()
 # (output.py) to the prediction so the rest of the window nets against them. window is the window id
 # (minutes since midnight // window length); applied is the settled value of these totals, already
