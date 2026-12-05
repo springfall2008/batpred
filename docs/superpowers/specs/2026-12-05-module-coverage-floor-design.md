@@ -1,7 +1,7 @@
 # Design: every module ≥90% statement coverage
 
 Date: 2026-12-05
-Status: draft, pending builder check and maintainer approval
+Status: approved 2026-12-05 (maintainer); campaign executing via subagent-driven development
 Scope: the 109 measured modules of `apps/predbat/*.py` (as reported by `coverage/run_cov`)
 
 ## Intent and why
@@ -14,10 +14,13 @@ any one module rotting to a tenth of its statements uncovered while the headline
 
 Baseline (full run 2026-12-05, `coverage/cov_run_full.log` + `coverage/htmlcov/`):
 
-- 109 modules measured; 27 under 90%; 2,840 uncovered statements across them.
+- 109 modules measured; 27 under 90% by display-rounded percentages; 2,840 uncovered
+  statements across them. On exact statement counts the under-floor set is **30** modules
+  (decision 7) — the display rounds 89.5–89.9% up to "90%".
 - Two of the 27 are protobuf-generated (`gateway_status_pb2.py` 27%,
   `enphase_livestream_pb2.py` 31%) — excluded from measurement, not tested (see Goals).
-- The remaining 25 carry 2,780 uncovered statements between them. web.py alone is 979 —
+- The table below lists 25 (display-rounded basis); the exact-count set adds five more
+  (decision 7). The 25 carry 2,780 uncovered statements between them. web.py alone is 979 —
   more than the next four combined. Most of the rest sit at 84–89%: a few test cases from
   the bar, not a rewrite.
 - Modules already ≥90% hold another 3,515 uncovered statements. Out of scope: the goal is a
@@ -27,7 +30,8 @@ Baseline (full run 2026-12-05, `coverage/cov_run_full.log` + `coverage/htmlcov/`
 
 1. Every measured module ≥90% statement coverage, measured exactly (covered/total ≥ 0.90
    on statement counts, not the rounded percentage the HTML report displays). The
-   campaign's finish line is the **fixed 25-module backlog** of the 2026-12-05 baseline;
+   campaign's finish line is the **fixed 30-module exact-count backlog** of the 2026-12-05
+   baseline (decision 7);
    after the campaign the enforcement check makes ≥90% a **dynamic property of main** —
    any module drifting below is caught and fixed as maintenance, not campaign scope.
 2. `gateway_status_pb2.py` and `enphase_livestream_pb2.py` excluded from measurement via
@@ -135,6 +139,12 @@ For each module under the floor, in order:
 | 24 | userinterface.py | 173 | 88% |
 | 25 | web.py | 979 | 77% |
 
+**Rounding correction (decision 7):** the table's percentages are htmlcov's display-rounded
+values. Five modules that display as 90% measure under the floor on exact statement counts
+and join the campaign: sigenergy 89.77% (198 missing), growatt 89.80% (127), components
+89.56% (26), carbon 89.52% (11), live_display 89.90% (10). The campaign's finish line is
+the exact-count set (30 modules at baseline), not this table.
+
 Notes on the embarrassing trio — stromligning.py (9%), annual_http.py (12%),
 plugin_system.py (18%): triage first. A module this untested may be experimental, dead, or
 simply new; deletion or an honest "WIP, excluded until it has users" beats ten theatre
@@ -164,9 +174,12 @@ whether anything plugs into it yet.
 
 ### Where the work happens
 
-A git worktree at `.worktrees/coverage-90-floor` on branch `coverage/90-percent-floor`,
-cut from `origin/main` — the repo's established convention for parallel efforts, and it
-leaves the main checkout on its current branch untouched. (My call; the repo already uses
+A git worktree at `.worktrees/coverage-90-floor`, on per-batch branches
+(`coverage/small-modules`, `coverage/integrations`, `coverage/annual-ml`,
+`coverage/chat-agent`, `coverage/web-layer`, `coverage/enforcement`), each cut from fresh
+`origin/main` (or stacked while the previous campaign branch is unmerged) — the repo's
+established convention for parallel efforts, and it leaves the main checkout on its current
+branch untouched. (My call; the repo already uses
 `.worktrees/` for solis-discovery, board-memory and friends.)
 
 ## Resolved decisions
@@ -176,8 +189,9 @@ Builder check ran 2026-12-05 and raised five questions; all resolved:
 1. **PR shape (maintainer, 2026-12-05): area-grouped.** ~5–6 PRs: small-modules batch,
    integrations batch, web layer, annual batch, enforcement PR last. Each PR independently
    green; upstream merges one at a time.
-2. **Frozen vs dynamic floor (my call):** campaign finish line is the fixed 25-module
-   backlog; post-campaign the check makes ≥90% dynamic on main (see Goals).
+2. **Frozen vs dynamic floor (my call):** campaign finish line is the fixed 30-module
+   exact-count backlog (decision 7); post-campaign the check makes ≥90% dynamic on main
+   (see Goals).
 3. **Enforcement sequencing and wiring (my call / decided):** check lands in the final PR;
    nightly-only to start (see Enforcement).
 4. **The embarrassing trio (builder-verified, settled):** stromligning.py, annual_http.py
@@ -190,6 +204,15 @@ Builder check ran 2026-12-05 and raised five questions; all resolved:
    the code, unlike an omit-list entry). The omit list stays limited to the generated files.
 6. **Quick-suite budget (my call):** ≤ ~10% wall-time growth over the 2026-12-05 baseline
    (see Anti-goals).
+7. **The exact-count finish line is 30 modules (controller ruling F6, during execution).**
+   The 25-module table above was built from display-rounded percentages; five modules that
+   display as 90% measure under the floor on exact statement counts and join the campaign:
+   sigenergy 89.77% (198 missing), growatt 89.80% (127), components 89.56% (26), carbon
+   89.52% (11), live_display 89.90% (10). Placement: growatt and sigenergy join the
+   integrations batch; components, carbon and live_display join small-modules. Sigenergy is
+   borderline across tree states (89.77% on the campaign baseline vs 90.44% on the older
+   run that produced the table), so the integrations batch aims for margin on it, not a
+   90.01% pass.
 
 ## What's left to the builder
 

@@ -129,7 +129,7 @@ Run: `python3 tools/test_check_module_coverage.py` — Expected: all PASS.
 
 - [ ] **Step 5: End-to-end check against the real baseline**
 
-Run: `cd coverage && python3 ../tools/check_module_coverage.py` — Expected: exit 1 listing exactly the 25 modules of the spec's table (the pb2 files absent, since exempt), percentages matching the htmlcov baseline.
+Run: `cd coverage && python3 ../tools/check_module_coverage.py` — Expected: exit 1 listing exactly the 30 modules of the exact-count under-90 set (the spec table's 25 plus sigenergy, growatt, components, carbon, live_display — the five hidden by display rounding; spec decision 7), percentages matching the htmlcov baseline.
 
 - [ ] **Step 6: Add the pre-commit hook and commit**
 
@@ -147,31 +147,34 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ### Task 3: PR 1 — small-modules batch (campaign foundation PR)
 
 **Files:**
-- Create/modify: `apps/predbat/tests/test_*.py` for the nine modules below
+- Create/modify: `apps/predbat/tests/test_*.py` for the thirteen modules below
 - Modify: `apps/predbat/unit_test.py` — imports + `TEST_REGISTRY` entries
 
 **Interfaces:**
 - Consumes: Task 1's baseline htmlcov (uncovered lines per module), Task 2's check tool.
-- Produces: nine modules at ≥90%; the branch `coverage/small-modules` carries the campaign's foundation (setup, tool, first batch) and opens as the campaign's first PR.
+- Produces: thirteen modules at ≥90%; the branch `coverage/small-modules` carries the campaign's foundation (setup, tool, first batch) and opens as the campaign's first PR.
 
 **Standing rhythm (every module step below):** triage the module's uncovered lines from the last full-run htmlcov page into testable logic / dead code / untestable glue → write tests (fake-cloud or stub pattern per the module's hint; each asserts real behaviour — Review Focus 4) → register each test in `TEST_REGISTRY` (quick unless kernel-dependent or heavy) → confirm the module's own tests pass. Dead-code deletion and any exclusion go to the maintainer first (Global Constraints).
 
-Modules (current missing / existing test files):
+Modules (current missing / existing test files; missing counts are exact from the worktree baseline):
 
-- [ ] **Step 1: energydataservice.py** — 17 missing / 80%, 1 test file. Triage then rhythm.
-- [ ] **Step 2: predbat_metrics.py** — 19 missing / 87%, 1 test file.
-- [ ] **Step 3: temperature.py** — 23 missing / 87%, 2 test files.
-- [ ] **Step 4: alertfeed.py** — 30 missing / 86%, 0 test files. Create `test_alertfeed.py`; there is `test_alert_feed.py` — check whether it covers the module under a different name before writing a second file.
-- [ ] **Step 5: chat_tools.py** — 40 missing / 89%, 1 test file.
-- [ ] **Step 6: hass.py** — 47 missing / 71%, 2 test files (`TestHAInterface` in `tests/test_infra.py` is the existing harness).
-- [ ] **Step 7: futurerate.py** — 54 missing / 88%, 2 test files.
-- [ ] **Step 8: storage.py** — 67 missing / 75%, 1 test file.
-- [ ] **Step 9: compare.py** — 67 missing / 86%, 1 test file.
-- [ ] **Step 10: plugin_system.py** — 85 missing / 18%, 0 test files. Live extension point (predbat.py/web.py call its hooks; `test_plugin_startup.py` mocks it). Create `test_plugin_system.py` exercising discovery, register_hook, call_hooks with a fake plugin module.
-- [ ] **Step 11: Batch verification**
+- [ ] **Step 1: live_display.py** — 10 missing / 89.90% exact (displays as 90% — the rounding trap, spec decision 7), 1 test file (`test_live_display.py`; extend).
+- [ ] **Step 2: carbon.py** — 11 missing / 89.52% exact (same trap), 1 test file (`test_carbon.py`, registry name `carbon`; extend).
+- [ ] **Step 3: energydataservice.py** — 17 missing / 80%, 1 test file. Triage then rhythm.
+- [ ] **Step 4: predbat_metrics.py** — 19 missing / 87%, 1 test file.
+- [ ] **Step 5: temperature.py** — 23 missing / 87%, 2 test files.
+- [ ] **Step 6: components.py** — 26 missing / 89.56% exact (same trap), existing coverage: `test_components.py` (registry name `components`, imports all components) plus `test_component_health_status.py`; extend rather than duplicate.
+- [ ] **Step 7: alertfeed.py** — 30 missing / 86%, 0 test files. Create `test_alertfeed.py`; there is `test_alert_feed.py` — check whether it covers the module under a different name before writing a second file.
+- [ ] **Step 8: chat_tools.py** — 40 missing / 89%, 1 test file.
+- [ ] **Step 9: hass.py** — 47 missing / 71%, 2 test files (`TestHAInterface` in `tests/test_infra.py` is the existing harness).
+- [ ] **Step 10: futurerate.py** — 54 missing / 88%, 2 test files.
+- [ ] **Step 11: storage.py** — 67 missing / 75%, 1 test file.
+- [ ] **Step 12: compare.py** — 67 missing / 86%, 1 test file.
+- [ ] **Step 13: plugin_system.py** — 85 missing / 18%, 0 test files. Live extension point (predbat.py/web.py call its hooks; `test_plugin_startup.py` mocks it). Create `test_plugin_system.py` exercising discovery, register_hook, call_hooks with a fake plugin module.
+- [ ] **Step 14: Batch verification**
 
 From the worktree's `coverage/`:
-1. `PREDBAT_KERNEL_REQUIRED=1 ./run_cov` (full, background ≈23 min; the env var makes a missing/stale kernel fail loudly rather than skip kernel behaviour — Review Focus 5). Then: all ten modules ≥90% exactly (htmlcov `data-ratio`), and `python3 ../tools/check_module_coverage.py` lists only the 15 remaining campaign modules (integrations 4, annual-ml 5, chat-agent 2, web-layer 4 — recompute from the run, do not trust this list).
+1. `PREDBAT_KERNEL_REQUIRED=1 ./run_cov` (full, background ≈23 min; the env var makes a missing/stale kernel fail loudly rather than skip kernel behaviour — Review Focus 5). Then: all thirteen modules ≥90% exactly (htmlcov `data-ratio`), and `python3 ../tools/check_module_coverage.py` lists only the 17 remaining campaign modules (integrations 6, annual-ml 5, chat-agent 2, web-layer 4 — recompute from the run, do not trust this list).
 2. Timing delta: `./run_all --quick --jobs 4 --timings-out /tmp/timings_batch1.json`; compare the quick-suite total against the origin/main `test_timings.json` baseline; >10% growth → move the offending tests to slow (registry flag) and re-measure.
 3. TZ check: run the batch's new tests once with `TZ=Europe/London` and once with `TZ=Pacific/Kiritimati` — no failures (Review Focus 2).
 4. Order sanity: only if a failure looks order-dependent, `./run_shuffle --hunt --quick`.
@@ -180,7 +183,7 @@ From the worktree's `coverage/`:
 
 ```bash
 git add apps/predbat tests docs  # stage what changed
-git commit -m "test(coverage): bring ten small modules to >=90% statement coverage
+git commit -m "test(coverage): bring thirteen small modules to >=90% statement coverage
 
 <one line per module: what the new tests pin>
 
@@ -194,21 +197,23 @@ gh pr create   # body ends with the 🤖 line; note the campaign and the remaini
 ### Task 4: PR 2 — integrations batch
 
 **Files:**
-- Create/modify: `apps/predbat/tests/test_*.py` for stromligning, axle, deye, kraken
+- Create/modify: `apps/predbat/tests/test_*.py` for stromligning, axle, deye, growatt, kraken, sigenergy
 - Modify: `apps/predbat/unit_test.py`
 
 **Interfaces:**
 - Consumes: Task 3's merged-or-stacked branch point (cut from fresh `origin/main`, or stacked on `coverage/small-modules` if unmerged); the fake-cloud/stub pattern (Review Focus 6).
-- Produces: four integration modules at ≥90%; branch `coverage/integrations`.
+- Produces: six integration modules at ≥90%; branch `coverage/integrations`.
 
 **Standing rhythm:** as Task 3. Integration tests use stubbed HTTP (the `MockAxleAPI` subclassing pattern in `test_axle.py`, `create_aiohttp_mock_session` from `tests/test_infra.py`, or a fake-cloud harness where one exists); no live network.
 
 - [ ] **Step 1: stromligning.py** — 61 missing / 9%, 0 test files. Create `test_stromligning.py`; stub the API like `test_axle.py` does.
 - [ ] **Step 2: axle.py** — 77 missing / 82%, 1 test file (`test_axle.py`, MockAxleAPI pattern already exists — extend it).
 - [ ] **Step 3: deye.py** — 98 missing / 89%, 7 test files. Triage which lines the existing seven miss; extend rather than duplicate.
-- [ ] **Step 4: kraken.py** — 148 missing / 86%, 3 test files. Extend the existing pattern.
-- [ ] **Step 5: Batch verification** — as Task 3 Step 11 (full run; check tool now lists 11 remaining; timing delta; TZ check; shuffle only if needed).
-- [ ] **Step 6: Commit and open the PR** — branch `coverage/integrations`, same commit/PR shape as Task 3 Step 12.
+- [ ] **Step 4: growatt.py** — 127 missing / 89.80% exact (displays as 90% — the rounding trap, spec decision 7), 1 test file (`test_growatt.py`, registry name `growatt`; extend).
+- [ ] **Step 5: kraken.py** — 148 missing / 86%, 3 test files. Extend the existing pattern.
+- [ ] **Step 6: sigenergy.py** — 198 missing / 89.77% exact (same trap; borderline across tree states — the spec's older run measured 90.44%). The batch's largest gap. 1 test file (`test_sigenergy.py`, registry name `sigenergy`; extend). Aim for margin, not a 90.01% pass.
+- [ ] **Step 7: Batch verification** — as Task 3 Step 14 (full run; check tool now lists 11 remaining — annual-ml 5, chat-agent 2, web-layer 4; timing delta; TZ check; shuffle only if needed).
+- [ ] **Step 8: Commit and open the PR** — branch `coverage/integrations`, same commit/PR shape as Task 3 Step 15.
 
 ---
 
