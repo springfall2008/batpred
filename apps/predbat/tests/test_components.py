@@ -430,7 +430,13 @@ def test_inverter_source_local_hint(my_predbat):
         assert len(comps.inverter_source_names(inverter_id)) == 2, "slot {} has no bound source, so every active source is named".format(inverter_id)
     comps.coordinator.bindings = None
     local = sorted(name for name, info in COMPONENT_LIST.items() if info.get("inverter_hint"))
-    assert local == ["givtcp"], "only components with no account or credentials carry their own hint: {}".format(local)
+    # Only local sources may carry a hint: a hinted cloud component would take "check the credentials" from its users
+    local_sources = {"dummy_inverter", "gateway", "givtcp"}
+    assert set(local) <= local_sources, "only local inverter sources carry their own hint: {}".format(local)
+    # A gateway-only fleet gets the gateway's hint, not the credentials sentence
+    comps.components = {"gateway": FakeInverterComponent(api_started=True, updated_recently=True)}
+    comps.component_tasks = {"gateway": FakeComponentTask()}
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["gateway"]["inverter_hint"], "the PredBat Gateway is a local source"
     print("✓ Test passed: inverter_source_local_hint")
     return False
 

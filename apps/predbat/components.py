@@ -30,9 +30,9 @@ to tell "a source is configured but has not answered yet" - transient, retry nex
 apart from "no source is configured at all", which is a setup gap that will never resolve.
 Before the tag existed that question was asked as "givtcp_rest or ge_cloud_direct", which
 was simply the two sources that happened to have been wired up when the check was written.
-Give it an "inverter_hint" when it talks to the inverter locally, with no account or credentials:
-what the user should check when it returns no data, used in place of "check the credentials"
-(#6496).
+Give it an "inverter_hint" when it talks to the inverter locally or through its own hub, with no
+vendor account to check: what the user should check when it returns no data, used in place of
+"check the credentials" (#6496).
 
 Set "align_minute": True on an entry whose run() acts on minute-resolution schedule edges, so its
 loop runs just after each wall-clock minute boundary instead of every 60 seconds from process start
@@ -792,6 +792,7 @@ COMPONENT_LIST = {
         "class": "dummy_inverter.DummyInverter",
         "name": "Dummy Inverter",
         "inverter": True,
+        "inverter_hint": "check the log for errors from the Dummy Inverter component, which simulates this inverter",
         "event_filter": "predbat_dummy_",
         # A simulated inverter and battery for demos and log replay, enabled by a dummy_inverter apps.yaml block.
         # Defaults for every setting in the block live in dummy_inverter.py beside the model that uses them.
@@ -896,6 +897,7 @@ COMPONENT_LIST = {
         "class": "gateway.GatewayMQTT",
         "name": "PredBat Gateway",
         "inverter": True,
+        "inverter_hint": "check that the PredBat Gateway hub is powered and online (its gateway_online sensor) and that Predbat is connected to its MQTT broker",
         "event_filter": "predbat_gateway_",
         "args": {
             "gateway_device_id": {"required": True, "secret": True, "config": "gateway_device_id"},
