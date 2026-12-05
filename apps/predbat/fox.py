@@ -481,6 +481,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         # Age (datetime of last update) of each cached data category, used to drive age-based refresh
         self.data_age = {}
@@ -714,6 +715,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             "scheduler": self.device_scheduler,
             "fdpwr_max": self.fdpwr_max,
             "fdsoc_min": self.fdsoc_min,
+            "maxsoc_min": self.maxsoc_min,
             "count": self.device_scheduler_count,
         }
 
@@ -783,6 +785,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
             self.device_scheduler = scheduler_state.get("scheduler", {})
             self.fdpwr_max = scheduler_state.get("fdpwr_max", {})
             self.fdsoc_min = scheduler_state.get("fdsoc_min", {})
+            self.maxsoc_min = scheduler_state.get("maxsoc_min", {})
             self.device_scheduler_count = scheduler_state.get("count", {})
 
         device_values = await self._load_cache("device_values")
@@ -1702,6 +1705,9 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
             # Min SOC On grid can change as Predbat writes reserve so this must be the real min
             self.fdsoc_min[deviceSN] = result.get("properties", {}).get("fdsoc", {}).get("range", {}).get("min", 10)
+            # maxSoc has its own range, which can sit above the fdSoc one (EVO reports fdsoc 5, maxsoc 10).
+            # Fox accepts a write carrying a maxSoc below it but the device then drops the whole schedule (#6543)
+            self.maxsoc_min[deviceSN] = result.get("properties", {}).get("maxsoc", {}).get("range", {}).get("min", 10)
             self.device_scheduler_count[deviceSN] = len(result.get("groups", []))
             groups = self.apply_scheduler_read(deviceSN, result)
             self.update_settings_from_schedule(deviceSN, groups, result.get("properties", {}))
@@ -2382,6 +2388,8 @@ class FoxAPI(ComponentBase, OAuthMixin):
         fdsoc_min = self.fdsoc_min.get(serial, 10)
         reserve = self.local_schedule.get(serial, {}).get("reserve", fdsoc_min)
         reserve = max(reserve, fdsoc_min)
+        # maxSoc must stay inside its own device range, which is not the fdSoc/minSocOnGrid one (#6543)
+        maxsoc_min = self.maxsoc_min.get(serial, 10)
 
         # Feed-in First is what holds the battery during a freeze export: it sends the surplus PV
         # to the grid rather than into the battery, while still letting the battery serve the
@@ -2413,7 +2421,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                             "endMinute": end_minute,
                             "workMode": "ForceCharge",
                             "fdSoc": max(soc, reserve),
-                            "maxSoc": max(soc, reserve),
+                            "maxSoc": max(soc, reserve, maxsoc_min),
                             "fdPwr": power,
                             "minSocOnGrid": max(soc, reserve),
                         }
@@ -2428,7 +2436,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                             "endMinute": end_minute,
                             "workMode": "ForceDischarge",
                             "fdSoc": max(soc, reserve),
-                            "maxSoc": reserve,
+                            "maxSoc": max(reserve, maxsoc_min),
                             "fdPwr": power,
                             "minSocOnGrid": reserve,
                         }
