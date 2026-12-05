@@ -288,7 +288,7 @@ pred_bat:
   # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: with octopus_automatic on (the default) Predbat sets them itself
   metric_octopus_import: 're:(event.octopus_energy_electricity_[0-9a-z_]+(?<!export)_current_day_rates)'
   # Only uncomment once you actually have an Octopus export tariff (Outgoing, Export SEG, etc).
-  # Predbat 8.40.9+ treats a no-match regex here as a hard validation error rather than a benign disable.
+  # A regex here that matches nothing is disabled with a warning in the log.
   #metric_octopus_export: 're:(event.octopus_energy_electricity_[0-9a-z_]+_export_current_day_rates)'
 
   # Standing charge in pounds, can be set to a sensor or manually entered (e.g. 0.50 is 50p)
