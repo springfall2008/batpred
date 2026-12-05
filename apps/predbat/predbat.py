@@ -742,6 +742,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.execution_state_saved = None
         self.execution_state_saved_at = None
         self.savings_today_predbat = 0.0
+        self.savings_today_predbat_adjusted = 0.0
         self.savings_today_predbat_soc = 0.0
         self.savings_today_pvbat = 0.0
         self.savings_today_actual = 0.0
@@ -942,6 +943,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         m.savings_today_pvbat.set(self.savings_today_pvbat)
         m.savings_today_actual.set(self.savings_today_actual)
         m.savings_today_predbat.set(self.savings_today_predbat)
+        m.savings_today_predbat_adjusted.set(self.savings_today_predbat_adjusted)
 
         # Config validity
         m.config_valid.set(0 if self.arg_errors else 1)
