@@ -1212,11 +1212,29 @@ def test_hahistory_empty_vs_failed_reads(my_predbat=None):
     return failed
 
 
+class FixedComponentClock:
+    """A component clock whose time is set by the test"""
+
+    def __init__(self, when):
+        self.when = when
+
+    def time(self):
+        """Seconds since the epoch"""
+        return self.when.timestamp()
+
+    def monotonic(self):
+        """Monotonic seconds"""
+        return self.when.timestamp()
+
+    async def sleep(self, seconds):
+        """No waiting"""
+
+
 def test_hahistory_clock(my_predbat=None):
-    """History is stamped, refreshed and pruned on the base's plan clock; without one the wall clock is used"""
+    """History is stamped, refreshed and pruned on the component clock; without one the wall clock is used"""
     from ha import HISTORY_REFRESH_OVERLAP_SECONDS
 
-    print("\n=== Testing HAHistory plan clock ===")
+    print("\n=== Testing HAHistory component clock ===")
     failed = 0
 
     def check(condition, message):
@@ -1239,65 +1257,49 @@ def test_hahistory_clock(my_predbat=None):
         """One refresh pass"""
         return await ha_history.run(seconds=seconds, first=False)
 
-    # The base has no plan clock: the wall clock, in the local timezone
+    # No component clock: the wall clock, timezone-aware in the local timezone
     before = datetime.now(mock_base.local_tz)
     now = ha_history._now()
     after = datetime.now(mock_base.local_tz)
-    check(before <= now <= after and now.tzinfo is not None, "_now() is the wall clock when the base has no plan clock")
+    check(before <= now <= after and now.tzinfo is not None, "_now() is the wall clock when no component clock is set")
 
-    # A plan clock well away from the wall clock stamps the check time of a full read
+    # A component clock well behind the wall clock stamps the check time of a full read
     fixed = mock_base.local_tz.localize(datetime(2026, 3, 1, 12, 0, 0))
-    mock_base.now_utc_real = fixed
-    check(ha_history._now() == fixed, "_now() is the base's plan clock")
+    mock_base.component_clock = FixedComponentClock(fixed)
+    check(ha_history._now() == fixed and ha_history._now().tzinfo is not None, "_now() is the component clock's time, timezone-aware")
     first_record = fixed - timedelta(hours=2)
     ha.answers[entity_id] = [[{"state": "1", "last_updated": first_record.isoformat(), "attributes": {}}]]
     ha_history.get_history(entity_id, days=1)
-    check(ha.get_history_calls[-1]["now"] == fixed, "a full read is made at the plan time")
-    check(ha_history.history_checked.get(entity_id) == fixed.timestamp(), "history_checked is stamped with the plan time")
+    check(ha.get_history_calls[-1]["now"] == fixed, "a full read is made at the clock's time")
+    check(ha_history.history_checked.get(entity_id) == fixed.timestamp(), "history_checked is stamped with the clock's time")
 
-    # A plan clock in another timezone is normalised to the local timezone
-    utc_fixed = fixed.astimezone(pytz.UTC)
-    mock_base.now_utc_real = utc_fixed
-    check(ha_history._now() == fixed and ha_history._now().utcoffset() == fixed.utcoffset(), "_now() is normalised to the local timezone")
-
-    # The refresh window starts at the plan clock's earlier check less the overlap
+    # The refresh window starts from the clock's earlier check less the overlap
     later = fixed + timedelta(minutes=30)
-    mock_base.now_utc_real = later
+    mock_base.component_clock = FixedComponentClock(later)
     ha.answers[entity_id] = lambda from_time: [[{"state": "1", "last_updated": from_time.isoformat(), "attributes": {}}]]
     run_async(refresh())
     call = ha.get_history_calls[-1]
-    check(call["now"] == later, "a refresh is made at the plan time")
+    check(call["now"] == later, "a refresh is made at the clock's time")
     check(abs(call["from_time"].timestamp() - (fixed.timestamp() - HISTORY_REFRESH_OVERLAP_SECONDS)) < 1, "the refresh window starts at the earlier check less the overlap")
-    check(ha_history.history_checked[entity_id] == later.timestamp(), "a refresh stamps history_checked with the plan time")
+    check(ha_history.history_checked[entity_id] == later.timestamp(), "a refresh stamps history_checked with the clock's time")
 
     even_later = later + timedelta(minutes=1)
-    mock_base.now_utc_real = even_later
+    mock_base.component_clock = FixedComponentClock(even_later)
     run_async(refresh())
     call = ha.get_history_calls[-1]
-    check(abs(call["from_time"].timestamp() - (later.timestamp() - HISTORY_REFRESH_OVERLAP_SECONDS)) < 1, "the next window starts at the plan clock's earlier check minus the overlap")
-    check(ha_history.history_checked[entity_id] == even_later.timestamp(), "history_checked follows the plan clock")
+    check(abs(call["from_time"].timestamp() - (later.timestamp() - HISTORY_REFRESH_OVERLAP_SECONDS)) < 1, "the next window starts at the clock's earlier check minus the overlap")
+    check(ha_history.history_checked[entity_id] == even_later.timestamp(), "history_checked follows the clock")
 
-    # A naive plan clock is not used and does not break the refresh path
-    mock_base.now_utc_real = datetime(2026, 3, 1, 13, 0, 0)
-    before = datetime.now(mock_base.local_tz)
-    now = ha_history._now()
-    check(now.tzinfo is not None and abs((now - before).total_seconds()) < 60, "a naive plan clock falls back to the wall clock")
-    ha.answers[entity_id] = lambda from_time: [[{"state": "1", "last_updated": from_time.isoformat(), "attributes": {}}]]
-    try:
-        check(run_async(refresh()) is True, "a refresh with a naive plan clock completes")
-    except TypeError as err:
-        check(False, "a refresh with a naive plan clock completes: " + str(err))
-
-    # The hourly prune ages history from the plan clock, not the wall clock
+    # The hourly prune ages history from the component clock, not the wall clock
     prune_base = MockBase()
     prune_history = HAHistory(prune_base)
     prune_history.initialize()
     prune_ha = ScriptedHAInterface()
     prune_base.components.register_component("ha", prune_ha)
-    prune_base.now_utc_real = fixed
+    prune_base.component_clock = FixedComponentClock(fixed)
     prune_ha.answers[entity_id] = None
     prune_history.add_entity(entity_id, 1)
-    old_enough = fixed - timedelta(hours=20)  # inside the plan-clock day, far outside the wall-clock day
+    old_enough = fixed - timedelta(hours=20)  # inside the clock's day, far outside the wall-clock day
     recent = fixed - timedelta(hours=1)
     prune_history.update_entity(
         entity_id,
@@ -1308,8 +1310,8 @@ def test_hahistory_clock(my_predbat=None):
         checked_time=fixed,
     )
     run_async(prune_history.run(seconds=60 * 60, first=False))
-    kept = [entry["last_updated"] for entry in prune_history.history_data[entity_id]]
-    check(len(kept) == 2, "the prune keeps history inside the plan clock's window even though the wall clock would drop it, got {}".format(len(kept)))
+    kept = len(prune_history.history_data[entity_id])
+    check(kept == 2, "the prune keeps history inside the clock's window even though the wall clock would drop it, got {}".format(kept))
 
     return failed
 

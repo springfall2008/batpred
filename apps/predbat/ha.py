@@ -319,12 +319,11 @@ class HAHistory(ComponentBase):
     def _now(self):
         """
         Time used to stamp history_checked, to read and refresh history up to, and to prune from.
-        This is the base's plan clock (see ComponentBase.plan_now), so a host that plans at an instant
-        of its own choosing has history read and aged relative to that instant. In normal running it
-        follows the wall clock to within the base's once-a-minute update. When it lags, stamps and
-        windows are only slightly earlier, so a refresh re-reads a little more overlap and never skips data.
+        This is the component clock (wall_time()): the live wall clock normally, or the instant of
+        a clock a host has set on its base. Always timezone-aware in the local timezone, so it can be
+        compared with the aware times history is read with.
         """
-        return self.plan_now
+        return datetime.fromtimestamp(self.wall_time(), self.local_tz)
 
     def add_entity(self, entity_id, days):
         """
