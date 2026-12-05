@@ -132,8 +132,8 @@ happened to run first - the catalogue observes them, it does not resolve them:
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
-**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`) and **Solis Cloud** (`solis_automatic`) do so far, and none of them writes
-any inverter setting itself. Every other component with an
+**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`) and the **PredBat Hub**
+(unless `gateway_display_only` is set) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -197,6 +197,10 @@ discovered slot.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
+  The PredBat Hub keeps every inverter setting and `battery_temperature_history`: its inverters are almost
+  never configured by hand, so a value in `apps.yaml` (or a predbat.com override) is a deliberate override
+  and wins over the hub's own entity. `inverter_type` and `num_inverters` are never kept. A kept site setting
+  such as `battery_temperature_history` yields to your value the same way.
 - **Settings a record does not bind** keep the value you wrote in `apps.yaml` for that slot, for every
   component: `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc` for GE Cloud, say, or
   `soc_max` for Solis. A single value (not a list) is inverter 0's, so it is kept at slot 0, and a value is
@@ -449,6 +453,14 @@ as the old configuration wrote the text `True`. An inverter whose details Solis 
 yet is one `Info` line, since it joins the PV totals once they are read. It warns about an inverter
 you configured by hand as `GS`, `GS_fb00`, `solis_rc` or `SolisCloud` beside the ones discovery
 configures, usually the same inverter left over from a Solis Modbus template.
+
+The PredBat Hub does the same, logging `GatewayMQTT: discovery configuration matches the previous automatic
+configuration` or a `Warn: GatewayMQTT: discovery ...` line per difference. A value of yours that was kept
+is an `Info` line, and the energy totals and `pv_power` are compared by what they count rather than their
+order. A unit the hub starts reading later takes the next free slot, while the old configuration re-sorted
+every slot by serial; the hub finds each unit's slot from discovery, so its rate caps and the inverters it
+tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
+reads them; the sensors are still published.
 
 ## What is, and is not, redacted
 

@@ -48,29 +48,29 @@ writes. Unlike the others it writes with plain `set_arg`, so it overwrites hand-
 
 Questions to settle in the spec:
 
-- [ ] **Who wins when the user has set a value by hand.** Today the Gateway overwrites every bound setting.
+- [x] **Who wins when the user has set a value by hand.** Decided: `apps.yaml` wins for every inverter and site setting (spec D1). Today the Gateway overwrites every bound setting.
       Should it keep overwriting (`keep_user_settings=()`, the record wins), or let the user win for some
       settings, as GivTCP does with `givtcp_user_wins_keys()`?
-- [ ] **Which settings it resets.** Its `reset_settings` should be what it sets to `None` today:
+- [x] **Which settings it resets.** Decided: none; with `apps.yaml` winning they would only clear empty settings (spec D2). Its `reset_settings` should be what it sets to `None` today:
       `idle_start_time`, `idle_end_time`, `charge_rate_percent`, `discharge_rate_percent`, `pause_mode`,
       `pause_start_time`, `pause_end_time`, `discharge_target_soc`. It also writes `soc_max` as `None` at a
       slot with no battery size. `givtcp_rest` is never written by discovery; check whether a stale value
       left over from GivTCP still needs clearing.
-- [ ] **Two sources for one serial.** Gateway and GivTCP are both `local`, so a tie at the same rank goes
+- [x] **Two sources for one serial.** Decided: the Hub drives it; pinned by a test (spec D7). Gateway and GivTCP are both `local`, so a tie at the same rank goes
       to the alphabetical source name, which picks `gateway`. Decide whether that is the rule we want, or
       whether the Hub should rank above GivTCP explicitly. Against GE Cloud the Hub wins as the local source.
-- [ ] **Writes that are not bindings.**
+- [x] **Writes that are not bindings.** Decided: `ge_cloud_*`, `givtcp_rest` and car registration stay in the Hub; `ems_total_*` dropped (spec D5, D6).
   - `ge_cloud_data` and `ge_cloud_direct` are set to False to stop double counting. Should they stay
     component writes, or be decided from the coordinator's view of which source drives the serial?
   - `ems_total_*` (six settings) are written but nothing outside `gateway.py` reads them. Drop them, or keep
     them as component writes?
   - Car registration (`_register_ev_car()`: `num_cars`, `car_charging_*`) stays in the component until
     section 4.
-- [ ] **When it re-configures.** `_needs_reconfigure()` (first telemetry, a new usable serial, a slot that
+- [x] **When it re-configures.** Unchanged triggers; each ends in opt-in and `refresh_discovery()` (spec D8). `_needs_reconfigure()` (first telemetry, a new usable serial, a slot that
       gains a battery size, a new charger) becomes a `refresh_discovery()` call. Check how a deferred
       configuration (no battery telemetry yet, or a `gateway_inverter_serial` that matches nothing) maps to
       reporting no record.
-- [ ] **Startup with stored records.** `_load_discovery()` keeps each unit's record across restarts. Should
+- [ ] **Startup with stored records.** Deferred: not in the first Hub PR. `_load_discovery()` keeps each unit's record across restarts. Should
       the Hub report from stored records before the first telemetry, so a restarted engine has
       `inverter_type` straight away instead of assuming GE? That would remove the "no inverter_type is set,
       so GivEnergy is assumed" warning after a restart while the hub is offline.
@@ -79,11 +79,11 @@ Questions to settle in the spec:
 
 Work:
 
-- [ ] Spec: `docs/superpowers/specs/2026-12-xx-gateway-discovery-automatic-config-design.md`.
-- [ ] Split `automatic_config()` into choosing the units (it keeps setting `_inverter_slot_serials`,
+- [x] Spec: `docs/superpowers/specs/2026-12-05-gateway-discovery-automatic-config-design.md`.
+- [x] Split `automatic_config()` into choosing the units (it keeps setting `_inverter_slot_serials`,
       `_pv_only_serials`, `_suffix_to_serial`, `_configured_*`) and `_legacy_bindings()`.
-- [ ] Opt in, and add the checker.
-- [ ] Cases for acceptance tests:
+- [x] Opt in, and add the checker. Also found and fixed: rate caps and commanded serials now follow the coordinator's slots.
+- [x] Cases for acceptance tests:
   - one AIO;
   - two or more AIOs behind a Gateway (the Gateway drives them);
   - a Plant EMS;
@@ -94,7 +94,7 @@ Work:
   - `gateway_display_only` (configures nothing);
   - the Hub plus GivTCP for the same serial;
   - the Hub plus GE Cloud for the same serial.
-- [ ] Docs: the Gateway section of `components.md`, and the catalogue's list of converted components.
+- [x] Docs: the catalogue's Automatic configuration section and `components.md`'s list of converted components.
 - [ ] predbat.com alpha rollout. Hub sites include Gateway-plus-AIO and EMS layouts; compare the
       configuration before and after on each.
 
@@ -210,7 +210,7 @@ These carry over from #5228 and matter once the coordinator writes the settings.
 
 - [ ] Remove each component's `_legacy_bindings()` and checker once a release has run with the checker quiet
       on predbat.com.
-- [ ] Fix stale docs: `components.md` still says "GE Cloud is the only component converted so far".
+- [x] Fix stale docs: `components.md` no longer says "GE Cloud is the only component converted so far".
 - [ ] Remove the remaining `set_arg_auto` paths and the `*_automatic` switches that no longer gate anything.
       Keep the `apps.yaml` keys so manual configuration still works.
 - [ ] Catalogue loose ends: a display-only Hub files no inverter records; GE Cloud reports `automatic: false`

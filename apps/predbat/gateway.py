@@ -2723,9 +2723,7 @@ class GatewayMQTT(ComponentBase):
 
         bound = {"inverter_type": ["GWMQTT"] * num_inverters, "num_inverters": num_inverters}
         bound["soc_percent"] = per_inverter("sensor", "soc")
-        bound["soc_max"] = [
-            f"sensor.{base}_battery_capacity" if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh") else None for inv, base in zip(inverters, bases)
-        ]
+        bound["soc_max"] = [f"sensor.{base}_battery_capacity" if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh") else None for inv, base in zip(inverters, bases)]
         bound["battery_power"] = per_inverter("sensor", "battery_power")
         # A listed inverter with no battery is a PV source and nothing else: it has no slot, so it is never written to,
         # and its generation is counted through the entries past num_inverters in pv_power and pv_today, which Predbat sums
