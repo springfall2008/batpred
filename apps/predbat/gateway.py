@@ -22,7 +22,7 @@ from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MOD
 import pytz as _pytz
 
 from component_base import ComponentBase, writes
-from bindings import BINDING_SETTINGS, SITE_SETTINGS
+from bindings import BINDING_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from coordinator import charger_with_stub_car, inverter_record
 from live_display import live_display_payload, validated_binding, visibility_payload
 
@@ -232,6 +232,10 @@ GATEWAY_CAPABILITIES = {
 # deliberate override. inverter_type and num_inverters are the coordinator's: a hub inverter only works as GWMQTT.
 GATEWAY_KEEP_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS | SITE_SETTINGS))
 
+# Where the configuration the coordinator builds from the hub's records knowingly differs from _legacy_bindings(), with the
+# reason. check_automatic_config() logs these at Info, never as a warning.
+GATEWAY_KNOWN_DIFFERENCES = {}
+
 GATEWAY_STORAGE_MODULE = "gateway"
 # How long a failed save of the discovery records waits before it is tried again
 GATEWAY_DISCOVERY_SAVE_RETRY_SECONDS = 5 * 60
@@ -427,6 +431,7 @@ class GatewayMQTT(ComponentBase):
     _pv_only_counters = ()
     _coordinator_seen = False
     _automatic_unavailable_warned = False
+    _automatic_check_logged = frozenset()  # replaced, never changed in place
     _inverter_slot_serials = ()
     _slots_without_capacity = frozenset()
     _ev_last_soc = {}  # replaced, never changed in place
@@ -2775,6 +2780,89 @@ class GatewayMQTT(ComponentBase):
         for setting in ("idle_start_time", "idle_end_time", "charge_rate_percent", "discharge_rate_percent", "pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"):
             bound[setting] = None
         return bound
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args at the slots discovery gave the hub's units; log and return one line per unexpected difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Each driven unit is
+        found by its device_id (gateway:{serial}) in discovery_slot_map(), so slot order does not matter (slots, the
+        coordinator's per-record list, is accepted for the interface and not needed). A unit on the coordinator's standby
+        list is skipped, and while any is, so are the site and summed settings: the source driving it binds those. Legacy
+        entry n is compared with args at unit n's slot; SUMMED_SETTINGS as totals (each legacy entity present, in any
+        order); SITE_SETTINGS and scalars directly; num_inverters not at all. A difference where apps.yaml gives the slot
+        a value (or one single value for every slot) is the user's value kept, and one on a GATEWAY_KNOWN_DIFFERENCES key
+        is known: both Info. Any other is a Warn line, returned. Each distinct line is logged once per process.
+
+        Threading contract, as GE Cloud's and GivTCP's: synchronous, no I/O, takes no lock of its own, never calls
+        refresh_discovery() or allow_automatic_config(), changes no configuration and no health, and never raises - a
+        failure is one Info line and gives [].
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: GatewayMQTT: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self._automatic_check_logged:
+            self._automatic_check_logged = self._automatic_check_logged | {line}
+            self.log(line)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        slots = {}
+        for n, serial in enumerate(self._inverter_slot_serials):
+            device_id = "gateway:{}".format(serial)
+            if device_id in slot_of:
+                slots[n] = slot_of[device_id]
+        any_standby = any("gateway:{}".format(serial) in standby for serial in self._inverter_slot_serials)
+        args = self.base.args
+        warnings = []
+        known = []
+
+        def differs(setting, where, actual, expected, slot=None):
+            """Classify and log one difference."""
+            reason = GATEWAY_KNOWN_DIFFERENCES.get(setting)
+            user_value = self.apps_yaml_value(setting)
+            if reason is None and user_value is not None and (not isinstance(user_value, (list, tuple)) or (slot is not None and slot_value(user_value, slot) is not None)):
+                reason = "the user's apps.yaml value for the slot is kept"
+            if reason is not None:
+                known.append(setting)
+                self._log_check_once("Info: GatewayMQTT: discovery differs on {} ({}): {} is {}, the previous automatic configuration would set {}".format(setting, reason, where, actual, expected))
+            else:
+                line = "Warn: GatewayMQTT: discovery set {} to {}, the previous automatic configuration would set {}".format(where, actual, expected)
+                warnings.append(line)
+                self._log_check_once(line)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS or not isinstance(value, list)):
+                continue
+            if setting in SITE_SETTINGS or not isinstance(value, list):
+                if live != value:
+                    differs(setting, setting, live, value)
+            elif setting in SUMMED_SETTINGS:
+                # Totals: each entity the old configuration summed is summed now, wherever it sits in the list
+                live_entries = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                if not all(entry in live_entries for entry in value if entry is not None):
+                    differs(setting, setting, live, value, slot=min(slots.values()) if slots else None)
+            else:
+                for n, slot in sorted(slots.items()):
+                    expected = slot_value(value, n)
+                    if slot_value(live, slot) != expected:
+                        differs(setting, "{}[{}]".format(setting, slot), slot_value(live, slot), expected, slot=slot)
+
+        if not warnings:
+            self._log_check_once("GatewayMQTT: discovery configuration matches the previous automatic configuration{}".format(" apart from {} known difference(s)".format(len(set(known))) if known else ""))
+        return warnings
 
     def _register_ev_car(self, status):
         """Register a connected OCPP EV charger as a PredBat car.

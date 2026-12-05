@@ -2371,6 +2371,93 @@ class TestDiscoveryOptIn:
         assert "battery_temperature_history" in GATEWAY_KEEP_USER_SETTINGS
 
 
+class TestCheckAutomaticConfig:
+    """check_automatic_config() compares the coordinator's result with _legacy_bindings() (spec D9)."""
+
+    def _checked(self, serials=("CE123456789",), apps_yaml=None, change=None):
+        """A configured gateway whose live args are its _legacy_bindings() at slots in serial order, optionally changed; returns (gateway, log lines)."""
+        import copy
+
+        status = TestAutomaticConfig()._basic_status(serial=serials[0])
+        for serial in serials[1:]:
+            TestAutomaticConfig()._make_inverter(status, serial=serial)
+        gw = TestAutomaticConfig()._make_gateway()
+        gw._last_status = status
+        gw.automatic_config()
+        args = copy.deepcopy(gw._legacy_bindings())
+        if change:
+            change(args)
+        gw.base.args = args
+        gw.base.args_from_apps_yaml = apps_yaml or {}
+        gw.discovery_slot_map = lambda: {"gateway:{}".format(serial): slot for slot, serial in enumerate(gw._inverter_slot_serials)}
+        gw.discovery_standby = lambda: []
+        lines = []
+        gw.log = lines.append
+        return gw, lines
+
+    def test_quiet_when_args_match(self):
+        """Args equal to the old configuration: no warning, one Info line saying so."""
+        gw, lines = self._checked()
+        assert gw.check_automatic_config([]) == []
+        assert not [line for line in lines if line.startswith("Warn")], lines
+
+    def test_warns_on_difference(self):
+        """A per-slot difference the user did not ask for is a Warn line naming the setting."""
+
+        def change(args):
+            """Point charge_rate somewhere else."""
+            args["charge_rate"][0] = "number.elsewhere"
+
+        gw, lines = self._checked(change=change)
+        warnings = gw.check_automatic_config([])
+        assert len(warnings) == 1 and "charge_rate" in warnings[0], warnings
+        assert warnings[0] in lines
+
+    def test_user_value_is_info(self):
+        """A difference where apps.yaml gives the slot a value is the user's value kept: Info, no warning."""
+
+        def change(args):
+            """The user's entity at slot 0."""
+            args["charge_rate"][0] = "number.mine"
+
+        gw, lines = self._checked(apps_yaml={"charge_rate": ["number.mine"]}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "charge_rate" in line and "the user's apps.yaml value for the slot is kept" in line for line in lines), lines
+
+    def test_scalar_user_value_is_info_on_two_inverters(self):
+        """A single apps.yaml value is the user's for every slot (Review Focus 4)."""
+
+        def change(args):
+            """The user's single value replaces the whole key."""
+            args["inverter_limit"] = 3600
+
+        gw, lines = self._checked(serials=("CE123456789", "CE987654321"), apps_yaml={"inverter_limit": 3600}, change=change)
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "inverter_limit" in line for line in lines), lines
+
+    def test_summed_setting_order_does_not_matter(self):
+        """Summed settings are totals: the same entities in another order is no difference."""
+
+        def change(args):
+            """Reverse the PV counters."""
+            args["pv_today"] = list(reversed(args["pv_today"]))
+
+        gw, lines = self._checked(serials=("CE123456789", "CE987654321"), change=change)
+        assert gw.check_automatic_config([]) == []
+
+    def test_never_raises(self):
+        """A failure inside the check is one Info line and no warnings."""
+        gw, lines = self._checked()
+
+        def broken():
+            """Fail as a bug would."""
+            raise RuntimeError("boom")
+
+        gw._legacy_bindings = broken
+        assert gw.check_automatic_config([]) == []
+        assert any(line.startswith("Info") and "boom" in line for line in lines), lines
+
+
 class TestAutomaticConfig:
     """Tests for GatewayMQTT.automatic_config() entity-to-arg mapping."""
 
@@ -10080,6 +10167,7 @@ def run_gateway_tests(my_predbat=None):
         TestDebugLogging,
         TestLegacyBindings,
         TestDiscoveryOptIn,
+        TestCheckAutomaticConfig,
         TestAutomaticConfig,
         TestDiscovery,
         TestIntegratePower,
