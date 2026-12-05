@@ -59,7 +59,7 @@ pred_bat:
 
   # Set all timers to 00:00, then use the last timer (prog6)
   charge_limit:
-  - "number.ss_prog6_capacity"  
+  - "number.ss_prog6_capacity"
 
   # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
   # If you have a second inverter for PV only please add the two values together
@@ -88,14 +88,14 @@ pred_bat:
   - service: select.select_option
     entity_id: "select.ss_load_limit"   # Inverter work mode to demand/zero export
     option: "Zero Export"
-  
+
   # Charges/Discharge rate:
   inverter_limit_charge:
   - "sensor.ss_inverter_limit_charge" # Needs template sensor see docs
   inverter_limit_discharge:
   - "sensor.ss_inverter_limit_discharge" # Needs template sensor see docs
 
-  # Charge/discharge current limits, in Amps, for the inverter to use. 
+  # Charge/discharge current limits, in Amps, for the inverter to use.
   # Instead of using the inverter's own limits, Predbat will set the current to HA values
   # As setting the Battery charge/discharge limit current can cause the inverter to stop charging/discharging if the current is too low, these values should be set to the maximum current your inverter can charge/discharge at (in Amps)
   timed_charge_current:
@@ -130,7 +130,7 @@ pred_bat:
   #   - "number.ss_battery_shutdown_capacity" #in % (believe this is disabled for Sunsynk)
 
   battery_temperature_history: sensor.ss_battery_temperature
-  
+
   ## SunSynk Modbus (via https://github.com/kellerza/sunsynk) - End ##
 
 

@@ -2831,6 +2831,7 @@ No additional Home Assistant automations or template sensors are required.
 Install [kellerza' Sunsynk HA Modbus app/addon](https://github.com/kellerza/sunsynk) and confirm that it is connected to your inverter.
 
 Configure the Sunsynk or Deye Inverter add-on `SENSORS` to be the following:
+
 ```yaml
 SENSORS:
   - energy_management
@@ -2857,10 +2858,10 @@ Configure all the timers to start at 00:00.
 > **Note**: By default you can only set a timer with a 5 minute off-set, so set Timer 1 to 00:00, allow it to save then change Timer 2 to 00:00, allow it to save again before repating for the other timers. This is a limitation of the Sunsynk HA Modbus app.
 
 Predbat is going to control the last timer slot (Timer 6), using charge_start_service/charge_stop_service & discharge_start_service/discharge_stop_service.
-It will configure the "Load Limit" to either Zero Export to Allow Export, depending on charge/export states. 
+It will configure the "Load Limit" to either Zero Export to Allow Export, depending on charge/export states.
 The other timers are not used and must be left at 00:00.
 
-_Why one slot?_
+*Why one slot?*
 Sunsynk timer slots are sequential intervals — each runs until the next slot's start time — and Sunsynk requires them to be set chronologically.
 When Predbat manages all six slots, charge windows that cross midnight can create overlapping or duplicate start times, leading to unreliable timer behaviour. Using one dedicated slot avoids this.
 
@@ -2930,7 +2931,7 @@ template:
 
 ### Control prog6_power using Predbat's charge/discharge charge limits
 
-Sunsynk has a single power per timer, which is in W (`number.ss_prog6_power`), but PredBat timed charge/discharge limits are in amps. 
+Sunsynk has a single power per timer, which is in W (`number.ss_prog6_power`), but PredBat timed charge/discharge limits are in amps.
 The following automation will apply Predbat's requested current during charge/export, clamped to safe limits, and restore the normal Sunsynk limits when inactive.
 
 ```yml
@@ -2962,7 +2963,7 @@ actions:
               entity_id: number.ss_battery_max_charge_current
             data:
               value: >
-                {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %} 
+                {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}
                 {% set a = states('input_number.ss_timed_charge_limit_amps') | float(0) %}
                 {% set v = states('sensor.ss_battery_voltage') | float(0) %}
                 {% set max_a = charge_rate_w / v | float(0) %}
@@ -3003,8 +3004,8 @@ actions:
         data:
           value: >
             {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}  
-            {% set v = states('sensor.ss_battery_voltage') | float(0) %}   
-            {% set max_a = charge_rate_w / v | float(0) %} 
+            {% set v = states('sensor.ss_battery_voltage') | float(0) %}  
+            {% set max_a = charge_rate_w / v | float(0) %}
             {{ max_a | round(0) }}
         action: number.set_value
 mode: restart
