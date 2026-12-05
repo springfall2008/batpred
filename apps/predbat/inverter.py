@@ -177,7 +177,12 @@ class Inverter(BatteryCurve):
 
     def inverter_source_hint(self):
         """
-        What the user should go and check when a configured source returns no data: the named source's credentials.
+        What the user should go and check when a configured source returns no data.
+
+        Normally that is the named source's credentials. When every active inverter source is a local
+        one, such as GivTCP REST, there is no account or credentials to check, so it returns that
+        source's own local wording from COMPONENT_LIST's "inverter_hint" instead
+        (Components.inverter_source_local_hint(), #6496).
         """
         components = getattr(self.base, "components", None)
         local_hint = components.inverter_source_local_hint() if components else None
