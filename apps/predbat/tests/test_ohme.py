@@ -19,6 +19,8 @@ import os
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import json
+from car_charger_control import ChargerControlDeferred
 from component_base import ComponentBase
 from fetch import Fetch
 from ohme import (
@@ -321,6 +323,10 @@ def test_ohme(my_predbat=None):
         ("control_release_retry", _test_ohme_control_failed_release_retries, "a refused release is retried without failing the run"),
         ("control_target_restore", _test_ohme_control_restores_target, "release restores the charger target"),
         ("control_hand_to_octopus", _test_ohme_control_hand_to_octopus, "handing to Octopus turns max charge off first"),
+        ("force_hold_pauses_then_resumes", _test_ohme_force_hold_pauses_then_resumes, "a hold for an export pauses, then resumes the charger"),
+        ("force_hold_user_stop", _test_ohme_force_hold_leaves_a_user_stop_alone, "a hold leaves a charger the user paused paused"),
+        ("force_saved_is_json", _test_ohme_force_saved_is_json, "a hold's saved state survives a restart"),
+        ("force_unknown_defers", _test_ohme_force_unknown_status_defers, "a hold on a charger with no session read waits"),
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
         ("auto_config_keeps_now", _test_ohme_auto_config_keeps_user_car_charging_now, "auto config keeps the user's car_charging_now"),
@@ -2054,6 +2060,100 @@ def _test_ohme_control_hand_to_octopus(my_predbat=None):
     urls = [request["url"] for request in api.client.request_log]
     assert not any("max-charge" in url for url in urls), f"Expected no max charge change for a charger Predbat never put on max charge, got {urls}"
     assert any(url.endswith("/resume") for url in urls), f"Expected the paused charger resumed, got {urls}"
+    return 0
+
+
+def _ohme_requests(api):
+    """The paths of the requests the mock client has sent since the last call, clearing the log."""
+    paths = [request["url"] for request in api.client.request_log]
+    api.client.request_log.clear()
+    return paths
+
+
+def _test_ohme_force_hold_pauses_then_resumes(my_predbat=None):
+    """A hold for an export records the charger was not paused, pauses it, confirms the stop, then resumes it and confirms the hand-back"""
+    print("**** Running test_ohme_force_hold_pauses_then_resumes ****")
+    api = _ohme_control_api()
+    assert api.charger_control_can_force_hold(api.client)
+    # The first step only records the state, so it is saved before anything is sent
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    assert saved == {"was_paused": False}, saved
+    assert _ohme_requests(api) == []
+    assert not api.charger_control_force_stopped(api.client, saved)
+    saved = run_async(api.charger_control_force_pause(api.client, saved))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/stop"), paths
+    # Paused: confirmed stopped, and no second pause
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    assert api.charger_control_force_stopped(api.client, saved)
+    run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    # An unplugged car is as good as stopped, and nothing is sent to the charger
+    api.client._charge_session = {"mode": "DISCONNECTED", "power": {"watt": 0}}
+    assert api.charger_control_force_stopped(api.client, saved)
+    run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    # The hand-back resumes the pause the hold sent
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    run_async(api.charger_control_force_resume(api.client, saved))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/resume"), paths
+    assert not run_async(api.charger_control_force_handed_back(api.client, saved))
+    api.client._charge_session = {"mode": "SMART_CHARGE", "power": {"watt": 0}}
+    assert run_async(api.charger_control_force_handed_back(api.client, saved))
+    run_async(api.charger_control_force_resume(api.client, saved))
+    assert _ohme_requests(api) == [], "nothing to resume once it is not paused"
+    return 0
+
+
+def _test_ohme_force_hold_leaves_a_user_stop_alone(my_predbat=None):
+    """A charger the user had paused before the hold is left paused after it"""
+    print("**** Running test_ohme_force_hold_leaves_a_user_stop_alone ****")
+    api = _ohme_control_api()
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    assert saved == {"was_paused": True}, saved
+    saved = run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    run_async(api.charger_control_force_resume(api.client, saved))
+    assert _ohme_requests(api) == [], "a pause the user made is not the hold's to undo"
+    assert run_async(api.charger_control_force_handed_back(api.client, saved))
+    # A hold that ended before its first step returned has nothing saved, and so nothing to undo
+    run_async(api.charger_control_force_resume(api.client, {}))
+    assert _ohme_requests(api) == []
+    assert run_async(api.charger_control_force_handed_back(api.client, {}))
+    return 0
+
+
+def _test_ohme_force_saved_is_json(my_predbat=None):
+    """The saved state a hold keeps survives a JSON round trip, as the hold is stored, and still drives the resume"""
+    print("**** Running test_ohme_force_saved_is_json ****")
+    api = _ohme_control_api()
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    restored = json.loads(json.dumps(saved))
+    assert restored == saved, restored
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    run_async(api.charger_control_force_resume(api.client, restored))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/resume"), paths
+    return 0
+
+
+def _test_ohme_force_unknown_status_defers(my_predbat=None):
+    """With no charge session read the charger's state is unknown, so a hold step waits for the next cycle"""
+    print("**** Running test_ohme_force_unknown_status_defers ****")
+    api = _ohme_control_api()
+    api.client._charge_session = {}
+    for step in (lambda: api.charger_control_force_pause(api.client, None), lambda: api.charger_control_force_resume(api.client, {"was_paused": False})):
+        try:
+            run_async(step())
+        except ChargerControlDeferred:
+            pass
+        else:
+            assert False, "expected ChargerControlDeferred"
+    assert not api.charger_control_force_stopped(api.client, {"was_paused": False})
+    assert not run_async(api.charger_control_force_handed_back(api.client, {"was_paused": False}))
+    assert _ohme_requests(api) == []
     return 0
 
 
