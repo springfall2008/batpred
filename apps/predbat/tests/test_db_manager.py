@@ -11,10 +11,14 @@
 import tempfile
 import shutil
 import asyncio
+import threading
 import pytz
 from datetime import datetime, timedelta, timezone
 from db_manager import DatabaseManager
 from db_engine import TIME_FORMAT_DB
+
+# How long a test waits for DatabaseManager.start() to return after stop(), so a lost wakeup fails the test instead of hanging the run
+STOP_WAIT_SECONDS = 10
 
 
 def run_async(coro):
@@ -68,6 +72,48 @@ class MockDatabaseManager(DatabaseManager):
         return self.base.local_tz
 
 
+class StopRaceDatabaseManager(MockDatabaseManager):
+    """
+    Forces the bridge thread to read api_stop after stop() has set it but before stop() signals.
+
+    Once armed, the bridge thread's next read of api_stop waits until stop() sets the flag, and stop()'s
+    setter waits until the bridge has read it. The bridge thread therefore exits without ever passing
+    on stop()'s signal, which is the interleaving that left start() waiting forever in CI.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._api_stop = False
+        self.loop_thread = None
+        self.race_armed = False
+        self.bridge_ready = threading.Event()
+        self.hold_bridge = threading.Event()
+        self.stop_flag_set = threading.Event()
+        self.bridge_saw_stop = threading.Event()
+
+    @property
+    def api_stop(self):
+        """Hold the bridge thread's first read after arming until stop() has set the flag"""
+        if threading.get_ident() == self.loop_thread:
+            return self._api_stop
+        if not self.hold_bridge.is_set():
+            self.bridge_ready.set()
+            return self._api_stop
+        self.hold_bridge.clear()
+        self.stop_flag_set.wait(STOP_WAIT_SECONDS)
+        value = self._api_stop
+        self.bridge_saw_stop.set()
+        return value
+
+    @api_stop.setter
+    def api_stop(self, value):
+        """When armed, let the held bridge thread see the flag before stop() goes on to signal"""
+        self._api_stop = value
+        if value and self.race_armed:
+            self.stop_flag_set.set()
+            self.bridge_saw_stop.wait(STOP_WAIT_SECONDS)
+
+
 def test_db_manager(my_predbat=None):
     """
     DATABASE MANAGER TEST SUITE
@@ -79,7 +125,7 @@ def test_db_manager(my_predbat=None):
     - Persistence: data survival across restarts, state recovery
     - Commit throttling: 5-second interval enforcement
 
-    Total: 7 sub-tests
+    Total: 10 sub-tests
     """
 
     # Registry of all Database Manager tests
@@ -92,6 +138,8 @@ def test_db_manager(my_predbat=None):
         ("persistence", _test_db_manager_persistence, "Data persistence across restarts"),
         ("commit_throttle", _test_db_manager_commit_throttling, "Commit throttling (5 second interval)"),
         ("page_cache", _test_db_engine_page_cache, "SQLite page cache capped, results unchanged"),
+        ("stop_race", _test_db_manager_stop_race, "Stop returns when the bridge thread exits before stop's signal"),
+        ("bridge_closed_loop", _test_db_manager_bridge_closed_loop, "The bridge thread's last wake is safe once start()'s loop is closed"),
     ]
 
     print("\n" + "=" * 70)
@@ -150,6 +198,86 @@ def _test_db_engine_page_cache(my_predbat=None):
     finally:
         if engine is not None:
             engine._close()
+        shutil.rmtree(mock_base.config_root, ignore_errors=True)
+    return False
+
+
+def _test_db_manager_stop_race(my_predbat=None):
+    """start() returns after stop() even when the bridge thread sees api_stop before stop()'s signal"""
+    print("\n=== Testing DatabaseManager stop with the bridge thread exiting first ===")
+
+    async def run_test():
+        mock_base = MockBase()
+        db_mgr = StopRaceDatabaseManager()
+        db_mgr.base = mock_base
+        db_mgr.log = mock_base.log
+        db_mgr.initialize(db_enable=True, db_days=30)
+        db_mgr.loop_thread = threading.get_ident()
+        task = None
+
+        try:
+            task = asyncio.create_task(db_mgr.start())
+            timeout = 0
+            while not db_mgr.api_started and timeout < 50:
+                await asyncio.sleep(0.1)
+                timeout += 1
+            assert db_mgr.api_started, "DatabaseManager failed to start"
+
+            # Arm only once the bridge thread has made its first check, so the read held is the one after the write
+            assert db_mgr.bridge_ready.wait(STOP_WAIT_SECONDS), "The bridge thread never checked api_stop"
+
+            # One write wakes the bridge thread, which then waits at its next api_stop check
+            db_mgr.race_armed = True
+            db_mgr.hold_bridge.set()
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, db_mgr.set_state_db, "sensor.stop_race", "1", {})
+
+            # Let start() process the write and go back to waiting for the next signal
+            timeout = 0
+            while (db_mgr.db_queue or db_mgr.last_success_timestamp is None) and timeout < 50:
+                await asyncio.sleep(0.1)
+                timeout += 1
+            await asyncio.sleep(0.1)
+            assert db_mgr.last_success_timestamp is not None, "The write was not processed"
+
+            await db_mgr.stop()
+            assert db_mgr.bridge_saw_stop.is_set(), "The bridge thread was not held at its api_stop check"
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
+            print("✓ start() returned after stop() although the bridge thread exited first")
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if getattr(db_mgr, "db_engine", None) is not None:
+                db_mgr.db_engine._close()
+            shutil.rmtree(mock_base.config_root, ignore_errors=True)
+
+    run_async(run_test())
+    print("=== test_db_manager_stop_race PASSED ===\n")
+
+
+def _test_db_manager_bridge_closed_loop(my_predbat=None):
+    """
+    The bridge thread's final wake returns quietly when start() has already returned and asyncio.run() has closed its
+    loop - the other order from stop_race, where the bridge thread exits first.
+    """
+    print("\n=== Testing DatabaseManager bridge wake on a closed loop ===")
+    mock_base = MockBase()
+    db_mgr = MockDatabaseManager()
+    db_mgr.base = mock_base
+    db_mgr.log = mock_base.log
+    db_mgr.initialize(db_enable=True, db_days=30)
+    loop = asyncio.new_event_loop()
+    try:
+        # With api_stop already set the while loop is skipped, leaving only the final wake on the closed loop
+        db_mgr.api_stop = True
+        loop.close()
+        db_mgr.bridge_event(loop)
+        assert not db_mgr.async_event.is_set(), "A closed loop cannot have been woken"
+        print("✓ The final wake on a closed loop returned without raising")
+    finally:
+        if not loop.is_closed():
+            loop.close()
         shutil.rmtree(mock_base.config_root, ignore_errors=True)
     return False
 
@@ -249,7 +377,7 @@ def _test_db_manager_set_get_state(my_predbat=None):
 
             assert not db_mgr.api_started, "DatabaseManager thread did not exit after stop command"
             print("✓ DatabaseManager thread exited after stop command")
-            await task
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
 
             print("✓ DatabaseManager stopped successfully")
 
@@ -379,7 +507,7 @@ def _test_db_manager_entities_and_history(my_predbat=None):
             assert not db_mgr.api_started, "DatabaseManager thread did not exit after stop command"
             print("✓ DatabaseManager thread exited after stop command")
 
-            await task
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
 
             print("✓ DatabaseManager stopped successfully")
 
@@ -436,7 +564,7 @@ def _test_db_manager_history_from_time(my_predbat=None):
             while db_mgr.api_started and timeout < 50:
                 await asyncio.sleep(0.1)
                 timeout += 1
-            await task
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
         finally:
             shutil.rmtree(mock_base.config_root)
 
@@ -562,7 +690,7 @@ def _test_db_manager_error_handling(my_predbat=None):
             assert not db_mgr.api_started, "DatabaseManager thread did not exit after stop command"
             print("✓ DatabaseManager thread exited after stop command")
 
-            await task
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
 
             print("✓ DatabaseManager stopped successfully")
 
@@ -629,7 +757,7 @@ def _test_db_manager_persistence(my_predbat=None):
 
             assert not db_mgr1.api_started, "DatabaseManager thread did not exit after stop command"
 
-            await task1
+            await asyncio.wait_for(task1, STOP_WAIT_SECONDS)
             print("✓ DatabaseManager stopped and thread exited (first instance)")
 
             # Wait a bit to ensure everything is closed
@@ -686,7 +814,7 @@ def _test_db_manager_persistence(my_predbat=None):
                 timeout += 1
 
             assert not db_mgr2.api_started, "DatabaseManager thread did not exit after stop command"
-            await task2
+            await asyncio.wait_for(task2, STOP_WAIT_SECONDS)
             print("✓ DatabaseManager stopped and thread exited (second instance)")
 
         finally:
@@ -787,7 +915,7 @@ def _test_db_manager_commit_throttling(my_predbat=None):
             while db_mgr.api_started and timeout < 50:
                 await asyncio.sleep(0.1)
                 timeout += 1
-            await task
+            await asyncio.wait_for(task, STOP_WAIT_SECONDS)
 
             print("✓ DatabaseManager stopped successfully")
 
