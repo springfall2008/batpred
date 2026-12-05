@@ -2920,12 +2920,18 @@ template:
       unit_of_measurement: "W"
       state_class: measurement
       state: >
-        {{ [states('input_number.ss_inverter_size')|int, [states('number.ss_battery_max_charge_current')|int, states('sensor.ss_battery_charge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
+        {% set w = states('input_number.ss_charge_rate') | float(0) %}
+        {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+        {% set max_a = w / v | float(0) %}
+        {{ [states('input_number.ss_inverter_size')|int, [max_a, states('sensor.ss_battery_charge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
     - name: "ss_inverter_limit_discharge"
       unit_of_measurement: "W"
       state_class: measurement
       state: >
-        {{ [states('input_number.ss_discharge_rate')|int, [states('number.ss_battery_max_discharge_current')|int, states('sensor.ss_battery_discharge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
+        {% set w = states('input_number.ss_discharge_rate') | float(0) %}
+        {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+        {% set max_a = w / v | float(0) %}
+        {{ [states('input_number.ss_discharge_rate')|int, [max_a, states('sensor.ss_battery_discharge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
 ```
 
 ### Control prog6_power using Predbat's charge/discharge charge limits
