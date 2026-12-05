@@ -33,7 +33,7 @@ from typing import Callable, Optional, Union
 
 import aiohttp
 
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -1387,6 +1387,53 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         next sets it, rather than a car left unable to charge.
         """
         await self.charger_control_release_one(charger, charge)
+
+    def charger_control_can_force_hold(self, charger):
+        """Can a Hypervolt be force-held off for a slot cancelled for an export: stopped, with automatic configuration on.
+
+        Automatic configuration is what makes charger N car N, as for Predbat-led control, so without it a slot
+        cancelled for one car could hold off a charger another car is on.
+        """
+        return bool(self.automatic) and bool(self.car_order)
+
+    @writes
+    async def charger_control_force_pause(self, charger, saved):
+        """Take one step towards stopping a force-held Hypervolt: record its release state, then stop it.
+
+        The first call only records that, so it is saved before the stop goes out and the hand-back lets the charger
+        charge again only if the hold stopped it - one the user had stopped stays stopped. The hold keeps that record
+        itself, apart from released_by_predbat, which is Predbat-led control's. A charger not heard from recently is
+        left for the next cycle.
+        """
+        if is_stale(charger, time.time()):
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "release_state" not in saved:
+            return {"release_state": charger.release_state}
+        if charger.release_state != "released":
+            self.log("Info: hypervolt: stopping {} for a hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(False))
+        return saved
+
+    def charger_control_force_stopped(self, charger, saved):
+        """Is a force-held Hypervolt confirmed stopped: heard from recently and released."""
+        return not is_stale(charger, time.time()) and charger.release_state == "released"
+
+    @writes
+    async def charger_control_force_resume(self, charger, saved):
+        """Take one step towards handing back a force-held Hypervolt: let it charge again, only if the hold stopped it."""
+        if saved.get("release_state") != "default":
+            return
+        if is_stale(charger, time.time()):
+            raise ChargerControlDeferred()
+        if charger.release_state == "released":
+            self.log("Info: hypervolt: letting {} charge again after its hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(True))
+
+    async def charger_control_force_handed_back(self, charger, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or heard from recently and back in default."""
+        if saved.get("release_state") != "default":
+            return True
+        return not is_stale(charger, time.time()) and charger.release_state == "default"
 
     def forget(self, charger):
         """Drop a charger from the released list."""
