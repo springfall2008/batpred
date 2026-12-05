@@ -273,6 +273,11 @@ COMPONENT_LIST = {
                 "default": True,
                 "config": "octopus_automatic",
             },
+            "billing_enable": {
+                "required": False,
+                "default": True,
+                "config": "octopus_billing_enable",
+            },
         },
         "phase": 1,
     },

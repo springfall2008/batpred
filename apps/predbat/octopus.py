@@ -949,7 +949,7 @@ class OctopusAPI(ComponentBase):
     Publishes rate sensors and handles Octopus-specific features.
     """
 
-    def initialize(self, key, account_id, automatic):
+    def initialize(self, key, account_id, automatic, billing_enable=True):
         """Initialise the Octopus API component"""
         self.api_key = key
         self.api = OctopusEnergyApiClient(key, self.log, session_factory=self.http_session)
@@ -996,6 +996,8 @@ class OctopusAPI(ComponentBase):
         self.device_fetched_at = None
         self.sensor_updated_at = None
         self.automatic = automatic
+        # octopus_billing_enable: False turns the billing reader off entirely - nothing is loaded, read or published
+        self.billing_enable = billing_enable
         # The tariff keys automatic_config() last ran with; None until it has run (GH#5994)
         self.automatic_config_tariff_keys = None
         self.commands = []
@@ -1140,7 +1142,8 @@ class OctopusAPI(ComponentBase):
         if first:
             # Load cached data (restores tariff_fetched_at / device_fetched_at timestamps)
             await self.load_octopus_cache()
-            await self.billing.load()
+            if self.billing_enable:
+                await self.billing.load()
             self.log("OctopusAPI: Started")
 
         # Process any queued commands
@@ -1255,7 +1258,10 @@ class OctopusAPI(ComponentBase):
 
         Only the MPANs Predbat takes its rates from are read, so another meter on the account can't
         inflate the bill or hide a day. The first run publishes the restored cache without reading anything.
+        Does nothing when octopus_billing_enable is False, so users who do not want billing data make none of its API requests.
         """
+        if not self.billing_enable:
+            return
         import_mpan = (self.tariffs.get("import") or {}).get("mpan")
         if not import_mpan:
             return
