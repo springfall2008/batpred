@@ -220,6 +220,7 @@ def run_execute_test(
     export_limits_best=None,
     car_slot=None,
     car_charging_now=False,
+    octopus_unlisted_load=False,
     car_cancelled_for_export=None,
     soc_kw=0,
     soc_max=10,
@@ -314,6 +315,7 @@ def run_execute_test(
     my_predbat.set_read_only_axle = set_read_only_axle
     my_predbat.car_charging_slots = [car_slot]
     my_predbat.car_charging_now = [car_charging_now]
+    my_predbat.octopus_unlisted_load = {0: {"since": my_predbat.now_utc, "low_since": None}} if octopus_unlisted_load else {}
     my_predbat.car_cancelled_for_export = car_cancelled_for_export or {}
     my_predbat.num_cars = 1
     my_predbat.inverter_hybrid = inverter_hybrid
@@ -4876,6 +4878,37 @@ def run_execute_tests(my_predbat):
         assert_status="Hold for car",
         assert_pause_discharge=True,
         car_charging_now=True,
+        assert_immediate_soc_target=100,
+    )
+    if failed:
+        return failed
+
+    # A car with no sensor that the house load shows charging in an unlisted smart charge holds the battery the same
+    # way, with no slot (see octopus_unlisted_load_update())
+    failed |= run_execute_test(
+        my_predbat,
+        "car_unlisted_load_hold",
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=100,
+        assert_status="Hold for car",
+        assert_pause_discharge=True,
+        octopus_unlisted_load=True,
+        assert_immediate_soc_target=100,
+    )
+    if failed:
+        return failed
+
+    failed |= run_execute_test(
+        my_predbat,
+        "car_unlisted_load_from_battery",
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=100,
+        assert_status="Demand",
+        assert_pause_discharge=False,
+        octopus_unlisted_load=True,
+        car_charging_from_battery=True,
         assert_immediate_soc_target=100,
     )
     if failed:
