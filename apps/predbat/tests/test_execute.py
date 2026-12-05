@@ -15,7 +15,7 @@ from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
 from utils import services_send_power
-from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE_S
+from control_monitor import ControlMonitor, MODE_CHARGING, MODE_DEMAND, MODE_EXPORTING, GRACE_S
 
 
 class ActiveTestInverter:
@@ -2092,6 +2092,97 @@ def test_control_monitor_invalid_battery_power_not_judged(my_predbat):
     finally:
         my_predbat.control_monitor = saved_monitor
         my_predbat.inverters = saved_inverters
+    return failed
+
+
+def test_control_monitor_demand(my_predbat):
+    """
+    An inverter left in Demand is judged for battery power going to the grid (GH#6381).
+
+    demand_battery_w() is the house load less solar, raised to what grid_power shows did not reach the grid,
+    and None - nothing judged - without load_power and grid_power sensors or with more than one inverter. A
+    single inverter with no charge or export status gets a Demand expectation over the current 30-minute slot,
+    ending a second before the next so slots are not joined, but only while Predbat sets the export windows.
+    The #6381 reading (8023W discharge, 351W load, 7672W export) then fails the slot once.
+    """
+    saved_monitor = my_predbat.control_monitor
+    saved_inverters = my_predbat.inverters
+    saved_args = {key: my_predbat.args.get(key, None) for key in ("load_power", "grid_power")}
+    saved_windows = (my_predbat.set_charge_window, my_predbat.set_export_window, my_predbat.set_read_only, my_predbat.minutes_now)
+    failed = False
+    try:
+        inverter = expected_rate_inverter(my_predbat)
+        inverter.battery_power, inverter.load_power, inverter.pv_power, inverter.grid_power = 8023, 351, 0, 7672
+        my_predbat.inverters = [inverter]
+        my_predbat.args.pop("load_power", None)
+        my_predbat.args.pop("grid_power", None)
+        if my_predbat.demand_battery_w(inverter) is not None:
+            print("ERROR: Demand judged without a load_power sensor")
+            failed = True
+        my_predbat.args["load_power"] = ["sensor.load_power"]
+        if my_predbat.demand_battery_w(inverter) is not None:
+            print("ERROR: Demand judged without a grid_power sensor")
+            failed = True
+        my_predbat.args["grid_power"] = ["sensor.grid_power"]
+        if my_predbat.demand_battery_w(inverter) != 351:
+            print("ERROR: demand_battery_w should be the 351W house load, got {}".format(my_predbat.demand_battery_w(inverter)))
+            failed = True
+        inverter.grid_power = 500
+        if my_predbat.demand_battery_w(inverter) != 7523:
+            print("ERROR: a 500W export should leave 7523W of the discharge to the house, got {}".format(my_predbat.demand_battery_w(inverter)))
+            failed = True
+        inverter.grid_power = 7672
+        my_predbat.inverters = [inverter, expected_rate_inverter(my_predbat)]
+        if my_predbat.demand_battery_w(inverter) is not None:
+            print("ERROR: Demand judged with two inverters sharing the house load")
+            failed = True
+        my_predbat.inverters = [inverter]
+
+        my_predbat.set_read_only = False
+        my_predbat.minutes_now = 14 * 60 + 47
+        monitor = ControlMonitor()
+        my_predbat.control_monitor = monitor
+        my_predbat.set_charge_window = True
+        my_predbat.set_export_window = False
+        my_predbat.record_control_expectations({}, {}, now=0)
+        if monitor.tracking:
+            print("ERROR: Demand judged while Predbat does not set the export windows: {}".format(monitor.tracking))
+            failed = True
+        my_predbat.set_export_window = True
+        my_predbat.inverters = [inverter, expected_rate_inverter(my_predbat)]
+        my_predbat.record_control_expectations({}, {}, now=0)
+        if monitor.tracking:
+            print("ERROR: Demand expectations recorded for two inverters, which can't be judged: {}".format(monitor.tracking))
+            failed = True
+        my_predbat.inverters = [inverter]
+        my_predbat.record_control_expectations({}, {}, now=0)
+        track = monitor.tracking.get(0)
+        slot_start = (my_predbat.midnight_utc + timedelta(minutes=14 * 60 + 30)).timestamp()
+        if not track or track["mode"] != MODE_DEMAND or track["slot_start"] != slot_start or abs(track["deadline"] - (slot_start + 1799)) > 0.001:
+            print("ERROR: no Demand expectation over the 14:30-15:00 slot: {}".format(track))
+            failed = True
+        for step, offset in enumerate((GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180)):
+            # Live readings move a little each poll; an unchanged one would be a repeated snapshot, not counted
+            inverter.battery_power = 8023 + step
+            my_predbat.observe_control_failures(now=offset)
+        if monitor.total != 1 or monitor.events[0]["mode"] != MODE_DEMAND:
+            print("ERROR: the #6381 export in Demand should fail once, total {} events {}".format(monitor.total, monitor.events))
+            failed = True
+        # The next slot is judged afresh, not joined to this one
+        my_predbat.minutes_now = 15 * 60 + 2
+        my_predbat.record_control_expectations({}, {}, now=GRACE_S + 240)
+        if monitor.tracking[0]["event"] is not None or monitor.tracking[0]["slot_start"] != slot_start + 1800:
+            print("ERROR: the 15:00 Demand slot was joined to the 14:30 one: {}".format(monitor.tracking[0]))
+            failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        my_predbat.inverters = saved_inverters
+        my_predbat.set_charge_window, my_predbat.set_export_window, my_predbat.set_read_only, my_predbat.minutes_now = saved_windows
+        for key, value in saved_args.items():
+            if value is None:
+                my_predbat.args.pop(key, None)
+            else:
+                my_predbat.args[key] = value
     return failed
 
 
@@ -6284,6 +6375,7 @@ def run_execute_tests(my_predbat):
         test_expected_battery_rates,
         test_control_monitor_tapered_charge_not_failing,
         test_control_monitor_invalid_battery_power_not_judged,
+        test_control_monitor_demand,
         test_control_monitor_export_target_respects_inverter_reserve,
         test_control_monitor_slot_stops_at_freeze_window,
         test_control_monitor_calibration_seen_on_quick_poll,
