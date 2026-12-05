@@ -150,9 +150,11 @@ def test_car_energy_reported_load(my_predbat):
             check("t7 lag {}".format(lag), my_predbat.car_energy_exceeds_load_windows() == 0, "windows {}".format(my_predbat.car_energy_exceeds_load_windows()))
         check("t7 silent", not _warnings(logged), "logged {}".format(logged))
 
-        print("Test 8: a stretch where the load sensor reported nothing is not evidence")
+        # A frozen counter: the load sensor stops rising, so those minutes read zero load. A sensor that reported nothing
+        # is different - minute_data() interpolates across the gap - and is the long-outage limitation listed in the PR
+        print("Test 8: a stretch where the load counter stayed frozen is not evidence")
         _setup(my_predbat, load_includes_car=True, load_gap=(30, 210))
-        check("t8 gap skipped", my_predbat.car_energy_exceeds_load_windows() == 0, "windows {}".format(my_predbat.car_energy_exceeds_load_windows()))
+        check("t8 frozen skipped", my_predbat.car_energy_exceeds_load_windows() == 0, "windows {}".format(my_predbat.car_energy_exceeds_load_windows()))
 
         print("Test 9: once warned, a count that dips below the threshold does not re-arm the warning; none at all does")
         _setup(my_predbat, load_includes_car=False)
