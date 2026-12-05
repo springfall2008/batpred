@@ -57,14 +57,14 @@ def on_web_start(self):
     if not web:
         return
 
-    web.register_endpoint("/tariff_savings", self.web_page, "GET")
-    web.register_endpoint("/api/tariff_savings", self.web_api, "GET")
+    web.register_endpoint("/example_page", self.web_page, "GET")
+    web.register_endpoint("/api/example_page", self.web_api, "GET")
 
     web.register_page(
-        page_id="tariff_savings",
-        title="Tariff Savings",
-        path="/tariff_savings",
-        icon="currency-pound",  # Optional Material Design Icons name
+        page_id="example_page",
+        title="Example Plugin Page",
+        path="/example_page",
+        icon="view-dashboard",  # Optional Material Design Icons name
     )
 ```
 

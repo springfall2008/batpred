@@ -20,25 +20,25 @@ def make_web():
 
 def test_register_plugin_page_requires_registered_get_endpoint():
     web = make_web()
-    web.register_endpoint("/tariff_savings", lambda request: None)
-    web.register_page("tariff_savings", "Tariff Savings", "/tariff_savings", "currency-pound")
+    web.register_endpoint("/example_page", lambda request: None)
+    web.register_page("example_page", "Example Plugin Page", "/example_page", "view-dashboard")
 
     assert web.registered_pages == {
-        "tariff_savings": {
-            "id": "tariff_savings",
-            "title": "Tariff Savings",
-            "path": "/tariff_savings",
-            "icon": "currency-pound",
+        "example_page": {
+            "id": "example_page",
+            "title": "Example Plugin Page",
+            "path": "/example_page",
+            "icon": "view-dashboard",
         }
     }
 
 
 def test_register_plugin_page_rejects_api_endpoint():
     web = make_web()
-    web.register_endpoint("/api/tariff_savings", lambda request: None)
+    web.register_endpoint("/api/example_page", lambda request: None)
 
     with pytest.raises(ValueError, match="API endpoints"):
-        web.register_page("tariff_api", "Tariff API", "/api/tariff_savings")
+        web.register_page("example_api", "Example API", "/api/example_page")
 
 
 def test_register_plugin_page_rejects_unregistered_path_and_duplicates():
@@ -47,22 +47,22 @@ def test_register_plugin_page_rejects_unregistered_path_and_duplicates():
     with pytest.raises(ValueError, match="GET endpoint"):
         web.register_page("missing", "Missing", "/missing")
 
-    web.register_endpoint("/tariff_savings", lambda request: None)
-    web.register_page("tariff_savings", "Tariff Savings", "/tariff_savings")
+    web.register_endpoint("/example_page", lambda request: None)
+    web.register_page("example_page", "Example Plugin Page", "/example_page")
 
     with pytest.raises(ValueError, match="unique"):
-        web.register_page("tariff_savings", "Duplicate", "/tariff_savings")
+        web.register_page("example_page", "Duplicate", "/example_page")
 
 
 def test_register_plugin_page_rejects_unsafe_paths_and_icons():
     web = make_web()
-    web.register_endpoint("/tariff_savings", lambda request: None)
+    web.register_endpoint("/example_page", lambda request: None)
 
     with pytest.raises(ValueError, match="safe absolute local path"):
         web.register_page("unsafe", "Unsafe", "/\\\\example.com")
 
     with pytest.raises(ValueError, match="Material Design Icons"):
-        web.register_page("bad_icon", "Bad icon", "/tariff_savings", "mdi mdi-home")
+        web.register_page("bad_icon", "Bad icon", "/example_page", "mdi mdi-home")
 
 
 def test_plugin_pages_appear_in_navigation_with_optional_icon():
@@ -74,14 +74,14 @@ def test_plugin_pages_appear_in_navigation_with_optional_icon():
         "",
         "",
         plugin_pages=[
-            {"id": "tariff_savings", "title": "Tariff Savings", "path": "/tariff_savings", "icon": "currency-pound"},
+            {"id": "example_page", "title": "Example Plugin Page", "path": "/example_page", "icon": "view-dashboard"},
             {"id": "another", "title": "Another screen", "path": "/another", "icon": None},
         ],
     )
 
     assert 'data-menu="plugins-menu"' in menu
-    assert 'href="./tariff_savings"' in menu
-    assert 'mdi-currency-pound' in menu
+    assert 'href="./example_page"' in menu
+    assert 'mdi-view-dashboard' in menu
     assert 'href="./another"' in menu
     assert "Another screen" in menu
 
