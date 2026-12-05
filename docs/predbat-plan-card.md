@@ -115,6 +115,7 @@ House load that solar does not cover then comes from the grid rather than the ba
 In the Yesterday view the car shows where Predbat's recorded status was "Hold for car" for at least half the slot.<BR>
 If Predbat's plan has been over-ridden and the [slot has been manually controlled](customisation.md#manual-control) to be a Charging slot, Discharging or Idle,
 then alongside the State and battery SoC arrow will be an upside down 'F' (&#8526;) indicating it is a 'Forced' activity.<BR>
+If Predbat is planning a slow charge or slow export then the State will be followed by a snail symbol (&#x1F40C;).<BR>
 The slot will be coloured Green for Charging, Yellow for Discharging, Silver Grey for Freeze Charging, Dark Grey for Freeze Discharging, Pale Blue for Hold Charging or White for Idle.<BR>
 NB: The Predbat plan is shown in (by default) 30-minute time slots, but Predbat actually plans battery activity in 5-minute segments within the slot.
 If the Home Assistant control *switch.predbat_calculate_export_oncharge* is set to True,
@@ -123,7 +124,6 @@ charging and discharging activity - if Predbat plans this, the state will show a
 
 - **Limit %** - Alongside any battery activity (charging, discharging, etc) there will be a SoC limit. This limit is what the SoC is planned to be at the end of the slot.
 e.g. 'Charge&nearr; 70%' is charge to 70% SoC, and 'Exp&searr; 4%' is force exporting the battery to the 4% reserve level.<BR>
-If Predbat is planning a slow charge or slow export then the State will be followed by a snail symbol (&#x1F40C;).<BR>
 For a slow export, with plan debug enabled, the limit will also be shown as 'limit.tens_of_percentage_rate_reduction'. e.g.: 16.3 means limit of 16% and discharge at 70% of normal rate.<BR>
 For a slow charge ([low power charging mode](customisation.md#inverter-control-options)) the rate is worked out as the slot runs, so the planned rate is shown in the slot's description instead.
 
