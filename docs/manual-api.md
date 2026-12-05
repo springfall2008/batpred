@@ -163,3 +163,45 @@ entities:
 
 You simply enter the date, start time, end time and load percentage adjustment (e.g. 0.5=50%), then click the 'Execute' button.
 The load adjustment details will be sent to the Predbat manual API and you will see the load change and a small +/- symbol against the export rate in the Predbat plan.
+
+## Updating additional house load forecasts
+
+Named entries configured with [house_load_additional_forecast](apps-yaml.md#additional-house-load-forecast) can be updated from a Home Assistant automation using **select.predbat_load_forecast_delta_api**. This uses Home Assistant's standard **select.select_option** action, so it is visible in Developer Tools and automations.
+
+For example, to schedule a dishwasher load:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
+```
+
+The **energy** value is the total kWh across the full duration. Predbat divides it across the generated plan slots.
+
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes the forecast after its finish time. If you want the same forecast again, send the select command again.
+
+While a one-shot forecast is active, Predbat preserves its request and expiry timestamps in the stored selector option so the fixed window survives Home Assistant or Predbat restarts.
+An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
+
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.
+These forecasts describe fixed future demand. They do not choose an appliance start time or start the appliance.
+
+Use `enabled: false` in `apps.yaml` to keep static load injection profiles visible but inactive. An automation turns one on by sending an API forecast with the same name that includes `enabled=true` (for example `heating?enabled=true`); a command without it keeps the profile disabled.
+
+A command removed with square brackets, for example `[heating?start_time=17:00&duration=2&energy=2]`, is matched by name, so it does not need to repeat the arguments exactly.
+
+For advanced cases, you can use **slot_energy** instead when you want to set kWh per Predbat plan slot directly. With the default 30-minute plan interval, `slot_energy: 0.5` adds 0.5kWh to each slot for two hours.
+
+You can also include **weighting** to model a higher load at the start of a cycle:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2&weighting=2|2|*"
+```
+
+With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. Use `|` as the weighting separator when sending commands through **select.predbat_load_forecast_delta_api**, because Home Assistant select options are stored as comma-separated values internally.

@@ -1,0 +1,778 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# fmt off
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+
+"""Tests for named fixed house load forecasts."""
+
+import threading
+from datetime import timedelta
+from tests.test_infra import run_async
+
+
+def configure_additional_load_test(my_predbat):
+    """Configure deterministic clock and plan settings for additional load tests."""
+    my_predbat.minutes_now = 10 * 60
+    my_predbat.now_utc = my_predbat.midnight_utc + timedelta(minutes=my_predbat.minutes_now)
+    my_predbat.plan_interval_minutes = 30
+    my_predbat.forecast_minutes = 24 * 60
+    my_predbat.args["plan_interval_minutes"] = 30
+    my_predbat.days_previous = [1]
+    my_predbat.days_previous_weight = [1]
+    my_predbat.max_days_previous = 2
+    my_predbat.house_load_additional_forecast_overrides = {}
+    my_predbat.house_load_additional_forecast_entities = set()
+    my_predbat.house_load_additional_forecasts = {}
+    my_predbat.house_load_additional_forecast_adjust = {}
+    if "load_forecast_delta_api" in my_predbat.config_index:
+        my_predbat.config_index["load_forecast_delta_api"]["value"] = "off"
+
+
+def set_additional_load_test_clock(my_predbat, minutes):
+    """Move minutes_now and now_utc together, as the update cycle does; forecasts read the clock from now_utc."""
+    my_predbat.minutes_now = minutes
+    my_predbat.now_utc = my_predbat.midnight_utc + timedelta(minutes=minutes)
+
+
+def check_slot(load_adjust, minute, expected, label):
+    """Check one generated load adjustment minute value."""
+    actual = load_adjust.get(minute, 0.0)
+    if actual != expected:
+        print("ERROR: {} expected {} at minute {} got {}".format(label, expected, minute, actual))
+        return 1
+    return 0
+
+
+def test_additional_load_disabled(my_predbat):
+    """Test duration 0 disables an additional load forecast."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 0, "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if load_adjust or forecasts.get("dishwasher", {}).get("state") != "off":
+        print("ERROR: Disabled additional load should have no adjustments and publish off")
+        failed = 1
+    return failed
+
+
+def test_additional_load_enabled_false_profile(my_predbat):
+    """Test enabled false publishes a disabled profile without load adjustment."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "enabled": False, "start_time": "20:00", "duration": 2.0, "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    forecast = forecasts.get("dishwasher", {})
+    if load_adjust or forecast.get("state") != "off" or forecast.get("enabled"):
+        print("ERROR: enabled false profile should publish off without adjustments")
+        failed = 1
+    return failed
+
+
+def test_additional_load_enabled_string_profile(my_predbat):
+    """Test additional loads use the shared string-to-boolean conversion."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [
+        {"name": "disabled", "enabled": "false", "start_time": "20:00", "duration": 1.0, "energy": 0.5},
+        {"name": "numeric", "enabled": "1", "start_time": "21:00", "duration": 1.0, "energy": 0.5},
+        {"name": "connected", "enabled": "connected", "start_time": "22:00", "duration": 1.0, "energy": 0.5},
+    ]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if forecasts.get("disabled", {}).get("enabled") or load_adjust.get(20 * 60, 0.0):
+        print("ERROR: String false should disable an additional load")
+        failed = 1
+    if not forecasts.get("numeric", {}).get("enabled") or not forecasts.get("connected", {}).get("enabled"):
+        print("ERROR: Shared truthy string forms should enable additional loads")
+        failed = 1
+    return failed
+
+
+def test_additional_load_dishwasher_simple(my_predbat):
+    """Test a simple dishwasher total energy forecast and its published sensor."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 2.0, "energy": 2.0}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for minute in [20 * 60, 20 * 60 + 30, 21 * 60, 21 * 60 + 30]:
+        failed |= check_slot(load_adjust, minute, 0.5, "dishwasher simple")
+    failed |= check_slot(load_adjust, 22 * 60, 0.0, "dishwasher simple end")
+    my_predbat.house_load_additional_forecasts = forecasts
+    my_predbat.publish_additional_load_forecasts()
+    sensor = my_predbat.dashboard_values.get("binary_sensor.predbat_load_forecast_delta_dishwasher", {})
+    if forecasts.get("dishwasher", {}).get("state") != "on" or sensor.get("state") != "on" or len(sensor.get("attributes", {}).get("target_times", [])) != 4:
+        print("ERROR: Dishwasher should publish an on sensor with four slots")
+        failed = 1
+    return failed
+
+
+def test_additional_load_end_time_without_duration(my_predbat):
+    """Test fixed additional load can use end_time instead of duration."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "cooking", "start_time": "18:00", "end_time": "19:30", "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for minute in [18 * 60, 18 * 60 + 30, 19 * 60]:
+        failed |= check_slot(load_adjust, minute, 0.4, "end time without duration")
+    if forecasts.get("cooking", {}).get("slots") != 3:
+        print("ERROR: end_time without duration should create 3 slots")
+        failed = 1
+    return failed
+
+
+def test_additional_load_slot_energy_weighting(my_predbat):
+    """Test advanced slot energy weighting multiplies the per-slot energy."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "heating", "start_time": "20:00", "duration": 2.0, "slot_energy": 0.5, "weighting": "2,2,*"}]
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 1.0), (1230, 1.0), (1260, 0.5), (1290, 0.5)]:
+        failed |= check_slot(load_adjust, minute, expected, "slot energy weighting")
+    return failed
+
+
+def test_additional_load_dishwasher_total_energy(my_predbat):
+    """Test dishwasher total energy is distributed across plan slots."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.plan_interval_minutes = 15
+    my_predbat.args["plan_interval_minutes"] = 15
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 2.0, "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for minute in range(20 * 60, 22 * 60, 15):
+        failed |= check_slot(load_adjust, minute, 0.15, "dishwasher total energy")
+    forecast = forecasts.get("dishwasher", {})
+    if forecast.get("load_mode") != "total_energy" or forecast.get("slots") != 8 or forecast.get("total_energy") != 1.2:
+        print("ERROR: Dishwasher should keep 1.2kWh over eight 15-minute slots")
+        failed = 1
+    return failed
+
+
+def test_additional_load_dishwasher_total_energy_weighting(my_predbat):
+    """Test total energy weighting redistributes, rather than increases, energy."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 2.0, "energy": 1.2, "weighting": "2,2,*"}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 0.4), (1230, 0.4), (1260, 0.2), (1290, 0.2)]:
+        failed |= check_slot(load_adjust, minute, expected, "dishwasher total energy weighting")
+    if forecasts.get("dishwasher", {}).get("total_energy") != 1.2:
+        print("ERROR: Dishwasher weighted total energy should remain 1.2")
+        failed = 1
+    return failed
+
+
+def test_additional_load_is_not_scaled_with_historical_load(my_predbat):
+    """Test known additional loads are added unscaled on top of a historical load that load_scaling does scale."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.forecast_minutes = 60
+    my_predbat.load_forecast_only = False
+    my_predbat.load_inday_adjustment = 1.0
+    # A steady historical load, so the scaling has something to act on
+    load_minutes = {minute: minute * 0.001 for minute in range(0, 4 * 24 * 60)}
+
+    def history(scale):
+        """Step the historical load as calculate_plan() does, at the given load_scaling."""
+        return my_predbat.step_data_history(load_minutes, my_predbat.minutes_now, forward=False, scale_today=1.0, scale_fixed=scale, type_load=True, load_forecast={}, load_scaling_dynamic={}, load_adjust={}, load_baseline={})
+
+    unscaled = history(1.0)
+    scaled = history(1.2)
+    if not unscaled.get(0) or abs(scaled[0] - unscaled[0] * 1.2) > 0.0002:
+        print("ERROR: The historical base should be non-zero and scaled by 1.2, got {} -> {}".format(unscaled.get(0), scaled.get(0)))
+        failed = 1
+    # 0.6 kWh per 30-minute slot is 0.1 kWh per 5-minute step
+    load_step = my_predbat.add_additional_load_to_step_data(scaled, {minute: 0.6 for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + 30)})
+    if abs(load_step.get(0, 0) - (scaled[0] + 0.1)) > 0.00005:
+        print("ERROR: Additional load should add exactly 0.1kWh to the scaled base {}, got {} (scaled too would be {})".format(scaled[0], load_step.get(0), round(scaled[0] + 0.12, 4)))
+        failed = 1
+    if load_step.get(30) != scaled.get(30):
+        print("ERROR: Steps outside the additional load window should be the scaled base unchanged")
+        failed = 1
+    return failed
+
+
+def test_additional_load_partial_duration_keeps_total_energy(my_predbat):
+    """Test partial final slots preserve the configured total energy."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 1.25, "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 0.4), (1230, 0.4), (1260, 0.8)]:
+        failed |= check_slot(load_adjust, minute, expected, "partial duration")
+    forecast = forecasts.get("dishwasher", {})
+    if forecast.get("total_energy") != 1.2 or round(sum(slot["energy"] for slot in forecast.get("target_times", [])), 4) != 1.2:
+        print("ERROR: Partial duration should preserve 1.2kWh in prediction and target slots")
+        failed = 1
+    return failed
+
+
+def test_additional_load_duration_rounding_keeps_final_slot(my_predbat):
+    """Test float round-off cannot remove the final scheduling slot."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.plan_interval_minutes = 5
+    my_predbat.args["plan_interval_minutes"] = 5
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "12:00", "duration": 4.1, "slot_energy": 0.1}]
+    _, forecasts = my_predbat.fetch_additional_load_forecast()
+    forecast = forecasts.get("dishwasher", {})
+    slots = forecast.get("target_times", [])
+    if forecast.get("slots") != 50 or forecast.get("total_energy") != 5.0 or not slots or "T16:06:00" not in slots[-1].get("end", ""):
+        print("ERROR: 4.1h at 5-minute intervals must keep the final one-minute slot and 5kWh")
+        failed = 1
+    return failed
+
+
+def test_additional_load_multiple_and_api_override(my_predbat):
+    """Test multiple loads add together and API override updates one named load."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [
+        {"name": "dishwasher", "start_time": "20:00", "duration": 2.0, "energy": 2.0},
+        {"name": "heating", "start_time": "20:30", "duration": 1.0, "energy": 0.5},
+    ]
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 0.5), (1230, 0.75), (1260, 0.75)]:
+        failed |= check_slot(load_adjust, minute, expected, "multiple loads")
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=18:00&duration=1.0&energy=0.8")
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1080, 0.4), (1110, 0.4), (1200, 0.0), (1230, 0.25)]:
+        failed |= check_slot(load_adjust, minute, expected, "API override")
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_select_api_and_events(my_predbat):
+    """Test select events publish weighted forecasts immediately, and both removal forms clear metadata."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    command = "dishwasher?start_time=18:00&duration=2.0&energy=1.2&weighting=2|2|*"
+    run_async(my_predbat.trigger_callback({"domain": "select", "service": "select_option", "service_data": {"entity_id": "select.predbat_load_forecast_delta_api", "option": command}}))
+    for minute, expected in [(1080, 0.4), (1110, 0.4), (1140, 0.2), (1170, 0.2)]:
+        failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, minute, expected, "select event")
+    sensor = my_predbat.dashboard_values.get("binary_sensor.predbat_load_forecast_delta_dishwasher", {})
+    if sensor.get("state") != "on" or sensor.get("attributes", {}).get("total_energy") != 1.2:
+        print("ERROR: Select event should immediately publish the full weighted forecast")
+        failed = 1
+    stored = my_predbat.api_select_update("load_forecast_delta_api")[0]
+    my_predbat.house_load_additional_forecast_overrides["dishwasher"]["stale_metadata"] = True
+    my_predbat.api_select("load_forecast_delta_api", "[{}]".format(stored))
+    my_predbat.refresh_additional_load_forecast_api()
+    if my_predbat.api_select_update("load_forecast_delta_api") or my_predbat.house_load_additional_forecast_overrides or my_predbat.house_load_additional_forecasts:
+        print("ERROR: Bracket removal should clear command, metadata and forecast")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", command)
+    my_predbat.api_select("load_forecast_delta_api", "dryer?start_time=21:00&duration=1&energy=0.5")
+    my_predbat.refresh_additional_load_forecast_api()
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    if my_predbat.api_select_update("load_forecast_delta_api") or my_predbat.house_load_additional_forecast_overrides:
+        print("ERROR: Selecting off should clear every command and runtime override")
+        failed = 1
+    return failed
+
+
+def test_additional_load_delete_buttons(my_predbat):
+    """Test ordinary, sanitised and internal-delete names remove only their own forecast and entities."""
+    failed = 0
+    for name, suffix in [("dishwasher", "dishwasher"), ("Dishwasher Eco", "dishwasher_eco"), ("auto_delete_timer", "auto_delete_timer")]:
+        configure_additional_load_test(my_predbat)
+        my_predbat.args["house_load_additional_forecast"] = []
+        my_predbat.api_select("load_forecast_delta_api", name + "?start_time=20:00&duration=1&energy=0.4")
+        my_predbat.api_select("load_forecast_delta_api", "other_load?start_time=21:00&duration=1&energy=0.5")
+        my_predbat.refresh_additional_load_forecast_api()
+        button = "button.predbat_load_forecast_delta_" + suffix + "_delete"
+        sensor = "binary_sensor.predbat_load_forecast_delta_" + suffix
+        if my_predbat.dashboard_values.get(button, {}).get("state") != "idle":
+            print("ERROR: Dynamic load should publish its delete button")
+            failed = 1
+        run_async(my_predbat.trigger_callback({"domain": "button", "service": "press", "service_data": {"entity_id": button}}))
+        remaining = {my_predbat.additional_load_command_name(value) for value in my_predbat.api_select_update("load_forecast_delta_api")}
+        if remaining != {"other_load"} or button in my_predbat.dashboard_values or sensor in my_predbat.dashboard_values:
+            print("ERROR: Delete should remove only {} and both its entities".format(name))
+            failed = 1
+        if not {button, sensor}.issubset(set(my_predbat.ha_interface.delete_state_calls)):
+            print("ERROR: Delete should reach the HA interface for both entities")
+            failed = 1
+        my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_restart_cleanup(my_predbat):
+    """Test the first publish after a restart deletes entities left by a load removed while Predbat was down."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    # A fresh process has no tracking set yet
+    del my_predbat.house_load_additional_forecast_entities
+    stale_sensor = "binary_sensor.predbat_load_forecast_delta_old_heater"
+    stale_button = "button.predbat_load_forecast_delta_old_heater_delete"
+    kept_sensor = "binary_sensor.predbat_load_forecast_delta_dishwasher"
+    other_prefix = "binary_sensor.other_load_forecast_delta_old_heater"
+    unrelated_button = "button.predbat_load_forecast_delta_old_heater"
+    # Earlier tests share this store; start from only the entities this test plants
+    for entity_id in [entity_id for entity_id in my_predbat.ha_interface.dummy_items if "_load_forecast_delta_" in entity_id]:
+        my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+    for entity_id in [stale_sensor, stale_button, kept_sensor, other_prefix, unrelated_button]:
+        my_predbat.ha_interface.dummy_items[entity_id] = "on"
+    my_predbat.ha_interface.delete_state_calls = []
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 1, "energy": 0.4}]
+    my_predbat.refresh_additional_load_forecast_api()
+    deleted = set(my_predbat.ha_interface.delete_state_calls)
+    if deleted != {stale_sensor, stale_button}:
+        print("ERROR: Restart cleanup should delete only this prefix's stale entities, got {}".format(sorted(deleted)))
+        failed = 1
+    if kept_sensor not in my_predbat.ha_interface.dummy_items or kept_sensor not in my_predbat.house_load_additional_forecast_entities:
+        print("ERROR: A load still configured after restart should stay published and tracked")
+        failed = 1
+    if other_prefix not in my_predbat.ha_interface.dummy_items or unrelated_button not in my_predbat.ha_interface.dummy_items:
+        print("ERROR: Restart cleanup should leave other prefixes and non-delete buttons alone")
+        failed = 1
+    for entity_id in [other_prefix, unrelated_button]:
+        my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+    return failed
+
+
+def test_additional_load_rejects_duplicate_safe_names(my_predbat):
+    """Test YAML and API names cannot collide after Home Assistant sanitising."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [
+        {"name": "Dishwasher Eco", "start_time": "20:00", "duration": 1.0, "energy": 0.4},
+        {"name": "dishwasher-eco", "start_time": "21:00", "duration": 1.0, "energy": 0.5},
+    ]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if set(forecasts) != {"Dishwasher Eco"}:
+        print("ERROR: Duplicate safe names should keep only the first forecast")
+        failed = 1
+    failed |= check_slot(load_adjust, 1200, 0.2, "duplicate kept first")
+    failed |= check_slot(load_adjust, 1260, 0.0, "duplicate skipped second")
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher-eco?start_time=22:00&duration=1&energy=0.6")
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if set(forecasts) != {"Dishwasher Eco"} or load_adjust.get(1320, 0.0):
+        print("ERROR: API safe-name collision should be skipped")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_publishing_and_expiry(my_predbat):
+    """Test static buttons, empty placeholders, runtime expiry and expired startup entity cleanup."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    button = "button.predbat_load_forecast_delta_dishwasher_delete"
+    sensor = "binary_sensor.predbat_load_forecast_delta_dishwasher"
+    my_predbat.dashboard_values.pop(button, None)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 2, "energy": 1.2}]
+    my_predbat.refresh_additional_load_forecast_api()
+    if button in my_predbat.dashboard_values:
+        print("ERROR: Static YAML loads should not have delete buttons")
+        failed = 1
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher"}]
+    my_predbat.refresh_additional_load_forecast_api()
+    if sensor in my_predbat.dashboard_values:
+        print("ERROR: Empty YAML placeholders should not publish dead sensors")
+        failed = 1
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=18:00&duration=1&energy=0.8")
+    my_predbat.refresh_additional_load_forecast_api()
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 1080, 0.4, "before expiry")
+    set_additional_load_test_clock(my_predbat, 1140)
+    my_predbat.refresh_additional_load_forecast_api()
+    if my_predbat.api_select_update("load_forecast_delta_api") or my_predbat.house_load_additional_forecasts or sensor in my_predbat.dashboard_values or button in my_predbat.dashboard_values:
+        print("ERROR: Expiry should remove the request, forecast and both entities")
+        failed = 1
+    my_predbat.config_index["load_forecast_delta_api"]["value"] = "+dishwasher?start_time=08:00&duration=1&energy=0.8&_expires_at=" + my_predbat.additional_load_minutes_to_stamp(540)
+    my_predbat.dashboard_values[sensor] = {"state": "on", "attributes": {}}
+    my_predbat.dashboard_values[button] = {"state": "idle", "attributes": {}}
+    my_predbat.dashboard_index.extend([sensor, button])
+    set_additional_load_test_clock(my_predbat, 600)
+    my_predbat.refresh_additional_load_forecast_api()
+    if sensor in my_predbat.dashboard_values or button in my_predbat.dashboard_values:
+        print("ERROR: Expired requests discovered on startup should unpublish both entities")
+        failed = 1
+    my_predbat.update_pending = False
+    my_predbat.plan_valid = True
+    run_async(my_predbat.trigger_callback({"domain": "button", "service": "press", "service_data": {"entity_id": button}}))
+    if my_predbat.update_pending or not my_predbat.plan_valid:
+        print("ERROR: A stale delete button should not trigger a replan")
+        failed = 1
+    return failed
+
+
+def test_additional_load_fixed_metadata(my_predbat):
+    """Test omitted API starts survive refreshes and unsupported scheduling modes are rejected."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.api_select("load_forecast_delta_api", "heating?duration=2&energy=1.2")
+    my_predbat.refresh_additional_load_forecast_api()
+    first = my_predbat.house_load_additional_forecasts["heating"]["requested_start"]
+    stored = my_predbat.api_select_update("load_forecast_delta_api")[0]
+    my_predbat.house_load_additional_forecast_overrides = {}
+    set_additional_load_test_clock(my_predbat, 630)
+    my_predbat.refresh_additional_load_forecast_api()
+    if my_predbat.house_load_additional_forecasts["heating"]["requested_start"] != first or "_requested_start=" not in stored:
+        print("ERROR: Omitted fixed API start should remain frozen across refresh/restart")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "unsupported", "mode": "flexible", "start_time": "20:00", "duration": 1, "energy": 1}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if load_adjust or forecasts:
+        print("ERROR: Fixed-only forecasts must reject unsupported scheduling modes")
+        failed = 1
+    naive = (my_predbat.now_utc - timedelta(hours=1)).replace(tzinfo=None).isoformat()
+    if my_predbat.additional_load_stamp_to_minutes(naive) is not None:
+        print("ERROR: API timestamps without a timezone should be rejected")
+        failed = 1
+    return failed
+
+
+def test_additional_load_bad_time_does_not_abort(my_predbat):
+    """Test an unparseable start_time or end_time is warned about instead of raising out of the update cycle."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [
+        {"name": "bad_start", "start_time": "8pm", "duration": 1, "energy": 1.0},
+        {"name": "bad_end", "start_time": "20:00", "end_time": "unknown", "energy": 1.0},
+    ]
+    try:
+        load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    except TypeError as error:
+        print("ERROR: A bad start_time/end_time should not raise: {}".format(error))
+        return 1
+    if forecasts.get("bad_start", {}).get("state") != "off" or any(minute < 1200 for minute in load_adjust):
+        print("ERROR: A bad start_time should leave the load off, got {} / {}".format(forecasts.get("bad_start"), sorted(load_adjust)[:3]))
+        failed = 1
+    my_predbat.args["house_load_additional_forecast"] = []
+    return failed
+
+
+def test_additional_load_midnight_rollover(my_predbat):
+    """Test a one-shot API load started before midnight keeps its absolute start and expiry after midnight rolls."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    base_midnight = my_predbat.midnight_utc
+    my_predbat.args["house_load_additional_forecast"] = []
+    set_additional_load_test_clock(my_predbat, 22 * 60 + 30)
+    my_predbat.api_select("load_forecast_delta_api", "heater?duration=2&energy=2")
+    my_predbat.refresh_additional_load_forecast_api()
+    expires_at = my_predbat.house_load_additional_forecasts["heater"]["expires_at"]
+    requested_start = my_predbat.house_load_additional_forecasts["heater"]["requested_start"]
+    # The next update runs five minutes after midnight
+    my_predbat.midnight_utc = base_midnight + timedelta(days=1)
+    set_additional_load_test_clock(my_predbat, 5)
+    my_predbat.refresh_additional_load_forecast_api()
+    forecast = my_predbat.house_load_additional_forecasts.get("heater", {})
+    if forecast.get("expires_at") != expires_at or forecast.get("requested_start") != requested_start:
+        print("ERROR: Midnight should not move the load: expiry {} -> {}, start {} -> {}".format(expires_at, forecast.get("expires_at"), requested_start, forecast.get("requested_start")))
+        failed = 1
+    if any(minute >= 60 for minute in my_predbat.house_load_additional_forecast_adjust):
+        print("ERROR: After midnight only the 00:00-00:30 remainder should be planned, got {}".format(sorted(my_predbat.house_load_additional_forecast_adjust)[-1]))
+        failed = 1
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 0, 0.5, "remainder after midnight")
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    my_predbat.midnight_utc = base_midnight
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    return failed
+
+
+def test_additional_load_resend_moves_expiry(my_predbat):
+    """Test re-sending an active command with a later window recomputes its expiry instead of keeping the old one."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=20:00&duration=2&energy=1.2")
+    my_predbat.refresh_additional_load_forecast_api()
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=21:00&duration=2&energy=1.2")
+    my_predbat.refresh_additional_load_forecast_api()
+    expected = my_predbat.additional_load_minutes_to_iso(23 * 60)
+    if my_predbat.house_load_additional_forecasts.get("dishwasher", {}).get("expires_at") != expected:
+        print("ERROR: Re-sent window should expire at {}, got {}".format(expected, my_predbat.house_load_additional_forecasts.get("dishwasher", {}).get("expires_at")))
+        failed = 1
+    set_additional_load_test_clock(my_predbat, 22 * 60)
+    my_predbat.refresh_additional_load_forecast_api()
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 22 * 60 + 30, 0.3, "last hour of the moved window")
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    return failed
+
+
+def test_additional_load_decimal_weighting(my_predbat):
+    """Test literal weightings with decimals are used as given rather than looked up as an entity."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dryer", "start_time": "20:00", "duration": 1.5, "energy": 1.5, "weighting": "1.5|1|0.5"}]
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 0.75), (1230, 0.5), (1260, 0.25)]:
+        failed |= check_slot(load_adjust, minute, expected, "decimal weighting")
+    my_predbat.args["house_load_additional_forecast"] = []
+    return failed
+
+
+def test_additional_load_end_time_and_duration(my_predbat):
+    """Test end_time sets the window when duration is also given, and an API duration replaces a YAML end_time."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "cooking", "start_time": "18:00", "end_time": "19:00", "duration": 2, "energy": 2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if len(forecasts["cooking"]["target_times"]) != 2 or forecasts["cooking"]["total_energy"] != 2.0:
+        print("ERROR: end_time should bound the slots and keep the full energy, got {}".format(forecasts["cooking"]["target_times"]))
+        failed = 1
+    failed |= check_slot(load_adjust, 1080, 1.0, "end_time window")
+    failed |= check_slot(load_adjust, 1140, 0.0, "nothing after end_time")
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "cooking", "start_time": "18:00", "end_time": "19:00", "energy": 2}]
+    my_predbat.api_select("load_forecast_delta_api", "cooking?duration=2")
+    my_predbat.refresh_additional_load_forecast_api()
+    forecast = my_predbat.house_load_additional_forecasts["cooking"]
+    if len(forecast["target_times"]) != 4 or forecast["total_energy"] != 2.0:
+        print("ERROR: An API duration should replace the YAML end_time, got {}".format(forecast["target_times"]))
+        failed = 1
+    if any(slot["start"] == slot["end"] for slot in forecast["target_times"]):
+        print("ERROR: No zero-length target slots should be published")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    my_predbat.args["house_load_additional_forecast"] = []
+    return failed
+
+
+def test_additional_load_event_thread_safety(my_predbat):
+    """Test event-thread rebuilds use now_utc, not the clock calculate_yesterday() rewrites, and take the rebuild lock."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    real_midnight = my_predbat.midnight_utc
+    # What another thread sees while calculate_yesterday() runs
+    my_predbat.midnight_utc = real_midnight - timedelta(days=1)
+    my_predbat.minutes_now = 0
+    my_predbat.api_select("load_forecast_delta_api", "heating?duration=2&energy=1.2")
+    my_predbat.refresh_additional_load_forecast_api()
+    my_predbat.midnight_utc = real_midnight
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    expected = (real_midnight + timedelta(minutes=10 * 60)).isoformat()
+    if my_predbat.house_load_additional_forecasts.get("heating", {}).get("requested_start") != expected:
+        print("ERROR: Omitted start should freeze at today's slot {}, got {}".format(expected, my_predbat.house_load_additional_forecasts.get("heating", {}).get("requested_start")))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+
+    finished = threading.Event()
+    worker = threading.Thread(target=lambda: (my_predbat.refresh_additional_load_forecast_api(), finished.set()))
+    with my_predbat.additional_load_lock:
+        worker.start()
+        if finished.wait(0.2):
+            print("ERROR: A rebuild should wait for the additional load lock")
+            failed = 1
+    worker.join(5)
+    if not finished.is_set():
+        print("ERROR: The rebuild should complete once the lock is released")
+        failed = 1
+    return failed
+
+
+def test_additional_load_window_crosses_midnight(my_predbat):
+    """Test a window with an explicit start that crosses midnight keeps its running part after midnight."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    base_midnight = my_predbat.midnight_utc
+    # Daily YAML entry, 23:00-01:00, 0.5kWh per 30-minute slot
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "night", "start_time": "23:00", "end_time": "01:00", "energy": 2}]
+    set_additional_load_test_clock(my_predbat, 23 * 60 + 30)
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1410, 0.5), (1440, 0.5), (1470, 0.5)]:
+        failed |= check_slot(load_adjust, minute, expected, "YAML before midnight")
+    my_predbat.midnight_utc = base_midnight + timedelta(days=1)
+    set_additional_load_test_clock(my_predbat, 30)
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    failed |= check_slot(load_adjust, 30, 0.5, "YAML running remainder after midnight")
+    failed |= check_slot(load_adjust, 1380, 0.0, "YAML not re-planned for tonight while running")
+    my_predbat.args["house_load_additional_forecast"] = []
+
+    # One-shot API load with an explicit start, sent before midnight
+    my_predbat.midnight_utc = base_midnight
+    set_additional_load_test_clock(my_predbat, 22 * 60)
+    my_predbat.api_select("load_forecast_delta_api", "heater?start_time=23:00&duration=2&energy=2")
+    my_predbat.refresh_additional_load_forecast_api()
+    expires_at = my_predbat.house_load_additional_forecasts["heater"]["expires_at"]
+    my_predbat.midnight_utc = base_midnight + timedelta(days=1)
+    set_additional_load_test_clock(my_predbat, 30)
+    my_predbat.refresh_additional_load_forecast_api()
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 30, 0.5, "API running remainder after midnight")
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 1380, 0.0, "API not re-planned for tonight")
+    if my_predbat.house_load_additional_forecasts.get("heater", {}).get("expires_at") != expires_at:
+        print("ERROR: API expiry should stay at {}, got {}".format(expires_at, my_predbat.house_load_additional_forecasts.get("heater", {}).get("expires_at")))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    my_predbat.midnight_utc = base_midnight
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    return failed
+
+
+def test_additional_load_bracket_removal_by_name(my_predbat):
+    """Test removing a command with brackets and the string the automation sent clears it, metadata appended or not."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    command = "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
+    my_predbat.api_select("load_forecast_delta_api", command)
+    my_predbat.api_select("load_forecast_delta_api", "dryer?start_time=21:00&duration=1&energy=0.5")
+    my_predbat.refresh_additional_load_forecast_api()
+    if "_expires_at=" not in ",".join(my_predbat.api_select_update("load_forecast_delta_api")):
+        print("ERROR: Test setup expects expiry metadata appended to the stored command")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "[{}]".format(command))
+    my_predbat.refresh_additional_load_forecast_api()
+    remaining = {my_predbat.additional_load_command_name(value) for value in my_predbat.api_select_update("load_forecast_delta_api")}
+    if remaining != {"dryer"} or "dishwasher" in my_predbat.house_load_additional_forecasts:
+        print("ERROR: Bracket removal should clear only dishwasher, remaining {}".format(remaining))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_select_holds_lock(my_predbat):
+    """Test every write of the stored commands, from a select event or the update cycle's read, happens under the lock."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    lock_held = []
+    original_update = my_predbat.api_select_update
+
+    def recording_update(config_item, new_value=None):
+        """Record whether the calling thread holds the additional load lock when the stored commands are written."""
+        if config_item == "load_forecast_delta_api":
+            lock_held.append(my_predbat.additional_load_lock._is_owned())  # pylint: disable=protected-access
+        return original_update(config_item, new_value=new_value)
+
+    my_predbat.api_select_update = recording_update
+    try:
+        my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=20:00&duration=1&energy=0.4")
+        my_predbat.api_select("load_forecast_delta_api", "[dishwasher?start_time=20:00&duration=1&energy=0.4]")
+        my_predbat.api_select("load_forecast_delta_api", "off")
+        my_predbat.read_additional_load_api_commands()
+    finally:
+        my_predbat.api_select_update = original_update
+    if not lock_held or not all(lock_held):
+        print("ERROR: The stored commands should only be written under the additional load lock, got {}".format(lock_held))
+        failed = 1
+    return failed
+
+
+def test_additional_load_negative_energy_is_off(my_predbat):
+    """Test a negative energy is reported and left off, rather than published as an active load the plan ignores."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [
+        {"name": "negative", "start_time": "20:00", "duration": 1, "energy": -1},
+        {"name": "negative_slot", "start_time": "21:00", "duration": 1, "slot_energy": -0.5},
+    ]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    for name in ["negative", "negative_slot"]:
+        if forecasts.get(name, {}).get("state") != "off" or forecasts.get(name, {}).get("target_times"):
+            print("ERROR: Negative energy load {} should be off, got {}".format(name, forecasts.get(name)))
+            failed = 1
+    if load_adjust:
+        print("ERROR: Negative energy should not adjust the plan")
+        failed = 1
+    my_predbat.args["house_load_additional_forecast"] = []
+    return failed
+
+
+def test_additional_load_select_rebuild_error_logged(my_predbat):
+    """Test a failure in the rebuild after a select event is logged and still flags a replan."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    logged = []
+    original_log = my_predbat.log
+    original_refresh = my_predbat.refresh_additional_load_forecast_api
+
+    def failing_refresh():
+        """Stand in for a rebuild that raises."""
+        raise ValueError("simulated rebuild failure")
+
+    my_predbat.log = lambda message, *args, **kwargs: (logged.append(str(message)), original_log(message, *args, **kwargs))
+    my_predbat.refresh_additional_load_forecast_api = failing_refresh
+    my_predbat.update_pending = False
+    try:
+        run_async(my_predbat.trigger_callback({"domain": "select", "service": "select_option", "service_data": {"entity_id": "select.predbat_load_forecast_delta_api", "option": "dishwasher?start_time=20:00&duration=1&energy=0.4"}}))
+    finally:
+        my_predbat.log = original_log
+        my_predbat.refresh_additional_load_forecast_api = original_refresh
+    if not any("simulated rebuild failure" in message for message in logged):
+        print("ERROR: A failed rebuild after a select event should be logged")
+        failed = 1
+    if not my_predbat.update_pending:
+        print("ERROR: A failed rebuild should still flag a replan")
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_bool_parsing(my_predbat):
+    """Test '1'/'0' enable a load, while the shared get_arg boolean parsing keeps its original truthy list."""
+    failed = 0
+    if my_predbat.get_additional_load_bool({"enabled": "1"}, "enabled") is not True or my_predbat.get_additional_load_bool({"enabled": "0"}, "enabled") is not False:
+        print("ERROR: Additional loads should accept enabled=1 / enabled=0")
+        failed = 1
+    if my_predbat.get_arg_bool("1") is not False or my_predbat.get_arg_bool("on") is not True:
+        print("ERROR: get_arg_bool should not treat '1' as true for every boolean arg")
+        failed = 1
+    return failed
+
+
+def test_additional_load_textual_plan_summary(my_predbat):
+    """Test textual plans include confirmed fixed loads and omit empty profiles."""
+    configure_additional_load_test(my_predbat)
+    my_predbat.house_load_additional_forecasts = {
+        "heating": {"enabled": True, "total_energy": 2.0, "target_times": [{"start": "2026-05-07T17:00:00+02:00", "end": "2026-05-07T19:00:00+02:00", "energy": 2.0}]},
+        "empty": {"enabled": True, "total_energy": 0.0, "target_times": []},
+    }
+    text = my_predbat.get_additional_load_text()
+    my_predbat.house_load_additional_forecasts = {}
+    if "heating from 17:00 to 19:00 using 2.00 kWh is planned" not in text or "empty" in text:
+        print("ERROR: Fixed textual plan should describe only confirmed target slots")
+        return 1
+    return 0
+
+
+def run_additional_load_forecast_tests(my_predbat):
+    """Run named fixed-load forecast regressions."""
+    failed = 0
+    for test in [
+        test_additional_load_disabled,
+        test_additional_load_enabled_false_profile,
+        test_additional_load_enabled_string_profile,
+        test_additional_load_dishwasher_simple,
+        test_additional_load_end_time_without_duration,
+        test_additional_load_slot_energy_weighting,
+        test_additional_load_dishwasher_total_energy,
+        test_additional_load_dishwasher_total_energy_weighting,
+        test_additional_load_is_not_scaled_with_historical_load,
+        test_additional_load_partial_duration_keeps_total_energy,
+        test_additional_load_duration_rounding_keeps_final_slot,
+        test_additional_load_multiple_and_api_override,
+        test_additional_load_select_api_and_events,
+        test_additional_load_delete_buttons,
+        test_additional_load_restart_cleanup,
+        test_additional_load_rejects_duplicate_safe_names,
+        test_additional_load_publishing_and_expiry,
+        test_additional_load_fixed_metadata,
+        test_additional_load_bad_time_does_not_abort,
+        test_additional_load_midnight_rollover,
+        test_additional_load_resend_moves_expiry,
+        test_additional_load_decimal_weighting,
+        test_additional_load_end_time_and_duration,
+        test_additional_load_event_thread_safety,
+        test_additional_load_bool_parsing,
+        test_additional_load_window_crosses_midnight,
+        test_additional_load_bracket_removal_by_name,
+        test_additional_load_select_holds_lock,
+        test_additional_load_negative_energy_is_off,
+        test_additional_load_select_rebuild_error_logged,
+        test_additional_load_textual_plan_summary,
+    ]:
+        failed |= test(my_predbat)
+    return failed
