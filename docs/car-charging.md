@@ -32,6 +32,25 @@ If you set this to `false` for each car then it is assumed that the cars can cha
     - true
 ```
 
+### Turning off Predbat's car planning
+
+- **car_charging_plan_enable** defaults to `true`. Set it to `false` when nothing will start your charger from Predbat's plan:
+for example your charger integration is connected for monitoring only, with its control switched off, and the car charges on the charger's own schedule.
+
+A charger integration tells Predbat when the car is plugged in, and Predbat then plans car charging slots.
+With **switch.predbat_car_charging_from_battery** off, Predbat holds the battery during a planned slot so the car is not charged from it.
+If nothing actually starts the charger in that slot, the battery is held for a charge that never comes and the house imports from the grid instead.
+
+With **car_charging_plan_enable** set to `false` Predbat plans no car charging slots, so there is no hold for a planned slot.
+Predbat still holds the battery while the car is seen to be charging (from **car_charging_now**), so the battery is not discharged into the car.
+Octopus Intelligent Go cars are planned by Octopus, not Predbat, and are not affected.
+
+One value applies to every car, or give one entry per car:
+
+```yaml
+  car_charging_plan_enable: false
+```
+
 ### Filtering Car Charging Energy from house load
 
 Depending upon how the CT clamps and your inverter and electric car charger have been wired, your inverter may 'see' your EV charging as being part of the house load.  This means your house load is artificially raised whenever you charge your car.
@@ -114,7 +133,7 @@ Used to 'detect' EV charging if you have an EV charger but it does not have an e
 If you do not have an EV charger then ensure you set **switch.predbat_car_charging_hold** to Off otherwise Predbat will assume any house load in excess of car_charging_threshold is EV charging and remove it from your house load predictions!
 
 - **car_charging_now** - Optional, but strongly recommended that you set this to a Home Assistant sensor that tells Predbat the car is charging right now (e.g. from your car charger integration).
-This can be an on/off sensor, matched against **car_charging_now_response**, or - for chargers that have no "charging" sensor - a charging power sensor in W or kW, where 200W or more counts as charging (e.g. `sensor.wallbox_portal_charging_power` for a Wallbox).<BR>
+This can be an on/off sensor, matched against **car_charging_now_response**, or - for chargers that have no "charging" sensor - a charging power sensor in W or kW, where 500W or more counts as charging (e.g. `sensor.wallbox_portal_charging_power` for a Wallbox).<BR>
 While it reports the car charging, Predbat holds the house battery for the car ("Hold for car") so the battery does not discharge into it, unless **switch.predbat_car_charging_from_battery** is On.
 The hold starts and stops within about 15 seconds of the sensor changing, rather than at the next 5-minute plan update.
 It also counts as the car being plugged in, so Predbat-led charging will plan for the car, and for Octopus Intelligent-led charging, Predbat will use this to confirm that the car is charging, and thus you will get the cheap IOG rate.<BR>
@@ -137,7 +156,7 @@ If you are on the Octopus Intelligent Tariff set the following entries in `apps.
 
 - **octopus_slot_low_rate** - Default is `true`, meaning any Octopus Intelligent Slot reported will be at the lowest rate if at home. If `false` the existing rates only will be used which is only suitable for tariffs other than IOG.
 
-- **octopus_slot_max** - Sets the maximum cheap rate dispatch time per 24-hour period, in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch as Octopus reports them, so a 10-minute dispatch uses 10 minutes of it. With more than one car on Intelligent Octopus the limit is shared between them (see [Multiple cars with Octopus Intelligent Go](#multiple-cars-with-octopus-intelligent-go-iog)). Dispatches beyond this limit will use standard rates.
+- **octopus_slot_max** - Sets the maximum cheap rate dispatch time per 24-hour period, in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch as Octopus reports them, so a 10-minute dispatch uses 10 minutes of it. Octopus counts the time the car actually charges for, but reports a finished dispatch in whole half hours, so a minute that has passed in which no car was charging uses none of the limit. Predbat records that itself from **car_charging_now**, every 15 seconds and on every plan cycle: a minute uses none of the limit only when every car with Intelligent dispatches read not charging through it, and none read charging. Anything else counts: a car with dispatches but no **car_charging_now** sensor, a reading that is unknown or unavailable, the 10 minutes before each charge (a charger can report it late), the last 10 minutes before now, and any gap of more than 5 minutes in the readings, such as while Predbat is restarting or stopped, along with the 10 minutes before it. With `intelligent_dispatch_billing: window` every dispatch minute counts. With more than one car on Intelligent Octopus the limit is shared between them (see [Multiple cars with Octopus Intelligent Go](#multiple-cars-with-octopus-intelligent-go-iog)). Dispatches beyond this limit will use standard rates.
 If unset, Predbat defaults this to 12 (6 hours) automatically for tariffs that Octopus enforces the 6-hour Intelligent cap on (tariff codes containing `IOG-SMB`), and to 48 (disabled) for other tariffs such as the older `INTELLI-VAR`. Set this explicitly to override the automatic default in either direction.
 
 - **intelligent_dispatch_billing** - How your supplier bills the half hours of a planned smart-charging dispatch. `octopus` bills a half hour at the cheap rate only when the car charges in it, as Octopus Intelligent does: Predbat keeps an elapsed half hour cheap until Octopus lists it as a completed dispatch, and stops treating a dispatch as cheap once it sees the car is not charging in it. `window` bills every half hour a planned dispatch was in force at the cheap rate, whether or not the car drew any power, as E.ON Next Drive Smart has been seen to do: Predbat keeps each of those half hours cheap for the rest of the day and never removes the cheap rate because the car is not charging. The default, `auto`, uses `window` when the [Kraken component](components.md#kraken-energy-kraken) is running with `kraken_provider: eon` and `octopus` otherwise. Set it explicitly if your supplier bills the other way.
@@ -148,6 +167,7 @@ The following `apps.yaml` configuration items are pre-defined with regular expre
 
 ```yaml
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'
+  octopus_intelligent_smart_control: 're:(switch.octopus_energy([0-9a-z_]+|)_intelligent_smart_charge)'
   octopus_ready_time: 're:((select|time).octopus_energy_([0-9a-z_]+|)_intelligent_target_time)'
   octopus_charge_limit: 're:(number.octopus_energy([0-9a-z_]+|)_intelligent_charge_target)'
 ```
@@ -162,6 +182,16 @@ Alternatively, let Predbat plan the charging itself (Predbat-led) using the Home
 - **octopus_intelligent_slot** - Points to the Octopus Energy integration 'intelligent dispatching' sensor in the Octopus Energy integration that indicates
 whether you are within an Octopus Energy "smart charge" slot, and provides the list of future planned charging activity.
 For **multiple IOG-enrolled vehicles**, set this to a list with one sensor per car (see [Multiple Electric Cars](#multiple-electric-cars)).
+
+- **octopus_intelligent_smart_control** - Points to the Octopus Energy integration 'intelligent smart charge' switch (`switch.octopus_energy_{{DEVICE_ID}}_intelligent_smart_charge`),
+which is on while Octopus Smart Control is on for the car. Octopus keeps reporting the charging plan it had already made after you switch Smart Control off, so while this switch is `off`
+Predbat ignores the *planned* Octopus slots (including any bonus slots) as they will not happen, bump/boost charges included; slots already delivered still count.
+It holds the entity ID of the switch, not a value, so Predbat follows the switch live, however it is turned off (the Octopus app, Home Assistant or an automation).
+If you set up `apps.yaml` before this item existed, add it to pick up the change. If the switch cannot be found, planned slots are used as normal.
+If `octopus_intelligent_slot` points at your charger's own integration (for example Ohme) rather than the Octopus Energy integration, comment out `octopus_intelligent_smart_control`,
+otherwise the charger's own planned slots are ignored whenever Octopus Smart Control is off.
+Planned slots taken from **octopus_intelligent_planned_slot** are the charger's own plan rather than Octopus's, so they are still used while Smart Control is off, but as car charging at your normal rate rather than as cheap Octopus slots.
+For **multiple IOG-enrolled vehicles**, set this to a list with one switch per car.
 
 - **octopus_intelligent_planned_slot** - Optional, see [Taking planned slots from another sensor](#taking-planned-slots-from-another-sensor).
 
@@ -178,7 +208,8 @@ If neither says which is linked (for example a charger model Octopus does not li
 
 If you are using Octopus-led charging with the [Octopus direct connection](energy-rates.md#octopus-energy-direct) method:
 
-- Predbat gets its Octopus charging slot information direct from the Octopus API, so comment out or delete octopus_intelligent_slot, octopus_ready_time and octopus_charge_limit from `apps.yaml`.
+- Predbat gets its Octopus charging slot information direct from the Octopus API, so comment out or delete octopus_intelligent_slot, octopus_intelligent_smart_control, octopus_ready_time and octopus_charge_limit from `apps.yaml`.
+- Predbat publishes a `switch.predbat_octopus_{account}_intelligent_smart_charge_{n}` switch for each Intelligent device, which is on while Octopus Smart Control is on. Turning it off or on in Home Assistant sends SUSPEND / UNSUSPEND to Octopus on Predbat's next Octopus update, the same as the Smart Control toggle in the Octopus app. The switch shows the change once Octopus has accepted it, and stays as it was if Octopus rejects it. It is also shown for a device that is suspended, so that you can turn Smart Control back on. A suspended device is no longer wired into Predbat, so while Smart Control is off Predbat plans that car's charging as it would without Intelligent Octopus, until Smart Control is turned back on.
 
 - Predbat also looks up your enrolled charger's power, or your enrolled car's battery size, in Octopus's catalogue of chargers and cars, by make and model.
 A battery size found there is used in place of **car_charging_battery_size**, so that setting can't change it.
@@ -383,7 +414,7 @@ If you have **two or more EVs enrolled in Octopus Intelligent Go**, Predbat can 
 
 If you use the Octopus Direct function inside Predbat then you can set **octopus_automatic** to True to automatically configure IOG cars.
 
-Otherwise if using Bottle Cap Dave's Octopus integration then set **octopus_intelligent_slot**, **octopus_ready_time** and **octopus_charge_limit**
+Otherwise if using Bottle Cap Dave's Octopus integration then set **octopus_intelligent_slot**, **octopus_intelligent_smart_control**, **octopus_ready_time** and **octopus_charge_limit**
 to lists with one entry per car in `apps.yaml`:
 
 ```yaml
@@ -396,6 +427,10 @@ to lists with one entry per car in `apps.yaml`:
   octopus_intelligent_slot:
     - 'binary_sensor.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_dispatching'
     - 'binary_sensor.octopus_energy_{{DEVICE_ID_CAR2}}_intelligent_dispatching'
+
+  octopus_intelligent_smart_control:
+    - 'switch.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_smart_charge'
+    - 'switch.octopus_energy_{{DEVICE_ID_CAR2}}_intelligent_smart_charge'
 
   octopus_ready_time:
     - 'time.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_target_time'
@@ -417,6 +452,7 @@ Just keep the single-sensor config (or provide a one-entry list) and car 1 will 
 
   # Only car 0 uses IOG - a single entry is sufficient
   octopus_intelligent_slot: 'binary_sensor.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_dispatching'
+  octopus_intelligent_smart_control: 'switch.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_smart_charge'
   octopus_ready_time: 'time.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_target_time'
   octopus_charge_limit: 'number.octopus_energy_{{DEVICE_ID_CAR1}}_intelligent_charge_target'
 ```
@@ -474,9 +510,13 @@ Keep your Ohme login and password in `secrets.yaml` rather than in `apps.yaml` -
 There are two separate automatic settings, so you can have Predbat plan for the car without involving Octopus Intelligent at all:
 
 **ohme_automatic** registers the Ohme charger with Predbat as a car. Predbat wires `num_cars`, `car_charging_planned` (from `binary_sensor.predbat_ohme_connected`, on whenever a car is
-plugged in and still wants charge), `car_charging_plugged` (from `binary_sensor.predbat_ohme_plugged`, on whenever a car is plugged in, including after its charge has finished), `car_charging_now` (from `sensor.predbat_ohme_power_watts`, so the car counts as charging from 200W), `car_charging_soc` (from
+plugged in and still wants charge), `car_charging_plugged` (from `binary_sensor.predbat_ohme_plugged`, on whenever a car is plugged in, including after its charge has finished), `car_charging_now` (from `sensor.predbat_ohme_power_watts`, so the car counts as charging from 500W), `car_charging_soc` (from
 `sensor.predbat_ohme_battery_percent`) and `car_charging_energy` (see [Ohme charge energy](#ohme-charge-energy) below).
 If you have already set `car_charging_now` in `apps.yaml` - to your car's own charging sensor, say - Predbat keeps yours.
+The same goes for `car_charging_soc`: Ohme only knows the state of charge of a car it has an API link to, and reports 0 otherwise, so if your car's own integration has a SoC sensor,
+set `car_charging_soc` to it in `apps.yaml` and Predbat keeps it (the log says *keeping your apps.yaml setting*). A template's example regex that matches nothing does not count, and nor does a sensor from the
+Home Assistant Ohme integration: Ohme's own sensor is used for those. Any other `car_charging_soc` you have in `apps.yaml` now takes priority over Ohme's reading, so if Ohme can read your car's SoC,
+remove the line to use it.
 The car's battery size and target charge level are left to your existing `car_charging_battery_size` and `car_charging_limit` settings, as Ohme cannot report them.
 
 **ohme_automatic_octopus_intelligent** takes the planned Octopus Intelligent car charging slots, the ready time and the charge limit from Ohme rather than from Octopus Intelligent
@@ -717,6 +757,8 @@ On Octopus Intelligent (or E.ON/EDF SmartFlex through the Kraken component), wha
 - **Octopus drives the car** - the car itself is the Intelligent device, so the car starts and stops its own charge. By default Predbat leaves the charger alone, and hands back a charger it was holding as usual, so one it had stopped is started again rather than left stopped. Turn on **switch.predbat_octopus_intelligent_charger_follows_car** (*expert mode*) to have Predbat drive the charger instead: on while a dispatch is running, off otherwise, so the car cannot charge outside the dispatches on its own timers. It follows both its plan and the dispatch times on the car's dispatch sensor, so a new dispatch starts the charger within a few minutes of Octopus announcing it rather than waiting for the next plan, and the charger stops when the dispatch ends.
 - **Predbat cannot tell** - for example the dispatch sensor comes from the Octopus Energy integration, which does not say, or Predbat's Octopus component has not discovered your devices yet. Setting the charger's control setting to `true` tells Predbat your charger is not the Octopus device, so Predbat drives the charger to its plan. If your charger is the Octopus device, leave its control setting off.
 
+Wherever Predbat drives the charger with **switch.predbat_octopus_intelligent_charging** on, it also follows the dispatch times on the car's dispatch sensor, as above. While **octopus_intelligent_smart_control** is `off` it does not follow the planned ones, bump/boost charges included, which Octopus will not carry out.
+
 **switch.predbat_octopus_intelligent_charging** only changes Predbat's own planning. With it off, a charger Octopus drives is still left to Octopus - Octopus goes on switching it either way - and a charger for a car Octopus drives follows Predbat's own plan, whether or not **switch.predbat_octopus_intelligent_charger_follows_car** is on.
 
 ### Restarts and charger control
@@ -812,7 +854,7 @@ With the Octopus component, Predbat also reads what Octopus says the device is d
 
 Point **car_charging_now** in `apps.yaml` at a sensor that shows the car charging.
 If you use `ohme_automatic`, `myenergi_automatic`, `wallbox_automatic` or the Predbat gateway with `gateway_evc_automatic`, this is already done for you.
-It can be an on/off sensor (matched against **car_charging_now_response**), or a charging power sensor in W or kW, where 200W or more counts as charging - useful for chargers such as Wallbox that have no "charging" sensor:
+It can be an on/off sensor (matched against **car_charging_now_response**), or a charging power sensor in W or kW, where 500W or more counts as charging - useful for chargers such as Wallbox that have no "charging" sensor:
 
 ```yaml
   car_charging_now:
@@ -856,7 +898,8 @@ With **car_charging_now**, Predbat checks the sensor every 15 seconds between pl
 
 Octopus sometimes issues dispatches only a minute or two long, which the car is unlikely to charge in.
 A dispatch shorter than 5 minutes is never treated as cheap for the house, and does not use up any of the day's low-rate allowance (**octopus_slot_max**), unless Predbat sees the car charging during the half hour it falls in. Then that whole half hour is cheap.
-That check needs **switch.predbat_octopus_intelligent_dynamic** On. In practice it also needs a **car_charging_now** sensor, because only the 15-second check is quick enough to catch a dispatch that short.
+A **car_charging_now** reading in the first 2 minutes of a half hour normally does not count, because the sensor can still show a car that stopped just before the boundary. The exception is a charge Predbat saw start since the half hour began: **car_charging_now** read not charging, then charging, with the not charging reading taken since the half hour began or no more than a minute before the charging one. That counts at once, so a dispatch only a minute or two long at the start of a half hour can still be confirmed. Predbat reads the sensor every 15 seconds and on each plan update, which usually includes one at the start of the half hour. With several cars, any car seen starting counts, although between plan updates only a car with its own **car_charging_now** is checked. Otherwise the 2 minutes apply: just after a restart, when the last not charging reading was before the half hour and more than a minute before the charging one, or when Predbat first read charging before the half hour began. A plan update that runs past the end of a very short dispatch can also mean the start is not seen in time.
+That check needs **switch.predbat_octopus_intelligent_dynamic** On. It also needs a **car_charging_now** sensor, because the house-load check needs a whole 5 minutes inside the dispatch.
 Without one, very short dispatches always stay at the normal rate.
 The car's own plan still includes them, priced at the normal rate.
 This does not apply when **intelligent_dispatch_billing** is `window`, where the supplier bills every dispatch half hour cheap whether or not the car charges.
@@ -865,7 +908,7 @@ This only covers the dispatches Predbat prices itself. If your import rates come
 **What happens when the car is not charging**
 
 - That dispatch slot and every later one for the car are cancelled: Predbat no longer holds the battery for the car ("Hold for car"), no longer predicts the car's load, and no longer uses the dispatch's cheap rate for the house battery. The overnight 23:30-05:30 rate stays cheap, as that is part of the tariff.
-- If the car was seen charging earlier in the same half hour (for example it finished its planned kWh early), the house keeps the cheap rate until the end of that half hour: once a dispatch has started, Octopus bills the whole half hour off-peak. Later half hours of the dispatch lose it as above. A **car_charging_now** reading only counts for this from 2 minutes into the half hour, as the sensor can still show charging for a car that stopped just before it. Without **car_charging_now**, this needs the house load to have reached **car_charging_threshold**, so a cooker or hot tub alone does not count.
+- If the car was seen charging earlier in the same half hour (for example it finished its planned kWh early), the house keeps the cheap rate until the end of that half hour: once a dispatch has started, Octopus bills the whole half hour off-peak. Later half hours of the dispatch lose it as above. A **car_charging_now** reading only counts for this from 2 minutes into the half hour, as the sensor can still show charging for a car that stopped just before it. The exception is a charge Predbat saw start since the half hour began (see **Very short dispatches** above). Without **car_charging_now**, this needs the house load to have reached **car_charging_threshold**, so a cooker or hot tub alone does not count.
 - This is remembered across a Predbat restart, as is which cars are currently cancelled, so restarting part-way through a dispatch does not lose the kept half hour or briefly trust a slot the car has stopped charging in.
 - The slots come back as soon as the car starts charging again, or the dispatch ends.
 - Cancelled slots are still shown in the car column of the plan with a question mark after the kWh (e.g. **3.5?**), so you can see the car's schedule even though the plan is not counting on it.
@@ -897,7 +940,7 @@ The log shows `car 0 is in a dispatch but not charging, cancelling its slots` al
 
 - Look at the sensor's history in Home Assistant while the car charges. If it shows a status such as `Charging`, check that value is in **car_charging_now_response**. A `car_charging_now_response` list you set in `apps.yaml` replaces the default, so it must include `charging` itself.
 - The log's `Cars ... charging_now [False]` line shows what Predbat made of the sensor each cycle.
-- A charging power sensor (200W or more counts as charging) avoids matching status text altogether.
+- A charging power sensor (500W or more counts as charging) avoids matching status text altogether.
 
 **Charging the battery while the car is charging**
 

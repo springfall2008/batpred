@@ -19,11 +19,11 @@ call to the C++ prediction kernel, which is where the threading now lives.
 """
 
 from datetime import datetime, timedelta, timezone
-from multiprocessing import cpu_count
 from const import (
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
     DYNAMIC_LOAD_CAR_CONFIRM_MINUTES,
+    DYNAMIC_LOAD_CAR_FRESH_GAP_SECONDS,
     DYNAMIC_LOAD_CAR_LOAD_MINUTES,
     DYNAMIC_LOAD_CAR_LOW_FACTOR,
     DYNAMIC_LOAD_CAR_SENSOR_MINUTES,
@@ -42,6 +42,7 @@ from const import (
 )
 
 from utils import (
+    available_cpu_count,
     calc_percent_limit,
     clone_windows,
     dp0,
@@ -74,53 +75,6 @@ from car_cancel import build_car_cancel_table, cancellable_slots, cancelled_mask
 # windows are the ones about to be executed, so a small budget keeps the common path cheap; raising it
 # picks up value further out at a proportional cost in planning time.
 PLAN_PASS_WINDOW_BUDGET = 8
-
-
-def available_cpu_count():
-    """Return how many CPUs this process may actually use.
-
-    cpu_count() reports the machine's cores, which is the wrong number inside a container. A Docker
-    --cpus or a Kubernetes CPU limit is a cgroup bandwidth quota, and the host's full core count
-    stays visible through both cpu_count() and sched_getaffinity() - so 'auto' sizes the pool to the
-    host and the CFS scheduler then throttles it. Measured on a Kubernetes pod with a 4-core limit on
-    a 12-core node: cpu_count() reports 12, cpu.max reports "400000 100000", and the pod sat pegged
-    at its quota with twelve lanes contending for four cores.
-
-    Falls back to cpu_count() on bare metal, in a container with no limit set, and on any platform
-    without cgroups, so behaviour outside a constrained container is unchanged.
-    """
-    quota = None
-
-    # cgroup v2: "$MAX $PERIOD", where $MAX is the string "max" when unlimited.
-    try:
-        with open("/sys/fs/cgroup/cpu.max") as handle:
-            field_max, field_period = handle.read().split()
-        if field_max != "max":
-            period = int(field_period)
-            if period > 0:
-                quota = int(field_max) / period
-    except (OSError, ValueError):
-        pass
-
-    # cgroup v1: a quota of -1 means unlimited.
-    if quota is None:
-        try:
-            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") as handle:
-                cfs_quota = int(handle.read())
-            with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us") as handle:
-                cfs_period = int(handle.read())
-            if cfs_quota > 0 and cfs_period > 0:
-                quota = cfs_quota / cfs_period
-        except (OSError, ValueError):
-            pass
-
-    host_count = max(cpu_count() or 1, 1)
-    if quota is None:
-        return host_count
-
-    # Round down - a 3.5-core quota sustains three fully-busy lanes - but never below one, and never
-    # above what the host actually has.
-    return max(1, min(host_count, int(quota)))
 
 
 def resolve_batch_threads(threads, cpu_count_value):
@@ -176,26 +130,35 @@ def slots_around(target_slots, slot_lengths):
     return slot_choices
 
 
-def select_window_candidates(entries, price_selected, allow_freeze, accept=None):
+def select_window_candidates(entries, threshold, charge_side, allow_freeze, accept=None):
     """
     Ordered, deduplicated list of (window_n, freeze) that a price threshold makes available.
 
     entries is a [price, window_n, freeze] list for one side of the search, in the order the
-    optimiser considers them. A window is taken when its price passes price_selected, its freeze
-    flag is allowed by allow_freeze, it has not already been taken, and accept (when given) passes
-    it. Only taken windows count as seen, so a window that accept rejects is offered again if it
-    appears later - which is what the capped scan this replaces did.
+    optimiser considers them. A window is taken when its price passes threshold, its freeze flag is
+    allowed by allow_freeze, it has not already been taken, and accept (when given) passes it. Only
+    taken windows count as seen, so a window that accept rejects is offered again if it appears
+    later - which is what the capped scan this replaces did.
+
+    charge_side takes the entries whose price passes threshold >= price (a charge threshold), and
+    otherwise threshold < price (an export threshold). The comparison is made inline rather than
+    through a predicate: calling one per entry was most of the selection cost, as the levels pass
+    scans these lists about 110,000 times a plan.
 
     The result is deliberately unbounded: capping at max_slots is the caller slicing the first
     max_slots off the front. That equivalence holds because the cap in the original scan was
     monotonic - once reached, nothing further was ever taken - and it is what lets one scan per
     price threshold serve every slot count the search tries. test_window_selection pins it against
-    a reference implementation of the original capped loop.
+    a reference implementation of the original capped loop, and pins the inline comparisons against
+    the predicate form this function used to take.
     """
     chosen = []
     seen = set()
     for price, window_n, freeze in entries:
-        if not price_selected(price):
+        if charge_side:
+            if not threshold >= price:
+                continue
+        elif not threshold < price:
             continue
         if freeze and not allow_freeze:
             continue
@@ -458,7 +421,7 @@ class Plan:
             entities = [entities]
         total = 0.0
         for inverter_n in range(len(entities)):
-            inverter_type = self.get_arg("inverter_type", "GE", indirect=False, index=inverter_n)
+            inverter_type = self.get_arg("inverter_type", None, indirect=False, index=inverter_n)
             num_load_entities = INVERTER_DEF.get(inverter_type, {}).get("num_load_entities", 1)
             power = 0.0
             for arg in ["load_power"] + ["load_power_{}".format(extra_n) for extra_n in range(1, num_load_entities)]:
@@ -573,6 +536,59 @@ class Plan:
             return None
         # required_unit: a charging power sensor is compared in watts (see car_charging_now_value())
         return self.car_charging_now_value(self.resolve_arg("car_charging_now", entity_id, default=None, required_unit="W"))
+
+    def dynamic_load_car_note_readings(self, now, idle_only=False):
+        """
+        Read every car's car_charging_now and track when each went from not charging to charging, for
+        dynamic_load_car_fresh_start(). The 15 second poll calls this before judging any car, so a car judged
+        on another car's sensor sees this tick's start. Times are on the dispatch-check clock
+        (dynamic_load_car_minute(), clock skew added) so they compare with the half hour being judged.
+
+        A start counts as fresh when the "not charging" reading before it was taken since its half hour began,
+        or at most DYNAMIC_LOAD_CAR_FRESH_GAP_SECONDS earlier. Otherwise - Predbat has just started, or the poll
+        has been paused - the first "charging" reading may be a sensor still showing a charge that ended before
+        the boundary. "unknown"/"unavailable" changes nothing.
+
+        The 5 minute cycle calls this too, as the poll waits while the cycle on the boundary plans. It passes
+        idle_only when it cannot tell when the readings were taken: an idle reading dated early is safe, a start
+        dated early could be placed before the boundary.
+        """
+        minute = self.dynamic_load_car_minute(now)
+        at = self.midnight_utc + timedelta(minutes=minute)
+        period_start = self.midnight_utc + timedelta(minutes=minute - minute % 30)
+        for car_n, entity_id in self.dynamic_load_car_sensors.items():
+            reading = self.car_charging_now_reading(car_n)
+            state = self.dynamic_load_car_charge_from.get(car_n)
+            # Readings of a sensor the car no longer uses say nothing about this one
+            if state and state["entity"] != entity_id:
+                state = None
+            if reading is False:
+                self.dynamic_load_car_charge_from[car_n] = {"entity": entity_id, "charging": False, "idle_at": at, "from": None}
+            elif reading and not idle_only and (state is None or not state["charging"]):
+                idle_at = state["idle_at"] if state else None
+                fresh = idle_at is not None and (idle_at >= period_start or (at - idle_at).total_seconds() <= DYNAMIC_LOAD_CAR_FRESH_GAP_SECONDS)
+                self.dynamic_load_car_charge_from[car_n] = {"entity": entity_id, "charging": True, "idle_at": None, "from": at if fresh else None}
+
+    def dynamic_load_car_fresh_start(self, minute, dispatch_end):
+        """
+        Whether a car still reading charging was seen to start since the half hour holding minute began, and
+        before dispatch_end (dynamic_load_car_note_readings()) - the cycle judges the dispatch on its own clock,
+        read before the fetch, so a start it reads after the dispatch has ended must not count. A sensor can still read charging for a car that stopped just before
+        the boundary, which is why readings early in a half hour do not normally confirm it - but such a sensor
+        does not read idle and then charging again. Any car will do, as any car charging is taken as the
+        dispatch running (dynamic_load_any_car_charging_now()).
+
+        Not proof against a sensor late on both edges: one that reports a charge ending at 13:59:40 from
+        14:00:10 to 14:00:50 looks like a fresh start. A car first read charging before the boundary is not a
+        fresh start either, so a dispatch over within 2 minutes is not confirmed by it (GH#6354).
+        """
+        period_start = self.midnight_utc + timedelta(minutes=minute - minute % 30)
+        ended_at = self.midnight_utc + timedelta(minutes=dispatch_end)
+        for car_n, entity_id in self.dynamic_load_car_sensors.items():
+            state = self.dynamic_load_car_charge_from.get(car_n)
+            if state and state["entity"] == entity_id and state["charging"] and state["from"] is not None and period_start <= state["from"] < ended_at and self.car_charging_now_reading(car_n):
+                return True
+        return False
 
     def dynamic_load_car_minute(self, now):
         """
@@ -819,9 +835,11 @@ class Plan:
                 # can still show charging for a car that stopped just before the boundary, so it only confirms
                 # from DYNAMIC_LOAD_CAR_CONFIRM_MINUTES into the half hour - the slot is trusted straight away
                 # either way. The load test only needs load that is not low to trust the slot, which a cooker or
-                # hot tub also gives; keeping the cheap rate needs load at the car's own charging rate
+                # hot tub also gives; keeping the cheap rate needs load at the car's own charging rate.
+                # A charge seen to start in this half hour is not one that stopped before it, so that confirms
+                # in the first minutes too - otherwise a dispatch over by then could never confirm (GH#6354)
                 if car_n in self.dynamic_load_car_sensors or self.dynamic_load_any_car_charging_now():
-                    seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES else None
+                    seen_minute = minute if minute % 30 >= DYNAMIC_LOAD_CAR_CONFIRM_MINUTES or self.dynamic_load_car_fresh_start(minute, dispatch_end) else None
                 elif self.load_last_period >= self.car_charging_threshold_kw():
                     seen_minute = self.minutes_now - 1
                 else:
@@ -860,8 +878,10 @@ class Plan:
         charging since" clock is deliberately not kept: a restart is a stretch with no evidence, after which
         the running check starts the grace period afresh too (see dynamic_load_car_target()) - the car may
         have charged in it - and the clock changes with every flap of an unreliable sensor, which would
-        rewrite the store every 15 seconds. The rest (which cars have a sensor, what has been warned about,
-        this cycle's decision) is rebuilt every cycle.
+        rewrite the store every 15 seconds. Nor is when each car was seen to start charging
+        (dynamic_load_car_charge_from): an idle reading from before a restart would let a sensor still showing
+        a charge that ended before the boundary pass as a fresh start (GH#6354). The rest (which cars have a
+        sensor, what has been warned about, this cycle's decision) is rebuilt every cycle.
         """
         now_minute = self.dynamic_load_car_minute(self.now_utc_real)
         confirmed_cars = {car_n: confirmed for car_n, confirmed in self.dynamic_load_car_confirmed.items() if self.dynamic_load_car_minutes_of(confirmed) > now_minute}
@@ -956,10 +976,15 @@ class Plan:
                 # Whole minutes stay ints, as the slots they are compared with are
                 self.dynamic_load_car_run[car_n] = {name: int(value) if value == int(value) else value for name, value in run.items()}
                 self.dynamic_load_car_cancelled[car_n] = bool(car.get("cancelled", False))
+                if self.dynamic_load_car_cancelled[car_n]:
+                    # The restored cancellation is no transition, so dynamic_load_car_check() will not arm the forced
+                    # replan, and the restored plan may predate it - made at the withdrawn rate (#6361). Re-arm it: if the
+                    # plan was already remade after the cancellation, this only costs one replan on the same rates
+                    self.plan_replace_forced = True
             if confirmed_current or run_current or periods:
                 restored.append(car_n)
         if restored:
-            self.log("Octopus Intelligent: restored the dispatch state of car(s) {} from storage".format(restored))
+            self.log("Octopus Intelligent: restored the dispatch state of car(s) {} from storage{}".format(restored, ", the next plan replaces the saved one as a dispatch is cancelled" if self.plan_replace_forced else ""))
 
     def dynamic_load_car_refresh_sensors(self):
         """
@@ -1013,7 +1038,7 @@ class Plan:
             self.dynamic_load_car_warned = cars
         return cars
 
-    def dynamic_load_car_check(self, save=True):
+    def dynamic_load_car_check(self, save=True, read_at=None):
         """
         Cancel the slots of an Octopus Intelligent car that is inside one of its charging slots but not
         charging - or, with octopus_intelligent_trust_slots Off, until it is seen charging in one. Slots
@@ -1032,6 +1057,8 @@ class Plan:
         With save False (compare.py re-running the fetch for another tariff) the decision is re-derived
         for the current slot and reading, but the saved state is not advanced.
 
+        read_at is when the car_charging_now readings are taken, the wall clock by default.
+
         Returns True when a car's cancellation changed, so the plan is recomputed.
         """
         changed = False
@@ -1039,6 +1066,20 @@ class Plan:
         # the saved state, and the rates must follow the same decision as the slots
         self.dynamic_load_car_effective = {}
         minute = self.dynamic_load_car_minute(self.now_utc_real)
+        if save and not self.octopus_intelligent_dynamic:
+            # The poll stops reading too, so readings from before dynamic load was switched off must not count once it is on
+            self.dynamic_load_car_charge_from = {}
+        elif save:
+            # The readings are dated when they are taken, not by this cycle's clock, which was read before the fetch:
+            # the poll waits while the cycle on the boundary plans, so a start only the cycle sees must count (GH#6354)
+            if read_at is None:
+                read_at = datetime.now(self.local_tz)
+            if self.now_utc_real <= read_at < self.now_utc_real + timedelta(minutes=PREDICT_STEP):
+                self.dynamic_load_car_note_readings(read_at)
+            else:
+                # A clock of the caller's choosing (plan_once, a replay) cannot date them: only an idle reading is
+                # kept, dated by the earlier clock, which can only make a later start look less fresh
+                self.dynamic_load_car_note_readings(min(self.now_utc_real, read_at), idle_only=True)
         for car_n in range(self.num_cars):
             cancelled = self.dynamic_load_car_target(car_n, minute, self.now_utc_real, record=save)
             self.dynamic_load_car_effective[car_n] = cancelled
@@ -1048,6 +1089,8 @@ class Plan:
                     changed = True
                     if cancelled and self.dynamic_load_car_dispatch(car_n, minute) is not None:
                         reason = "is in a dispatch but not charging, cancelling its slots"
+                        # The incumbent plan was optimised while this dispatch's cheap rate applied (#6361)
+                        self.plan_replace_forced = True
                     elif cancelled:
                         reason = "has not been seen charging in its dispatches yet, not trusting them"
                     else:
@@ -1090,6 +1133,8 @@ class Plan:
         # The exact clock, as dynamic_load_car_check() judges it, so the two agree on when a dispatch ends
         minute = self.dynamic_load_car_minute(now)
 
+        # Every car's reading first, so a car judged on another car's sensor sees this tick's start
+        self.dynamic_load_car_note_readings(now)
         due = False
         for car_n in range(self.num_cars):
             if car_n not in self.dynamic_load_car_sensors:
@@ -1244,9 +1289,20 @@ class Plan:
         enable_coarse_fine=True,
         best_max_charge_slots=1,
         best_max_export_slots=1,
+        block_replay=True,
+        replay_stats=None,
+        dedupe_entries=True,
     ):
         """
         Pick an import price threshold which gives the best results
+
+        block_replay=False rebuilds every threshold block instead of replaying a repeated one from
+        tried_list - the result is the same, it only exists so tests can compare the two. When
+        replay_stats is a dict, its 'replayed_blocks' is set to how many blocks this call replayed
+        and its 'deduped_entries' to how many repeated charge or export selections it skipped.
+
+        dedupe_entries=False keeps every charge and export selection of a block even when it selects
+        the same windows as an earlier one, again only so tests can compare the two (see below).
         """
         loop_price = price_set[-1]
         best_price = loop_price
@@ -1377,6 +1433,20 @@ class Plan:
         # for 221 distinct answers. Only the collision itself is cached - the limit that follows from it
         # depends on charge_mods/best_limits_reset and changes from trial to trial.
         hit_charge_cache = {}
+        block_cache = {}  # trial block signature -> hashes of the trials it built
+        replayed_blocks = 0
+        deduped_entries = 0
+        slot_trials_cache = {}  # (slot ladder, candidate counts) -> distinct_slot_trials result
+        # One canonical selection object per distinct selection (the windows taken, in order, with their
+        # freeze flags) for the whole call. A selection's windows, limits and hash depend on nothing else,
+        # so equal selections from different thresholds, slot counts or freeze options are the same
+        # object: a repeat inside a block is then an identity check, and the export-on-charge pruning
+        # below - a pure function of the two selections and of state fixed for the call - is memoised
+        # across thresholds. Both content caches pin their selections, so no id() is reused mid-call.
+        charge_content_cache = {}
+        export_content_cache = {}
+        prune_cache = {}
+        prunable_hit_cache = {}  # window_n -> charge window it may be pruned against, or -1
         hit_car_cache = {}  # (start, end) -> does this window hit a car charging slot
         export_allowed_cache = {}  # window_n -> is this export window usable at all
 
@@ -1428,7 +1498,7 @@ class Plan:
                 """Every charge window this price threshold makes available, uncapped"""
                 candidates = charge_candidates.get(allow_freeze)
                 if candidates is None:
-                    candidates = select_window_candidates(price_set_charge, lambda price: loop_price >= price, allow_freeze)
+                    candidates = select_window_candidates(price_set_charge, loop_price, True, allow_freeze)
                     charge_candidates[allow_freeze] = candidates
                 return candidates
 
@@ -1436,7 +1506,7 @@ class Plan:
                 """Every export window this price threshold makes available, uncapped"""
                 candidates = export_candidates.get(allow_freeze)
                 if candidates is None:
-                    candidates = select_window_candidates(price_set_export, lambda price: loop_price < price, allow_freeze, accept=export_window_allowed)
+                    candidates = select_window_candidates(price_set_export, loop_price, False, allow_freeze, accept=export_window_allowed)
                     export_candidates[allow_freeze] = candidates
                 return candidates
 
@@ -1446,8 +1516,13 @@ class Plan:
                 count = min(max_slots, len(candidates))
                 entry = charge_selection_cache.get((count, allow_freeze))
                 if entry is None:
-                    taken = candidates[:count]
-                    entry = ([window_n for window_n, _ in taken], dict(taken))
+                    taken = tuple(candidates[:count])
+                    entry = charge_content_cache.get(taken)
+                    if entry is None:
+                        # The third element is this selection's summed hash delta: the scenario hash is a sum
+                        # of integers, so it can be accumulated per side once rather than per trial
+                        entry = ([window_n for window_n, _ in taken], dict(taken), sum(charge_hash_delta[window_n][freeze] for window_n, freeze in taken))
+                        charge_content_cache[taken] = entry
                     charge_selection_cache[(count, allow_freeze)] = entry
                 return entry
 
@@ -1457,8 +1532,11 @@ class Plan:
                 count = min(max_slots, len(candidates))
                 entry = export_selection_cache.get((count, allow_freeze))
                 if entry is None:
-                    taken = candidates[:count]
-                    entry = ([window_n for window_n, _ in taken], dict(taken))
+                    taken = tuple(candidates[:count])
+                    entry = export_content_cache.get(taken)
+                    if entry is None:
+                        entry = ([window_n for window_n, _ in taken], dict(taken), sum(export_hash_delta[window_n][freeze] for window_n, freeze in taken))
+                        export_content_cache[taken] = entry
                     export_selection_cache[(count, allow_freeze)] = entry
                 return entry
 
@@ -1489,52 +1567,131 @@ class Plan:
                 # below, having already paid for the selection, the export-on-charge pruning and the
                 # hash: on a typical dump that was several hundred thousand trials for a few hundred
                 # distinct plans. Each side is filtered on its own because the sweep is their product.
-                charge_trials = distinct_slot_trials(charge_slot_choices, {freeze: len(charge_candidates_for(freeze)) for freeze in charge_freeze_options})
-                export_trials = distinct_slot_trials(export_slot_choices, {freeze: len(export_candidates_for(freeze)) for freeze in export_freeze_options})
+                # distinct_slot_trials is a pure function of the ladder and the candidate counts, which repeat
+                # across thresholds and blocks, so its answer is memoised for the call
+                charge_trials_key = (tuple(charge_slot_choices), tuple((freeze, len(charge_candidates_for(freeze))) for freeze in charge_freeze_options))
+                charge_trials = slot_trials_cache.get(charge_trials_key)
+                if charge_trials is None:
+                    charge_trials = distinct_slot_trials(charge_slot_choices, dict(charge_trials_key[1]))
+                    slot_trials_cache[charge_trials_key] = charge_trials
+                export_trials_key = (tuple(export_slot_choices), tuple((freeze, len(export_candidates_for(freeze))) for freeze in export_freeze_options))
+                export_trials = slot_trials_cache.get(export_trials_key)
+                if export_trials is None:
+                    export_trials = distinct_slot_trials(export_slot_choices, dict(export_trials_key[1]))
+                    slot_trials_cache[export_trials_key] = export_trials
 
-                for max_charge_slots, charge_freeze_trials in charge_trials:
-                    for max_export_slots, export_freeze_trials in export_trials:
-                        for try_charge_freeze in charge_freeze_trials:
-                            for try_export_freeze in export_freeze_trials:
-                                # all_n is copied into pred_item below and charge_mods is only ever read,
-                                # so both cached objects can be shared between trials as they stand. The
-                                # export pair can be pruned just below, so it is copied on write.
-                                all_n, charge_mods = charge_selection_for(max_charge_slots, try_charge_freeze)
-                                all_d, export_mods = export_selection_for(max_export_slots, try_export_freeze)
+                # A threshold whose candidate windows (and slot ladders) match an earlier threshold's in this
+                # call builds exactly the same trials, every one of them already in tried_list. All the sweep
+                # would do for it is fold those trials' metrics into levels_score for this threshold, so do
+                # just that from the hashes recorded for the first occurrence. This is common in the region
+                # passes, where windows outside the region still contribute thresholds but no candidates.
+                block_hashes = []
+                if block_replay:
+                    block_key = (
+                        coarse,
+                        tuple(charge_slot_choices),
+                        tuple(export_slot_choices),
+                        tuple(tuple(charge_candidates_for(freeze)) for freeze in charge_freeze_options),
+                        tuple(tuple(export_candidates_for(freeze)) for freeze in export_freeze_options),
+                    )
+                    replay_hashes = block_cache.get(block_key)
+                    if replay_hashes is not None:
+                        replayed_blocks += 1
+                        # Every hash was resolved when its block's pred_table was drained, so none should
+                        # still be a pending True; skip one anyway, as the rebuild path does
+                        replay_metrics = [tried_list[block_hash] for block_hash in replay_hashes if tried_list[block_hash] is not True]
+                        if replay_metrics:
+                            levels_score[loop_price] = min(levels_score.get(loop_price, 9999999), min(replay_metrics))
+                        continue
+                    block_cache[block_key] = block_hashes
+
+                # Every selection is looked up once per side up front instead of once per trial, and the
+                # export-on-charge pruning, which depends only on the pair of selections, is memoised per pair
+                charge_entries = [(max_charge_slots, [(try_charge_freeze, charge_selection_for(max_charge_slots, try_charge_freeze)) for try_charge_freeze in charge_freeze_trials]) for max_charge_slots, charge_freeze_trials in charge_trials]
+                export_entries = [(max_export_slots, [export_selection_for(max_export_slots, try_export_freeze) for try_export_freeze in export_freeze_trials]) for max_export_slots, export_freeze_trials in export_trials]
+                if dedupe_entries:
+                    # A selection equal to an earlier one in this block - typically the freeze and non-freeze
+                    # options when no freeze entry is taken first - is the same canonical object, and pairs
+                    # with every other side into trials the block has already built earlier in its loop
+                    # order. Such a repeat is a tried_list hit that adds nothing: its hash is already in
+                    # block_hashes (whose replay only takes a min) and its metric is either pending or
+                    # already folded into levels_score[loop_price]. So it is skipped, and the trials that
+                    # run, their order and every tie-break are unchanged.
+                    seen_charge = set()
+                    kept_charge_entries = []
+                    for max_charge_slots, charge_side in charge_entries:
+                        kept_side = []
+                        for item in charge_side:
+                            if id(item[1]) in seen_charge:
+                                deduped_entries += 1
+                                continue
+                            seen_charge.add(id(item[1]))
+                            kept_side.append(item)
+                        kept_charge_entries.append((max_charge_slots, kept_side))
+                    charge_entries = kept_charge_entries
+                    seen_export = set()
+                    kept_export_entries = []
+                    for max_export_slots, export_side in export_entries:
+                        kept_side = []
+                        for entry in export_side:
+                            if id(entry) in seen_export:
+                                deduped_entries += 1
+                                continue
+                            seen_export.add(id(entry))
+                            kept_side.append(entry)
+                        kept_export_entries.append((max_export_slots, kept_side))
+                    export_entries = kept_export_entries
+                prune_export = not self.calculate_export_oncharge
+                for max_charge_slots, charge_side in charge_entries:
+                    for max_export_slots, export_side in export_entries:
+                        for try_charge_freeze, charge_entry in charge_side:
+                            all_n, charge_mods, charge_hash = charge_entry
+                            for export_entry in export_side:
+                                all_d, export_mods, export_hash = export_entry
 
                                 # Remove export hitting charge windows if this is disabled
-                                if not self.calculate_export_oncharge:
-                                    pruned_all_d = None
-                                    pruned_export_mods = None
-                                    for window_n in all_d:
-                                        hit_charge = hit_charge_cache.get(window_n)
-                                        if hit_charge is None:
-                                            hit_charge = self.hit_charge_window(self.charge_window_best, export_window[window_n]["start"], export_window[window_n]["end"])
-                                            hit_charge_cache[window_n] = hit_charge
-                                        if hit_charge >= 0:
-                                            if hit_charge in charge_mods:
-                                                hit_charge_limit = self.reserve if charge_mods[hit_charge] else self.soc_max
-                                            else:
-                                                hit_charge_limit = best_limits_reset[hit_charge]
-                                            if hit_charge_limit > 0.0:
+                                if prune_export:
+                                    # Both entries are canonical selections pinned by the call's content caches, which
+                                    # live as long as prune_cache does, so their ids identify the pair for the whole call
+                                    pair_key = (id(charge_entry), id(export_entry))
+                                    pruned = prune_cache.get(pair_key)
+                                    if pruned is None:
+                                        pruned_export_mods = None
+                                        pruned_hash = export_hash
+                                        # Which export windows can be pruned at all, and against which charge window, is
+                                        # geometric and so fixed per window; only the hit charge window's limit varies per pair
+                                        for window_n in all_d:
+                                            hit_charge = prunable_hit_cache.get(window_n)
+                                            if hit_charge is None:
+                                                hit_charge = hit_charge_cache.get(window_n)
+                                                if hit_charge is None:
+                                                    hit_charge = self.hit_charge_window(self.charge_window_best, export_window[window_n]["start"], export_window[window_n]["end"])
+                                                    hit_charge_cache[window_n] = hit_charge
                                                 # Only remove if it doesn't remove the charge window entirely
-                                                if not (export_window[window_n]["start"] <= self.charge_window_best[hit_charge]["start"] and export_window[window_n]["end"] >= self.charge_window_best[hit_charge]["end"]):
+                                                if hit_charge >= 0 and export_window[window_n]["start"] <= self.charge_window_best[hit_charge]["start"] and export_window[window_n]["end"] >= self.charge_window_best[hit_charge]["end"]:
+                                                    hit_charge = -1
+                                                prunable_hit_cache[window_n] = hit_charge
+                                            if hit_charge >= 0:
+                                                if hit_charge in charge_mods:
+                                                    hit_charge_limit = self.reserve if charge_mods[hit_charge] else self.soc_max
+                                                else:
+                                                    hit_charge_limit = best_limits_reset[hit_charge]
+                                                if hit_charge_limit > 0.0:
                                                     # Dropping the modification restores the reset value (100.0) for this window
-                                                    if pruned_all_d is None:
-                                                        pruned_all_d = all_d[:]
+                                                    if pruned_export_mods is None:
                                                         pruned_export_mods = dict(export_mods)
-                                                    pruned_export_mods.pop(window_n, None)
-                                                    pruned_all_d.remove(window_n)
-                                    if pruned_all_d is not None:
-                                        all_d = pruned_all_d
-                                        export_mods = pruned_export_mods
+                                                    if window_n in pruned_export_mods:
+                                                        pruned_hash -= export_hash_delta[window_n][pruned_export_mods.pop(window_n)]
+                                        if pruned_export_mods is None:
+                                            pruned = (export_mods, export_hash)
+                                        else:
+                                            pruned = (pruned_export_mods, pruned_hash)
+                                        prune_cache[pair_key] = pruned
+                                    export_mods, export_hash = pruned
 
                                 # Skip this one as it's the same as selected already
-                                try_hash = reset_sum
-                                for window_n, freeze in charge_mods.items():
-                                    try_hash += charge_hash_delta[window_n][freeze]
-                                for window_n, freeze in export_mods.items():
-                                    try_hash += export_hash_delta[window_n][freeze]
+                                try_hash = reset_sum + charge_hash + export_hash
+                                block_hashes.append(try_hash)
                                 if try_hash in tried_list:
                                     try_value = tried_list[try_hash]
                                     if try_value is not True:
@@ -1664,6 +1821,10 @@ class Plan:
                     best_export_limits,
                 )
             )
+
+        if replay_stats is not None:
+            replay_stats["replayed_blocks"] = replayed_blocks
+            replay_stats["deduped_entries"] = deduped_entries
 
         # Perform charge limit levelling on best_all_n
         if best_all_n:
@@ -2086,7 +2247,15 @@ class Plan:
         (cost_prev/cost_new, to a hundredth of a penny): the incumbent was optimised before the score-only
         credit existed, and the credit is far smaller than the band, so it would otherwise never take effect.
         Only that once - later in the run both plans carry the credit, and the band keeps the plan steady.
+
+        When dynamic_load_car_check() has just cancelled a dispatch (plan_replace_forced) the incumbent was
+        optimised at the dispatch's cheap rate, which has now been withdrawn, so its metric is not comparable:
+        metric_keep credits it for the early charge by more than the new plan saves in cost, and it would win
+        every cycle for the rest of the run while the battery grid-charges at the full rate (#6361). The new
+        plan, built on the rates as they now stand, is taken unconditionally - once, as with the tie-break.
         """
+        if self.plan_replace_forced:
+            return True
         improvement = metric_prev - metric_new
         if improvement >= self.metric_min_improvement_plan:
             return True
@@ -2616,6 +2785,8 @@ class Plan:
                     # Keeping the incumbent keeps its pre-clip snapshot too, so the next cycle still compares
                     # like for like
                     preclip_new = preclip_prev
+                elif self.plan_replace_forced:
+                    self.log("Octopus Intelligent dispatch was cancelled, so the previous plan was made at a rate that no longer applies - using new plan")
                 elif (metric_prev - metric) >= self.metric_min_improvement_plan:
                     self.log("New plan metric is significantly better from previous plan, using new plan")
                 elif fragmentation_new >= fragmentation_prev:
@@ -2629,6 +2800,8 @@ class Plan:
             self.plan_made_by_version = self.running_version
             # The plan now in force has been weighed with the bird-in-hand credit, so its one-off tie-break is spent
             self.io_confirmed_tiebreak = False
+            # ...and a cancelled dispatch has had its one replan
+            self.plan_replace_forced = False
 
             # Plan is now valid
             self.log("Plan valid is now true after recompute was {}".format(self.plan_valid))
@@ -2759,6 +2932,11 @@ class Plan:
         self.plan_last_duration_seconds = time.time() - plan_start_time
         metrics().planning_duration_seconds.observe(self.plan_last_duration_seconds)
         self.log("Plan calculation took {:.2f} seconds".format(self.plan_last_duration_seconds))
+
+        # The search and its publishing are over, so the memoised simulations are dead weight until the next plan builds a
+        # new Prediction. Released here rather than by a caller so that every route into a plan - the cycle's own, the
+        # recompute of an aged plan, compare and the annual run - gives the memory back
+        self.prediction.release_caches()
 
         # Return if we recomputed or not
         return recompute
@@ -3335,6 +3513,31 @@ class Plan:
         minutes = max(end - max(start, self.minutes_now), 0)
         return self.metric_min_improvement_export * minutes * export_power_of(export_limit) / float(self.plan_interval_minutes)
 
+    def export_running_in(self, window):
+        """Whether the inverter is exporting now inside this window - an export in progress, which a minimum length never cuts."""
+        return bool(self.isExporting) and window["start"] <= self.minutes_now < window["end"]
+
+    def drop_short_exports(self):
+        """Turn off any target export with less than min_export_minutes ahead of it, except one already running (GH#6434).
+
+        optimise_export never tries one, but the levels pass enables whole windows and the swap pass moves and
+        shortens exports after it, so the final plan is checked once here. Only acts on a fleet whose minimum is
+        above the 5 minute step, so every other inverter's plan is unchanged. Returns how many windows were turned off.
+        """
+        if self.min_export_minutes <= 5:
+            return 0
+        dropped = 0
+        for window_n, window in enumerate(self.export_window_best):
+            limit = self.export_limits_best[window_n]
+            if export_mode_of(limit) != EXPORT_MODE_TARGET:
+                continue
+            remaining = window["end"] - max(window["start"], self.minutes_now)
+            if 0 < remaining < self.min_export_minutes and not self.export_running_in(window):
+                self.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_IDLE)
+                dropped += 1
+                self.log("Info: Export window {} - {} has {} minutes left, under the {} minute minimum - turned off".format(self.time_abs_str(window["start"]), self.time_abs_str(window["end"]), remaining, self.min_export_minutes))
+        return dropped
+
     def optimise_export(self, window_n, record_charge_windows, try_charge_limit, charge_window, export_window, export_limit, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """
         Optimise a single export window for best export %
@@ -3397,7 +3600,10 @@ class Plan:
         try_options = []
         for loop_mode, loop_power in loop_options:
             # Loop on window size
-            loop_start = window["end"] - 5  # Minimum export window size 5 minutes
+            # Minimum export window size: 5 minutes, or longer when the fleet cannot act on one that short (a Powerwall
+            # needs 10, GH#6434). Idle and freeze keep 5 so a window under the minimum is still tried off.
+            min_export_length = self.min_export_minutes if loop_mode == EXPORT_MODE_TARGET else 5
+            loop_start = window["end"] - min_export_length
             while loop_start >= window["start"]:
                 start = loop_start
 
@@ -3411,6 +3617,11 @@ class Plan:
 
                 # Can't optimise all window start slot
                 if all_n and (start != window["start"]):
+                    continue
+
+                # A new export also needs the minimum still ahead of it: one decided in a window's last minutes
+                # would run for only what is left. An export already running keeps its window (GH#6434).
+                if loop_mode == EXPORT_MODE_TARGET and min_export_length > 5 and (window["end"] - max(start, self.minutes_now)) < min_export_length and not self.export_running_in(window):
                     continue
 
                 # Don't allow slow export for small windows
@@ -4731,7 +4942,12 @@ class Plan:
                                 orig_length_target,
                             )
                         )
-                    # Try to swap into the target slot
+                    # Try to swap into the target slot. A swap that is not kept is undone, so every
+                    # partner is tried against the same plan: build each on its own copy of the limits
+                    # and of the two windows it moves, queue them all as one batch, then read the results
+                    # in partner order and keep the first that passes - the swap a one-at-a-time search
+                    # would have stopped at.
+                    trials = []
                     for window_n in range(max(window_n_target - 32, 0), max(window_n_target, 0), 1):
                         previous_end = 0
                         if window_n > 0:
@@ -4759,13 +4975,15 @@ class Plan:
                             if not self.allow_this_export_window(window_n_target):
                                 continue
 
+                            window_end = self.export_window_best[window_n]["end"]
+                            window_end_target = self.export_window_best[window_n_target]["end"]
                             is_combined = False
                             if export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and (window_length_target + window_length) <= orig_length_target:
                                 # Full combine
-                                self.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_IDLE)
-                                set_window_start(self.export_window_best[window_n], window_start_orig)
-                                self.export_limits_best[window_n_target] = export_limit
-                                set_window_start(self.export_window_best[window_n_target], self.export_window_best[window_n_target]["end"] - (window_length + window_length_target))
+                                limit_new = pack_export_limit(EXPORT_MODE_IDLE)
+                                start_new = window_start_orig
+                                limit_target_new = export_limit
+                                start_target_new = window_end_target - (window_length + window_length_target)
                                 is_combined = True
                             elif export_mode_of(export_limit_target) == EXPORT_MODE_TARGET and window_length_target < orig_length_target:
                                 # Partial combine - move export time from this window into the target, so
@@ -4774,10 +4992,10 @@ class Plan:
                                 amount_to_move = min(orig_length_target - window_length_target, window_length)
                                 window_length_target_new = amount_to_move + window_length_target
                                 window_length_new = window_length - amount_to_move
-                                self.export_limits_best[window_n] = min(export_limit, export_limit_target, key=export_limit_sort_key)
-                                set_window_start(self.export_window_best[window_n], self.export_window_best[window_n]["end"] - window_length_new)
-                                set_window_start(self.export_window_best[window_n_target], self.export_window_best[window_n_target]["end"] - window_length_target_new)
-                                self.export_limits_best[window_n_target] = min(export_limit, export_limit_target, key=export_limit_sort_key)
+                                limit_new = min(export_limit, export_limit_target, key=export_limit_sort_key)
+                                start_new = window_end - window_length_new
+                                start_target_new = window_end_target - window_length_target_new
+                                limit_target_new = limit_new
                                 is_combined = True
                             else:
                                 # Swap
@@ -4786,34 +5004,67 @@ class Plan:
                                     continue
 
                                 # Set the current window to off and optimise the swap window
-                                self.export_limits_best[window_n] = export_limit_target
-                                set_window_start(self.export_window_best[window_n], max(self.export_window_best[window_n]["end"] - window_length_target, previous_end))
-                                self.export_limits_best[window_n_target] = export_limit
-                                set_window_start(self.export_window_best[window_n_target], max(self.export_window_best[window_n_target]["end"] - window_length, previous_end_target))
+                                limit_new = export_limit_target
+                                start_new = max(window_end - window_length_target, previous_end)
+                                limit_target_new = export_limit
+                                start_target_new = max(window_end_target - window_length, previous_end_target)
 
-                            best_metric, best_battery_value, best_cost, best_keep, best_cycle, best_carbon, best_import, best_export = self.run_prediction_metric(
-                                self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record
+                            try_export_limits = self.export_limits_best.copy()
+                            try_export_limits[window_n] = limit_new
+                            try_export_limits[window_n_target] = limit_target_new
+                            try_export_window = self.export_window_best.copy()
+                            try_export_window[window_n] = dict(self.export_window_best[window_n], start=start_new)
+                            try_export_window[window_n_target] = dict(self.export_window_best[window_n_target], start=start_target_new)
+                            handles = self.launch_run_prediction_metric(self.charge_limit_best, self.charge_window_best, try_export_window, try_export_limits, self.end_record)
+                            trials.append((window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles))
+
+                    for window_n, previous_end, window_length, export_limit, is_combined, limit_new, start_new, limit_target_new, start_target_new, handles in trials:
+                        best_metric, best_battery_value, best_cost, best_keep, best_cycle, best_carbon, best_import, best_export = self.get_run_prediction_metric(handles)
+
+                        if self.debug_enable:
+                            self.log(
+                                "Try to swap export combine {} window {} {}-{} previous end {} window_length {} limit {} with {} => {}-{} previous_end_target {} length_target {} limit_target {} metric {} (current best {}) cost {} keep {} cycle {} carbon {} import {}".format(
+                                    is_combined,
+                                    window_n,
+                                    self.time_abs_str(start_new),
+                                    self.time_abs_str(self.export_window_best[window_n]["end"]),
+                                    self.time_abs_str(previous_end),
+                                    window_length,
+                                    export_limit,
+                                    window_n_target,
+                                    self.time_abs_str(start_target_new),
+                                    self.time_abs_str(self.export_window_best[window_n_target]["end"]),
+                                    self.time_abs_str(previous_end_target),
+                                    window_length_target,
+                                    export_limit_target,
+                                    best_metric,
+                                    dp2(selected_metric),
+                                    dp2(best_cost),
+                                    dp2(best_keep),
+                                    dp2(best_cycle),
+                                    dp0(best_carbon),
+                                    dp2(best_import),
+                                )
                             )
 
+                        if ((selected_metric - best_metric) >= self.metric_min_improvement_swap) and (best_metric <= selected_metric or ((export_mode_of(export_limit_target) == EXPORT_MODE_IDLE or is_combined))):
                             if self.debug_enable:
                                 self.log(
-                                    "Try to swap export combine {} window {} {}-{} previous end {} window_length {} limit {} with {} => {}-{} previous_end_target {} length_target {} limit_target {} metric {} (current best {}) cost {} keep {} cycle {} carbon {} import {}".format(
-                                        is_combined,
+                                    "Swap export window {} {}-{} limit {} with {} => {}-{} metric {}{}, selected_metric {}{}, min_improvement_swap {}, cost {}{}, keep {}kWh, cycle {}kWh, carbon {}kg, import {}kWh".format(
                                         window_n,
-                                        self.time_abs_str(self.export_window_best[window_n]["start"]),
+                                        self.time_abs_str(start_new),
                                         self.time_abs_str(self.export_window_best[window_n]["end"]),
-                                        self.time_abs_str(previous_end),
-                                        window_length,
                                         export_limit,
                                         window_n_target,
-                                        self.time_abs_str(self.export_window_best[window_n_target]["start"]),
+                                        self.time_abs_str(start_target_new),
                                         self.time_abs_str(self.export_window_best[window_n_target]["end"]),
-                                        self.time_abs_str(previous_end_target),
-                                        window_length_target,
-                                        export_limit_target,
                                         best_metric,
-                                        dp2(selected_metric),
+                                        curr,
+                                        selected_metric,
+                                        curr,
+                                        self.metric_min_improvement_swap,
                                         dp2(best_cost),
+                                        curr,
                                         dp2(best_keep),
                                         dp2(best_cycle),
                                         dp0(best_carbon),
@@ -4821,48 +5072,23 @@ class Plan:
                                     )
                                 )
 
-                            if ((selected_metric - best_metric) >= self.metric_min_improvement_swap) and (best_metric <= selected_metric or ((export_mode_of(export_limit_target) == EXPORT_MODE_IDLE or is_combined))):
-                                if self.debug_enable:
-                                    self.log(
-                                        "Swap export window {} {}-{} limit {} with {} => {}-{} metric {}{}, selected_metric {}{}, min_improvement_swap {}, cost {}{}, keep {}kWh, cycle {}kWh, carbon {}kg, import {}kWh".format(
-                                            window_n,
-                                            self.time_abs_str(self.export_window_best[window_n]["start"]),
-                                            self.time_abs_str(self.export_window_best[window_n]["end"]),
-                                            export_limit,
-                                            window_n_target,
-                                            self.time_abs_str(self.export_window_best[window_n_target]["start"]),
-                                            self.time_abs_str(self.export_window_best[window_n_target]["end"]),
-                                            best_metric,
-                                            curr,
-                                            selected_metric,
-                                            curr,
-                                            self.metric_min_improvement_swap,
-                                            dp2(best_cost),
-                                            curr,
-                                            dp2(best_keep),
-                                            dp2(best_cycle),
-                                            dp0(best_carbon),
-                                            dp2(best_import),
-                                        )
-                                    )
+                            # Apply the kept swap to the plan
+                            self.export_limits_best[window_n] = limit_new
+                            set_window_start(self.export_window_best[window_n], start_new)
+                            self.export_limits_best[window_n_target] = limit_target_new
+                            set_window_start(self.export_window_best[window_n_target], start_target_new)
 
-                                # Update best
-                                selected_metric = best_metric
-                                selected_battery_value = best_battery_value
-                                selected_cost = best_cost
-                                selected_keep = best_keep
-                                selected_cycle = best_cycle
-                                selected_carbon = best_carbon
-                                selected_import = best_import
-                                swapped = True
-                                swapped_target[window_n_target] = True
-                                break
-                            else:
-                                # Revert the change
-                                self.export_limits_best[window_n] = export_limit
-                                set_window_start(self.export_window_best[window_n], window_start)
-                                self.export_limits_best[window_n_target] = export_limit_target
-                                set_window_start(self.export_window_best[window_n_target], window_start_target)
+                            # Update best
+                            selected_metric = best_metric
+                            selected_battery_value = best_battery_value
+                            selected_cost = best_cost
+                            selected_keep = best_keep
+                            selected_cycle = best_cycle
+                            selected_carbon = best_carbon
+                            selected_import = best_import
+                            swapped = True
+                            swapped_target[window_n_target] = True
+                            break
 
             self.log(
                 "Swap export optimisation finished metric {}{}, cost {}{}, metric_keep {}kWh, cycle {}kWh, carbon {}kg, import {}kWh".format(
@@ -5605,6 +5831,10 @@ class Plan:
         self.plan_write_debug(debug_mode, "plan_swap_final.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         self.optimise_swap_charge(record_charge_windows, debug_mode=debug_mode)
 
+        # The last word on export length: the levels and swap passes can leave an export under the minimum (GH#6434)
+        if self.drop_short_exports():
+            best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+
         self.plan_write_debug(debug_mode, "plan_raw.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
 
         # Return
@@ -6150,7 +6380,7 @@ class Plan:
                 self.dashboard_item(
                     self.prefix + ".soc_kw_best_h12",
                     state=dp3(self.predict_soc[60 * 12]),
-                    attributes={"friendly_name": "Predicted SoC kWh best + 12h", "state_class": "measurement", "unit _of_measurement": "kWh", "icon": "mdi:battery"},
+                    attributes={"friendly_name": "Predicted SoC kWh best + 12h", "state_class": "measurement", "unit_of_measurement": "kWh", "icon": "mdi:battery"},
                 )
                 self.dashboard_item(
                     self.prefix + ".best_soc_min_kwh",

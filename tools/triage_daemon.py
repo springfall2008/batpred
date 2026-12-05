@@ -129,6 +129,7 @@ against the obvious mistakes, not a sandbox boundary.
 """
 
 import argparse
+import datetime
 import functools
 import json
 import os
@@ -385,9 +386,15 @@ _DISALLOWED_TOOLS_BASE = [
     "Bash(gh secret*)",
     "Bash(gh api*)",
     # Shared memory is add-and-amend only for the bot. Soft deletes are recoverable by an admin,
-    # but a prompt-injected run could still blank out what maintainers rely on.
+    # but a prompt-injected run could still blank out what maintainers rely on. Removing a link is
+    # the same kind of loss, so both kinds are denied too (unrelate_memories between memories,
+    # unlink_memory between a memory and a thread); claiming and releasing a claim stay allowed (the
+    # bot claims a ticket while it works and releases it when done), and forcing someone else's
+    # claim is ruled out by CLAUDE.md, since an argument cannot be denied here.
     f"mcp__{MEMORY_SERVER}__delete",
     f"mcp__{MEMORY_SERVER}__prune",
+    f"mcp__{MEMORY_SERVER}__unrelate_memories",
+    f"mcp__{MEMORY_SERVER}__unlink_memory",
 ]
 DISALLOWED_TOOLS = ",".join(_DISALLOWED_TOOLS_BASE)
 # The PR flow needs to push its branch and open the PR - carve those three back out of
@@ -573,6 +580,12 @@ JOURNAL_CAPTURE_PROMPT = (
     "normal outcome, and an empty queue is much better than one full of restatements of what the journal already says."
 )
 
+# The disclosure lines that open everything a flow posts. A review-thread reply uses the reply
+# marker: resolve_addressed_threads() only resolves a thread whose newest comment is a reply the
+# bot posted, and it recognises the bot by these lines, so the prompt below names both.
+BOT_COMMENT_MARKER = "_Automated comment from the triage bot._"
+BOT_REPLY_MARKER = "_Automated reply from the triage bot._"
+
 GH_API_ENDPOINT_FIRST_PROMPT = (
     "The `mcp__github_inline_comment__create_inline_comment` tool is never available in this session, so post every PR comment "
     "with `gh api` - that is the required path, not one option among several. Printing the findings instead of posting them is "
@@ -590,8 +603,8 @@ GH_API_ENDPOINT_FIRST_PROMPT = (
     "If a call is denied regardless, state that plainly in your final message and name the command; do not quietly fall back "
     "to printing the comments you would have posted. "
     "Every comment or reply you post in this session - an inline review comment, a review-thread reply - must open with a "
-    "short line disclosing it is automated, e.g. '_Automated comment from the triage bot._', so a maintainer can tell "
-    "bot-authored feedback apart from a human reviewer's, without needing to check the author field."
+    f"short line disclosing it is automated - '{BOT_COMMENT_MARKER}' for a comment or review, and '{BOT_REPLY_MARKER}' for a "
+    "review-thread reply - so a maintainer can tell bot-authored feedback apart from a human reviewer's, without needing to check the author field."
 )
 
 
@@ -982,6 +995,80 @@ def mark_triage_failed(issue_number, attempts, exc=None):
     )
     subprocess.run(
         ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--add-label", "BOT_FAILED"],
+        check=True,
+    )
+
+
+# Shared-memory claims. /issue-pr claims the issue's memory and /pr-cleanup the PR's before
+# working; when another member already holds the claim, the skill writes this file to the
+# scratch directory and stops without changing anything, and the daemon reports the claim
+# and swaps the trigger label for a *_CLAIMED one so the run isn't retried every poll.
+# BOT_FORCE is a maintainer-applied label: it makes the next run take the claim over (the
+# skill passes force), and the daemon removes it after that run so it forces only once.
+# Issue text cannot add a label, which is why forcing hangs off one and not off anything a
+# run reads.
+FORCE_LABEL = "BOT_FORCE"
+CLAIM_BLOCKED_FILENAME = "claim-blocked.json"
+
+
+def has_force_label(labels):
+    """Return True if a gh --json labels list carries BOT_FORCE."""
+    return any(label["name"] == FORCE_LABEL for label in labels or [])
+
+
+def remove_force_label(kind, number):
+    """Remove BOT_FORCE from an issue or PR ("issue" or "pr") once a run has used it.
+
+    Best effort: the run has already happened, so a failure here must not mark it failed.
+    """
+    subprocess.run(["gh", kind, "edit", str(number), "--repo", REPO, "--remove-label", FORCE_LABEL], check=False)
+
+
+def read_claim_blocked():
+    """Return the stop file a skill wrote when another member holds the claim, or None.
+
+    A file that cannot be parsed still means the skill decided to stop, so it is reported
+    as a claim by an unknown member rather than treated as a PR attempt or a failure.
+    """
+    path = SCRATCH_DIR / CLAIM_BLOCKED_FILENAME
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return {"holder": "another member", "until": None, "description": ""}
+    return data
+
+
+def claim_blocked_note(blocked, retry_label):
+    """The public comment explaining that the run did not start because the work is claimed."""
+    holder = " ".join(str(blocked.get("holder") or "another member").split())[:100]
+    until = blocked.get("until")
+    when = f"until {until}" if until else "indefinitely"
+    reason = " ".join(str(blocked.get("description") or "").split())[:200]
+    note = f"Automated run not started: **{holder}** has claimed this work in the shared team memory {when}."
+    if reason:
+        note += f" Reason: {reason}."
+    note += f" To take over, a maintainer can add `{FORCE_LABEL}` and re-add `{retry_label}`."
+    return note
+
+
+def mark_pr_claimed(issue_number, blocked):
+    """Explain the claim on the issue and swap BOT_PR for BOT_PR_CLAIMED."""
+    subprocess.run(["gh", "issue", "comment", str(issue_number), "--repo", REPO, "--body", claim_blocked_note(blocked, "BOT_PR")], check=True)
+    subprocess.run(
+        ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--remove-label", "BOT_PR", "--add-label", "BOT_PR_CLAIMED"],
+        check=True,
+    )
+
+
+def mark_pr_cleanup_claimed(pr_number, blocked):
+    """Explain the claim on the PR and swap BOT_CLEANUP for BOT_CLEANUP_CLAIMED."""
+    subprocess.run(["gh", "pr", "comment", str(pr_number), "--repo", REPO, "--body", claim_blocked_note(blocked, "BOT_CLEANUP")], check=True)
+    subprocess.run(
+        ["gh", "pr", "edit", str(pr_number), "--repo", REPO, "--remove-label", "BOT_CLEANUP", "--add-label", "BOT_CLEANUP_CLAIMED"],
         check=True,
     )
 
@@ -1607,7 +1694,7 @@ def triage_followup(issue_number):
     print(f"[review] issue #{issue_number}: follow-up exited {result.returncode}", flush=True)
 
 
-def create_pr(issue_number):
+def create_pr(issue_number, force=False):
     """Run the /issue-pr skill for one issue under the push/PR-create-capable permission set.
 
     Whether it succeeded is judged by the caller re-checking has_existing_pr()
@@ -1619,7 +1706,7 @@ def create_pr(issue_number):
         [
             "claude",
             "-p",
-            f"/issue-pr {issue_number} scratch={SCRATCH_DIR}",
+            f"/issue-pr {issue_number} scratch={SCRATCH_DIR}" + (" force=true" if force else ""),
         ]
         + append_system_prompt(JOURNAL_CAPTURE_PROMPT)
         + [
@@ -1670,7 +1757,17 @@ def process_bot_pr_issue(issue):
         print(f"[pr] issue #{issue_number}: not actionable (closed, or not classified bug/enhancement), skipping", flush=True)
         mark_pr_not_actionable(issue_number)
         return
-    create_pr(issue_number)
+    force = has_force_label(labels)
+    if force:
+        create_pr(issue_number, force=True)
+        remove_force_label("issue", issue_number)
+    else:
+        create_pr(issue_number)
+    blocked = read_claim_blocked()
+    if blocked:
+        print(f"[pr] issue #{issue_number}: claimed by {blocked.get('holder')}, not started", flush=True)
+        mark_pr_claimed(issue_number, blocked)
+        return
     if has_existing_pr(issue_number):
         mark_pr_opened(issue_number, cleanup=True, opened_by_bot=True)
     else:
@@ -2191,7 +2288,7 @@ def process_bot_review_pr(pr):
     remove_pr_review_label(pr_number)
 
 
-def cleanup_pr(pr_number):
+def cleanup_pr(pr_number, force=False):
     """Run the /pr-cleanup skill against a PR: address review feedback and CI
     failures, then commit and push - under the write-capable cleanup permission set.
 
@@ -2204,7 +2301,7 @@ def cleanup_pr(pr_number):
         [
             "claude",
             "-p",
-            f"/pr-cleanup {pr_number} scratch={SCRATCH_DIR}",
+            f"/pr-cleanup {pr_number} scratch={SCRATCH_DIR}" + (" force=true" if force else ""),
         ]
         + append_system_prompt(GH_API_ENDPOINT_FIRST_PROMPT, JOURNAL_CAPTURE_PROMPT)
         + [
@@ -2259,6 +2356,125 @@ def unfinished_cleanup_reason():
     return ""
 
 
+# A PR cannot merge while a review thread is unresolved, so /pr-cleanup has to resolve the threads
+# it has addressed. GitHub only resolves a thread through GraphQL, and granting the cleanup flow
+# "gh api graphql" would grant every mutation with it - merging or closing the PR included - because
+# a permission rule cannot pin the query a command carries. Instead the skill lists the threads it
+# addressed in this scratch file, and the daemon resolves them itself once the push is confirmed,
+# the same hand-off as CLAIM_BLOCKED_FILENAME.
+RESOLVED_THREADS_FILENAME = "resolved-threads.json"
+REVIEW_THREADS_QUERY = (
+    "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {"
+    " repository(owner: $owner, name: $name) { pullRequest(number: $pr) {"
+    " reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }"
+    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId } } last: comments(last: 1) { totalCount nodes { body createdAt } } } } } } }"
+)
+RESOLVE_THREAD_MUTATION = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
+
+
+def read_resolved_threads():
+    """Return the set of review comment ids /pr-cleanup listed as addressed, or an empty set.
+
+    The file holds {"comment_ids": [...]}, each the id of a thread's first comment - the id the
+    skill replied to. Anything malformed resolves nothing, since leaving a thread open is safe.
+    """
+    path = SCRATCH_DIR / RESOLVED_THREADS_FILENAME
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return set()
+    ids = data.get("comment_ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list):
+        return set()
+    return {value for value in ids if isinstance(value, int) and not isinstance(value, bool)}
+
+
+def parse_github_time(value):
+    """Return a GitHub ISO 8601 timestamp such as "2026-11-28T15:43:06Z" as epoch seconds, or None if it is missing or malformed."""
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def is_bot_reply_since(thread, since):
+    """Return True if a thread's newest comment is a reply the bot posted at or after `since` (epoch seconds).
+
+    A reply, so a thread holding only the bot's own review comment does not count. Posted during this
+    run, so a thread resolved earlier and then reopened by a reviewer without commenting is not
+    resolved again on the strength of an old reply. Either disclosure line is accepted, because the
+    appended prompt and the skill name both.
+    """
+    if thread["comment_count"] < 2 or thread["last_created"] is None or thread["last_created"] < since:
+        return False
+    return thread["last_body"].lstrip().startswith((BOT_REPLY_MARKER, BOT_COMMENT_MARKER))
+
+
+def fetch_review_threads(pr_number):
+    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "comment_count", "last_body", "last_created"} dicts.
+
+    last_created is the newest comment's creation time in epoch seconds, or None if GitHub gave none.
+    """
+    owner, name = REPO.split("/")
+    threads, cursor = [], None
+    while True:
+        cmd = ["gh", "api", "graphql", "-f", f"query={REVIEW_THREADS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr_number}"]
+        if cursor:
+            cmd += ["-f", f"cursor={cursor}"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        connection = json.loads(result.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]
+        for node in connection["nodes"]:
+            first, last = node["first"]["nodes"], node["last"]["nodes"]
+            threads.append(
+                {
+                    "id": node["id"],
+                    "resolved": node["isResolved"],
+                    "first_comment_id": first[0]["databaseId"] if first else None,
+                    "comment_count": node["last"].get("totalCount") or 0,
+                    "last_body": (last[0]["body"] or "") if last else "",
+                    "last_created": parse_github_time(last[0].get("createdAt")) if last else None,
+                }
+            )
+        if not connection["pageInfo"]["hasNextPage"]:
+            return threads
+        cursor = connection["pageInfo"]["endCursor"]
+
+
+def resolve_addressed_threads(pr_number, since):
+    """Resolve the review threads /pr-cleanup reported as addressed, and return how many it resolved.
+
+    Called only after the run's push is confirmed, with `since` the run's start in epoch seconds. A
+    listed thread stays open if it is already resolved, or if its newest comment is not a bot reply
+    from this run (is_bot_reply_since()): a reviewer who has answered since may not agree the fix is
+    done. Best effort: the fixes have landed, so a GitHub error here is logged rather than marking
+    the run failed.
+    """
+    wanted = read_resolved_threads()
+    if not wanted:
+        return 0
+    try:
+        threads = fetch_review_threads(pr_number)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
+        print(f"[cleanup-pr] PR #{pr_number}: could not list review threads to resolve: {exc}", flush=True)
+        return 0
+    resolved = 0
+    for thread in threads:
+        if thread["resolved"] or thread["first_comment_id"] not in wanted:
+            continue
+        if not is_bot_reply_since(thread, since):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has no bot reply from this run as its newest comment, leaving it open", flush=True)
+            continue
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={RESOLVE_THREAD_MUTATION}", "-f", f"id={thread['id']}"], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            resolved += 1
+        else:
+            print(f"[cleanup-pr] PR #{pr_number}: could not resolve thread on comment {thread['first_comment_id']}: {result.stderr.strip()}", flush=True)
+    print(f"[cleanup-pr] PR #{pr_number}: resolved {resolved} of {len(wanted)} addressed review thread(s)", flush=True)
+    return resolved
+
+
 def process_new_issue(issue, state):
     """Triage one new issue. Returns False when the caller should stop for this poll cycle.
 
@@ -2305,7 +2521,9 @@ def process_bot_cleanup_pr(pr):
     """Run the BOT_CLEANUP flow for one PR: address review feedback and CI failures,
     then remove the trigger label. A failed run swaps to BOT_FAILED instead, with an
     explanatory comment - and so does one that exits 0 having left its work uncommitted
-    or unpushed (see unfinished_cleanup_reason()).
+    or unpushed (see unfinished_cleanup_reason()). A finished run then has its addressed
+    review threads resolved (see resolve_addressed_threads()), since an unresolved thread
+    blocks the merge.
 
     A PR still carrying BOT_REVIEW is left alone, label and all: the cleanup acts on the
     review's findings, so the review goes first and a later poll picks this PR up again.
@@ -2321,17 +2539,31 @@ def process_bot_cleanup_pr(pr):
         return
     sync_repo()
     reset_scratch()
+    force = has_force_label(pr.get("labels"))
+    started = time.time()
     try:
-        cleanup_pr(pr_number)
+        if force:
+            cleanup_pr(pr_number, force=True)
+        else:
+            cleanup_pr(pr_number)
     except subprocess.CalledProcessError as exc:
         print(f"[cleanup-pr] PR #{pr_number}: cleanup failed: {exc}", flush=True)
         mark_pr_cleanup_failed(pr_number, exc=exc)
+        return
+    finally:
+        if force:
+            remove_force_label("pr", pr_number)
+    blocked = read_claim_blocked()
+    if blocked:
+        print(f"[cleanup-pr] PR #{pr_number}: claimed by {blocked.get('holder')}, not started", flush=True)
+        mark_pr_cleanup_claimed(pr_number, blocked)
         return
     reason = unfinished_cleanup_reason()
     if reason:
         print(f"[cleanup-pr] PR #{pr_number}: exited cleanly but did not finish - {reason}", flush=True)
         mark_pr_cleanup_failed(pr_number, reason)
         return
+    resolve_addressed_threads(pr_number, started)
     remove_pr_cleanup_label(pr_number)
 
 

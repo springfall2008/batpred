@@ -75,7 +75,10 @@ The dashboard auto-refreshes every 30 seconds and contains the following section
 The System Health row includes a **Data Age** card, showing how many days of historical load data (`load_today`) Predbat was able to retrieve from Home Assistant, going back from now. This is a measure of how much history is *available*, not how stale the latest reading is - a higher number generally means better load forecasting, since day-of-week weighted forecasts (the `days_previous` setting) need enough history to match against. The card is only flagged as a warning when the retrieved depth falls short of what your `days_previous` configuration actually needs (shown in the "need Xd" sub-label) - for example, if `days_previous` includes `7`, Predbat needs at least 7 days of history, and a shortfall usually means Home Assistant's recorder purged old data before Predbat could read it, or a load sensor is newly added.
 - **Battery Status** - shows battery SoC doughnut and power meters for current battery charge, discharge, house load, PV, grid import and grid export
 - **Energy Today** - shows total energy today for house load, grid import, grid export and PV generation
-- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat
+- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
+A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
+A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -245,7 +248,17 @@ leaving the key box empty when you edit one keeps the key already in the file, s
 cannot wipe your credentials. See [AI Chat Agent](apps-yaml.md#ai-chat-agent) for the file format
 if you would rather edit it by hand.
 
-Below the providers are the agent's three permission toggles - **Confirm writes**, **Web search**
+Below the providers is a **System context** box. Describe your installation there - the solar
+array, battery, inverter, car charger and any sensor names worth knowing - and the model can use
+that description to interpret your setup instead of guessing from entity names alone. It is sent
+to the provider on every turn of a conversation that has it switched on, so do not put API keys or
+passwords in it. **Save to apps.yaml** writes it alongside the providers and restarts Predbat as
+usual. The **System context** checkbox in the footer decides whether the conversation you are
+reading includes it: new chats default to on, the choice is remembered per conversation, and
+changing it takes effect from your next message rather than restarting anything. See
+[System context](apps-yaml.md#system-context) for an example and what works well in the text.
+
+Below that are the agent's three permission toggles - **Confirm writes**, **Web search**
 and **HA state access**. They are the same switches as `switch.predbat_chat_confirm_writes`,
 `switch.predbat_chat_web_search` and `switch.predbat_ai_ha_state_enable` under
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which

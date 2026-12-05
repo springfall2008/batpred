@@ -2135,6 +2135,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             inverters.append(
                 inverter_record(
                     "sunsynk:{}".format(sn),
+                    connection="cloud",
                     inverter_type="SunsynkCloud",
                     composition="direct",
                     serials=members if len(members) > 1 else None,

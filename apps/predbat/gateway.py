@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 import traceback
-from utils import calc_percent_limit, export_mode_of, export_target_of, export_power_of, parse_car_plan_windows, in_car_plan_window, strptime_aware
+from utils import calc_percent_limit, export_mode_of, export_target_of, export_power_of, parse_car_plan_windows, in_car_plan_window, strptime_aware, givenergy_model_is_hybrid
 from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR
 import pytz as _pytz
 
@@ -88,6 +88,13 @@ _EV_START_BLOCKED_STATUSES = frozenset({"Unavailable", "Faulted", "Offline"})
 # schedule write switch sends it. One nobody sends (a manual edit with no press) is dropped
 # after this long, so the selects show the Hub's own schedule again (seconds).
 _STAGED_EXPIRY_SECONDS = 600
+
+# oauth-refresh answers from its stored MQTT token while that token has not reached its own expiry
+# (GH#6284), so asking again straight away only gets the same token back. After a reply carrying the
+# token already held, the next refresh waits this long, doubled for each repeat up to the cap (seconds).
+# The wait ends early once the held token expires, when a real refresh can succeed.
+_SAME_TOKEN_REFRESH_BACKOFF = 5 * 60
+_SAME_TOKEN_REFRESH_BACKOFF_MAX = 30 * 60
 
 # Sends of one schedule-write command before it is given up as unanswered, one per
 # _COMMAND_ACK_WINDOW, and how often the commit looks for its ack (seconds)
@@ -537,6 +544,8 @@ class GatewayMQTT(ComponentBase):
         self._last_plan_timezone = None
         self._plan_version = 0
         self._refresh_in_progress = False
+        self._same_token_count = 0  # refreshes in a row that handed back the MQTT token already held
+        self._token_refresh_after = 0  # wall-clock epoch before which an unexpired token is not refreshed again
         self._error_count = 0
 
         # Entity naming prefix
@@ -2368,6 +2377,13 @@ class GatewayMQTT(ComponentBase):
         record listing the battery units it fronts. A battery-less unit counted for PV gets a solar-only
         record with its generation and no inverter type (spec D12).
 
+        An "ems" or "gateway" record always reports `hybrid` False: a GivEnergy Gateway fronts All-in-Ones or AC3s
+        and an EMS AC-coupled inverters, none of them hybrid (GE Cloud reports the same topology the same way). A
+        direct unit reports it from its own inv.model by GE Cloud's rule (utils.givenergy_model_is_hybrid), and
+        leaves it out when that says neither - the hub can report a network-scan name ("GivEnergy <dongle serial>")
+        rather than a model class - so the user's switch is kept. The solar-only records carry none. The discovery
+        coordinator sets inverter_hybrid from it.
+
         Every OCPP EV charger the hub reports is a chargers record with a stub car (the charger knows
         nothing about the vehicle), keyed "gateway:evc:{charge point id}", whether or not
         gateway_evc_automatic wires it (_discovery_ev_records()).
@@ -2403,9 +2419,17 @@ class GatewayMQTT(ComponentBase):
                 info["vendor"] = "GivEnergy"
             if inv.model:
                 info["model"] = inv.model
+            # hybrid: a GivEnergy Gateway fronts All-in-Ones or AC3s and an EMS AC-coupled inverters, none of them hybrid,
+            # so a coordinator record is never hybrid (as GE Cloud reports the same topology). A direct unit is judged from
+            # its own model, and left out when that says neither - the hub can report a network-scan name, not a class.
+            if composition != "direct":
+                hybrid = False
+            else:
+                hybrid = givenergy_model_is_hybrid(inv.model)
             inverters.append(
                 inverter_record(
                     "gateway:{}".format(inv.serial),
+                    connection="local",
                     inverter_type="GWMQTT",
                     composition=composition,
                     serials=fronted if composition != "direct" else None,
@@ -2415,6 +2439,7 @@ class GatewayMQTT(ComponentBase):
                     info=info,
                     ratings=self._discovery_ratings(inv),
                     entities=self._discovery_entities(inv, index, len(driven)),
+                    hybrid=hybrid,
                 )
             )
         for serial in sorted(pv_only):
@@ -2428,7 +2453,7 @@ class GatewayMQTT(ComponentBase):
             info = {"vendor": "GivEnergy"} if inv.type in GIVENERGY_INVERTER_TYPES else {}
             if inv.model:
                 info["model"] = inv.model
-            inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
+            inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", connection="local", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
         return {"automatic": not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
 
     def _discovery_ev_records(self, status):
@@ -2756,23 +2781,8 @@ class GatewayMQTT(ComponentBase):
         self.set_arg("ge_cloud_data", False)
         self.set_arg("ge_cloud_direct", False)
 
-        # AC-coupled vs hybrid: mirror gecloud — if any battery inverter reports an
-        # AC / AIO / All-in-One model, the system is AC-coupled, so turn the PredBat
-        # hybrid switch off; a Hybrid/HV unit turns it on. Needs the gateway firmware
-        # to report inv.model; left untouched on older firmware that omits it (empty).
-        ac_coupled = False
-        model_name = ""
-        for inv in candidate_aios:
-            model = (inv.model or "").lower()
-            if model:
-                model_name = inv.model
-                if ("ac" in model) or ("aio" in model) or ("all-in-one" in model):
-                    ac_coupled = True
-                    break
-        if model_name:
-            hybrid_entity = f"switch.{self.prefix}_inverter_hybrid"
-            self.set_state_wrapper(hybrid_entity, "off" if ac_coupled else "on")
-            self.log(f"Info: GatewayMQTT: model '{model_name}' -> ac_coupled={ac_coupled}, set {hybrid_entity} {'off' if ac_coupled else 'on'}")
+        # AC-coupled vs hybrid is not set here: build_discovery() reports hybrid on each record from
+        # inv.model and the discovery coordinator sets the inverter_hybrid switch from the records
 
         # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
         # inverter config so a failure here never blocks battery control.
@@ -4248,14 +4258,24 @@ class GatewayMQTT(ComponentBase):
         if not self._is_auth_failure(error):
             return False
         self.log("Info: GatewayMQTT: Broker rejected auth — refreshing MQTT token before reconnect")
-        return await self._do_token_refresh()
+        return await self._do_token_refresh(reason="mqtt_auth_rejected")
 
-    def _apply_refresh_response(self, data):
-        """Apply an oauth-refresh JSON reply to the in-memory token. Returns success."""
+    def _apply_refresh_response(self, data, rejected_token=None):
+        """Apply an oauth-refresh JSON reply to the in-memory token. Returns success.
+
+        rejected_token is the token the broker just refused, when the refresh was forced by that; a
+        reply carrying the same token is not a refresh and is reported as a failure (GH#6284).
+        """
         if not data.get("success"):
             self.log(f"Warn: GatewayMQTT: Token refresh failed: {data.get('error', 'unknown')}")
             return False
 
+        if rejected_token and data["access_token"] == rejected_token:
+            backoff = self._back_off_same_token()
+            self.log(f"Warn: GatewayMQTT: Token refresh after an auth rejection returned the same token the broker refused, next refresh in {backoff}s")
+            return False
+
+        unchanged = data["access_token"] == self.mqtt_token
         self.mqtt_token = data["access_token"]
         if data.get("expires_at"):
             try:
@@ -4266,33 +4286,60 @@ class GatewayMQTT(ComponentBase):
                     self.mqtt_token_expires_at = dt.timestamp()
             except (ValueError, AttributeError):
                 self.mqtt_token_expires_at = 0
-        self.log("Info: GatewayMQTT: MQTT token refreshed")
+        if unchanged:
+            backoff = self._back_off_same_token()
+            self.log(f"Info: GatewayMQTT: Token refresh returned the token already held, next refresh in {backoff}s")
+        else:
+            self._same_token_count = 0
+            self._token_refresh_after = 0
+            self.log("Info: GatewayMQTT: MQTT token refreshed")
         return True
 
-    async def _do_token_refresh(self):
+    def _back_off_same_token(self):
+        """Hold off the next token refresh after a reply carrying the token already held (GH#6284); returns the wait in seconds."""
+        self._same_token_count += 1
+        backoff = min(_SAME_TOKEN_REFRESH_BACKOFF * (2 ** (self._same_token_count - 1)), _SAME_TOKEN_REFRESH_BACKOFF_MAX)
+        self._token_refresh_after = self.wall_time() + backoff
+        return backoff
+
+    def _same_token_backoff_active(self, now):
+        """True while the last refresh handed back the token already held and that token has not expired yet."""
+        return now < self._token_refresh_after and self.mqtt_token_expires_at > now
+
+    async def _do_token_refresh(self, reason=None):
         """Refresh the MQTT JWT via the oauth-refresh edge function, unconditionally.
 
         Shared by the proactive near-expiry check and the auth-failure reconnect
-        path. The refresh token is held server-side in instance secrets. Returns
-        True if a new access token was obtained and applied.
+        path. The refresh token is held server-side in instance secrets. reason is
+        set when the broker rejected the token, so the request asks for a forced
+        refresh and a reply with the same token counts as a failure. Returns True
+        if a new access token was obtained and applied.
         """
         if not HAS_AIOHTTP:
             return False
+        from oauth_mixin import refresh_hook_kwargs  # here, not at module top: oauth_mixin needs aiohttp, which this module treats as optional
 
         if self._refresh_in_progress:
             return False
 
+        if self._same_token_backoff_active(self.wall_time()):
+            # Both callers land here: the proactive near-expiry check every cycle and the reconnect loop's forced refresh
+            if reason:
+                self.log(f"Warn: GatewayMQTT: the last token refresh returned the token already held, not asking again for {int(self._token_refresh_after - self.wall_time())}s")
+            return False
+
         self._refresh_in_progress = True
+        rejected_token = self.mqtt_token if reason else None
         try:
             instance_id = self.args.get("user_id", "") if isinstance(self.args, dict) else ""
 
             refresh_provider = getattr(getattr(self, "base", None), "oauth_refresh_provider", None)
             if refresh_provider is not None:
-                data = await refresh_provider(instance_id, "predbat_gateway", "")
+                data = await refresh_provider(instance_id, "predbat_gateway", "", **refresh_hook_kwargs(refresh_provider, reason))
                 if data is None:
                     self.log("Warn: GatewayMQTT: Token refresh provider returned no answer")
                     return False
-                return self._apply_refresh_response(data)
+                return self._apply_refresh_response(data, rejected_token=rejected_token)
 
             supabase_url = os.environ.get("SUPABASE_URL", "")
             supabase_key = os.environ.get("SUPABASE_KEY", "")
@@ -4310,6 +4357,9 @@ class GatewayMQTT(ComponentBase):
                 "instance_id": instance_id,
                 "provider": "predbat_gateway",
             }
+            if reason:
+                payload["force"] = True
+                payload["reason"] = reason
 
             self.log("Info: GatewayMQTT: Refreshing MQTT token")
 
@@ -4322,7 +4372,7 @@ class GatewayMQTT(ComponentBase):
 
                     data = await response.json()
 
-            return self._apply_refresh_response(data)
+            return self._apply_refresh_response(data, rejected_token=rejected_token)
 
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             self.log(f"Warn: GatewayMQTT: Token refresh network error: {e}")

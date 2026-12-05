@@ -802,7 +802,10 @@ def _plan(export_rate, switch=True, publish_calls=None, octopus=False, planned=f
         plan_predbat.car_charging_from_battery = False
         plan_predbat.car_energy_reported_load = True
         plan_predbat.car_charging_loss = 1.0
-        plan_predbat.prediction_kernel_enable = False
+        # The C++ kernel, as a live plan runs it. The Python engine's cancel branch is covered by the
+        # _engine_scenario tests above and kept equal to the kernel's by kernel_parity; on the Python engine
+        # these full plans took about 6x as long (35s against 6s), a fifth of the quick suite
+        plan_predbat.prediction_kernel_enable = True
         plan_predbat.calculate_best_export = True
         plan_predbat.args["threads"] = 0
         plan_predbat.plan_valid = False
@@ -851,7 +854,6 @@ def _exports_over_slot(plan_predbat):
 def test_valuation_saving_session_wins():
     """A 200p export over a 7p car slot beats buying the 10 kWh back at 33p (30p plus the margin), and the plan charges exactly that."""
     plan_predbat, slots = _plan(200.0)
-    assert plan_predbat.prediction.kernel_handle == 0
     assert _exports_over_slot(plan_predbat), "no target export over the slot: {}".format(list(zip(plan_predbat.export_window_best, plan_predbat.export_limits_best)))
     plan = (plan_predbat.charge_limit_best, plan_predbat.charge_window_best, plan_predbat.export_window_best, plan_predbat.export_limits_best)
     assert cancelled_mask(slots, plan[2], plan[3]) == 1
