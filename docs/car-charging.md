@@ -660,7 +660,7 @@ Predbat then registers each charger on the account as a car and sets **car_charg
 
 See [Wallbox Charger](components.md#wallbox-charger-wallbox) for the entities it publishes and how Predbat-led charging behaves.
 
-Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way.
+Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way, and an Ohme, Hypervolt or Zappi can be too; see [Holding the charger off](#holding-the-charger-off).
 
 If you would rather use the Home Assistant Wallbox integration, see [Wallbox Pulsar](devices.md#wallbox-pulsar).
 
@@ -1124,9 +1124,9 @@ With a 7p slot and a 30p peak that is about 26p for each kWh the car gives up, s
 
 Which slots can be cancelled:
 
-- Slots of a Predbat-led car, as Predbat's own car plan drives its charger and leaving the slot out is enough.
-- Slots of a car whose charger Predbat can hold off, whoever plans its slots (Octopus Intelligent included). Today that is a Wallbox, see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox).
-- Any other car keeps its slots, and no export is planned over them.
+- Every car's slots, whoever plans them. A Predbat-led car's charger follows Predbat's own car plan, so leaving the slot out is enough.
+For an Octopus Intelligent car something has to hold the charger off: Predbat does for the chargers it can, and for any other your own automation must; see [Holding the charger off](#holding-the-charger-off).
+- A car on a charger whose integration has guest charging switched on is never cancelled, as it is someone else's car.
 - A car that is already charged to its limit is never cancelled, as giving up its slot would cost the plan nothing and any export would do it. A charger already holding it off still holds it until the hold ends.
 - An export that overlaps any part of a slot cancels the whole slot. Only a full export cancels: freeze export and idle windows never do.
 - The optimiser's levels pass and freeze export never cancel a slot; the detailed passes that follow can. Freeze export is never planned over a car slot, as it would hold the battery without cancelling the slot.
@@ -1138,9 +1138,54 @@ What a cancellation looks like:
 
 - **binary_sensor.predbat_car_charging_slot** (and **binary_sensor.predbat_car_charging_slot_1** etc. for further cars) leaves a cancelled slot out of its `planned` attribute and its `kwh` and `cost` totals, and lists it in a `cancelled_for_export` attribute instead, as a `start` and `end` in the same format as `planned`.
 The sensor stays off during a cancelled slot, so a Predbat-led charger does not start, and a charger that can hold the car off reads the attribute to do so.
+- **binary_sensor.predbat_car_charging_cancelled** (and **binary_sensor.predbat_car_charging_cancelled_1** etc. for further cars) is on while one of the car's cancelled slots is under way.
+Its `cancelled_for_export` attribute lists the same windows, and `next_start` and `next_end` give the cancelled slot under way, or else the next one. It is the sensor to automate a charger Predbat does not control with.
 - The sensor is also refreshed when new data is fetched, just before the plan is calculated. That refresh only keeps cancellations the plan has already made: a slot whose times have changed since, such as a dispatch Octopus has re-cut or extended, is listed in `planned` until the plan has looked at it again.
 - The plan table shows the slot's car kWh as cancelled, with a "?".
 - Predbat does not hold the house battery for the car during a cancelled slot, as the car is not charging.
+
+#### Holding the charger off
+
+Cancelling only helps if the car really does not charge. For a Predbat-led car that follows from the plan.
+An Octopus Intelligent car is charged by Octopus, so the charger has to be held off for the cancelled slot.
+
+| Charger | Predbat-led car | Octopus Intelligent car | Tested on real hardware |
+| ------- | --------------- | ----------------------- | ----------------------- |
+| Wallbox | the slot is left out of the plan | switched off OCPP, then paused; switched back at the end | Yes, with Octopus Intelligent |
+| Ohme | the slot is left out of the plan | paused; resumed at the end only if Predbat paused it | No |
+| Hypervolt | the slot is left out of the plan | stopped; let charge again at the end only if Predbat stopped it | No |
+| myenergi Zappi | the slot is left out of the plan | set to Stopped; put back in its own mode at the end (Eco+ in place of Fast) | No |
+| GivEnergy EV charger | the slot is left out of the plan | not used with Octopus Intelligent | n/a |
+| Any other charger | your automation on **binary_sensor.predbat_car_charging_slot** | your automation on **binary_sensor.predbat_car_charging_cancelled** | n/a |
+
+- Predbat holds a charger from 5 minutes before the cancelled slot until its end, whether or not Predbat-led control (`<charger>_control`) is on. The Hypervolt and Zappi need their automatic configuration on (`hypervolt_automatic`, `myenergi_automatic` with the Zappi), which is what ties each charger to its car, and myenergi needs `myenergi_enable_controls`.
+- **Untested:** only the Wallbox has been tried with Octopus Intelligent on real hardware. For the Ohme, Hypervolt and Zappi it is not known whether Octopus overrides the stop during a dispatch, or whether it starts the charge again after the hand-back. Watch the first few cancellations, and please report how it went.
+- **A charger Predbat does not control:** Predbat does nothing to it. With **car_charging_cancel_for_export** on, the plan still cancels the car's slots, so you must hold the charger off yourself, or the car charges anyway while the battery exports and the cancellation saves nothing. If you upgraded with the switch on and an Octopus Intelligent car on such a charger, add the automation or turn the switch off.
+
+An automation for a charger Predbat does not control, pausing it during a cancelled slot:
+
+```yaml
+alias: Hold the car off for a Predbat export
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.predbat_car_charging_cancelled
+actions:
+  - if:
+      - condition: state
+        entity_id: binary_sensor.predbat_car_charging_cancelled
+        state: "on"
+    then:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.my_charger_charging
+    else:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.my_charger_charging
+mode: single
+```
+
+Replace `switch.my_charger_charging` with whatever pauses and resumes your charger. The sensor is updated each time the plan runs, every 5 minutes.
 
 #### Cancelling for a high export rate
 
@@ -1345,7 +1390,7 @@ e.g. you are using Intelligent Octopus or you use the car slots in Predbat to co
 
   *Note:* If **switch.predbat_car_energy_reported_load** is set to Off (car outside the CT clamp), this setting has no effect as the battery cannot supply the car directly. Predbat will automatically treat the car as being supplied from the grid/export.
 
-- **switch.predbat_car_charging_cancel_for_export** (default Off) - lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back at the peak rate - see [Cancelling a car slot for an export](#cancelling-a-car-slot-for-an-export).
+- **switch.predbat_car_charging_cancel_for_export** (default Off) - lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back at the peak rate - see [Cancelling a car slot for an export](#cancelling-a-car-slot-for-an-export). For an Octopus Intelligent car on a charger Predbat does not control, automate the charger with **binary_sensor.predbat_car_charging_cancelled** - see [Holding the charger off](#holding-the-charger-off).
 - **input_number.predbat_car_charging_cancel_export_rate** (default 0) - the lowest export rate, in pence per kWh, at which a car slot may be cancelled. Above 0, the car's energy is counted as bought back at about the car slots' own price - see [Cancelling for a high export rate](#cancelling-for-a-high-export-rate).
 
 - **input_number.predbat_car_charging_loss** gives the percentage amount of energy lost when charging the car (load in the home vs energy added to the battery).
