@@ -1007,14 +1007,16 @@ class CarChargerControl:
             self.base.car_force_hold_until = hold_until
 
     def charger_control_publish_holdable(self, wanted, chargers, car_count):
-        """Tell the planner which cars this component can force-hold off, so it may cancel their slots for an export.
+        """Tell the planner which cars this component can force-hold off, and which are a guest's, whose slots are never cancelled.
 
-        Unlike car_force_hold_until a base without the dict is tolerated, as every charger component publishes this
+        Unlike car_force_hold_until a base without the dicts is tolerated, as every charger component publishes this
         each tick, switch on or off, so it runs against every component test's own base - most never plan for cars.
         """
         with FORCE_HOLD_PUBLISH_LOCK:
             current = getattr(self.base, "car_force_holdable", None) or {}
+            current_guest = getattr(self.base, "car_charging_guest", None) or {}
             holdable = dict(current)
+            guest = dict(current_guest)
             name = self.charger_control_log_name
             served = set()
             for car_n, (_key, handle) in enumerate(chargers[:car_count]):
@@ -1023,11 +1025,19 @@ class CarChargerControl:
                     holdable[car_n] = name
                 elif holdable.get(car_n) == name:
                     del holdable[car_n]
-            # A car beyond the chargers or num_cars is no longer ours to hold
+                if self.charger_control_guest:
+                    guest[car_n] = name
+                elif guest.get(car_n) == name:
+                    del guest[car_n]
+            # A car beyond the chargers or num_cars is no longer ours to hold, nor a guest's on our charger
             for car_n in [car_n for car_n, owner in holdable.items() if owner == name and car_n not in served]:
                 del holdable[car_n]
+            for car_n in [car_n for car_n, owner in guest.items() if owner == name and car_n not in served]:
+                del guest[car_n]
             if holdable != current:
                 self.base.car_force_holdable = holdable
+            if guest != current_guest or not hasattr(self.base, "car_charging_guest"):
+                self.base.car_charging_guest = guest
 
     def charger_control_stopped(self):
         """The component is stopping: tell the planner it can no longer hold any car off, as only its tick would otherwise."""

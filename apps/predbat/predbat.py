@@ -635,6 +635,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_planned_by_predbat = set()
         # Cars a charger component can force-hold off: car_n -> the component's log name
         self.car_force_holdable = {}
+        # Cars on a charger whose component has guest charging on: car_n -> the component's log name. Never cancelled
+        self.car_charging_guest = {}
         # (car_n, index) of the car slots an export may cancel this cycle, see calculate_plan()
         self.car_cancel_keys = frozenset()
         # car_n -> (start, end) of the car slots the plan cancels for an export, set by publish_car_plan()

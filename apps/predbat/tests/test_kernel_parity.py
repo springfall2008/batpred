@@ -159,6 +159,7 @@ SCENARIO_STATE_ATTRS = [
     "end_record",
     "car_planned_by_predbat",
     "car_force_holdable",
+    "car_charging_guest",
     "car_force_hold_until",
     "rate_import_saving_minutes",
     "rate_max_base",
@@ -400,6 +401,7 @@ def apply_random_car_cancel(my_predbat, rng):
     enable = my_predbat.num_cars > 0 and rng.random() < 0.3
     set_car_cancel_switch(my_predbat, enable)
     set_car_cancel_export_rate(my_predbat, 0.0)
+    my_predbat.car_charging_guest = {}
     if not enable:
         return None, None
 
@@ -444,6 +446,8 @@ def apply_random_car_cancel(my_predbat, rng):
     # Sometimes an export rate threshold, which drops slots below it and sets the buy-back price. Drawn last, so the
     # draws above stay as they were for every seed
     set_car_cancel_export_rate(my_predbat, rng.choice([0.0, 0.0, round(rng.uniform(5, 40), 1)]))
+    # Every car is cancellable but a guest's, so sometimes one car is a guest's. Drawn last, as the threshold is
+    my_predbat.car_charging_guest = {rng.randrange(num_cars): "Fake"} if rng.random() < 0.3 else {}
 
     car_slots_model = my_predbat.car_charging_slots_model()
     return car_slots_model, build_car_cancel_table(my_predbat, car_slots_model, my_predbat.car_cancel_slots())
@@ -1044,6 +1048,7 @@ def car_cancel_edge_cases(my_predbat):
         "car_charging_now_slots": [[], [], [], []],
         "car_planned_by_predbat": {0},
         "car_force_holdable": {},
+        "car_charging_guest": {},
         "car_force_hold_until": {},
         "rate_import_saving_minutes": set(),
         "rate_max_base": 30.0,

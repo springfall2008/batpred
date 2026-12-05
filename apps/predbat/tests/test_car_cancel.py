@@ -102,21 +102,60 @@ def _set_switch(my_predbat, value):
 
 
 def test_car_cancellable_cars(my_predbat):
-    """Only with the switch on, and then Predbat-led plus holdable cars."""
-    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable")
+    """Only with the switch on, and then every car - Predbat-led, holdable or neither."""
+    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
     saved = {name: getattr(my_predbat, name) for name in names}
     saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
     try:
-        my_predbat.num_cars = 2
+        my_predbat.num_cars = 3
         my_predbat.car_planned_by_predbat = {0}
         my_predbat.car_force_holdable = {1: "Fake"}
+        my_predbat.car_charging_guest = {}
         _set_switch(my_predbat, False)
         assert my_predbat.car_cancellable_cars() == set()
         assert my_predbat.car_cancel_slots() == []
         _set_switch(my_predbat, True)
-        assert my_predbat.car_cancellable_cars() == {0, 1}
+        assert my_predbat.car_cancellable_cars() == {0, 1, 2}
         my_predbat.num_cars = 0
         assert not my_predbat.car_cancel_enabled()
+    finally:
+        _set_switch(my_predbat, saved_switch)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
+def test_every_car_cancellable(my_predbat):
+    """A car neither Predbat-led nor on a charger Predbat can hold is cancellable too: the user's automation holds it."""
+    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
+    saved = {name: getattr(my_predbat, name) for name in names}
+    saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
+    try:
+        my_predbat.num_cars = 3
+        my_predbat.car_planned_by_predbat = {0}
+        my_predbat.car_force_holdable = {}
+        my_predbat.car_charging_guest = {}
+        _set_switch(my_predbat, True)
+        assert my_predbat.car_cancellable_cars() == {0, 1, 2}, my_predbat.car_cancellable_cars()
+        _set_switch(my_predbat, False)
+        assert my_predbat.car_cancellable_cars() == set()
+    finally:
+        _set_switch(my_predbat, saved_switch)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
+def test_guest_car_not_cancellable(my_predbat):
+    """A car whose charger component has guest charging on is someone else's, so its slots are left alone."""
+    names = ("num_cars", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest")
+    saved = {name: getattr(my_predbat, name) for name in names}
+    saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
+    try:
+        my_predbat.num_cars = 2
+        my_predbat.car_planned_by_predbat = set()
+        my_predbat.car_force_holdable = {}
+        my_predbat.car_charging_guest = {1: "Fake"}
+        _set_switch(my_predbat, True)
+        assert my_predbat.car_cancellable_cars() == {0}, my_predbat.car_cancellable_cars()
     finally:
         _set_switch(my_predbat, saved_switch)
         for name, value in saved.items():
@@ -288,17 +327,21 @@ def test_export_rate_negative_is_zero(my_predbat):
                 my_predbat.args[EXPORT_RATE_SETTING] = saved
 
 
-GATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
+GATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_charging_guest", "car_force_hold_until", "minutes_now", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
 
 
 def _gate_setup(my_predbat, slots, planned, switch=True):
-    """Set up cars, car slots and one export window over minutes 60 to 90 and fill in the cancel keys as calculate_plan does."""
+    """
+    Set up cars, car slots and one export window over minutes 60 to 90 and fill in the cancel keys as calculate_plan does.
+    planned False makes the car uncancellable, as a guest's car on a charger with guest charging on.
+    """
     my_predbat.num_cars = 1
     my_predbat.minutes_now = 0
     my_predbat.car_charging_now_slots = [[]]
     my_predbat.car_charging_slots = [slots]
     my_predbat.car_planned_by_predbat = {0} if planned else set()
     my_predbat.car_force_holdable = {}
+    my_predbat.car_charging_guest = {} if planned else {0: "Fake"}
     my_predbat.car_force_hold_until = {}
     my_predbat.car_charging_from_battery = False
     my_predbat.export_window_best = [{"start": 60, "end": 90, "average": 10.0}]
@@ -334,7 +377,7 @@ def test_gate_relaxed_for_cancellable(my_predbat):
 
 
 def test_gate_blocked_for_uncancellable(my_predbat):
-    """A car that is neither Predbat-led nor holdable still blocks the export window."""
+    """A car that cannot be cancelled - a guest's - still blocks the export window."""
     assert not _gate_run(my_predbat, [_slot(60, 90)], False)
 
 
@@ -433,6 +476,37 @@ def test_force_hold_tick_publishes_holdable():
     component.chargers[0].can_force = False
     run_async(component.charger_control_force_hold_tick(now))
     assert base.car_force_holdable == {}
+
+
+def test_guest_published_and_cleared():
+    """The component publishes the cars it serves while guest charging is on, and clears only its own when it goes off or stops."""
+    component = FakeComponent([FakeCharger("a")])
+    name = component.charger_control_log_name
+    base = component.base
+    base.car_force_holdable = {}
+    base.car_charging_guest = {}
+    now = None
+    component.charger_control_guest = True
+    run_async(component.charger_control_force_hold_tick(now))
+    assert base.car_charging_guest == {0: name}, base.car_charging_guest
+    assert base.car_force_holdable == {}, "a guest's car is not held"
+    component.charger_control_guest = False
+    run_async(component.charger_control_force_hold_tick(now))
+    assert base.car_charging_guest == {}, base.car_charging_guest
+    # Another component's guest entry is left alone
+    base.car_charging_guest = {0: "Other"}
+    run_async(component.charger_control_force_hold_tick(now))
+    assert base.car_charging_guest == {0: "Other"}, base.car_charging_guest
+    # Stopping the component clears its own
+    base.car_charging_guest = {}
+    component.charger_control_guest = True
+    run_async(component.charger_control_force_hold_tick(now))
+    component.charger_control_stopped()
+    assert base.car_charging_guest == {}, base.car_charging_guest
+    # A base without the dict is tolerated, as for car_force_holdable
+    del base.car_charging_guest
+    run_async(component.charger_control_force_hold_tick(now))
+    assert base.car_charging_guest == {0: name}
 
 
 # ---------------------------------------------------------------------------
@@ -538,6 +612,7 @@ def _scenario_values(num_cars, soc_kw):
         "car_charging_now_slots": [[] for _ in range(num_cars)],
         "car_planned_by_predbat": {0},
         "car_force_holdable": {},
+        "car_charging_guest": {},
         "car_force_hold_until": {},
         "iboost_enable": False,
         "iboost_next": 0,
@@ -637,8 +712,9 @@ def test_revert_inside_offpeak(my_predbat):
 
 
 def test_revert_other_car_trusted(my_predbat):
-    """Another car's uncancellable dispatch over the same half hour keeps the 7p for everyone."""
+    """Another car's uncancellable dispatch - a guest's - over the same half hour keeps the 7p for everyone."""
     with _engine_scenario(my_predbat, num_cars=2):
+        my_predbat.car_charging_guest = {1: "Fake"}
         my_predbat.car_charging_slots = [[_car(1080, 1110)], [_car(1080, 1110, kwh=2.0)]]
         _dispatch_rates(my_predbat, 1080, 1110)
         result, table = _predict(my_predbat, [{"start": 1080, "end": 1110}])
@@ -1247,15 +1323,18 @@ def _car_sensor(plan_predbat):
     return plan_predbat.dashboard_values["binary_sensor." + plan_predbat.prefix + "_car_charging_slot"]["attributes"]
 
 
-def test_neither_car_never_cancelled():
-    """A car on an Octopus dispatch with no charger that can hold it is never cancelled, even for a saving session."""
+def test_neither_car_now_cancelled():
+    """
+    A car on an Octopus dispatch with no charger Predbat can hold is cancelled for a saving session too, and published:
+    the user's own automation on binary_sensor.predbat_car_charging_cancelled holds the charger off.
+    """
     plan_predbat, slots = _plan(200.0, octopus=True, planned=frozenset())
-    assert slots == [], slots
-    # The battery hold for the car would also make such an export worthless, so check the gate itself
-    assert plan_predbat.hit_uncancellable_car_window(*PLAN_SLOT)
-    assert not _exports_over_slot(plan_predbat), "a target export over the slot: {}".format(list(zip(plan_predbat.export_window_best, plan_predbat.export_limits_best)))
-    assert plan_predbat.car_cancelled_for_export_windows() == {}
-    assert _car_sensor(plan_predbat)["cancelled_for_export"] == []
+    assert [(slot.car_n, slot.start, slot.end) for slot in slots] == [(0, PLAN_SLOT[0], PLAN_SLOT[1])], slots
+    assert not plan_predbat.hit_uncancellable_car_window(*PLAN_SLOT)
+    assert _exports_over_slot(plan_predbat), "no target export over the slot: {}".format(list(zip(plan_predbat.export_window_best, plan_predbat.export_limits_best)))
+    assert plan_predbat.car_cancelled_for_export_windows() == {0: [PLAN_SLOT]}
+    start, end = (plan_predbat.time_abs_str(minute) for minute in PLAN_SLOT)
+    assert _car_sensor(plan_predbat)["cancelled_for_export"] == [{"start": start, "end": end}], _car_sensor(plan_predbat)
 
 
 def test_holdable_car_cancelled():
@@ -1581,6 +1660,8 @@ def run_car_cancel_tests(my_predbat):
     test_cancelled_mask()
     test_cancelled_windows()
     test_car_cancellable_cars(my_predbat)
+    test_every_car_cancellable(my_predbat)
+    test_guest_car_not_cancellable(my_predbat)
     test_car_cancel_slots(my_predbat)
     test_full_car_not_cancellable(my_predbat)
     test_export_rate_zero_unchanged(my_predbat)
@@ -1598,6 +1679,7 @@ def run_car_cancel_tests(my_predbat):
     test_gate_cap(my_predbat)
     test_levels_and_freeze_unchanged(my_predbat)
     test_force_hold_tick_publishes_holdable()
+    test_guest_published_and_cleared()
     test_revert_outside_offpeak(my_predbat)
     test_revert_inside_offpeak(my_predbat)
     test_revert_other_car_trusted(my_predbat)
@@ -1628,7 +1710,7 @@ def run_car_cancel_tests(my_predbat):
     test_no_freeze_over_cancellable_slot()
     test_plan_republishes_car_plan_only_when_enabled()
     test_cancel_set_consistent()
-    test_neither_car_never_cancelled()
+    test_neither_car_now_cancelled()
     test_holdable_car_cancelled()
     test_publish_cancelled_for_export(my_predbat)
     test_publish_export_rate_gate(my_predbat)

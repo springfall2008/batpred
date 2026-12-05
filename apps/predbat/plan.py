@@ -755,10 +755,15 @@ class Plan:
         return max(threshold, 0.0)
 
     def car_cancellable_cars(self):
-        """The cars whose slots an export may cancel: those Predbat plans and those a charger can force-hold off."""
+        """
+        The cars whose slots an export may cancel: every car, less any on a charger whose component has guest charging
+        on (car_charging_guest), as a guest's car is not ours to plan. A Predbat-led car's charger follows its plan, a
+        charger component holds an Octopus-led car off where it can (car_force_holdable), and for any other charger the
+        user's own automation on binary_sensor.predbat_car_charging_cancelled must.
+        """
         if not self.car_cancel_enabled():
             return set()
-        return self.car_planned_by_predbat | set(self.car_force_holdable)
+        return set(range(self.num_cars)) - set(self.car_charging_guest)
 
     def car_cancel_slots(self, threshold=None):
         """
