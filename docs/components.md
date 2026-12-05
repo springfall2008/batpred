@@ -613,7 +613,8 @@ they are for, for every device including an EMS or Gateway:
   charge gate it turns back on while force charging and, under an EMS, the battery inverters' slot 1 windows it watches.
   These are read at startup and every 12 hours.
 - **All other registers** — read only when there is no full read in storage from the last 7 days, and straight away for
-  a device the hourly device check has just found.
+  a device the hourly device check has just found. When Predbat restarts with an older stored copy it starts from that
+  copy, so the inverter is configured and controlled straight away, and reads the rest within 10 minutes of starting.
 - **Straight away** — the control registers are read again when Predbat leaves read only mode, and when a
   [control failure](output-data.md#control-failure-data) shows the inverter is not doing what Predbat asked (at most once every 4 hours).
   30 minutes after a control failure they are read once more if a slot is still failing, whatever the 4 hours, as a
