@@ -1576,6 +1576,28 @@ class WebInterface(ComponentBase):
                 history = [[curr_record]]
         return history
 
+    def get_power_today(self, entity_id, scale=1.0):
+        """
+        Return today's recorded history of a kW power sensor as {timestamp: kW}, from midnight to now.
+
+        Points are kept 5 minutes apart, the plan's step, so the actual line has the same resolution
+        as the predicted one it continues. scale multiplies each value (-1.0 flips the sign).
+
+        The recorder stores a state only when it changes, so a battery idle for hours has no points
+        in between: each value is held across the gap until the next one (otherwise the line would
+        ramp between them), starting from the last value recorded before midnight, and the current
+        state is added at now so the line reaches the plan rather than stopping at the last change.
+        """
+        history = history_attribute(self.get_history_wrapper(entity_id, 1, required=False), scale=scale)
+        if not history:
+            return {}
+        try:
+            history[self.now_utc.strftime(TIME_FORMAT)] = dp4(float(self.get_state_wrapper(entity_id)) * scale)
+        except (ValueError, TypeError):
+            pass
+        held = prune_today(history, self.now_utc, self.midnight_utc, prune=False, group=5, intermediate=True)
+        return {stamp: value for stamp, value in held.items() if str2time(stamp) >= self.midnight_utc}
+
     def get_entity_attributes(self, entity_id):
         """
         get_entity_attributes returns a list of attribute names for the given entity_id
@@ -3663,12 +3685,22 @@ chart.render();
                 extra_yaxis = {"title": "Inverter SoC (%)", "series_names": inverter_series_names, "decimals": 0, "opposite": True, "min": 0, "max": 100}
             text += self.render_chart(series_data, "kWh", "Battery SoC Prediction", now_str, extra_yaxis=extra_yaxis)
         elif chart == "Power":
+            # The *_best series are the plan, which starts at now. The actual lines are the live sensors
+            # Predbat publishes each cycle, read back from history, so the chart covers today from midnight.
+            # Each actual line shares its plan line's colour, so the two read as one line across now.
+            # grid_power is positive when exporting but grid_power_best (load - battery - pv) is positive
+            # when importing, so the actual grid line is negated to match. There is no actual iBoost line:
+            # Predbat has no iBoost power sensor to read.
             series_data = [
-                {"name": "battery", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "pv", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "grid", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "load", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
-                {"name": "iboost", "data": iboost_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth"},
+                {"name": "battery actual", "data": self.get_power_today(self.prefix + ".battery_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
+                {"name": "pv actual", "data": self.get_power_today(self.prefix + ".pv_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {"name": "grid actual", "data": self.get_power_today(self.prefix + ".grid_power", scale=-1.0), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "load actual", "data": self.get_power_today(self.prefix + ".load_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "battery", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
+                {"name": "pv", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {"name": "grid", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "load", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "iboost", "data": iboost_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#9b59b6"},
             ]
             text += self.render_chart(series_data, "kW", "Best Power", now_str)
         elif chart == "Cost":
