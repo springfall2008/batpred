@@ -206,7 +206,7 @@ pred_bat:
   # Energy rates
   # Please set one of these three, if multiple are set then Octopus is used first, second rates_import/rates_export and latest basic metric
 
-  # Octopus Energy direct: Predbat reads your tariffs from your Octopus account and sets
+  # Octopus Energy direct: with octopus_automatic on (the default), Predbat reads your tariffs from your Octopus account and sets
   # metric_octopus_import, metric_octopus_export (if you have an export tariff),
   # metric_octopus_gas (if you have a gas tariff) and metric_standing_charge itself,
   # so don't set those here, or rates_import_octopus_url / rates_export_octopus_url, which would override them.
