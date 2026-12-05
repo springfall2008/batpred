@@ -23,7 +23,7 @@ import aiohttp
 import argparse
 import json
 import os
-from component_base import ComponentBase, writes, observe_telemetry, telemetry_number, telemetry_time
+from component_base import ComponentBase, writes, observe_telemetry, telemetry_time
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -435,15 +435,17 @@ class DeyeAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             # map, so say so loudly and name what the device did return.
             self.log(f"Warn: DEYE {sn} device/latest missing expected keys {missing} - telemetry will read zero. Available keys: {sorted(flat)}")
         self.device_values[sn] = result
-        observe_telemetry(self, lambda: self._observe_device_latest(sn, data, rows, flat, result))
+        observe_telemetry(self, lambda: self._observe_device_latest(sn, data, rows, flat, result, found))
         return result
 
-    def _observe_device_latest(self, sn, data, rows, flat, result):
+    def _observe_device_latest(self, sn, data, rows, flat, result, found):
         """Report the telemetry accepted from one device/latest response for this device."""
         row = rows[0]
-        if data.get("success", True) is not True or len(rows) != 1 or str(row.get("deviceSn", "")).lower() != str(sn).lower():
+        if not data.get("success", True) or len(rows) != 1 or str(row.get("deviceSn", "")).lower() != str(sn).lower():
             return
-        updated = {name for name, key in DEYE_TELEMETRY_KEYS.items() if telemetry_number(flat.get(key)) is not None}
+        # found is the set fetch_device_data resolved, so it includes fallback keys and the
+        # summed per-string PV reading, not just each metric's primary key.
+        updated = set(found)
         if sum(1 for item in row.get("dataList") or [] if isinstance(item, dict) and item.get("key") == DEYE_TELEMETRY_KEYS["soc"]) != 1:
             updated.discard("soc")
         stamp = row.get("collectionTime")

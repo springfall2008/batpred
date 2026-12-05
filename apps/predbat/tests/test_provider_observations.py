@@ -52,6 +52,24 @@ async def _provider_checks():
     await DeyeAPI.fetch_device_data(deye, "A")
     assert "soc" not in events[-1]["updated_fields"]
 
+    # A model with no TotalSolarPower resolves pv_power from the per-string DCPowerPV<n> readings;
+    # that metric was measured, so it must be reported as updated rather than held.
+    deye_strings = MockDeye()
+    events = _observe(deye_strings)
+    deye_strings._post = AsyncMock(
+        return_value={"success": True, "deviceDataList": [{"deviceSn": "A", "collectionTime": int(at.timestamp()), "dataList": [{"key": "SOC", "value": 40}, {"key": "DCPowerPV1", "value": 300}, {"key": "DCPowerPV2", "value": 200}]}]}
+    )
+    await DeyeAPI.fetch_device_data(deye_strings, "A")
+    assert events[-1]["values"]["pv_power"] == 500
+    assert "pv_power" in events[-1]["updated_fields"] and "pv_power" not in events[-1]["held_fields"]
+
+    # The observer accepts the same success flag as the fetch path (any truthy value).
+    deye_flag = MockDeye()
+    events = _observe(deye_flag)
+    deye_flag._post = AsyncMock(return_value={"success": 1, "deviceDataList": [{"deviceSn": "A", "collectionTime": int(at.timestamp()), "dataList": [{"key": "SOC", "value": 40}]}]})
+    await DeyeAPI.fetch_device_data(deye_flag, "A")
+    assert len(events) == 1 and "soc" in events[-1]["updated_fields"]
+
     solis = SolisAPI.__new__(SolisAPI)
     events = _observe(solis)
     solis._with_retry = _call
