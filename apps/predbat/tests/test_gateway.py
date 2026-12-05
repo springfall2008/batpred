@@ -2180,6 +2180,73 @@ class TestDiscovery:
             assert secret not in text, secret
 
 
+class TestLegacyBindings:
+    """GatewayMQTT._legacy_bindings() is exactly what automatic_config() wrote before discovery configured the hub."""
+
+    @staticmethod
+    def _status(device_id="pbgw_test"):
+        """An empty GatewayStatus."""
+        status = pb.GatewayStatus()
+        status.device_id = device_id
+        status.timestamp = 1741789200
+        return status
+
+    def _fixtures(self):
+        """(name, status, gateway attributes) for each site layout the hub configures."""
+        unit = TestDiscovery._unit
+        fixtures = []
+        fixtures.append(("single AIO", TestAutomaticConfig()._basic_status(serial="CE123456789", primary=False), {}))
+        status = self._status("pbgw_gateway")
+        unit(status, "GW00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_GATEWAY, primary=True)
+        unit(status, "CE00000002", primary=True, battery=True)
+        unit(status, "CE00000003", primary=True, battery=True)
+        fixtures.append(("gateway and two AIOs", status, {}))
+        status = self._status("pbgw_ems")
+        ems = unit(status, "EM00000001", inv_type=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+        ems.ems.num_inverters = 2
+        unit(status, "CE00000002", battery=True)
+        unit(status, "CE00000003", battery=True)
+        fixtures.append(("plant EMS", status, {}))
+        status = self._status("pbgw_pv")
+        unit(status, "FA0000A001", primary=True, battery=True, pv_w=1400, pv_today_wh=5000)
+        unit(status, "PD0000A002", pv_w=900, pv_today_wh=2000)
+        fixtures.append(("battery and PV-only", status, {}))
+        status = self._status("pbgw_pv_listed")
+        unit(status, "FA0000A001", primary=True, battery=True, pv_w=1400, pv_today_wh=5000)
+        unit(status, "PD0000A002", pv_w=900, pv_today_wh=2000)
+        fixtures.append(("battery and PV-only, listed", status, {"gateway_inverter_serial": ["FA0000A001", "PD0000A002"]}))
+        status = TestAutomaticConfig()._basic_status(serial="CE123456789")
+        TestAutomaticConfig()._make_inverter(status, serial="CE987654321")
+        fixtures.append(("shared CT, two AIOs", status, {"gateway_shared_ct": True}))
+        status = TestAutomaticConfig()._basic_status(serial="CE123456789")
+        TestAutomaticConfig()._make_inverter(status, serial="CE987654321")
+        fixtures.append(("separate clamps, integrated power", status, {"gateway_shared_ct": False, "gateway_integrate_power": True}))
+        fixtures.append(("no battery size yet", TestAutomaticConfig()._basic_status(serial="CE123456789", capacity_wh=0), {}))
+        return fixtures
+
+    def test_legacy_bindings_are_the_automatic_config_writes(self):
+        """For every layout, _legacy_bindings() equals the binding, site, inverter_type and num_inverters writes, value for value."""
+        from bindings import BINDING_SETTINGS, SITE_SETTINGS
+
+        configured = BINDING_SETTINGS | SITE_SETTINGS | {"inverter_type", "num_inverters"}
+        for name, status, attrs in self._fixtures():
+            gw = TestAutomaticConfig()._make_gateway()
+            for attr, value in attrs.items():
+                setattr(gw, attr, value)
+            gw._last_status = status
+            gw.automatic_config()
+            assert gw._auto_configured, name
+            written = {key: value for key, value in gw._args.items() if key in configured}
+            legacy = gw._legacy_bindings()
+            assert legacy == written, "{}: legacy {} written {}".format(name, sorted(set(legacy) ^ set(written)), [(key, legacy.get(key), written.get(key)) for key in sorted(written) if legacy.get(key) != written.get(key)])
+
+    def test_legacy_bindings_empty_before_units_are_chosen(self):
+        """Nothing is chosen yet, so there is nothing the old configuration would write."""
+        gw = TestAutomaticConfig()._make_gateway()
+        gw._last_status = TestAutomaticConfig()._basic_status()
+        assert gw._legacy_bindings() == {}
+
+
 class TestAutomaticConfig:
     """Tests for GatewayMQTT.automatic_config() entity-to-arg mapping."""
 
@@ -9880,6 +9947,7 @@ def run_gateway_tests(my_predbat=None):
         TestScheduleSlotCommand,
         TestInjectEntities,
         TestDebugLogging,
+        TestLegacyBindings,
         TestAutomaticConfig,
         TestDiscovery,
         TestIntegratePower,
