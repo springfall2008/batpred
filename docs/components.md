@@ -573,7 +573,7 @@ that names the same serial (with a warning). The options above still apply - `ge
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
 the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
 does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
-does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud is the only component converted so far. See
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud and the PredBat Hub have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets

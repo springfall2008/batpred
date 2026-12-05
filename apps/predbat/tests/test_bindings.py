@@ -1707,6 +1707,46 @@ def test_replay_unbound_single_value_is_inverter_zeros():
     return 0
 
 
+def _site_temp_source(**options):
+    """One record binding charge_rate and the site setting battery_temperature_history (sensor.rec_temp)."""
+    temp = {"entity_id": "sensor.rec_temp", "access": "r"}
+    return _src([_rec("a11111", {"charge_rate": _rw("number.a_rate"), "battery_temperature_history": temp})], **options)
+
+
+def test_kept_site_setting_yields_to_apps_yaml():
+    """A site setting the source keeps, and apps.yaml gives a value, is not decided: args keep the user's value."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    desired = desired_args(bindings, apps, args)
+    assert "battery_temperature_history" not in desired, desired.get("battery_temperature_history")
+    _apply(bindings, apps, args)
+    assert args["battery_temperature_history"] == "sensor.mine", args["battery_temperature_history"]
+    print("PASS: a kept site setting yields to apps.yaml")
+    return 0
+
+
+def test_site_setting_written_when_not_kept():
+    """A site setting the source does not keep is written from the record whatever apps.yaml gives."""
+    source = _site_temp_source()
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    assert desired_args(bindings, apps, args)["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a site setting not kept is written from the record")
+    return 0
+
+
+def test_kept_site_setting_written_when_apps_yaml_has_none():
+    """A kept site setting that apps.yaml does not give is written from the record."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    bindings, _ = build_bindings({}, {}, [source], None)
+    assert desired_args(bindings, {}, {})["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a kept site setting with no user value is written from the record")
+    return 0
+
+
 def test_unbound_setting_keeps_user_value_by_default():
     """With no source option, a per-inverter setting the record does not bind keeps the user's value: a list entry per slot, a single value at slot 0."""
     source = _src([_rec("a11111"), _rec("b11111")])
@@ -1832,6 +1872,9 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
     failures += test_replay_unbound_single_value_is_inverter_zeros()
+    failures += test_kept_site_setting_yields_to_apps_yaml()
+    failures += test_site_setting_written_when_not_kept()
+    failures += test_kept_site_setting_written_when_apps_yaml_has_none()
     failures += test_unbound_setting_keeps_user_value_by_default()
     failures += test_unbound_power_sensor_keeps_its_invert()
     failures += test_reset_setting_cleared_unless_the_record_binds_it()
