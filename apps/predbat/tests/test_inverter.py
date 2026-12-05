@@ -1995,6 +1995,67 @@ def test_export_cap_rounds_current_down(ha, inv):
     return False
 
 
+def test_limit_export_rate(test_name, inv):
+    """
+    limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    arg_names = ("discharge_rate", "discharge_rate_percent")
+    saved_args = {name: inv.base.args[name] for name in arg_names if name in inv.base.args}
+    attr_names = ("inv_output_charge_control", "battery_rate_min", "battery_rate_max_raw", "inv_rate_step_percent_of_capacity", "nominal_capacity", "battery_voltage", "inv_current_dp")
+    saved_attrs = {name: getattr(inv, name) for name in attr_names}
+
+    def configure(rate_entity=None, percent_entity=None, control="power", rate_min_w=0, step_percent=0, capacity=0, voltage=0):
+        """Bind only the given rate controls and set the inverter's limits for one case."""
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        if rate_entity:
+            inv.base.args["discharge_rate"] = rate_entity
+        if percent_entity:
+            inv.base.args["discharge_rate_percent"] = percent_entity
+        inv.inv_output_charge_control = control
+        inv.battery_rate_min = rate_min_w / MINUTE_WATT
+        inv.battery_rate_max_raw = 6300
+        inv.inv_rate_step_percent_of_capacity = step_percent
+        inv.nominal_capacity = capacity
+        inv.battery_voltage = voltage
+        inv.inv_current_dp = 1
+
+    # (case, configure kwargs, [(cap watts, expected)])
+    cases = (
+        # Nothing to write a rate to: the cap cannot be applied, so the export must stop
+        ("no_rate_control", dict(control="none"), [(3000, 0)]),
+        # Below battery_rate_min
+        ("rate_min", dict(rate_entity="number.discharge_rate", rate_min_w=500), [(499, 0), (500, 500)]),
+        # A watts register with no other limit still needs at least 1 W
+        ("one_watt", dict(rate_entity="number.discharge_rate"), [(0, 0), (1, 1)]),
+        # A percent register cannot hold less than 1% of battery_rate_max_raw (63 W of 6300 W)
+        ("percent_step", dict(percent_entity="number.discharge_rate_percent"), [(62, 0), (63, 63)]),
+        # A rate stored as a whole percent of capacity (GivEnergy): 1% of 13.41 kWh is 134.1 W
+        ("capacity_step", dict(rate_entity="number.discharge_rate", step_percent=1, capacity=13.41), [(134, 0), (135, 135)]),
+        # Current control: one 0.1 A step at 50 V is 5 W
+        ("current_step", dict(rate_entity="number.discharge_rate", control="current", voltage=50.0), [(4, 0), (5, 5)]),
+        # Current control without a battery voltage cannot convert the cap at all
+        ("current_no_voltage", dict(rate_entity="number.discharge_rate", control="current", voltage=0), [(3000, 0)]),
+    )
+    try:
+        for case, kwargs, checks in cases:
+            configure(**kwargs)
+            for watts, expect in checks:
+                got = inv.limit_export_rate(watts)
+                if got != expect:
+                    print("ERROR: {} {} cap {}W expected {}W got {}W".format(test_name, case, watts, expect, got))
+                    failed = True
+    finally:
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        inv.base.args.update(saved_args)
+        for name, value in saved_attrs.items():
+            setattr(inv, name, value)
+    return failed
+
+
 def test_current_reasserted_on_unchanged_rate(test_name, ha, inv, prev_current, rate, discharge=False):
     """
     Test that timed_charge_current / timed_discharge_current is re-asserted on every call to
@@ -6892,6 +6953,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
     failed |= test_export_cap_rounds_current_down(ha, inv)
+    failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed
 

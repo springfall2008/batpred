@@ -11,7 +11,7 @@
 from datetime import timedelta
 
 from tests.test_infra import reset_inverter
-from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, MINUTE_WATT
+from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
 from utils import services_send_power
@@ -102,6 +102,9 @@ class ActiveTestInverter:
         self.reserve_percent = 0
         self.reserve_percent_current = 0
         self.battery_temperature = 20
+        # What adjust_discharge_rate() / adjust_force_export() report, so a test can make a write fail
+        self.discharge_rate_write_ok = True
+        self.force_export_result = None
 
     def find_battery_size(self):
         return self.soc_max * 0.90
@@ -156,6 +159,7 @@ class ActiveTestInverter:
             delta = new_end_time - self.midnight_utc
             self.discharge_end_time_minutes = delta.total_seconds() / 60
         # print("Force export {} start_time {} end_time {}".format(self.force_export, self.discharge_start_time_minutes, self.discharge_end_time_minutes))
+        return self.force_export_result
 
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         self.idle_charge_start = charge_start
@@ -211,7 +215,7 @@ class ActiveTestInverter:
         self.discharge_rate_now = discharge_rate
         self.discharge_rate_notify = notify
         self.discharge_rate_strict = strict_limit
-        return True
+        return self.discharge_rate_write_ok
 
 
 # Expected rates must be worked out the way execute.py writes them: apply_inverter_rates() truncates with int(), floating point
@@ -5002,8 +5006,77 @@ def run_execute_tests(my_predbat):
                 if inverter.discharge_rate > 3250 or not inverter.discharge_rate_strict:
                     print("ERROR: Quick balance must respect the export cap")
                     failed = True
+
+            # The balance poll re-applies the cap with no start_capped_export() after it: a cap write that
+            # cannot be confirmed must stop the running export there and then, and record no live rate
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = False
+            my_predbat.rebalance_inverter_rates()
+            for inverter in my_predbat.inverters:
+                if inverter.force_export or inverter.immediate_discharge_soc_target != EXPORT_LIMIT_IDLE or inverter.requested_discharge_w != 0:  # encoding-ok: the idle target execute.py passes to adjust_export_immediate()
+                    print(
+                        "ERROR: Inverter {} an unconfirmed cap in the balance poll must stop the export: force_export {} immediate target {} requested {}W".format(
+                            inverter.id, inverter.force_export, inverter.immediate_discharge_soc_target, inverter.requested_discharge_w
+                        )
+                    )
+                    failed = True
         finally:
             my_predbat.balance_inverters_enable = saved_balance
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = True
+
+        # The same failure in the plan cycle: start_capped_export() must not re-arm the export it stopped,
+        # so the rate it starts from has to be the 0 the failed write recorded, not the cap
+        for inverter in my_predbat.inverters:
+            inverter.discharge_rate_write_ok = False
+            inverter.force_export = True
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_cap_unconfirmed",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=False,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=EXPORT_LIMIT_IDLE,
+                battery_max_rate=6300,
+                assert_discharge_rate=3250,
+            )
+            for inverter in my_predbat.inverters:
+                if inverter.requested_discharge_w != 0:
+                    print("ERROR: Inverter {} an unconfirmed cap must record 0W requested, got {}W".format(inverter.id, inverter.requested_discharge_w))
+                    failed = True
+        finally:
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = True
+
+        # The cap is written but the inverter refuses to start the export window: go to idle rather than leave it half-armed
+        for inverter in my_predbat.inverters:
+            inverter.force_export_result = False
+            inverter.force_export = True
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_force_export_refused",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=False,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=EXPORT_LIMIT_IDLE,
+                battery_max_rate=6300,
+                assert_discharge_rate=3250,
+            )
+        finally:
+            for inverter in my_predbat.inverters:
+                inverter.force_export_result = None
 
         failed |= run_execute_test(
             my_predbat,
