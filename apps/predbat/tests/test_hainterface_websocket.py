@@ -654,13 +654,14 @@ def test_hainterface_socketloop_exception_in_startup(my_predbat=None):
 
 
 def test_hainterface_socketloop_update_pending(my_predbat=None):
-    """Test socketLoop() sets update_pending on reconnect"""
+    """Test socketLoop() sets update_pending and republish_pending on reconnect"""
     print("\n=== Testing HAInterface socketLoop() update_pending ===")
     failed = 0
 
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
     mock_base.update_pending = False
+    mock_base.republish_pending = False
 
     mock_ws = MagicMock()
     mock_ws.send_json = AsyncMock()
@@ -698,6 +699,12 @@ def test_hainterface_socketloop_update_pending(my_predbat=None):
         failed += 1
     else:
         print("✓ update_pending set to True")
+
+    if not mock_base.republish_pending:
+        print("ERROR: republish_pending should be True after connection")
+        failed += 1
+    else:
+        print("✓ republish_pending set to True")
 
     return failed
 
