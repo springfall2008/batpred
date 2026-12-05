@@ -2823,179 +2823,205 @@ See the components documentation for details: [Components - Sunsynk Cloud API](c
 
 ## Sunsynk
 
-- Copy the Sunsynk template over the top of your `apps.yaml`, and edit for your system.
-- Create the following Home Assistant automations:
+Predbat can control Sunsynk inverters directly through a single timer slot.
+
+### Setup
+
+Install [kellerza' Sunsynk HA Modbus app/addon](https://github.com/kellerza/sunsynk) and confirm that it is connected to your inverter.
+
+Configure the Sunsynk or Deye Inverter add-on `SENSORS` to be the following:
 
 ```yaml
-alias: Predbat Charge / Discharge Control
-description: "Turn SunSynk charge/discharge on/off to mirror Predbat"
-trigger:
-  - platform: state
-    entity_id:
-      - binary_sensor.predbat_charging
-    to: "on"
-    id: predbat_charge_on
-  - platform: state
-    entity_id:
-      - binary_sensor.predbat_charging
-    to: "off"
-    id: predbat_charge_off
-  - platform: state
-    entity_id:
-      - binary_sensor.predbat_exporting
-    to: "on"
-    id: predbat_discharge_on
-  - platform: state
-    entity_id:
-      - binary_sensor.predbat_exporting
-    to: "off"
-    id: predbat_discharge_off
-condition: []
-action:
-    - choose:
-      - conditions:
-          - condition: trigger
-            id:
-              - predbat_charge_on
-        sequence:
-          - service: switch.turn_on
-            data: {}
-            target:
-              entity_id: switch.sunsynk_grid_charge_timezone1
-      - conditions:
-          - condition: trigger
-            id:
-              - predbat_charge_off
-        sequence:
-          - service: switch.turn_off
-            target:
-              entity_id:
-                - switch.sunsynk_grid_charge_timezone1
-            data: {}
-      - conditions:
-          - condition: trigger
-            id:
-              - predbat_discharge_on
-        sequence:
-          - service: switch.turn_on
-            data: {}
-            target:
-              entity_id: switch.sunsynk_solar_sell
-      - conditions:
-          - condition: trigger
-            id:
-              - predbat_discharge_off
-        sequence:
-          - service: switch.turn_off
-            target:
-              entity_id:
-                - switch.sunsynk_solar_sell
-            data: {}
-mode: single
+SENSORS:
+  - energy_management
+  - power_flow_card
+  - pv1
+  - pv2
+  - battery
+  - diagnostics
+  - Battery charge limit current
+  - Battery discharge limit current
 ```
 
-- Optional: create the following automation to prevent export when the current export price is negative.
-    - On negative price, it sets Sunsynk to `Zero export to CT` and turns off `switch.sunsynk_solar_sell`
-    - On positive price, it only turns `switch.sunsynk_solar_sell` back on (it does not restore work mode)
-    - `grid_export_now` is an attribute of `sensor.predbat_marginal_energy_costs`
+Configure all the timers to start at 00:00.
+
+| Timer | Time  |
+| ----- | ----- |
+| 1     | 00:00 |
+| 2     | 00:00 |
+| 3     | 00:00 |
+| 4     | 00:00 |
+| 5     | 00:00 |
+| 6     | 00:00 |
+
+> **Note**: By default you can only set a timer with a 5 minute off-set from the Kellerza addon, so set Timer 1 to 00:00, allow it to save then change Timer 2 to 00:00, allow it to save again before repeating for the other timers. This is a limitation of the Sunsynk HA Modbus app. Alternatively, you can set the timers directly on the Sunsynk inverter.
+
+Predbat is going to control the last timer slot (Timer 6), using charge_start_service/charge_stop_service & discharge_start_service/discharge_stop_service.
+It will configure the "Load Limit" to either Zero Export to Allow Export, depending on charge/export states.
+The other timers are not used and must be left at 00:00.
+
+*Why one slot?*
+Sunsynk timer slots are sequential intervals — each runs until the next slot's start time — and Sunsynk requires them to be set chronologically.
+When Predbat manages all six slots, charge windows that cross midnight can create overlapping or duplicate start times, leading to unreliable timer behaviour. Using one dedicated slot avoids this.
+
+The [sunsynk.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sunsynk.yaml) requires the following Home Assistant entities to be configured:
+
+> **Note**: Make sure the prefix matches your Sunsynk MQTT
+
+Update your configuration.yaml with the following template sensors and input numbers. The input numbers are used to configure the Sunsynk inverter's battery capacity, inverter size, charge/discharge rates and timed charge/discharge limits. Make sure you update the values to match your inverter and battery.
 
 ```yaml
-alias: "Sunsynk - Negative Export Price Safety"
-description: "Set Zero export to CT on negative export price and re-enable solar_sell when price recovers"
-trigger:
-  - platform: template
-    value_template: >
-      {{ (state_attr('sensor.predbat_marginal_energy_costs', 'grid_export_now') | float(9999)) < 0 }}
-    for: "00:02:00"
-    id: negative_price
+input_number:
+  ss_battery_capacity:
+    name: Sunsynk Battery Capacity
+    initial: 15.36
+    min: 0
+    max: 30.72
+    step: 0.01
+  ss_inverter_size:
+    name: Sunsynk Inverter Size
+    initial: 7000
+    min: 0
+    max: 10000
+    step: 100
+  ss_charge_rate:
+    name: Sunsynk Charge Rate
+    initial: 7000
+    min: 0
+    max: 10000
+    step: 100
+  ss_discharge_rate:
+    name: Sunsynk Discharge Rate
+    initial: 4500
+    min: 0
+    max: 10000
+    step: 100
+  ss_timed_charge_limit_amps:
+    name: Sunsynk Timed Charge Limit (amps)
+    initial: 135
+    min: 0
+    max: 200
+    step: 0.1
+  ss_timed_discharge_limit_amps:
+    name: Sunsynk Timed Discharge Limit (amps)
+    initial: 135
+    min: 0
+    max: 200
+    step: 0.1
+template:
+  - sensor:
+    - name: "ss_battery_soc_kwh"
+      unit_of_measurement: "kWh"
+      state_class: measurement
+      device_class: energy
+      state: >
+        {{ ((states('sensor.ss_battery_soc') | float(0) / 100) * (states('input_number.ss_battery_capacity') | float(0))) | round(2) }}
+    - name: "ss_inverter_limit_charge"
+      unit_of_measurement: "W"
+      state_class: measurement
+      state: >
+        {% set w = states('input_number.ss_charge_rate') | float(0) %}
+        {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+        {% set max_a = w / v | float(0) %}
+        {{ [states('input_number.ss_inverter_size')|int, [max_a, states('sensor.ss_battery_charge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
+    - name: "ss_inverter_limit_discharge"
+      unit_of_measurement: "W"
+      state_class: measurement
+      state: >
+        {% set w = states('input_number.ss_discharge_rate') | float(0) %}
+        {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+        {% set max_a = w / v | float(0) %}
+        {{ [states('input_number.ss_discharge_rate')|int, [max_a, states('sensor.ss_battery_discharge_limit_current')|int]|min * states('sensor.ss_battery_voltage')|float]|min|int }}
+```
 
-  - platform: template
-    value_template: >
-      {{ (state_attr('sensor.predbat_marginal_energy_costs', 'grid_export_now') | float(-9999)) > 1 }}
-    for: "00:02:00"
-    id: positive_price
+### Control prog6_power using Predbat's charge/discharge charge limits
 
-condition: []
-action:
+Sunsynk has a single power per timer, which is in W (`number.ss_prog6_power`), but PredBat timed charge/discharge limits are in amps.
+The following automation will apply Predbat's requested current during charge/export, clamped to safe limits, and restore the normal Sunsynk limits when inactive.
+
+```yml
+alias: Predbat | Apply Sunsynk power limits during a charge/export
+description: >
+  Applies Predbat's requested current during charge/export to the prog6_power,
+  clamped to safe limits, and restores the normal Sunsynk limits when inactive.
+triggers:
+  - entity_id:
+      - binary_sensor.predbat_charging
+      - binary_sensor.predbat_exporting
+      - input_number.ss_timed_charge_limit_amps
+      - input_number.ss_timed_discharge_limit_amps
+    trigger: state
+actions:
+  - delay:
+      hours: 0
+      minutes: 0
+      seconds: 10
+      milliseconds: 0
+    note: To allow existing Modbus writes to be completed before issuing any updates
   - choose:
       - conditions:
-          - condition: trigger
-            id: negative_price
+          - condition: state
+            entity_id: binary_sensor.predbat_charging
+            state: 'on'
         sequence:
-          - service: select.select_option
-            target:
-              entity_id: select.sunsynk_work_mode
+          - target:
+              entity_id: number.ss_battery_max_charge_current
             data:
-              option: "Zero export to CT"
-          - service: switch.turn_off
-            target:
-              entity_id: switch.sunsynk_solar_sell
-
+              value: >
+                {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}
+                {% set a = states('input_number.ss_timed_charge_limit_amps') | float(0) %}
+                {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+                {% set max_a = charge_rate_w / v | float(0) %}
+                {{ [a, max_a] | min | round(0) }}
+            action: number.set_value
       - conditions:
-          - condition: trigger
-            id: positive_price
+          - condition: state
+            entity_id: binary_sensor.predbat_exporting
+            state: 'on'
         sequence:
-          - service: switch.turn_on
-            target:
-              entity_id: switch.sunsynk_solar_sell
-mode: single
+          - target:
+              entity_id:
+                - number.ss_prog6_power
+            data:
+              value: >
+                {% set discharge_rate_w = states('input_number.ss_discharge_rate') | float(0) %}
+                {% set a = states('input_number.ss_timed_discharge_limit_amps') | float(0) %}
+                {% set v = states('sensor.ss_battery_voltage') | float(0) %}
+                {% set w = a * v %}
+                {{ [w, discharge_rate_w] | min | round(0) }}
+            action: number.set_value
+    default:
+      - target:
+          entity_id:
+            - number.ss_prog6_power
+        data:
+          value: |
+            {{ states("input_number.ss_charge_rate") | float(0) }}
+        action: number.set_value
+      - delay:
+          hours: 0
+          minutes: 0
+          seconds: 10
+          milliseconds: 0
+        note: To allow existing Modbus writes to be completed before issuing any updates
+      - target:
+          entity_id: number.ss_battery_max_charge_current
+        data:
+          value: >
+            {% set charge_rate_w = states('input_number.ss_charge_rate') | float(0) %}  
+            {% set v = states('sensor.ss_battery_voltage') | float(0) %}  
+            {% set max_a = charge_rate_w / v | float(0) %}
+            {{ max_a | round(0) }}
+        action: number.set_value
+mode: restart
+
 ```
 
-```yaml
-alias: PredBat - Copy Charge Limit
-description: Copy Battery SoC to all timezone (time) slots
-trigger:
-  - platform: state
-    entity_id:
-      - number.sunsynk_set_soc_timezone1
-    to: null
-condition: []
-action:
-  - service: number.set_value
-    data_template:
-      entity_id:
-        - number.sunsynk_set_soc_timezone2
-        - number.sunsynk_set_soc_timezone3
-        - number.sunsynk_set_soc_timezone4
-        - number.sunsynk_set_soc_timezone5
-        - number.sunsynk_set_soc_timezone6
-      value: "{{ states('number.sunsynk_set_soc_timezone1')|int(20) }}"
-mode: single
-```
+### Export Freeze
 
-- Create the following templates sensors in your `configuration.yaml`:
+Some Sunsynk inverters don't support export freeze. If you have one of these, set:
 
-```yaml
-template:
-  sensor:
-    - name: "sunsynk_max_battery_charge_rate"
-      unit_of_measurement: "w"
-      state_class: measurement
-      state: >
-        {{ [8000,[states('input_number.sunsynk_battery_max_charge_current_limit')|int,states('sensor.sunsynk_battery_charge_limit_current')|int]|min
-        * states('sensor.sunsynk_battery_voltage')|float]|min }}
-
-    - name: "sunsynk_max_battery_discharge_rate"
-      unit_of_measurement: "w"
-      state_class: measurement
-      state: >
-        {{ [8000,[states('input_number.sunsynk_battery_max_discharge_current_limit')|int,states('sensor.sunsynk_battery_discharge_limit_current')|int]|min
-        * states('sensor.sunsynk_battery_voltage')|float]|min }}
-
-    - name: "sunsynk_charge_rate_calc"
-      unit_of_measurement: "w"
-      state_class: measurement
-      state: >
-        {{ [8000,[states('input_number.test_sunsynk_battery_max_charge_current')|int,states('sensor.sunsynk_battery_charge_limit_current')|int]|min
-        * states('sensor.sunsynk_battery_voltage')|float]|min }}
-
-    - name: "sunsynk_discharge_rate_calc"
-      unit_of_measurement: "w"
-      state_class: measurement
-      state: >
-        {{ [8000,[states('input_number.test_sunsynk_battery_max_discharge_current')|int,states('sensor.sunsynk_battery_discharge_limit_current')|int]|min
-         * states('sensor.sunsynk_battery_voltage')|float]|min }}
-```
+`switch.predbat_set_export_freeze` to a `False`
 
 ## Tesla Powerwall
 
