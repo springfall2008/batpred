@@ -829,6 +829,14 @@ def run_cap_minutes_tests(my_predbat, midnight_utc, time_format):
         slots = [dispatch((-1, 0), (10, 30), 0.0), dispatch((11, 0), (11, 20))]
         failed |= run_cap_minutes_case("cap_minutes_running_from_before_midnight", my_predbat, slots, 23, rates_for((-60, 630, 4.0), (660, 690, 10.0)), [(600, 630, 4), (660, 680, 10)])
 
+        # The part before midnight keeps its share of the dispatch's energy, so the minutes of it beyond the cap are costed
+        # at the peak rate with that energy: 3 kWh over 22:00-23:00 against a 30-minute cap leaves 22:30-23:00 over, at 0.05 kWh a minute
+        my_predbat.args["octopus_slot_max"] = 1
+        over_cap = my_predbat.octopus_over_cap_minutes(0, [dispatch((-2, 0), (-1, 0), 3.0)])
+        if sorted(over_cap) != list(range(-90, -60)) or any(abs(kwh - 0.05) > 1e-9 for kwh in over_cap.values()):
+            print("ERROR: cap_minutes_pre_midnight_over_cap: expected 22:30-23:00 over the cap at 0.05 kWh a minute but got {}".format(over_cap))
+            failed = True
+
         # A completed dispatch before midnight that delivered nothing never happened, as in the rates, so it uses none of it
         print("\n**** Cap minutes: a zero kWh dispatch before midnight ****")
         slots = [dispatch((-2, 0), (-1, 0), 0.0), dispatch((10, 30), (10, 50))]
@@ -1256,6 +1264,13 @@ def run_shared_cap_tests(my_predbat, midnight_utc, time_format):
         car_slots = [[dispatch((15, 0), (16, 0))], [dispatch((13, 0), (14, 0))]]
         expected_rates = rates_for((780, 840, 4.0), (900, 960, 10.0))
         failed |= run_shared_cap_case("shared_cap_earliest_first", my_predbat, car_slots, 2, expected_rates, [[(900, 960, 10)], [(780, 840, 4)]])
+
+        # Car 1's hour last night is in the same midday-to-midday period as car 0's dispatch this morning, and takes the
+        # whole 60-minute cap, so car 0's is over the cap in its plan as in the rates (#6483)
+        print("\n**** Shared cap: another car's dispatch before midnight ****")
+        car_slots = [[dispatch((10, 30), (11, 0))], [dispatch((-2, 0), (-1, 0))]]
+        expected_rates = rates_for((-120, -60, 4.0), (630, 660, 10.0))
+        failed |= run_shared_cap_case("shared_cap_pre_midnight", my_predbat, car_slots, 2, expected_rates, [[(630, 660, 10)], []])
 
         # The cars' dispatches take turns, so the budget runs out part-way through car 0's second one
         print("\n**** Shared cap: dispatches interleaved between the cars ****")

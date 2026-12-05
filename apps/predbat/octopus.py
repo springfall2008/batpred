@@ -4158,6 +4158,15 @@ class Octopus:
 
         return start_minutes, end_minutes, kwh, source, location
 
+    def dispatch_never_happened(self, dispatch_end, kwh):
+        """
+        Whether a dispatch is over and delivered nothing, so it is taken never to have happened and uses none of the daily
+        cap: a withdrawn planned slot Octopus has not dropped yet, or one that genuinely delivered nothing. One still to
+        come or running is kept even at zero kWh, as its kWh is usually synthesised. Shared by rate_add_io_slots() and
+        octopus_slot_segments() so the two cap counters drop the same dispatches (#6483).
+        """
+        return dispatch_end <= self.minutes_now and kwh <= 0
+
     def dispatch_billed_off_peak(self, car_n, source, location, start_minutes, end_minutes, held=False):
         """
         Decide whether an Octopus Intelligent dispatch should be priced at the off-peak rate.
@@ -4807,9 +4816,11 @@ class Octopus:
         Decode car_n's dispatches into slots cut clear of each other, sorted by start, as
         (start, end, kwh, source, location, dispatch_start, dispatch_end, held).
 
-        The part of a dispatch before midnight is kept as a slot with no load: the plan starts at midnight, but the
-        midday-to-midday cap does not, so last night's dispatches use this morning's budget, as rate_add_io_slots()
-        counts them (#6483). Like the rates, a completed dispatch that delivered nothing is left out.
+        The part of a dispatch before midnight is kept too, with its share of the dispatch's energy: the plan starts at
+        midnight, but the midday-to-midday cap does not, so last night's dispatches use this morning's budget, as
+        rate_add_io_slots() counts them (#6483). It is never planned, as it is over. Like the rates, a dispatch that never
+        happened (dispatch_never_happened()) is left out, and nothing before midday yesterday is kept, as no earlier
+        minute can be in the current period.
         """
         slots_decoded = []
         # Decode the slots
@@ -4828,9 +4839,9 @@ class Octopus:
             if dispatch_start < 0:
                 # Decoded as rate_add_io_slots() decodes it, so the same dispatches are dropped as empty or as never having happened
                 raw_start, raw_end, raw_kwh, _, _ = self.decode_octopus_slot(car_n, slot, raw=True)
-                part_start, part_end = max(raw_start, -96 * 60), min(raw_end, 0)  # As far back as the rates go
-                if part_end > part_start and (raw_end > self.minutes_now or raw_kwh > 0):
-                    parts.append((part_start, part_end, 0))
+                part_start, part_end = max(raw_start, -12 * 60), min(raw_end, 0)
+                if part_end > part_start and not self.dispatch_never_happened(raw_end, raw_kwh):
+                    parts.append((part_start, part_end, raw_kwh * (part_end - part_start) / (raw_end - raw_start)))
             if kwh == 0 and start_minutes <= self.minutes_now < end_minutes:
                 remaining_minutes = end_minutes - self.minutes_now
                 kwh = remaining_minutes * self.car_charging_rate[car_n] / 60.0
@@ -5173,7 +5184,7 @@ class Octopus:
                 # synthesised rather than genuinely zero, and an in-progress dispatch is still real.
                 # This runs ahead of the completed-dispatch exemption below on purpose: a zero-kWh past
                 # dispatch is treated as never having happened, so it is dropped whatever its location.
-                if dispatch_end <= self.minutes_now and kwh <= 0:
+                if self.dispatch_never_happened(dispatch_end, kwh):
                     continue
 
                 # Off-peak eligibility (source, location and the completed-dispatch exemption for
