@@ -5,7 +5,7 @@ but do consider there could be an electrical spike to the car if the smart plug 
 
 You will first need to have installed the appropriate Home Assistant integration for your car charger.  Details of existing Car charging configurations can be found in the [Devices](devices.md) section.
 
-If you have the Intelligent Octopus tariff, have completed enrollment of your car/charger to Intelligent Octopus (requires a compatible charger or car), and want to take advantage of Octopus planning your charging via the Octopus app, then Predbat will obtain the Octopus charging information through the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration) in Home Assistant or the [Octopus direct connection](energy-rates.md#octopus-energy-direct). Predbat will plan your home battery charging around the Intelligent Octopus slots.
+If you have the Intelligent Octopus tariff, have completed enrollment of your car/charger to Intelligent Octopus (requires a compatible charger or car), and want to take advantage of Octopus planning your charging via the Octopus app, then Predbat will obtain the Octopus charging information through the [Octopus direct connection](energy-rates.md#octopus-energy-direct) (recommended) or the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration) in Home Assistant. Predbat will plan your home battery charging around the Intelligent Octopus slots.
 
 This is referred to as 'Octopus led' charging in this documentation.
 
@@ -151,6 +151,8 @@ If unset, Predbat defaults this to 12 (6 hours) automatically for tariffs that O
 
 - **intelligent_dispatch_billing** - How your supplier bills the half hours of a planned smart-charging dispatch. `octopus` bills a half hour at the cheap rate only when the car charges in it, as Octopus Intelligent does: Predbat keeps an elapsed half hour cheap until Octopus lists it as a completed dispatch, and stops treating a dispatch as cheap once it sees the car is not charging in it. `window` bills every half hour a planned dispatch was in force at the cheap rate, whether or not the car drew any power, as E.ON Next Drive Smart has been seen to do: Predbat keeps each of those half hours cheap for the rest of the day and never removes the cheap rate because the car is not charging. The default, `auto`, uses `window` when the [Kraken component](components.md#kraken-energy-kraken) is running with `kraken_provider: eon` and `octopus` otherwise. Set it explicitly if your supplier bills the other way.
 
+The [Octopus direct connection](energy-rates.md#octopus-energy-direct) is the recommended way to get Intelligent Octopus slots into Predbat; its setup is described after the integration setup below, which is for when you can't use it.
+
 If you are using Octopus-led charging with the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration):
 
 The following `apps.yaml` configuration items are pre-defined with regular expressions to point to appropriate sensors in the Octopus Energy integration. You should not normally need to change these if you have the Octopus Intelligent tariff:
@@ -196,7 +198,7 @@ When Octopus is linked to your charger rather than your car, Octopus's target is
 Predbat detects this from the Octopus dispatch sensor (from Predbat's own Octopus component, or from which of the charge point power and the battery size the Octopus Energy integration fills in), and adds the target to the car's SoC when it was plugged in, still capped by **car_charging_limit**. It also reads a `device_type` attribute on the charge target entity you set as **octopus_charge_limit**, should the integration add one.
 If neither says which is linked (for example a charger model Octopus does not list), the target is read as the level to charge to.
 
-If you are using Octopus-led charging with the [Octopus direct connection](energy-rates.md#octopus-energy-direct) method:
+If you are using Octopus-led charging with the [Octopus direct connection](energy-rates.md#octopus-energy-direct) method (recommended):
 
 - Predbat gets its Octopus charging slot information direct from the Octopus API, so comment out or delete octopus_intelligent_slot, octopus_intelligent_smart_control, octopus_ready_time and octopus_charge_limit from `apps.yaml`.
 - Predbat publishes a `switch.predbat_octopus_{account}_intelligent_smart_charge_{n}` switch for each Intelligent device, which is on while Octopus Smart Control is on. Turning it off or on in Home Assistant sends SUSPEND / UNSUSPEND to Octopus on Predbat's next Octopus update, the same as the Smart Control toggle in the Octopus app. The switch shows the change once Octopus has accepted it, and stays as it was if Octopus rejects it. It is also shown for a device that is suspended, so that you can turn Smart Control back on. A suspended device is no longer wired into Predbat, so while Smart Control is off Predbat plans that car's charging as it would without Intelligent Octopus, until Smart Control is turned back on.
@@ -418,7 +420,9 @@ When only the charger is enrolled, its dispatches belong to the car whose **octo
 
 If you have **two or more EVs enrolled in Octopus Intelligent Go**, Predbat can track the scheduled dispatch slots for each car independently.
 
-If you use the Octopus Direct function inside Predbat then you can set **octopus_automatic** to True to automatically configure IOG cars.
+The recommended way is the [Octopus Energy direct](energy-rates.md#octopus-energy-direct) connection inside Predbat with **octopus_automatic** on (the default), which configures the IOG cars for you.
+The direct connection also reads from your Octopus account whether each enrolled device is a car or a charger. That matters because the charge target means "charge to X%" for a car but "add X%" for a charger.
+With the Octopus Energy integration, Predbat has to infer this from the attributes the integration provides.
 
 Otherwise if using Bottle Cap Dave's Octopus integration then set **octopus_intelligent_slot**, **octopus_intelligent_smart_control**, **octopus_ready_time** and **octopus_charge_limit**
 to lists with one entry per car in `apps.yaml`:
