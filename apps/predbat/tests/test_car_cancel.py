@@ -175,6 +175,106 @@ def test_full_car_not_cancellable(my_predbat):
             setattr(my_predbat, name, value)
 
 
+EXPORT_RATE_SETTING = "car_charging_cancel_export_rate"
+EXPORT_RATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now", "car_charging_soc", "car_charging_limit", "rate_export")
+
+
+def _set_export_rate(my_predbat, value):
+    """Set the export rate threshold the way the UI does."""
+    my_predbat.expose_config(EXPORT_RATE_SETTING, value, force=True)
+
+
+@contextlib.contextmanager
+def _export_rate_scenario(my_predbat, slots, rate_export, threshold, hold_until=None):
+    """
+    One Predbat-led car with the given slots (minutes now is 0), rate_export as given and the threshold set.
+    hold_until, an absolute minute, has a charger force-holding the car until then. Restores the fixture afterwards.
+    """
+    saved = {name: copy.deepcopy(getattr(my_predbat, name)) for name in EXPORT_RATE_NAMES}
+    saved_switch = my_predbat.get_arg("car_charging_cancel_for_export", False)
+    saved_rate = my_predbat.get_arg(EXPORT_RATE_SETTING, 0.0)
+    try:
+        _set_switch(my_predbat, True)
+        _set_export_rate(my_predbat, threshold)
+        my_predbat.num_cars = 1
+        my_predbat.minutes_now = 0
+        my_predbat.car_charging_now_slots = [[]]
+        my_predbat.car_charging_slots = [slots]
+        my_predbat.car_charging_soc = [0.0]
+        my_predbat.car_charging_limit = [100.0]
+        my_predbat.car_planned_by_predbat = {0}
+        my_predbat.car_force_holdable = {}
+        my_predbat.car_force_hold_until = {}
+        if hold_until is not None:
+            my_predbat.car_planned_by_predbat = set()
+            my_predbat.car_force_holdable = {0: "Fake"}
+            my_predbat.car_force_hold_until = {0: my_predbat.midnight_utc + timedelta(minutes=hold_until)}
+        my_predbat.rate_export = rate_export
+        yield
+    finally:
+        _set_switch(my_predbat, saved_switch)
+        _set_export_rate(my_predbat, saved_rate)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
+def _rates(*spans, horizon=24 * 60):
+    """A rate_export dict: 0p everywhere except each (start, end, rate) span."""
+    rates = {minute: 0.0 for minute in range(horizon)}
+    for start, end, rate in spans:
+        for minute in range(start, end):
+            rates[minute] = rate
+    return rates
+
+
+def test_export_rate_zero_unchanged(my_predbat):
+    """With the threshold at 0 a slot is cancellable whatever its export rate, as before the setting existed."""
+    with _export_rate_scenario(my_predbat, [_slot(120, 150)], _rates((0, 24 * 60, 5.0)), 0.0):
+        assert my_predbat.car_cancel_export_rate() == 0.0
+        assert [(s.start, s.end) for s in my_predbat.car_cancel_slots()] == [(120, 150)]
+
+
+def test_export_rate_gate(my_predbat):
+    """Above 0 a slot is cancellable only when its export rate reaches the threshold; exactly the threshold passes."""
+    slots = [_slot(120, 150), _slot(180, 210), _slot(240, 270)]
+    with _export_rate_scenario(my_predbat, slots, _rates((120, 150, 25.0), (180, 210, 15.0), (240, 270, 20.0)), 20.0):
+        assert my_predbat.car_cancel_export_rate() == 20.0
+        assert [s.start for s in my_predbat.car_cancel_slots()] == [120, 240], my_predbat.car_cancel_slots()
+
+
+def test_export_rate_gate_partial_slot(my_predbat):
+    """A slot whose export rate reaches the threshold for only part of it passes, as an export over any part cancels it whole."""
+    with _export_rate_scenario(my_predbat, [_slot(120, 180)], _rates((120, 150, 10.0), (150, 180, 25.0)), 20.0):
+        assert [s.start for s in my_predbat.car_cancel_slots()] == [120]
+
+
+def test_export_rate_gate_keeps_forced(my_predbat):
+    """A slot a charger is already holding off stays forced whatever the export rate."""
+    with _export_rate_scenario(my_predbat, [_slot(60, 90)], _rates((0, 24 * 60, 5.0)), 20.0, hold_until=90):
+        assert [(s.start, s.forced) for s in my_predbat.car_cancel_slots()] == [(60, True)]
+
+
+def test_export_rate_gate_missing_rate(my_predbat):
+    """With no export rate known for the slot it reads as 0p, so a threshold above 0 leaves it uncancellable."""
+    with _export_rate_scenario(my_predbat, [_slot(120, 150)], {}, 20.0):
+        assert my_predbat.car_cancel_slots() == []
+
+
+def test_export_rate_negative_is_zero(my_predbat):
+    """A negative threshold set in apps.yaml, past the UI's minimum, behaves as 0."""
+    with _export_rate_scenario(my_predbat, [_slot(120, 150)], _rates((0, 24 * 60, 5.0)), 0.0):
+        saved = my_predbat.args.get(EXPORT_RATE_SETTING)
+        try:
+            my_predbat.args[EXPORT_RATE_SETTING] = -1
+            assert my_predbat.car_cancel_export_rate() == 0.0
+            assert [s.start for s in my_predbat.car_cancel_slots()] == [120]
+        finally:
+            if saved is None:
+                my_predbat.args.pop(EXPORT_RATE_SETTING, None)
+            else:
+                my_predbat.args[EXPORT_RATE_SETTING] = saved
+
+
 GATE_NAMES = ("num_cars", "car_charging_slots", "car_charging_now_slots", "car_planned_by_predbat", "car_force_holdable", "car_force_hold_until", "minutes_now", "car_cancel_keys", "car_charging_from_battery", "export_window_best", "calculate_best_export", "calculate_export_oncharge", "manual_charge_times", "manual_export_times", "manual_demand_times", "manual_freeze_charge_times", "manual_freeze_export_times", "iboost_enable")
 
 
@@ -223,6 +323,21 @@ def test_gate_relaxed_for_cancellable(my_predbat):
 def test_gate_blocked_for_uncancellable(my_predbat):
     """A car that is neither Predbat-led nor holdable still blocks the export window."""
     assert not _gate_run(my_predbat, [_slot(60, 90)], False)
+
+
+def test_gate_blocked_below_export_rate(my_predbat):
+    """A Predbat-led car's slot whose export rate is below the threshold is not cancellable, so it still blocks the window."""
+    saved_rate = my_predbat.get_arg(EXPORT_RATE_SETTING, 0.0)
+    saved_export = my_predbat.rate_export
+    try:
+        _set_export_rate(my_predbat, 20.0)
+        my_predbat.rate_export = _rates((0, 24 * 60, 10.0))
+        assert not _gate_run(my_predbat, [_slot(60, 90)], True)
+        my_predbat.rate_export = _rates((0, 24 * 60, 25.0))
+        assert _gate_run(my_predbat, [_slot(60, 90)], True)
+    finally:
+        _set_export_rate(my_predbat, saved_rate)
+        my_predbat.rate_export = saved_export
 
 
 def test_gate_switch_off_unchanged(my_predbat):
@@ -1091,6 +1206,29 @@ def test_publish_cancelled_for_export(my_predbat):
         assert len(parsed) == 1 and parsed[0][0] == (my_predbat.midnight_utc + timedelta(minutes=base + 30)).astimezone(my_predbat.local_tz), parsed
 
 
+def test_publish_export_rate_gate(my_predbat):
+    """A slot whose export rate is below the threshold is never published as cancelled, even with a target export over it."""
+    saved_rate = my_predbat.get_arg(EXPORT_RATE_SETTING, 0.0)
+    saved_export = my_predbat.rate_export
+    try:
+        with _publish_scenario(my_predbat, export_over=(30, 60)) as base:
+            my_predbat.rate_export = _rates((0, base + 24 * 60, 10.0), horizon=base + 24 * 60)
+            _set_export_rate(my_predbat, 20.0)
+            my_predbat.publish_car_plan(after_plan=True)
+            _state, attributes = _sensor(my_predbat)
+            assert attributes["cancelled_for_export"] == [], attributes
+            assert [window["start"] for window in attributes["planned"]] == [my_predbat.time_abs_str(base + 30), my_predbat.time_abs_str(base + 90)], attributes
+            assert my_predbat.car_cancelled_for_export == {}
+            # A threshold the export reaches cancels slot A as normal
+            _set_export_rate(my_predbat, 5.0)
+            my_predbat.publish_car_plan(after_plan=True)
+            _state, attributes = _sensor(my_predbat)
+            assert attributes["cancelled_for_export"] == [{"start": my_predbat.time_abs_str(base + 30), "end": my_predbat.time_abs_str(base + 60)}], attributes
+    finally:
+        _set_export_rate(my_predbat, saved_rate)
+        my_predbat.rate_export = saved_export
+
+
 def test_publish_partial_overlap_whole_slot(my_predbat):
     """An export over only the last 5 minutes of a slot still cancels the whole slot."""
     with _publish_scenario(my_predbat, export_over=(55, 75)) as base:
@@ -1303,8 +1441,15 @@ def run_car_cancel_tests(my_predbat):
     test_car_cancellable_cars(my_predbat)
     test_car_cancel_slots(my_predbat)
     test_full_car_not_cancellable(my_predbat)
+    test_export_rate_zero_unchanged(my_predbat)
+    test_export_rate_gate(my_predbat)
+    test_export_rate_gate_partial_slot(my_predbat)
+    test_export_rate_gate_keeps_forced(my_predbat)
+    test_export_rate_gate_missing_rate(my_predbat)
+    test_export_rate_negative_is_zero(my_predbat)
     test_gate_relaxed_for_cancellable(my_predbat)
     test_gate_blocked_for_uncancellable(my_predbat)
+    test_gate_blocked_below_export_rate(my_predbat)
     test_gate_switch_off_unchanged(my_predbat)
     test_gate_mixed_slots(my_predbat)
     test_gate_cap(my_predbat)
@@ -1334,6 +1479,7 @@ def run_car_cancel_tests(my_predbat):
     test_neither_car_never_cancelled()
     test_holdable_car_cancelled()
     test_publish_cancelled_for_export(my_predbat)
+    test_publish_export_rate_gate(my_predbat)
     test_publish_partial_overlap_whole_slot(my_predbat)
     test_publish_state_off_when_current_cancelled(my_predbat)
     test_publish_fetch_time_uses_last_plan(my_predbat)

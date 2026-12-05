@@ -741,6 +741,18 @@ class Plan:
         """Whether a car slot may be cancelled for an export: the switch is on and there are cars."""
         return bool(self.get_arg("car_charging_cancel_for_export", False)) and self.num_cars > 0
 
+    def car_cancel_export_rate(self):
+        """
+        The car_charging_cancel_export_rate threshold in p/kWh, never below 0. At 0 any export rate may cancel a slot
+        and the car's energy is bought back at the margin over peak; above 0 a slot is cancellable only when its export
+        rate reaches the threshold, and the car's energy is valued at the threshold (car_cancel.build_car_cancel_table()).
+        """
+        try:
+            threshold = float(self.get_arg("car_charging_cancel_export_rate", 0.0))
+        except (TypeError, ValueError):
+            threshold = 0.0
+        return max(threshold, 0.0)
+
     def car_cancellable_cars(self):
         """The cars whose slots an export may cancel: those Predbat plans and those a charger can force-hold off."""
         if not self.car_cancel_enabled():
@@ -762,7 +774,15 @@ class Plan:
         # would do it: its slots keep the hard block. A hold under way on it still keeps the slots it covers.
         soc, limit = self.car_charging_soc, self.car_charging_limit
         cancellable_cars = {car_n for car_n in self.car_cancellable_cars() if not (car_n < len(soc) and car_n < len(limit) and soc[car_n] >= limit[car_n])}
-        return cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        slots = cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        threshold = self.car_cancel_export_rate()
+        if threshold > 0:
+            # Only slots whose export rate reaches the threshold somewhere may be cancelled (an export over any part
+            # cancels the whole slot); a forced one is held off already. Filtered after the CAR_CANCEL_MAX_SLOTS cap,
+            # which can only matter with more than 64 cancellable slots in the forecast
+            rate_export = self.rate_export
+            slots = [slot for slot in slots if slot.forced or max((rate_export.get(minute, 0) for minute in range(slot.start, slot.end, PREDICT_STEP)), default=0) >= threshold]
+        return slots
 
     def car_cancelled_for_export_windows(self, after_plan=True):
         """
