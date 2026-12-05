@@ -657,12 +657,12 @@ Grep for the named symbol rather than trusting a line number.
 
 ### iBoost (`plan.py`)
 
-- The modes are not exclusive, despite the docs: `iboost_smart` builds a plan whatever `iboost_solar` says, with no PV input, booking cheap slots up to `iboost_max_energy` (GH#5454, open).
-- The plan is rates-only and rate-gated, and its horizon is `forecast_hours` (48 h), not 24 h: the budget is per 24 h, so nothing targets a later slot and up to 2x the day budget can be planned. With an `iboost_energy_today` feedback sensor the input follows the sensor. (GH#5922, GH#5923)
-- myenergi devices have a component-level boost switch (`switch.<prefix>_boost`), but no plan path commands it. Test trap: the smart tests use a flat rate and cannot expose averaging or priority bugs.
-- **The smart plan's duplicate-slot guard keys on the wrong variable** — the inner booking loop tests `if minute in used_slots`, but `minute` is the outer loop's last value, so it never matches. With `iboost_smart_min_length > plan_interval_minutes` overlapping candidate windows book the same minutes repeatedly: the `kwh` total reaches `iboost_max_energy` while distinct wall-clock coverage stays small, and `iboost_best` tracks the compressed coverage. Fix shape (key on the slot, `continue` past it) is open PR #4756. (GH#6301)
+- The modes are not exclusive, despite the docs: `iboost_smart` builds a plan whatever `iboost_solar` says, with no PV input, booking cheap slots up to `iboost_max_energy` (with an `iboost_forecast`, only the demand shortfall plus optional fills) (GH#5454, open).
+- Without an `iboost_forecast` (PR #4756), the plan is rates-only and rate-gated, and its horizon is `forecast_hours` (48 h), not 24 h: the budget is per 24 h, so nothing targets a later slot and up to 2x the day budget can be planned. With an `iboost_energy_today` feedback sensor the input follows the sensor. (GH#5922, GH#5923)
+- myenergi devices have a component-level boost switch (`switch.<prefix>_boost`), but no plan path commands it. Test trap: overlap and priority cases need non-flat rates (`set_rate_profile` in `test_iboost.py`).
+- **The smart plan's duplicate-slot guard keyed on the wrong variable** (fixed by PR #4756: keyed on the plan-interval grid cell, skipping only the booked cell, with a partly booked window priced on its free cells) — the inner booking loop tested `if minute in used_slots`, but `minute` is the outer loop's last value, so it never matched. With `iboost_smart_min_length > plan_interval_minutes` overlapping candidate windows book the same minutes repeatedly: the `kwh` total reaches `iboost_max_energy` while distinct wall-clock coverage stays small, and `iboost_best` tracks the compressed coverage. The fix moved the `iboost_smart2`/`iboost_smart3` goldens. (GH#6301)
 - **`plan_iboost_smart()` gates every slot on both the import and export price**, though it books grid-import slots: `iboost_rate_threshold_export`, and `gas_rate` under `iboost_gas_export`, discard a slot the diversion would not use. With `iboost_gas_export` on and export above gas every slot fails and the plan is empty. Lopsided twin of GH#4473; GH#4052 same family. Rule out the duplicate guard (GH#6301) when the plan is non-empty but compressed. (GH#6306)
-- Tests: `./run_all --test iboost_smart`
+- Tests: `./run_all --test iboost_smart --test iboost_forecast`
 
 ### Component auto-config gate (`components.py`)
 
