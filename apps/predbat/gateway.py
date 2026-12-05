@@ -1067,7 +1067,17 @@ class GatewayMQTT(ComponentBase):
         max_backoff = 60
 
         while not self.api_stop:
+            using_locally_expired_token = False
             try:
+                if self._mqtt_token_is_expired():
+                    self.log("Info: GatewayMQTT: Refreshing expired MQTT token before connecting")
+                    await self._do_token_refresh(reason="mqtt_token_expired")
+                    using_locally_expired_token = self._mqtt_token_is_expired()
+                    if using_locally_expired_token:
+                        self.log("Warn: GatewayMQTT: Token still appears expired after refresh; trying the broker")
+                    if self.api_stop:
+                        break
+
                 tls_context = ssl.create_default_context()
 
                 client_id = f"predbat-{self.gateway_device_id}-{uuid.uuid4().hex[:8]}"
@@ -1121,7 +1131,9 @@ class GatewayMQTT(ComponentBase):
                 # If the broker rejected our credentials (e.g. the MQTT JWT expired),
                 # refresh the token before reconnecting — otherwise we would retry the
                 # same rejected token forever and lose all gateway control.
-                await self._maybe_refresh_on_auth_error(e)
+                # A failed pre-connect refresh already tried this token. Back off before trying again.
+                if not using_locally_expired_token:
+                    await self._maybe_refresh_on_auth_error(e)
 
                 self.log(f"Info: GatewayMQTT: Reconnecting in {backoff}s")
                 await self.sleep(backoff)
@@ -4207,31 +4219,30 @@ class GatewayMQTT(ComponentBase):
         self._commit_inflight = set()
         self.log("Info: GatewayMQTT: Finalized")
 
-    async def _check_token_refresh(self):
-        """Proactively refresh the MQTT JWT when it nears expiry (housekeeping path).
+    def _mqtt_token_expiry(self):
+        """Prefer the JWT expiry, then use expiry metadata if available."""
+        jwt_expiry = self.extract_jwt_expiry(self.mqtt_token)
+        if isinstance(jwt_expiry, (int, float)) and jwt_expiry > 0:
+            return jwt_expiry
+        return self.mqtt_token_expires_at
 
-        Runs every cycle from run(); only triggers a refresh once the token is
-        within token_needs_refresh() of expiry. The reconnect loop additionally
-        forces a refresh on broker auth-failure via _maybe_refresh_on_auth_error().
-        """
+    def _mqtt_token_is_expired(self):
+        """Check the local clock against a known token expiry."""
+        return 0 < self._mqtt_token_expiry() <= self.wall_time()
+
+    async def _check_token_refresh(self):
+        """Refresh the MQTT JWT during housekeeping when it nears expiry."""
         if not HAS_AIOHTTP:
             return
 
-        # Extract expiry from JWT if not yet known
-        if not self.mqtt_token_expires_at and self.mqtt_token:
-            exp = self.extract_jwt_expiry(self.mqtt_token)
-            if exp:
-                self.mqtt_token_expires_at = exp
-            else:
-                # Parse failed — set sentinel to avoid retrying every cycle
+        expiry = self._mqtt_token_expiry()
+        if expiry <= 0 and self.mqtt_token:
+            if self.mqtt_token_expires_at != -1:
                 self.mqtt_token_expires_at = -1
                 self.log("Warn: GatewayMQTT: could not extract JWT expiry, token refresh disabled")
-                return
-
-        if self.mqtt_token_expires_at == -1:
             return
 
-        if self.mqtt_token_expires_at and self.mqtt_token_expires_at > 0 and not self.token_needs_refresh(self.mqtt_token_expires_at, now=self.wall_time()):
+        if expiry > 0 and not self.token_needs_refresh(expiry, now=self.wall_time()):
             return
 
         await self._do_token_refresh()
@@ -4263,8 +4274,8 @@ class GatewayMQTT(ComponentBase):
     def _apply_refresh_response(self, data, rejected_token=None):
         """Apply an oauth-refresh JSON reply to the in-memory token. Returns success.
 
-        rejected_token is the token the broker just refused, when the refresh was forced by that; a
-        reply carrying the same token is not a refresh and is reported as a failure (GH#6284).
+        rejected_token is the token that expired or was rejected by the broker. A forced refresh
+        that returns the same token is treated as a failure (GH#6284).
         """
         if not data.get("success"):
             self.log(f"Warn: GatewayMQTT: Token refresh failed: {data.get('error', 'unknown')}")
@@ -4277,6 +4288,8 @@ class GatewayMQTT(ComponentBase):
 
         unchanged = data["access_token"] == self.mqtt_token
         self.mqtt_token = data["access_token"]
+        if not unchanged:
+            self.mqtt_token_expires_at = 0
         if data.get("expires_at"):
             try:
                 if isinstance(data["expires_at"], (int, float)):
@@ -4304,14 +4317,14 @@ class GatewayMQTT(ComponentBase):
 
     def _same_token_backoff_active(self, now):
         """True while the last refresh handed back the token already held and that token has not expired yet."""
-        return now < self._token_refresh_after and self.mqtt_token_expires_at > now
+        return now < self._token_refresh_after and self._mqtt_token_expiry() > now
 
     async def _do_token_refresh(self, reason=None):
         """Refresh the MQTT JWT via the oauth-refresh edge function, unconditionally.
 
         Shared by the proactive near-expiry check and the auth-failure reconnect
         path. The refresh token is held server-side in instance secrets. reason is
-        set when the broker rejected the token, so the request asks for a forced
+        set when the token expired or the broker rejected it, so the request asks for a forced
         refresh and a reply with the same token counts as a failure. Returns True
         if a new access token was obtained and applied.
         """

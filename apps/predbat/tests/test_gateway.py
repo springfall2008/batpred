@@ -9332,6 +9332,49 @@ class TestGatewayClockSeams:
             assert record["subscribed"] and all(device_id in topic for topic in record["subscribed"]), "{}: subscribed only to its own topics, got {}".format(label, record["subscribed"])
         assert gw_a.api_stop and gw_b.api_stop, "both loops ran and ended"
 
+    def test_expired_token_is_refreshed_before_first_connection(self):
+        """Try refresh first, then back off if the broker rejects the fallback token."""
+        from unittest.mock import AsyncMock
+
+        expired_token = "header.eyJleHAiOjF9.signature"  # JWT payload has exp=1
+        gw = self._make_gateway(token=expired_token)
+        gw.mqtt_token_expires_at = 4_102_444_800  # Metadata disagrees with the JWT.
+        gw.base.oauth_refresh_provider = AsyncMock(
+            side_effect=[
+                {"success": True, "access_token": expired_token},
+                {"success": True, "access_token": "replacement-token"},
+            ]
+        )
+        record = _new_record()
+        clock = InstantClock()
+        with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw, fail_enters=[RuntimeError("[code:134] Bad user name or password")])):
+            with _gw_clock(gw, clock):
+                _guarded_run(gw._mqtt_loop())
+
+        calls = gw.base.oauth_refresh_provider.await_args_list
+        assert [call.kwargs for call in calls] == [{"force": True, "reason": "mqtt_token_expired"}] * 2
+        assert gw.mqtt_token_expires_at == 0
+        assert [client["password"] for client in record["clients"]] == [expired_token, "replacement-token"]
+        assert clock.sleeps == [5]
+
+    def test_broker_can_accept_token_that_appears_expired_locally(self):
+        """A refresh failure and a fast pod clock still permit a broker connection."""
+        from unittest.mock import AsyncMock
+
+        token = "header.eyJleHAiOjF9.signature"  # Looks expired to the pod.
+        gw = self._make_gateway(token=token)
+        gw.base.oauth_refresh_provider = AsyncMock(return_value={"success": False, "error": "unavailable"})
+        record = _new_record()
+        clock = InstantClock()
+        with _gw_mqtt_factory(gw, _recording_factory(record, stop_gw=gw)):
+            with _gw_clock(gw, clock):
+                _guarded_run(gw._mqtt_loop())
+
+        assert gw.base.oauth_refresh_provider.await_count == 1
+        assert [client["password"] for client in record["clients"]] == [token]
+        assert record["subscribed"]
+        assert clock.sleeps == []
+
     def test_reconnect_backoff_uses_own_factory_and_clock(self):
         """After a broker error the loop waits on its own clock and reconnects through the same factory."""
         gw = self._make_gateway("pbgw_0123456789ab", "broker-r.example", "tokR")
