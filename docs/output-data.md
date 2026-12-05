@@ -421,6 +421,24 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
     - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% at midnight, decreasing to 0% by 8 hours)
 
+## Clipping exposure data
+
+- predbat.clip_exposure - How much solar could be lost to your inverter or export limit between now and midnight, worked out from the forecast rather than from the plan.
+The state is the figure for the expected (PV50) forecast, in kWh. For each of the `pv10`, `pv50` and `pv90` scenarios the attributes give:
+    - `<scenario>_window`: the time from the first to the last 5-minute step where the solar is over the limit, or empty.
+    - `<scenario>_potential_kwh` and `<scenario>_potential_cost`: the solar over the limit that the battery could take at its maximum charge rate, so is lost unless the battery has room then,
+      and its value at your export rate. As in the plan, the PV10 scenario charges more slowly (`charge_scaling10`).
+    - `<scenario>_unavoidable_kwh`: solar over the limit that is lost even with room in the battery, because it is more than the battery can charge at.
+    - `<scenario>_refill_kwh`, `<scenario>_refill_cost` and `<scenario>_refill_hours`: the solar to spare over the house load after the window, up to midnight, its value at your export rate,
+      and the number of hours with solar to spare. This is what could fill the battery again if more room was made than the clipping used.
+    - `<scenario>_export_rate_max_after`: the best export rate between the end of the window and midnight.
+
+  On a hybrid inverter the limit is the smaller of `inverter_limit` and the export limit plus the house load (allowing for the inverter's loss), and the battery charges from the solar at its DC rate.
+  On an AC-coupled system only the export limit plus the house load counts, since clipping by the solar inverter itself (`pv_ac_limit`) cannot be saved by the battery, which charges no faster than
+  its own inverter's limit. The solar figures include the [cloud model](customisation.md#cloud-coverage-and-load-variance)'s 5-minute peaks. The load is Predbat's forecast of your house load
+  and does not include planned car charging, so a car charging during the window makes the figures higher than they will be.
+  The same figures are written to the log each time the plan is recalculated, for each scenario that reaches the limit.
+
 ## 'Today' energy data
 
 The following sensor's output by Predbat give the 'today' energy readings.
