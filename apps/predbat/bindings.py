@@ -121,6 +121,9 @@ WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge",
 # lacks, so a GivTCP template's entity for it does not stay bound.
 USER_VALUE_SETTINGS = frozenset(BINDING_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"})
 
+# The INVERT_SETTINGS member that describes each power sensor: a kept sensor keeps the user's flag with it
+INVERTED_BY = {described: invert for invert, described in INVERT_SETTINGS.items()}
+
 
 @lru_cache(maxsize=None)
 def modify_settings() -> tuple[str, ...]:
@@ -495,7 +498,8 @@ def _fill_user_fallbacks(slots, scan_args):
 
     scan_args is the args before discovery wrote anything (the coordinator's baseline), so the value kept is the one
     the user configured, never one an earlier replay wrote. A slot the user gave no value keeps the setting unbound, and
-    so does a member of the entry's reset_settings, whatever the user gave.
+    so does a member of the entry's reset_settings, whatever the user gave. A kept power sensor carries the user's own
+    invert flag for it (user_invert), so its sign stays as the user configured it rather than following no record.
     """
     for entry in slots:
         if entry["origin"] != "discovered":
@@ -509,7 +513,11 @@ def _fill_user_fallbacks(slots, scan_args):
                 continue
             value = slot_value(scan_args.get(setting), entry["slot"])
             if value is not None:
-                entry["settings"][setting] = dict(_manual_descriptor(value), user_fallback=True)
+                descriptor = dict(_manual_descriptor(value), user_fallback=True)
+                invert = _live_invert(scan_args, INVERTED_BY.get(setting), entry["slot"]) if setting in INVERTED_BY else None
+                if invert is not None:
+                    descriptor["user_invert"] = invert
+                entry["settings"][setting] = descriptor
 
 
 def _counts_pv_only(source):
@@ -667,7 +675,8 @@ def _invert_warnings(slots, apps_yaml, args):
     The user's value is read as Predbat reads a flag: a scalar is every slot's, a list entry its own slot's. Discovery owns the
     invert settings on its slots - the record says whether each sensor needs inverting - so the value is replaced; the warning says
     so, and to remove it. None where the snapshot gives none, nor where the invert is the user's (it, or the setting it describes,
-    is skipped or kept at the slot: _discovered_value() then keeps the live entry). A single value with a manual slot beside it is
+    is skipped or kept at the slot: _discovered_value() then keeps the live entry; or the setting it describes is the user's
+    value kept because the record does not bind it, whose flag is the user's too). A single value with a manual slot beside it is
     that inverter's too, and removing it would flip its sign, so the advice is then to give it as a list, one entry per inverter.
     """
     warnings = []
@@ -677,7 +686,8 @@ def _invert_warnings(slots, apps_yaml, args):
             continue
         for setting in sorted(INVERT_SETTINGS):
             user = _live_invert(apps_yaml, setting, entry["slot"])
-            if user is None or _user_owns_slot(entry, setting, apps_yaml) or _user_owns_slot(entry, INVERT_SETTINGS[setting], apps_yaml):
+            described = entry["settings"].get(INVERT_SETTINGS[setting])
+            if user is None or _user_owns_slot(entry, setting, apps_yaml) or _user_owns_slot(entry, INVERT_SETTINGS[setting], apps_yaml) or (isinstance(described, dict) and described.get("user_fallback")):
                 continue
             value = _discovered_value(entry, setting, apps_yaml, args)
             if user != value:
@@ -716,7 +726,8 @@ def _discovered_value(entry, setting, apps_yaml, args):
     takes the snapshot's entry, since replay rewrites those lists and a live index stops meaning a slot. Otherwise it is the bound entity id or value, None when unbound - except pv_power, which is a fixed 0,
     and an INVERT_SETTINGS member, which is whether the descriptor of the setting it describes is marked invert (False when
     that setting is unbound or carries no invert). An invert follows the setting it describes: where that one is skipped or
-    kept at this slot the live entity is the user's, so the invert keeps its live entry (_live_invert) too.
+    kept at this slot the live entity is the user's, so the invert keeps its live entry (_live_invert) too; where it is the
+    user's value kept because the record does not bind it, the invert is the user's own flag from the baseline (user_invert).
     """
     if setting in INVERT_SETTINGS and (_user_owns_slot(entry, setting, apps_yaml) or _user_owns_slot(entry, INVERT_SETTINGS[setting], apps_yaml)):
         return _live_invert(args, setting, entry["slot"])
@@ -724,6 +735,8 @@ def _discovered_value(entry, setting, apps_yaml, args):
         return slot_value(apps_yaml.get(setting), entry["slot"]) if setting in SUMMED_SETTINGS else slot_value(args.get(setting), entry["slot"])
     if setting in INVERT_SETTINGS:
         descriptor = entry["settings"].get(INVERT_SETTINGS[setting])
+        if isinstance(descriptor, dict) and "user_invert" in descriptor:
+            return descriptor["user_invert"]
         return bool(descriptor.get("invert", False)) if isinstance(descriptor, dict) else False
     value = _descriptor_value(entry["settings"].get(setting))
     return 0 if value is None and setting == "pv_power" else value

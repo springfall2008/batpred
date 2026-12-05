@@ -1723,6 +1723,24 @@ def test_unbound_setting_keeps_user_value_by_default():
     return 0
 
 
+def test_unbound_power_sensor_keeps_its_invert():
+    """A kept power sensor keeps the user's invert flag with it (scalar or list), and the user is not told to remove a flag that is right; with no flag it is False."""
+    record = _rec("a11111", {"charge_rate": _rw("number.a_rate")})
+    for invert in (True, [True]):
+        apps = {"battery_power": ["sensor.my_battery_power"], "battery_power_invert": invert}
+        args = copy.deepcopy(apps)
+        bindings, warnings = build_bindings(apps, args, [_src([record])], None)
+        desired = desired_args(bindings, apps, args)
+        assert desired["battery_power"] == ["sensor.my_battery_power"], desired.get("battery_power")
+        assert desired["battery_power_invert"] == [True], (invert, desired.get("battery_power_invert"))
+        assert not [line for line in warnings if "battery_power_invert" in line], warnings
+    apps = {"battery_power": ["sensor.my_battery_power"]}
+    bindings, _ = build_bindings(apps, copy.deepcopy(apps), [_src([record])], None)
+    assert desired_args(bindings, apps, copy.deepcopy(apps))["battery_power_invert"] == [False]
+    print("PASS: a kept power sensor keeps its invert")
+    return 0
+
+
 def test_reset_setting_cleared_unless_the_record_binds_it():
     """A reset_settings member the record does not bind is cleared whatever apps.yaml holds; one the record binds takes the record's entity."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine"], "pause_mode": ["select.mine_pause"]}
@@ -1815,6 +1833,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_pv_only_source_does_not_warn()
     failures += test_replay_unbound_single_value_is_inverter_zeros()
     failures += test_unbound_setting_keeps_user_value_by_default()
+    failures += test_unbound_power_sensor_keeps_its_invert()
     failures += test_reset_setting_cleared_unless_the_record_binds_it()
     failures += test_every_per_inverter_setting_kept_by_default()
     failures += test_build_unread_source_does_not_warn()
