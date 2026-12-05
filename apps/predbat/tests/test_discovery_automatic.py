@@ -697,11 +697,22 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset(), "reset_settings": frozenset()}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "reset_settings": frozenset()}
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
     return 0
+
+
+def test_allow_automatic_rejects_fallback_user_settings():
+    """fallback_user_settings is gone: keeping the user's value is the default, so a component still passing it fails loudly rather than being silently ignored."""
+    _, _, coordinator = _setup()
+    try:
+        coordinator.allow_automatic("gecloud", fallback_user_settings=("soc_max",))
+    except TypeError:
+        print("PASS: allow_automatic rejects fallback_user_settings")
+        return 0
+    raise AssertionError("allow_automatic accepted fallback_user_settings")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2798,6 +2809,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_release_compacts()
     failures += test_assemble_slots_follow_bindings()
     failures += test_allow_automatic_config_wrapper()
+    failures += test_allow_automatic_rejects_fallback_user_settings()
     # The hybrid site rule
     failures += test_hybrid_one_false_turns_off()
     failures += test_hybrid_all_true_turns_on()

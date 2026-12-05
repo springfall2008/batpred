@@ -1505,39 +1505,34 @@ def test_manual_duplicate_url_cleared_wording():
     return 0
 
 
-def test_fallback_user_setting_kept_where_the_record_cannot_bind_it():
-    """A fallback setting the record does not bind keeps the user's own value at that slot; one it does bind takes the record's entity."""
+def test_unbound_user_setting_kept_where_the_record_cannot_bind_it():
+    """A setting the record does not bind keeps the user's own value at that slot; one it does bind takes the record's entity."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"], "pause_mode": ["select.mine_pause"]}
     args = copy.deepcopy(apps_yaml)
     record = _group_record("local", "givtcp:AB123456", "AB123456", entities={"charge_rate": {"entity_id": "number.predbat_givtcp_0_charge_rate"}, "pause_mode": {"entity_id": "select.predbat_givtcp_0_pause_mode"}})
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable", "pause_mode"}))
-    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+    bindings, _ = build_bindings(apps_yaml, args, [_group_source("givtcp", record)], None)
     desired = desired_args(bindings, apps_yaml, args)
     assert desired["charge_limit_enable"] == ["switch.mine_enable_charge_target"], desired.get("charge_limit_enable")
     assert desired["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], desired.get("pause_mode")
-    # Without the option the unbound setting is kept too: keeping is the default
-    bindings, _ = build_bindings(apps_yaml, args, [_group_source("givtcp", record)], None)
-    assert desired_args(bindings, apps_yaml, args)["charge_limit_enable"] == ["switch.mine_enable_charge_target"]
-    print("PASS: a fallback setting keeps the user's value where the record cannot bind it")
+    print("PASS: an unbound setting keeps the user's value where the record cannot bind it")
     return 0
 
 
-def test_fallback_user_setting_reads_the_baseline_not_live_args():
-    """The fallback comes from the args as they were before discovery wrote anything, so a value replay wrote earlier is never kept as the user's."""
+def test_unbound_user_setting_reads_the_baseline_not_live_args():
+    """The kept value comes from the args as they were before discovery wrote anything, so a value replay wrote earlier is never kept as the user's."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"]}
     baseline = copy.deepcopy(apps_yaml)
     live = dict(copy.deepcopy(apps_yaml), charge_limit_enable=["switch.predbat_givtcp_0_charge_limit_enable"])
     record = _group_record("local", "givtcp:AB123456", "AB123456")
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable"}))
-    bindings, _ = build_bindings(apps_yaml, live, [source], None, scan_args=baseline)
+    bindings, _ = build_bindings(apps_yaml, live, [_group_source("givtcp", record)], None, scan_args=baseline)
     assert desired_args(bindings, apps_yaml, live)["charge_limit_enable"] == ["switch.mine_enable_charge_target"]
-    # A slot the user never configured has no fallback
+    # A slot the user never configured has nothing to keep
     record2 = _group_record("local", "givtcp:CD654321", "CD654321")
-    bindings, _ = build_bindings({}, {}, [dict(_group_source("givtcp", record2), fallback_user_settings=frozenset({"charge_limit_enable"}))], None)
+    bindings, _ = build_bindings({}, {}, [_group_source("givtcp", record2)], None)
     assert desired_args(bindings, {}, {}).get("charge_limit_enable") is None
-    print("PASS: the fallback reads the baseline")
+    print("PASS: the kept value reads the baseline")
     return 0
 
 
@@ -1697,14 +1692,9 @@ def test_replay_pv_only_beside_hand_configured_inverters_skipped():
     return 0
 
 
-def test_replay_fallback_single_value_is_inverter_zeros():
-    """A fallback setting no record binds keeps the user's value per slot: a list entry at each slot, and a single value at slot 0, whose it is.
-
-    This pins the coordinator's existing fallback rule (_fill_user_fallbacks()/desired_args(), unchanged here) that the
-    Fox fix relies on, so it passes before the fix too; the tests that cover the fix are
-    test_accept_fox_keeps_hand_set_settings_it_does_not_bind and test_fox_fallback_user_settings_cover_what_the_record_does_not_bind.
-    """
-    source = dict(_src([_rec("a11111"), _rec("b11111")]), fallback_user_settings=frozenset({"soc_max", "battery_charge_today"}))
+def test_replay_unbound_single_value_is_inverter_zeros():
+    """A setting no record binds keeps the user's value per slot through replay: a list entry at each slot, and a single value at slot 0, whose it is."""
+    source = _src([_rec("a11111"), _rec("b11111")])
     apps = {"soc_max": 7.5, "battery_charge_today": ["sensor.a_charge", "sensor.b_charge"]}
     args = copy.deepcopy(apps)
     bindings, _ = build_bindings(apps, args, [source], None)
@@ -1713,7 +1703,7 @@ def test_replay_fallback_single_value_is_inverter_zeros():
     assert desired["battery_charge_today"] == ["sensor.a_charge", "sensor.b_charge"], desired.get("battery_charge_today")
     _apply(bindings, apps, args)
     assert args["soc_max"] == [7.5, None], args["soc_max"]
-    print("PASS: a fallback setting given as one value is inverter 0's")
+    print("PASS: an unbound setting given as one value is inverter 0's")
     return 0
 
 
@@ -1787,8 +1777,8 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_slot_other_url_untouched()
     failures += test_manual_url_beats_serial_stickiness()
     failures += test_manual_duplicate_url_cleared_wording()
-    failures += test_fallback_user_setting_kept_where_the_record_cannot_bind_it()
-    failures += test_fallback_user_setting_reads_the_baseline_not_live_args()
+    failures += test_unbound_user_setting_kept_where_the_record_cannot_bind_it()
+    failures += test_unbound_user_setting_reads_the_baseline_not_live_args()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()
@@ -1823,7 +1813,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
-    failures += test_replay_fallback_single_value_is_inverter_zeros()
+    failures += test_replay_unbound_single_value_is_inverter_zeros()
     failures += test_unbound_setting_keeps_user_value_by_default()
     failures += test_reset_setting_cleared_unless_the_record_binds_it()
     failures += test_every_per_inverter_setting_kept_by_default()

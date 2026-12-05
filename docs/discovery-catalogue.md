@@ -197,13 +197,15 @@ discovered slot.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
-- **Fallback settings** are ones the component's record may not bind; where it binds none, the value
-  you wrote in `apps.yaml` for that slot is kept rather than cleared; a single value (not a list) is
-  inverter 0's, so it is kept at slot 0. GivTCP uses this for the pause, charge
-  limit, battery voltage and discharge target controls an inverter may lack; Fox and Solis for every
-  per-inverter setting their records never bind (Fox's `battery_charge_today`, `battery_discharge_today`,
-  `inverter_mode`, `battery_calibration` and others; Solis's `soc_max`, `battery_temperature`, `inverter_mode`
-  and others), which their old configurations never touched.
+- **Settings a record does not bind** keep the value you wrote in `apps.yaml` for that slot, for every
+  component: `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc` for GE Cloud, say, or
+  `soc_max` for Solis. A single value (not a list) is inverter 0's, so it is kept at slot 0, and a value is
+  placed by its position: an inverter that lands on a slot your `apps.yaml` wrote for another one takes that
+  slot's value. With no value of yours the setting is left unset. The exception is GE Cloud, which clears
+  the controls its old configuration wrote wherever a device lacks the register: pause, discharge target,
+  the charge and discharge rates (power or percentage), reserve, the charge limit and its switch, and the
+  charge and discharge schedule switches. That way a GivTCP template's entity for a control the device
+  does not have does not stay bound.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
   GE Cloud when `ge_cloud_automatic_split_pv` is on; Solis always (an inverter with no battery, or a folded
   parallel slave); Fox when some Fox battery inverter has no PV of its

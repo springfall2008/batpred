@@ -17,8 +17,7 @@ from datetime import datetime, timedelta, UTC
 from unittest.mock import MagicMock, patch
 from solis import SolisAPI, SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_TIME, SOLIS_CID_CHARGE_SOC_BASE, SOLIS_CID_CHARGE_CURRENT, SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_BATTERY_CAPACITY
 from solis import SOLIS_CID_BATTERY_FORCE_CHARGE_SOC, SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC, SOLIS_CID_CHARGE_DISCHARGE_SETTINGS
-from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS, SOLIS_RECORD_SETTINGS, SOLIS_FALLBACK_USER_SETTINGS
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
+from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS, SOLIS_RECORD_SETTINGS
 from solis import SOLIS_CID_TOU_V2_MODE, SOLIS_CID_LIST_TOU_V2
 from solis import SOLIS_CID_ALLOW_EXPORT, SOLIS_ALLOW_EXPORT_ON, SOLIS_ALLOW_EXPORT_OFF, SOLIS_CID_BATTERY_RESERVE_SOC
 from solis import SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, SOLIS_CID_BATTERY_RECOVERY_SOC, SOLIS_CID_DISCHARGE_SOC
@@ -2459,7 +2458,7 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_battery_seen_only_updated_by_the_detail_poll())
         failed |= test_solis_automatic_config_opts_in()
         failed |= test_solis_automatic_config_pv_load_ignore_skips()
-        failed |= test_solis_fallback_user_settings_cover_what_the_record_does_not_bind()
+        failed |= test_solis_keeps_settings_its_record_never_binds()
         failed |= test_solis_no_battery_logs()
         failed |= test_solis_without_coordinator_warns_once()
         failed |= asyncio.run(test_solis_run_cycle_opts_in_before_first_report())
@@ -4257,7 +4256,7 @@ def test_solis_automatic_config_opts_in():
     api.automatic = True
     calls = _record_opt_in(api)
     assert asyncio.run(api.automatic_config()) is True
-    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": SOLIS_FALLBACK_USER_SETTINGS}], calls["allow"]
+    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls["allow"]
     assert calls["refresh"] == 1 and calls["set_arg_auto"] == 0, calls
     return False
 
@@ -4273,15 +4272,16 @@ def test_solis_automatic_config_pv_load_ignore_skips():
     return False
 
 
-def test_solis_fallback_user_settings_cover_what_the_record_does_not_bind():
-    """Every binding setting Solis's record never binds keeps the user's own value: soc_max (set by hand, as the template does) among them."""
+def test_solis_keeps_settings_its_record_never_binds():
+    """Solis names no fallback or reset settings: soc_max, which its record never binds and the template has the user set by hand, keeps the user's value by the coordinator's default."""
+    from bindings import USER_VALUE_SETTINGS
+
     api = MockSolisAPI()
     bound = set(api._discovery_entities("X")) | set(api._discovery_pv_entities("X"))
     assert SOLIS_RECORD_SETTINGS == bound, sorted(SOLIS_RECORD_SETTINGS ^ bound)
-    assert "soc_max" in SOLIS_FALLBACK_USER_SETTINGS
-    fallback = set(SOLIS_FALLBACK_USER_SETTINGS)
-    assert not fallback & (SOLIS_RECORD_SETTINGS | set(INVERT_SETTINGS) | SITE_SETTINGS | set(SUMMED_SETTINGS)), sorted(fallback & SOLIS_RECORD_SETTINGS)
-    assert fallback == BINDING_SETTINGS - SOLIS_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS), sorted(fallback)
+    assert "soc_max" in USER_VALUE_SETTINGS - SOLIS_RECORD_SETTINGS
+    options = api._automatic_options()
+    assert "fallback_user_settings" not in options and "reset_settings" not in options, options
     return False
 
 
