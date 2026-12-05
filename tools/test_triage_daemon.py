@@ -1778,6 +1778,14 @@ class StackedJournalPrTests(DaemonPathsTestCase):
         self.assertIn(f"Stacked on `{self.PENDING}`", body.split("- folded #1")[0])
         self.assertIn("- folded #1", body)
 
+    def test_the_note_warns_the_diff_regrows_after_the_base_merges(self):
+        """Journal PRs are squash-merged, so once the base merges and this PR is retargeted the base's
+        edits reappear in its diff as additions. Without the warning a reviewer reads them as
+        re-adding entries the base just added (PR #6534 review)."""
+        note = triage_daemon.journal_stack_note(self.PENDING)
+        self.assertIn("squash-merged", note)
+        self.assertIn("review only the entries this PR's body lists", note)
+
     def test_a_base_gone_by_open_time_targets_main(self):
         """Its PR merged during the flush; `gh pr create --base` a deleted branch would fail and
         leave the findings queued for a branch nobody opens."""

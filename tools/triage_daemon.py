@@ -1514,12 +1514,21 @@ def prepare_journal_branch(today):
 
 
 def journal_stack_note(base):
-    """Return the line that tells a reviewer this PR is stacked, or "" when it targets main."""
+    """Return the line that tells a reviewer this PR is stacked, or "" when it targets main.
+
+    It also warns that the diff grows once the base merges. Journal PRs are squash-merged, so
+    the base's own commits never become ancestors of main. When GitHub retargets this PR, it
+    diffs from the original fork point, and the base's edits show again as additions although
+    main already holds them (PR #6534 review). The squash merge is still a no-op for those lines.
+    """
     if base == "main":
         return ""
     return (
         f"Stacked on `{base}`: this branch contains that pending journal PR's commits, so merge that one first. "
-        "GitHub retargets this PR to main when its branch is deleted on merge. If that PR is closed without merging, close this one too - its commits are in here.\n\n"
+        "GitHub retargets this PR to main when its branch is deleted on merge. "
+        "After that, the diff also shows that PR's journal edits again: it was squash-merged, so its commits are not in main's history, "
+        "but its content is, and merging this one changes nothing on those lines - review only the entries this PR's body lists. "
+        "If that PR is closed without merging, close this one too - its commits are in here.\n\n"
     )
 
 
