@@ -1239,6 +1239,29 @@ def test_force_hold_waits_for_the_lead_time():
     assert storage.saved[("fake", "control_state")]["force_holds"]["a"]["saved"] == {"was": "on"}, storage.saved
 
 
+def test_force_tick_holds_without_control():
+    """The force tick runs a hold with Predbat-led control off - Octopus driving the charger - and never releases a held charger."""
+    storage = FakeStorage({("fake", "control_state"): {"enabled": True, "held": {"a": False}}})
+    component = _held_component(storage=storage)
+    component.charger_control_active = False
+    assert component.charger_control_force_tick_wanted()
+    run_async(component.charger_control_force_tick(_at(1, 55)))
+    assert component.charger_control_loaded is True, "the saved state is read first"
+    assert _force_commands(component) == [("a", "force_pause")], component.commands
+    assert ("a", "release", False) not in component.commands, "releasing is the full tick's, not the force tick's"
+    assert "a" in component.charger_control_force_holds
+
+
+def test_force_tick_wanted():
+    """The force tick is wanted while the switch is on, or a hold is still under way to hand back."""
+    component = _held_component()
+    component.charger_control_active = False
+    component.args["car_charging_cancel_for_export"] = False
+    assert not component.charger_control_force_tick_wanted()
+    component.charger_control_force_holds = {"a": {"car": 0, "end": _at(2, 30).isoformat(), "saved": {}, "stopped": True, "warned": False}}
+    assert component.charger_control_force_tick_wanted(), "a hold under way must still be handed back"
+
+
 def test_force_hold_needs_the_switch_and_no_read_only():
     """With car_charging_cancel_for_export off, or in read only mode, no hold starts."""
     component = _held_component()
@@ -1808,6 +1831,8 @@ def run_car_charger_control_tests(my_predbat=None):
     test_guest_charging_times_out()
     test_no_guest_switch_without_a_prefix()
     test_force_hold_waits_for_the_lead_time()
+    test_force_tick_holds_without_control()
+    test_force_tick_wanted()
     test_force_hold_needs_the_switch_and_no_read_only()
     test_force_hold_skips_unplugged_and_incapable()
     test_force_hold_repeats_pause_until_stopped()

@@ -692,6 +692,25 @@ class CarChargerControl:
         if force_failure is not None:
             raise force_failure
 
+    def charger_control_force_tick_wanted(self):
+        """Should a component whose Predbat-led control is off still run charger_control_force_tick(): the hold is
+        wanted (the switch on, not read only), or a hold is still under way and must be handed back."""
+        return bool(self.charger_control_force_holds) or self.charger_control_force_hold_wanted()
+
+    async def charger_control_force_tick(self, now):
+        """Run only the force hold part of a cycle, for a component that does not tick while Predbat-led control is off.
+
+        An Octopus-led car's charger is not driven by Predbat, so control is usually off, yet a slot the plan cancels
+        must still be held off. As charger_control_tick() does, the saved state is read first and a failed save is
+        retried, but nothing is released: Predbat-led control's releases stay with the component's full tick.
+        """
+        if not self.charger_control_loaded:
+            await self.charger_control_load_enabled()
+        if self.charger_control_save_pending:
+            await self.charger_control_save()
+        if self.charger_control_loaded:
+            await self.charger_control_force_hold_tick(now)
+
     async def charger_control_tick_control(self, now):
         """The Predbat-led part of a cycle: release while control is off or handed back, otherwise drive from the plan."""
         if not self.charger_control_active:

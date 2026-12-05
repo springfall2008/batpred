@@ -1886,6 +1886,24 @@ def test_hypervolt_force_hold_stops_then_releases():
     print("  ✓ A force hold stops the charger, then lets it charge again")
 
 
+def test_hypervolt_force_hold_runs_without_control():
+    """With hypervolt_control off - an Octopus-led car - a slot cancelled for an export still holds the charger off."""
+    component, charger = _force_charger("default")
+    assert component.charger_control_active is False
+    component.base.args["car_charging_cancel_for_export"] = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    assert V3_ID in component.charger_control_force_holds
+    # With the switch off and no hold under way nothing is sent
+    component, charger = _force_charger("default")
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [] and component.charger_control_force_holds == {}
+    print("  ✓ A force hold runs with hypervolt_control off")
+
+
 def test_hypervolt_force_hold_leaves_a_user_stop_alone():
     """A charger the user had stopped before the hold stays stopped after it."""
     component, charger = _force_charger("released")
@@ -2561,6 +2579,7 @@ def test_hypervolt(my_predbat=None):
     test_hypervolt_force_hold_stops_then_releases()
     test_hypervolt_force_hold_leaves_a_user_stop_alone()
     test_hypervolt_force_hold_needs_automatic()
+    test_hypervolt_force_hold_runs_without_control()
     test_hypervolt_force_saved_is_json()
     test_hypervolt_force_stale_defers()
     test_released_charger_reads_connected_without_pilot()

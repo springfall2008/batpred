@@ -1504,6 +1504,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         self.log("Info: hypervolt: releasing the chargers because charge control is not enabled")
                         self.release_announced = True
                     await self.guarded(self.charger_control_release())
+                # An Octopus-led car's charger: only a hold for a slot cancelled for an export runs
+                if self.charger_control_force_tick_wanted():
+                    await self.guarded(self.charger_control_force_tick(now))
                 return
             await self.guarded(self.charger_control_tick(now))
             if self.charger_control_released is not None and self.released_by_predbat:

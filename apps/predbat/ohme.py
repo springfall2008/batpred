@@ -352,10 +352,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # "first or ..."), so the entities this reports against already exist by the time it runs.
         self.refresh_discovery()
 
-        if self.charger_control_active and (seconds % CONTROL_INTERVAL_SECONDS) == 0:
-            self.charger_control_publish_guest("ohme")
+        # With ohme_control off - Octopus driving the charger - only a hold for a slot cancelled for an export runs
+        if (seconds % CONTROL_INTERVAL_SECONDS) == 0 and (self.charger_control_active or self.charger_control_force_tick_wanted()):
             try:
-                await self.charger_control_tick(self.now_utc_exact)
+                if self.charger_control_active:
+                    self.charger_control_publish_guest("ohme")
+                    await self.charger_control_tick(self.now_utc_exact)
+                else:
+                    await self.charger_control_force_tick(self.now_utc_exact)
             except ApiException as exc:
                 # Ohme can refuse a command for reasons Predbat cannot see - the car unplugged since
                 # it was paused, say. Monitoring still worked, so this is a warning rather than a failed

@@ -327,6 +327,7 @@ def test_ohme(my_predbat=None):
         ("force_hold_user_stop", _test_ohme_force_hold_leaves_a_user_stop_alone, "a hold leaves a charger the user paused paused"),
         ("force_saved_is_json", _test_ohme_force_saved_is_json, "a hold's saved state survives a restart"),
         ("force_unknown_defers", _test_ohme_force_unknown_status_defers, "a hold on a charger with no session read waits"),
+        ("force_runs_without_control", _test_ohme_force_hold_runs_without_control, "a hold runs with ohme_control off"),
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
         ("auto_config_keeps_now", _test_ohme_auto_config_keeps_user_car_charging_now, "auto config keeps the user's car_charging_now"),
@@ -1641,6 +1642,10 @@ class MockOhmeBase:
         self.components = MockComponents()
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
+        # As reset() leaves them: no car force-held off by a charger, none a charger can hold, no guest's car
+        self.car_force_hold_until = {}
+        self.car_force_holdable = {}
+        self.car_charging_guest = {}
 
     def load_previous_value_from_ha(self, entity, attribute=None):
         """Return whatever the test staged for this entity/attribute"""
@@ -2136,6 +2141,32 @@ def _test_ohme_force_saved_is_json(my_predbat=None):
     run_async(api.charger_control_force_resume(api.client, restored))
     paths = _ohme_requests(api)
     assert len(paths) == 1 and paths[0].endswith("/resume"), paths
+    return 0
+
+
+def _test_ohme_force_hold_runs_without_control(my_predbat=None):
+    """With ohme_control off - an Octopus-led car - a slot cancelled for an export still pauses the Ohme"""
+    print("**** Running test_ohme_force_hold_runs_without_control ****")
+    tz = pytz.timezone("Europe/London")
+    window = _ohme_plan_window(datetime.datetime(2026, 8, 22, 23, 0), datetime.datetime(2026, 8, 23, 1, 0))
+    api = _ohme_control_api(now=tz.localize(datetime.datetime(2026, 8, 22, 23, 30)))
+    api.update_success_timestamp = lambda: None
+    api.charger_control_active = False
+    api.args["car_charging_cancel_for_export"] = True
+    api.states[("binary_sensor.predbat_car_charging_slot", "cancelled_for_export")] = [window]
+    run_async(api.run(seconds=60, first=False))
+    run_async(api.run(seconds=120, first=False))
+    paths = [request["url"] for request in api.client.request_log]
+    assert any(path.endswith("/stop") for path in paths), f"Expected the charger paused for the hold, got {paths}"
+    assert api.charger_control_force_holds, "Expected a hold under way"
+    # With the switch off and no hold under way, nothing is sent
+    api = _ohme_control_api(now=tz.localize(datetime.datetime(2026, 8, 22, 23, 30)))
+    api.update_success_timestamp = lambda: None
+    api.charger_control_active = False
+    api.states[("binary_sensor.predbat_car_charging_slot", "cancelled_for_export")] = [window]
+    run_async(api.run(seconds=60, first=False))
+    assert not any(request["url"].endswith("/stop") for request in api.client.request_log), api.client.request_log
+    assert not api.charger_control_force_holds
     return 0
 
 
