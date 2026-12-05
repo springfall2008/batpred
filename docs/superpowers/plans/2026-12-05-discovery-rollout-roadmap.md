@@ -116,7 +116,7 @@ already binds are listed first, then each one's extras.
 | Component | Bound settings | Extras the conversion has to place |
 |-----------|---------------:|------------------------------------|
 | AlphaESS | 24 | `car_charging_energy`/`car_charging_power` (a charger, section 4) |
-| Deye | 22 | none; see 5(a) first |
+| Deye | 22 | none; see 6(a) first |
 | Sunsynk | 24 | `soc_max_fallback` (already in `WRITTEN_TUNING`) |
 | Hanchu | 24 | `inverter_reserve_max`, which is not a binding setting |
 | Growatt | 23 | none |
@@ -128,7 +128,7 @@ already binds are listed first, then each one's extras.
 
 - [ ] Batch A, closest in shape to Fox and Solis: SolaX, Enphase, Growatt.
 - [ ] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk.
-- [ ] Batch C, after 5(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
+- [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
 
@@ -141,7 +141,61 @@ already binds are listed first, then each one's extras.
 - [ ] Loose ends in the catalogue: `contested_car_slots` is silent for two charger integrations; the spec
       still lists `car_charging_now`.
 
-## 5. Questions about the record vocabulary
+## 5. Devices read their configuration from discovery, not from args
+
+Today the coordinator builds the bindings and then copies them back into args (`replay_bindings()`), and
+`inverter.py` reads args: 137 `base.get_arg(..., index=self.id)` calls covering 67 settings. The aim is for
+each inverter to read its own binding from the coordinator, so args stop being the way configuration
+reaches a device. Cars and chargers then follow the same pattern. This is the "longer direction" from the
+14 Nov 2026 design.
+
+What exists to build on: the bindings already describe manual slots as well as discovered ones (built from
+args), and each descriptor carries more than an arg does (`access`, `unit`, `format`, `invert`,
+`step_percent_of_capacity`). What is missing:
+
+- The coordinator builds bindings only once some component opts in (`Coordinator.configure()` does nothing
+  until `allow_automatic()`), so a site configured entirely by hand has none.
+- 22 of the 67 settings `inverter.py` reads are not binding settings. Some are per-inverter options
+  (`inverter_limit_override`, `set_reserve_min`, `inverter_reserve_max`, `inverter_limit_export`,
+  `inverter_limit_charge_dc`, `inverter_battery_rate_min`, `soc_max_nominal`, the update buttons,
+  `energy_control_switch`, `mqtt_topic`, `device_id`, `solax_modbus_new`, `charge_time`/`discharge_time`).
+  Some are site or global (`inverter_type`, `num_inverters`, `timezone`, `auto_restart`, `set_system_notify`,
+  `battery_scaling_last_known`).
+- `get_arg` does more than look a value up: entity indirection, attributes, `required_unit`, `{name}`
+  templates, regex matches, and overrides from the Predbat UI (`can_override`). The binding reader has to do
+  the same, or say which of these it drops.
+- Other readers of the same args: `fetch.py` reads the site counters and power sums (`pv_today`,
+  `load_today`, `import_today`, `export_today`, `pv_power`, ...), and the web config page, MCP tools and
+  debug dumps show args.
+
+TODOs:
+
+- [ ] Spec: the reader interface. A proposal to settle in the spec: `base.binding(setting, inverter_id)`
+      returns a descriptor, plus `read_binding(descriptor)` that resolves it to a value. Also decide where
+      the per-inverter options that are not bindings live: as manual-only binding settings, or a separate
+      per-slot options table.
+- [ ] The coordinator always builds bindings at startup, from args alone when no component has opted in, so
+      a site configured by hand gets the same structure.
+- [ ] Move `inverter.py` over one group of settings at a time behind the new reader: live readings, then
+      controls, then ratings and tuning. During the move, test that the binding read and the args read agree
+      for every slot (a checker, as in the conversions).
+- [ ] Use what the descriptors carry instead of guessing in `inverter.py`: units, time formats, invert flags,
+      rate steps.
+- [ ] Move the other readers over (`fetch.py` site counters and summed settings, `execute.py`), then stop
+      replaying the bindings into args. Keep `apps.yaml` as the source of manual bindings.
+- [ ] Debug dumps carry the bindings, and `--debug_file` replay rebuilds from them, so old and new dumps both
+      replay. Check the `coverage/cases` golden runs still match.
+- [ ] Web config page and MCP: show where each setting came from (discovered, manual, user value kept).
+- [ ] Cars and chargers, once section 4 gives out car slots: the same reader for `car_charging_*`. `fetch.py`
+      has about 27 car reads, with more in `car_charger_control.py`, `execute.py`, `plan.py` and
+      `load_ml_component.py`.
+- [ ] Then the same for the other per-device lists (iBoost, and any other indexed settings) if they gain
+      records.
+
+Order: the reader and "always build bindings" do not depend on sections 1-3, and can start any time.
+Stopping the replay into args needs every reader moved first.
+
+## 6. Questions about the record vocabulary
 
 These carry over from #5228 and matter once the coordinator writes the settings.
 
@@ -152,14 +206,13 @@ These carry over from #5228 and matter once the coordinator writes the settings.
       percentage first (`soc_percent`). Make them agree.
 - [ ] (c) Fox `export_limit`/`import_limit` ratings are numeric only, but live settings may return strings.
 
-## 6. Clean-up once everything is converted
+## 7. Clean-up once everything is converted
 
 - [ ] Remove each component's `_legacy_bindings()` and checker once a release has run with the checker quiet
       on predbat.com.
 - [ ] Fix stale docs: `components.md` still says "GE Cloud is the only component converted so far".
 - [ ] Remove the remaining `set_arg_auto` paths and the `*_automatic` switches that no longer gate anything.
       Keep the `apps.yaml` keys so manual configuration still works.
-- [ ] Longer direction (14 Nov 2026 design): `inverter.py` reads the bindings directly instead of replayed args.
 - [ ] Catalogue loose ends: a display-only Hub files no inverter records; GE Cloud reports `automatic: false`
       on installs with only a charger; reporters that are missing are invisible on the discovery page
       (`_can_report`).
