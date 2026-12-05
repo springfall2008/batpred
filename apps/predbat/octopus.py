@@ -6644,7 +6644,8 @@ class Octopus:
                 "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
                 "next_expected_reward_pence": next_reward,
                 "sessions": sessions,
-                "plan_with_session": not self.saving_plan_unpriced,
+                # Only meaningful once choose_saving_session_plan() has compared the two plans; otherwise unset
+                "plan_with_session": None if self.saving_plan_comparison is None else not self.saving_plan_unpriced,
                 "plan_comparison": self.saving_plan_comparison,
             },
         )

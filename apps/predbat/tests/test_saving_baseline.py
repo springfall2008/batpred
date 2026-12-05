@@ -366,6 +366,7 @@ def _test_predbat_update(my_predbat):
             my_predbat.update_saving_session_baseline()
             item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
             failed |= _check(item is not None and item.get("state") == "unknown", "no-session state should be unknown, got {}".format(item))
+            failed |= _check(item.get("plan_with_session") is None, "with no comparison made, plan_with_session should be unset, got {}".format(item.get("plan_with_session")))
 
             # Reloads from Storage after a restart
             my_predbat.saving_baseline = None
