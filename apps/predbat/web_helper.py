@@ -8954,7 +8954,7 @@ def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_s
         icon_html = ""
         if page_icon and str(page_icon).replace("-", "").isalnum():
             icon_html = '<span class="mdi mdi-' + html.escape(str(page_icon), quote=True) + '" aria-hidden="true" style="margin-right: 8px;"></span>'
-        plugin_links += '<a href="' + page_path + '">' + icon_html + page_title + '</a>\n'
+        plugin_links += '<a href="./' + page_path.lstrip("/") + '">' + icon_html + page_title + '</a>\n'
     plugin_menu = ""
     if plugin_links:
         plugin_menu = '<div class="menu-dropdown"><button class="menu-dropdown-toggle" type="button" data-menu="plugins-menu" onclick="toggleMenuDropdown(event, \'plugins-menu\')">Plugins &#9662;</button></div>'

@@ -651,8 +651,8 @@ class WebInterface(ComponentBase):
             raise ValueError("Invalid plugin page id")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("Plugin page title must not be empty")
-        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
-            raise ValueError("Plugin page path must be an absolute local path")
+        if not isinstance(path, str) or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", path) or path.startswith("//") or ".." in path.split("/"):
+            raise ValueError("Plugin page path must be a safe absolute local path")
         if path.startswith("/api/"):
             raise ValueError("API endpoints cannot be registered as navigation pages")
         if not any(endpoint["path"] == path and endpoint["method"] == "GET" for endpoint in self.registered_endpoints):
