@@ -2824,7 +2824,6 @@ See the components documentation for details: [Components - Sunsynk Cloud API](c
 ## Sunsynk
 
 Predbat can control Sunsynk inverters directly through a single timer slot.
-No additional Home Assistant automations or template sensors are required.
 
 ### Setup
 
@@ -2916,7 +2915,7 @@ template:
       state_class: measurement
       device_class: energy
       state: >
-        {{ (states('sensor.ss_battery_soc') | float(0) / 100)  * states('input_number.ss_battery_capacity') | round(2) }}
+        {{ ((states('sensor.ss_battery_soc') | float(0) / 100) * (states('input_number.ss_battery_capacity') | float(0))) | round(2) }}
     - name: "ss_inverter_limit_charge"
       unit_of_measurement: "W"
       state_class: measurement
@@ -3014,7 +3013,7 @@ mode: restart
 
 ### Export Freeze
 
-Some Sunsynk inverters don't support export freeze,
+Some Sunsynk inverters don't support export freeze. If you have one of these, set:
 
 `switch.predbat_set_export_freeze` to a `False`
 
