@@ -95,6 +95,7 @@ from sunsynk_const import (
     SUNSYNK_PARALLEL_SUMMED_ENERGY,
     SUNSYNK_PARALLEL_BATTERY_ENERGY,
     SUNSYNK_BATTERY_INTEGRATE_MAX_GAP,
+    SUNSYNK_GRID_CT_MISSING_POLLS,
     SUNSYNK_SLAVE_STARTUP_RETRIES,
     SUNSYNK_UNIT_CHARGE_CURRENT_FIELD,
     SUNSYNK_BMS_LIMIT_MAX_AGE_DAYS,
@@ -185,6 +186,8 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.battery_energy = {}
         # {driven sn: {"date", "export", "import", "time", "power"}} - the site's grid energy today, integrated from the CT (GH#6542)
         self.grid_energy = {}
+        # {driven sn: polls in a row} - polls since a started CT integrator last got a CT reading
+        self.grid_ct_missing = {}
         # Parallel-group conditions already warned about, so each is logged once
         self._parallel_warned = set()
         # First-cycle attempts so far that waited for a parallel slave's battery reading
@@ -904,8 +907,17 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         Integration starts at the first non-zero CT reading, the proof that a CT is fitted; a site
         without one reads 0 throughout and keeps publishing etodayTo. Once started, the state is
         persisted, so a restart does not flip the published counter back to etodayTo.
+        If the CT field then stops arriving, the total stops advancing (falling back to etodayTo would
+        bring back its over-read), so that is logged once per outage, after SUNSYNK_GRID_CT_MISSING_POLLS polls.
         """
         power = self._site_ct_power(sn, polled)
+        if power is None and sn in self.grid_energy:
+            missing = self.grid_ct_missing.get(sn, 0) + 1
+            self.grid_ct_missing[sn] = missing
+            if missing == SUNSYNK_GRID_CT_MISSING_POLLS:
+                self.log(f"Warn: Sunsynk {sn} has not reported its grid CT (limiterTotalPower) for {missing} polls, so export_today is no longer being counted and will read 0 from midnight until the CT reports again")
+            return False
+        self.grid_ct_missing.pop(sn, None)
         if power is None or (sn not in self.grid_energy and power == 0):
             return False
         self._integrate_power(self.grid_energy, sn, power, now, "export", "import")

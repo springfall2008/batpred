@@ -307,6 +307,9 @@ SUNSYNK_PARALLEL_BATTERY_ENERGY = {"battery_charge_today": "charge", "battery_di
 # A polling gap longer than this is not integrated, for battery or grid energy alike: filling an
 # outage with one stale reading would invent energy. Three live-tier intervals tolerates one or two missed polls.
 SUNSYNK_BATTERY_INTEGRATE_MAX_GAP = 15
+# Consecutive polls without the CT field, after export_today has started integrating it, before
+# the stalled total is logged (GH#6542): the same three live-tier intervals as the gap above.
+SUNSYNK_GRID_CT_MISSING_POLLS = 3
 # First-cycle attempts startup waits for a parallel slave's battery reading, which decides
 # whether it is grouped (no BMS link) or its own inverter. After these the master starts
 # alone rather than staying uncontrolled because one slave is offline.

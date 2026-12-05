@@ -54,6 +54,7 @@ class MockSunsynk(SunsynkAPI):
         self.settle_count = {}
         self.battery_energy = {}
         self.grid_energy = {}
+        self.grid_ct_missing = {}
         self._parallel_warned = set()
         self._slave_startup_waits = 0
         self.control_active = set()
@@ -980,6 +981,46 @@ def test_export_today_ct_total_across_midnight_and_restart():
     assert not failed, "test_export_today_ct_total_across_midnight_and_restart"
 
 
+def test_export_today_ct_field_gone_after_start_warns_once():
+    """GH#6542: a started CT total whose field stops arriving holds, warns once per outage, and resumes.
+
+    Falling back to etodayTo would bring back the over-read, so the total holds; the stall must
+    not be silent, though, since from midnight it reads 0 until the CT reports again.
+    """
+    failed = False
+    london = pytz.timezone("Europe/London")
+    s = MockSunsynk()
+    s.device_list = ["INV1"]
+    start = london.localize(datetime(2026, 12, 4, 18, 0))
+    with_ct = {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.4", "limiterTotalPower": -1800}
+    without_ct = {"pac": -3389, "etodayFrom": "22.8", "etodayTo": "1.7"}
+    # Two CT polls start the total (0.15 kWh), then the field vanishes for five polls.
+    grid = [dict(with_ct), dict(with_ct)] + [dict(without_ct) for _ in range(5)]
+    times = [start + timedelta(minutes=5 * poll) for poll in range(len(grid))]
+    _poll_live(s, grid, times)
+
+    def gone_warnings():
+        """Return the stalled-CT warnings logged so far."""
+        return [message for message in s.log_messages if "has not reported its grid CT" in message]
+
+    if len(gone_warnings()) != 1:
+        print(f"ERROR: expected exactly one stalled-CT warning after five missing polls, got {gone_warnings()}")
+        failed = True
+    with patch.object(type(s), "now_utc_exact", new_callable=PropertyMock, return_value=times[-1]):
+        held = s.group_energy("INV1").get("export_today")
+    if held != 0.15:
+        print(f"ERROR: export_today should hold at the CT total 0.15, not fall back to etodayTo, got {held}")
+        failed = True
+    # The CT returns: the count resets, so a second outage warns again.
+    later = times[-1] + timedelta(minutes=5)
+    grid = [dict(with_ct)] + [dict(without_ct) for _ in range(3)]
+    _poll_live(s, grid, [later + timedelta(minutes=5 * poll) for poll in range(len(grid))])
+    if len(gone_warnings()) != 2:
+        print(f"ERROR: a second outage after the CT returned should warn again, got {gone_warnings()}")
+        failed = True
+    assert not failed, "test_export_today_ct_field_gone_after_start_warns_once"
+
+
 def test_fetch_device_data_absent_fields_are_not_invented():
     """A model that omits a counter leaves it absent rather than publishing a zero."""
     failed = False
@@ -1695,6 +1736,7 @@ def run_sunsynk_api_tests(my_predbat):
         ("export_today_ct", test_export_today_integrates_the_ct_not_the_port_counter),
         ("export_today_no_ct", test_export_today_stays_on_the_port_counter_without_a_ct),
         ("export_today_ct_day_and_restart", test_export_today_ct_total_across_midnight_and_restart),
+        ("export_today_ct_field_gone", test_export_today_ct_field_gone_after_start_warns_once),
         ("telemetry_absent", test_fetch_device_data_absent_fields_are_not_invented),
         ("nominal_pack_voltage", test_nominal_pack_voltage_variants),
         ("nominal_pack_voltage_warns_once", test_nominal_pack_voltage_warns_once_per_unmatched_charge_volt),

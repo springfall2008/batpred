@@ -457,12 +457,25 @@ def test_parallel_export_today_from_the_site_ct():
     failed = False
     s = _parallel_pair()
     start = LONDON.localize(datetime(2026, 10, 18, 18, 0))
+    saved = {}
+
+    async def fake_fetch(sn):
+        """Leave the pair's readings as they are and report the poll as successful."""
+        return True
+
+    async def fake_save(name, data):
+        """Capture what would be written to storage."""
+        saved[name] = data
+
     # The master reads 0 (as a unit that cannot see the CT might); the slave carries the site reading.
+    # Both members are polled through refresh_live, so its inverter_list filter decides who integrates.
     s.grid_power_ct = {MASTER: 0.0, SLAVE: 2400.0}
     for minutes in (0, 5):
-        if not s._integrate_grid_ct(MASTER, {MASTER, SLAVE}, start + timedelta(minutes=minutes)):
-            print(f"ERROR: the site CT reading should be integrated at +{minutes} min")
-            failed = True
+        with patch.object(s, "fetch_device_data", side_effect=fake_fetch), patch.object(s, "save_cache", side_effect=fake_save), _clock(s, start + timedelta(minutes=minutes)):
+            run_async_local(s.refresh_live())
+    if "grid_energy" not in saved:
+        print("ERROR: refresh_live should have integrated and saved the site CT total")
+        failed = True
     with _clock(s, start + timedelta(minutes=5)):
         energy = s.group_energy(MASTER)
     # 2.4 kW for 5 minutes = 0.2 kWh; summing etodayTo would give 4.7.
@@ -472,7 +485,8 @@ def test_parallel_export_today_from_the_site_ct():
     if energy.get("import_today") != 42.3:
         print(f"ERROR: group import_today should still be summed (42.3), got {energy.get('import_today')}")
         failed = True
-    if SLAVE in s.grid_energy:
+    # The slave was polled and carries a non-zero CT reading, so only the filter keeps it out.
+    if set(s.grid_energy) != {MASTER}:
         print(f"ERROR: only the driven master integrates the CT, got {s.grid_energy}")
         failed = True
     # A member whose poll failed this cycle must not supply its stale reading.
