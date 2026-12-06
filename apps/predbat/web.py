@@ -3686,6 +3686,7 @@ chart.render();
         elif chart == "Power":
             # The *_best series are the plan, which starts at now. The actual lines are the live sensors
             # Predbat publishes each cycle, read back from history, so the chart covers today from midnight.
+            # A sensor the recorder doesn't keep has no history, and its actual line is left out (see the FAQ's recorder filter).
             # Each actual line shares its plan line's colour, so the two read as one line across now.
             # grid_power is positive when exporting but grid_power_best (load - battery - pv) is positive
             # when importing, so the actual grid line is negated to match. There is no iBoost line: iboost_best
@@ -3695,12 +3696,12 @@ chart.render();
                 {"name": "pv actual", "data": self.get_power_today(self.prefix + ".pv_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
                 {"name": "grid actual", "data": self.get_power_today(self.prefix + ".grid_power", scale=-1.0), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
                 {"name": "load actual", "data": self.get_power_today(self.prefix + ".load_power"), "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
-                {"name": "battery", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
-                {"name": "pv", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
-                {"name": "grid", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
-                {"name": "load", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "battery forecast", "data": battery_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#2ca02c"},
+                {"name": "pv forecast", "data": pv_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {"name": "grid forecast", "data": grid_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "load forecast", "data": load_power_best, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
             ]
-            text += self.render_chart(series_data, "kW", "Best Power", now_str)
+            text += self.render_chart(series_data, "kW", "Today and Best Forecast Power", now_str)
         elif chart == "Cost":
             series_data = [
                 {"name": "Actual", "data": cost_today, "opacity": "0.2", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area"},

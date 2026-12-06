@@ -144,10 +144,12 @@ def run_power_chart_actual_tests(my_predbat):
         web.get_state_wrapper = lambda entity_id, *a, **kw: states.get(entity_id)
 
         captured = {}
+        titles = []
 
-        def capture(series_data, *args, **kwargs):
-            """Record each series by name instead of rendering it."""
+        def capture(series_data, yaxis_name, chart_name, *args, **kwargs):
+            """Record each series by name, and the chart title, instead of rendering it."""
             captured.update({series["name"]: series for series in series_data})
+            titles.append(chart_name)
             return ""
 
         web.render_chart = capture
@@ -168,14 +170,22 @@ def run_power_chart_actual_tests(my_predbat):
             if got != want:
                 print(f"  ERROR: Power chart series '{name}' should be today's history held in 5-minute steps from midnight to now {sorted(want.items())}, got {sorted(got.items())}")
                 failed += 1
-            plan_name = name.replace(" actual", "")
+            plan_name = name.replace(" actual", " forecast")
             actual_colour = captured.get(name, {}).get("color")
             plan_colour = captured.get(plan_name, {}).get("color")
             if not actual_colour or actual_colour != plan_colour:
                 print(f"  ERROR: Power chart '{name}' colour {actual_colour!r} should match plan series '{plan_name}' colour {plan_colour!r}")
                 failed += 1
-        if captured.get("grid", {}).get("data") != {plan_stamp: 0.5}:
-            print(f"  ERROR: Power chart plan series 'grid' should be grid_power_best unchanged, got {captured.get('grid')}")
+        if captured.get("grid forecast", {}).get("data") != {plan_stamp: 0.5}:
+            print(f"  ERROR: Power chart plan series 'grid forecast' should be grid_power_best unchanged, got {captured.get('grid forecast')}")
+            failed += 1
+        # The plan lines are named as forecasts, so they are not mistaken for actuals
+        plan_names = sorted(name for name in captured if not name.endswith(" actual"))
+        if plan_names != ["battery forecast", "grid forecast", "load forecast", "pv forecast"]:
+            print(f"  ERROR: Power chart plan series should be named 'battery/pv/grid/load forecast', got {plan_names}")
+            failed += 1
+        if titles != ["Today and Best Forecast Power"]:
+            print(f"  ERROR: Power chart title should be 'Today and Best Forecast Power', got {titles}")
             failed += 1
         iboost_series = [name for name in captured if "iboost" in name.lower()]
         if iboost_series:
@@ -187,7 +197,7 @@ def run_power_chart_actual_tests(my_predbat):
         web.get_history_wrapper = lambda entity_id, *a, **kw: None
         del web.render_chart
         html = web.get_chart("Power")
-        if "name: 'battery'," not in html or "actual" in html:
+        if "name: 'battery forecast'," not in html or "actual" in html:
             print(f"  ERROR: with no history the Power chart should draw the plan series and no actual series, got: {html}")
             failed += 1
     finally:
