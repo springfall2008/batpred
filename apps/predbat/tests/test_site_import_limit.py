@@ -17,10 +17,10 @@ order), the slot merge, the battery clamp helper and the C++ kernel fallback.
 
 from types import SimpleNamespace
 
-from const import PREDICT_STEP
+from const import PREDICT_STEP, PV_SCENARIO_NOMINAL
 from prediction import clamp_battery_to_site_import
 from prediction_kernel import kernel_supported
-from tests.test_infra import reset_inverter
+from tests.test_infra import reset_inverter, reset_rates, simple_scenario
 from utils import merge_car_slots
 
 CAR_KW = 7.0
@@ -28,12 +28,17 @@ CHEAP_RATE = 10.0
 DEAR_RATE = 20.0
 
 
-def _setup_cars(my_predbat, num_cars, house_kw, site_limit_kw, car_kwh=21.0):
-    """Two price windows from now (6 hours cheap, then 6 hours dear), a flat house load forecast and num_cars cars wanting car_kwh each."""
+def _setup_cars(my_predbat, num_cars, house_kw, site_limit_kw, car_kwh=21.0, loss=1.0, max_price=0, house_kw_first_hour=None, start_offset=0):
+    """
+    Two price windows from now (6 hours cheap, then 6 hours dear), a house load forecast and num_cars cars wanting car_kwh each.
+
+    house_kw_first_hour sets a different house load for the first hour, start_offset starts the cheap window that many
+    minutes after now, and max_price leaves out windows dearer than it (0 = no maximum).
+    """
     reset_inverter(my_predbat)
     now = my_predbat.minutes_now
     my_predbat.low_rates = [
-        {"start": now, "end": now + 360, "average": CHEAP_RATE},
+        {"start": now + start_offset, "end": now + 360, "average": CHEAP_RATE},
         {"start": now + 360, "end": now + 720, "average": DEAR_RATE},
     ]
     ready = (now + 720) % (24 * 60)
@@ -43,16 +48,17 @@ def _setup_cars(my_predbat, num_cars, house_kw, site_limit_kw, car_kwh=21.0):
     my_predbat.car_charging_soc = [0.0] * num_cars
     my_predbat.car_charging_soc_next = [None] * num_cars
     my_predbat.car_charging_rate = [CAR_KW] * num_cars
-    my_predbat.car_charging_loss = 1.0
-    my_predbat.car_charging_plan_max_price = [0] * num_cars
+    my_predbat.car_charging_loss = loss
+    my_predbat.car_charging_plan_max_price = [max_price] * num_cars
     my_predbat.car_charging_plan_smart = [True] * num_cars
     my_predbat.car_charging_plan_time = ["{:02d}:{:02d}:00".format(ready // 60, ready % 60)] * num_cars
     my_predbat.car_charging_slots = [[] for _ in range(num_cars)]
     my_predbat.car_cancelled_for_export = {}
     my_predbat.site_import_limit = site_limit_kw / 60.0
     house_step = house_kw * PREDICT_STEP / 60.0
-    # The car planner reads the house load forecast through step_data_history(); give it a flat one
-    my_predbat.step_data_history = lambda *args, **kwargs: {minute: house_step for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes, PREDICT_STEP)}
+    first_hour_step = (house_kw if house_kw_first_hour is None else house_kw_first_hour) * PREDICT_STEP / 60.0
+    # The car planner reads the house load forecast through step_data_history(); give it a fixed one
+    my_predbat.step_data_history = lambda *args, **kwargs: {minute: (first_hour_step if minute < 60 else house_step) for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes, PREDICT_STEP)}
 
 
 def _restore(my_predbat):
@@ -74,10 +80,24 @@ def _total_kwh(slots):
     return round(sum(slot["kwh"] for slot in slots), 2)
 
 
-def _max_step_kw(my_predbat, car_n=None):
-    """Highest planned car power (kW) in any 5-minute step, for one car or all of them."""
+def _step_kw(my_predbat, minute, car_n=None):
+    """Planned car power (kW) in the 5-minute step starting at minute, for one car or all of them, without rounding."""
+    kwh = 0.0
+    for other_car in range(my_predbat.num_cars) if car_n is None else [car_n]:
+        cancelled = my_predbat.car_cancelled_for_export.get(other_car, [])
+        for slot in my_predbat.car_charging_slots[other_car]:
+            if (slot["start"], slot["end"]) in cancelled or slot["end"] <= slot["start"]:
+                continue
+            overlap = min(slot["end"], minute + PREDICT_STEP) - max(slot["start"], minute)
+            if overlap > 0:
+                kwh += slot["kwh"] / (slot["end"] - slot["start"]) * overlap
+    return kwh * 60.0 / PREDICT_STEP
+
+
+def _max_step_kw(my_predbat, car_n=None, start=0, end=720):
+    """Highest planned car power (kW) in any 5-minute step from start to end minutes after now, for one car or all of them."""
     now = my_predbat.minutes_now
-    return max(my_predbat.car_charge_slot_kwh(minute, minute + PREDICT_STEP, car_n=car_n) * 60.0 / PREDICT_STEP for minute in range(now, now + 720, PREDICT_STEP))
+    return max(_step_kw(my_predbat, minute, car_n=car_n) for minute in range(now + start, now + end, PREDICT_STEP))
 
 
 def _check(name, condition, message):
@@ -137,7 +157,89 @@ def run_site_import_limit_car_tests(my_predbat):
     failed |= _check("two_cars", _max_step_kw(my_predbat) <= 9.0 + 0.01, "cars planned above the 9 kW left, peak {} kW".format(_max_step_kw(my_predbat)))
     failed |= _check("two_cars", _max_step_kw(my_predbat, car_n=1) <= CAR_KW + 0.01, "car 1 planned above its own rate, peak {} kW".format(_max_step_kw(my_predbat, car_n=1)))
 
+    # House load exactly at the limit: no room at all, so no car slots
+    _setup_cars(my_predbat, 1, house_kw=10.0, site_limit_kw=10.0)
+    _plan_cars(my_predbat, 1)
+    failed |= _check("house_equal", my_predbat.car_charging_slots[0] == [], "expected no car slots, got {}".format(my_predbat.car_charging_slots[0]))
+
+    # Car already at its target: nothing to plan whatever the limit
+    _setup_cars(my_predbat, 1, house_kw=4.0, site_limit_kw=10.0)
+    my_predbat.car_charging_soc = [21.0]
+    _plan_cars(my_predbat, 1)
+    failed |= _check("car_full", my_predbat.car_charging_slots[0] == [], "expected no car slots, got {}".format(my_predbat.car_charging_slots[0]))
+
+    # Charging loss: the cap is on grid power, and the car still gets its 21 kWh (23.33 kWh from the grid)
+    _setup_cars(my_predbat, 1, house_kw=4.0, site_limit_kw=10.0, loss=0.9)
+    _plan_cars(my_predbat, 1)
+    slots = my_predbat.car_charging_slots[0]
+    car_kwh = round(sum(slot["kwh"] * 0.9 for slot in slots), 2)
+    failed |= _check("loss", car_kwh == 21.0, "car receives {} kWh, expected 21".format(car_kwh))
+    failed |= _check("loss", _max_step_kw(my_predbat) <= 6.0 + 0.01, "car planned above the 6 kW left, peak {} kW".format(_max_step_kw(my_predbat)))
+
+    # A price cap that leaves out the dear window: the cheap window holds only 18 kWh under the limit, and the plan stops there
+    _setup_cars(my_predbat, 1, house_kw=7.0, site_limit_kw=10.0, max_price=CHEAP_RATE)
+    _plan_cars(my_predbat, 1)
+    slots = my_predbat.car_charging_slots[0]
+    failed |= _check("max_price", _total_kwh(slots) == 18.0, "planned {} kWh, expected the 18 kWh that fit".format(_total_kwh(slots)))
+    failed |= _check("max_price", all(slot["average"] == CHEAP_RATE for slot in slots), "car planned in the dear window: {}".format(slots))
+
+    # House load that changes: 8 kW in the first hour leaves the car 2 kW, then 7 kW once the house drops to 2 kW.
+    # The two rates stay separate slots, and every step stays under the limit
+    _setup_cars(my_predbat, 1, house_kw=2.0, site_limit_kw=10.0, house_kw_first_hour=8.0)
+    _plan_cars(my_predbat, 1)
+    slots = my_predbat.car_charging_slots[0]
+    now = my_predbat.minutes_now
+    first_hour_kw = _max_step_kw(my_predbat, end=60)
+    failed |= _check("varying_house", _total_kwh(slots) == 21.0, "planned {} kWh, expected 21".format(_total_kwh(slots)))
+    failed |= _check("varying_house", abs(first_hour_kw - 2.0) < 0.01, "car should take the 2 kW left in the first hour, got {} kW".format(first_hour_kw))
+    failed |= _check("varying_house", _max_step_kw(my_predbat, start=60) <= CAR_KW + 0.01, "car planned above its own rate after the first hour")
+    failed |= _check("varying_house", len(slots) >= 2 and slots[0]["end"] == now + 60 and slots[1]["start"] == now + 60, "expected the 2 kW hour as its own slot, got {}".format(slots))
+
+    # A window that starts part way through a plan slot: the slots start at the window, end on whole minutes, and the energy is all there
+    _setup_cars(my_predbat, 1, house_kw=4.0, site_limit_kw=10.0, car_kwh=20.3, start_offset=7)
+    _plan_cars(my_predbat, 1)
+    slots = my_predbat.car_charging_slots[0]
+    failed |= _check("unaligned", _total_kwh(slots) == 20.3, "planned {} kWh, expected 20.3".format(_total_kwh(slots)))
+    failed |= _check("unaligned", slots and slots[0]["start"] == now + 7, "expected the first slot to start at the window, got {}".format(slots))
+    failed |= _check("unaligned", all(isinstance(slot["start"], int) and isinstance(slot["end"], int) for slot in slots), "slot times must be whole minutes: {}".format(slots))
+
+    # Car 0's own slots (here an Octopus dispatch Predbat did not plan) are taken off before car 1 is planned
+    _setup_cars(my_predbat, 2, house_kw=1.0, site_limit_kw=10.0)
+    my_predbat.car_charging_slots[0] = [{"start": now, "end": now + 120, "kwh": 14.0, "average": CHEAP_RATE, "octopus": True}]
+    my_predbat.car_charging_slots[1] = my_predbat.plan_car_charging(1, my_predbat.low_rates)
+    car1_first_two_hours = _max_step_kw(my_predbat, car_n=1, end=120)
+    failed |= _check("octopus_car0", car1_first_two_hours <= 2.0 + 0.01, "car 1 planned above the 2 kW car 0 leaves, peak {} kW".format(car1_first_two_hours))
+    failed |= _check("octopus_car0", _total_kwh(my_predbat.car_charging_slots[1]) == 21.0, "car 1 planned {} kWh, expected 21".format(_total_kwh(my_predbat.car_charging_slots[1])))
+
+    # ...but a car 0 slot cancelled for an export takes no headroom
+    _setup_cars(my_predbat, 2, house_kw=1.0, site_limit_kw=10.0)
+    my_predbat.car_charging_slots[0] = [{"start": now, "end": now + 120, "kwh": 14.0, "average": CHEAP_RATE, "octopus": False}]
+    my_predbat.car_cancelled_for_export = {0: [(now, now + 120)]}
+    my_predbat.car_charging_slots[1] = my_predbat.plan_car_charging(1, my_predbat.low_rates)
+    car1_peak = _max_step_kw(my_predbat, car_n=1)
+    failed |= _check("cancelled_car0", car1_peak >= CAR_KW - 0.01, "car 1 should have its full rate while car 0's slot is cancelled, peak {} kW".format(car1_peak))
+    my_predbat.car_cancelled_for_export = {}
+
     _restore(my_predbat)
+    return failed
+
+
+def run_site_import_limit_step_tests(my_predbat):
+    """The planner's coarse fast-mode steps (here 30 minutes) clamp the battery to the same limit as 5-minute steps."""
+    failed = False
+    reset_inverter(my_predbat)
+    import_rate = 10.0
+    reset_rates(my_predbat, import_rate, 5.0)
+    failed_scenario, prediction = simple_scenario(
+        "site_import_limit_step5", my_predbat, 0.25, 0, assert_final_metric=import_rate * 18, assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75, return_prediction_handle=True, quiet=True
+    )
+    failed |= failed_scenario
+    charge_window = [{"start": my_predbat.minutes_now, "end": my_predbat.forecast_minutes + my_predbat.minutes_now, "average": 0}]
+    for step in (10, 30):
+        result = prediction.run_prediction([20], charge_window, [], [], PV_SCENARIO_NOMINAL, end_record=my_predbat.end_record, step=step)
+        failed |= _check("step_{}".format(step), abs(result[5] - 12) < 0.01, "final SoC {} with {} minute steps, expected 12".format(result[5], step))
+    my_predbat.site_import_limit = 0
+    reset_inverter(my_predbat)
     return failed
 
 
@@ -203,6 +305,7 @@ def run_site_import_limit_config_tests(my_predbat):
             ("kW sensor", "sensor.test_site_import_limit_kw", 14500),
             ("input_number in W", "input_number.test_site_import_limit", 9000),
             ("negative", -100, 0),
+            ("not a number", "lots", 0),
         ]
         for name, value, expect_w in cases:
             if value is None:
@@ -240,6 +343,7 @@ def run_site_import_limit_tests(my_predbat):
     print("**** Running site import limit tests ****")
     failed = run_site_import_limit_unit_tests()
     failed |= run_site_import_limit_config_tests(my_predbat)
+    failed |= run_site_import_limit_step_tests(my_predbat)
     try:
         failed |= run_site_import_limit_car_tests(my_predbat)
     finally:
