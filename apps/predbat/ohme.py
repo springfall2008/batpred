@@ -28,7 +28,7 @@ from datetime import timedelta, timezone
 from const import TIME_FORMAT_HA, DISPATCH_SOURCE_CHARGER_SCHEDULE
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import car_record, charger_record
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from predbat_metrics import record_api_call
 
 GOOGLE_API_KEY = "AIzaSyC8ZeZngm33tpOXLpbXeKfwtyZ1WrkbdBY"  # cspell:disable-line
@@ -212,6 +212,10 @@ class ChargerStatus(Enum):
 CONNECTED_STATUSES = (ChargerStatus.PENDING_APPROVAL, ChargerStatus.CHARGING, ChargerStatus.PLUGGED_IN, ChargerStatus.PAUSED)
 
 
+# The statuses in which an Ohme draws nothing, so a force hold needs to send it nothing
+OHME_FORCE_STOPPED = (ChargerStatus.PAUSED, ChargerStatus.UNPLUGGED, ChargerStatus.FINISHED)
+
+
 class ChargerMode(Enum):
     """Charger mode enum."""
 
@@ -348,10 +352,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # "first or ..."), so the entities this reports against already exist by the time it runs.
         self.refresh_discovery()
 
-        if self.charger_control_active and (seconds % CONTROL_INTERVAL_SECONDS) == 0:
-            self.charger_control_publish_guest("ohme")
+        # With ohme_control off - Octopus driving the charger - only a hold for a slot cancelled for an export runs
+        if (seconds % CONTROL_INTERVAL_SECONDS) == 0 and (self.charger_control_active or self.charger_control_force_tick_wanted()):
             try:
-                await self.charger_control_tick(self.now_utc_exact)
+                if self.charger_control_active:
+                    self.charger_control_publish_guest("ohme")
+                    await self.charger_control_tick(self.now_utc_exact)
+                else:
+                    await self.charger_control_force_tick(self.now_utc_exact)
             except ApiException as exc:
                 # Ohme can refuse a command for reasons Predbat cannot see - the car unplugged since
                 # it was paused, say. Monitoring still worked, so this is a warning rather than a failed
@@ -484,6 +492,62 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             self.control_saved_target = None
         if not charge:
             await client.async_resume_charge()
+
+    def force_status(self, client):
+        """The charger's status for a force hold, or ChargerControlDeferred when there is no charge session to read it from."""
+        try:
+            return client.status
+        except (KeyError, TypeError):
+            raise ChargerControlDeferred()
+
+    def charger_control_can_force_hold(self, client):
+        """Can the Ohme be force-held off for a slot cancelled for an export: with ohme_automatic, which registers it as car 0.
+
+        Without it the Ohme may be wired to another car by hand, so a slot cancelled for car 0 could hold off the
+        charger another car is on.
+        """
+        return bool(self.ohme_automatic)
+
+    @writes
+    async def charger_control_force_pause(self, client, saved):
+        """Take one step towards stopping a force-held Ohme: record whether it was already paused, then pause it.
+
+        The first call only records that, so it is saved before the pause goes out and the hand-back resumes only a
+        pause the hold sent - one the user made in the Ohme app stays. Nothing is sent to a charger already paused,
+        unplugged or finished. One with no session read is left for the next cycle.
+        """
+        status = self.force_status(client)
+        if not isinstance(saved, dict) or "was_paused" not in saved:
+            return {"was_paused": status is ChargerStatus.PAUSED}
+        if status not in OHME_FORCE_STOPPED:
+            self.log("Info: Ohme API: pausing the charger for a hold for an export")
+            await client.async_pause_charge()
+        return saved
+
+    def charger_control_force_stopped(self, client, saved):
+        """Is a force-held Ohme confirmed stopped: paused, unplugged or finished. Unknown is not stopped."""
+        try:
+            return client.status in OHME_FORCE_STOPPED
+        except (KeyError, TypeError):
+            return False
+
+    @writes
+    async def charger_control_force_resume(self, client, saved):
+        """Take one step towards handing back a force-held Ohme: resume it, only if the hold paused it and it is still paused."""
+        if saved.get("was_paused") is not False:
+            return
+        if self.force_status(client) is ChargerStatus.PAUSED:
+            self.log("Info: Ohme API: resuming the charger after its hold for an export")
+            await client.async_resume_charge()
+
+    async def charger_control_force_handed_back(self, client, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or the charger no longer paused. Unknown is not confirmed."""
+        if saved.get("was_paused") is not False:
+            return True
+        try:
+            return client.status is not ChargerStatus.PAUSED
+        except (KeyError, TypeError):
+            return False
 
     def octopus_intelligent_wanted(self):
         """

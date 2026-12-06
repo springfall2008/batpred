@@ -1751,6 +1751,213 @@ class OpenJournalPrTests(DaemonPathsTestCase):
         self.assertFalse(any("create" in c for c in commands))
 
 
+def journal_pr_list(*branches, fork=()):
+    """Return `gh pr list --json headRefName,isCrossRepository` output naming these head branches."""
+    prs = [{"headRefName": branch, "isCrossRepository": False} for branch in branches]
+    prs += [{"headRefName": branch, "isCrossRepository": True} for branch in fork]
+    return json.dumps(prs)
+
+
+class FakeGit:
+    """A subprocess.run stand-in for the journal stacking calls, answering by command rather than order.
+
+    `remote` is the set of branches origin has; a fetch or ls-remote of anything else fails.
+    `pr_list` is what `gh pr list` prints, or None for an API failure. Every command is kept
+    in `commands` so a test can assert what was checked out and what the PR was opened against.
+    """
+
+    def __init__(self, remote=(), pr_list="[]"):
+        """Record which branches origin holds and what the PR listing returns."""
+        self.remote = set(remote)
+        self.pr_list = pr_list
+        self.commands = []
+
+    def __call__(self, cmd, *args, **kwargs):
+        """Answer one command the way git or gh would."""
+        self.commands.append(cmd)
+        if cmd[:3] == ["gh", "pr", "list"]:
+            if "--head" in cmd:  # journal_pr_opened(): no PR yet for today's branch
+                return MagicMock(returncode=0, stdout="[]", stderr="")
+            if self.pr_list is None:
+                return MagicMock(returncode=1, stdout="", stderr="api down")
+            return MagicMock(returncode=0, stdout=self.pr_list, stderr="")
+        if "fetch" in cmd:
+            branch = cmd[-1].split(":")[0].removeprefix("+refs/heads/")
+            return MagicMock(returncode=0 if branch in self.remote else 128, stdout="", stderr="")
+        if "ls-remote" in cmd:
+            return MagicMock(returncode=0 if cmd[-1] in self.remote else 2, stdout="", stderr="")
+        if "log" in cmd:
+            return MagicMock(returncode=0, stdout="docs(debug-journal): x", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    def checkout(self):
+        """Return the `git checkout -B` command that was run."""
+        return next(c for c in self.commands if "checkout" in c)
+
+    def create(self):
+        """Return the `gh pr create` command that was run."""
+        return next(c for c in self.commands if c[:3] == ["gh", "pr", "create"])
+
+
+class JournalStackBaseTests(unittest.TestCase):
+    """Each day's journal branch builds on the newest journal PR still waiting for review.
+
+    On 2026-12-05 four daily PRs were pending, each cut from main, and once the oldest merged
+    every later one conflicted with it - they rewrite the same entries. Stacking makes each a
+    fast-forward of the last."""
+
+    def _base(self, pr_list):
+        with patch("triage_daemon.subprocess.run", FakeGit(pr_list=pr_list)):
+            return triage_daemon.journal_stack_base("2026-12-05")
+
+    def test_main_when_no_journal_pr_is_open(self):
+        """The ordinary case: the last PR merged, so today starts from main."""
+        self.assertEqual(self._base(journal_pr_list("fix/thing-1")), "main")
+
+    def test_the_newest_pending_journal_pr(self):
+        """Stacking on an older one would leave today's PR conflicting with the newer one."""
+        self.assertEqual(self._base(journal_pr_list("bot/debug-journal-2026-12-01", "bot/debug-journal-2026-12-04", "bot/debug-journal-2026-12-03")), "bot/debug-journal-2026-12-04")
+
+    def test_never_todays_own_branch(self):
+        """A restart can re-run the flush on a day whose PR is already open."""
+        self.assertEqual(self._base(journal_pr_list("bot/debug-journal-2026-12-05", "bot/debug-journal-2026-12-04")), "bot/debug-journal-2026-12-04")
+
+    def test_a_fork_with_a_matching_branch_name_is_ignored(self):
+        """Its branch is not on origin, and building the bot's PR on a stranger's work is never wanted."""
+        self.assertEqual(self._base(journal_pr_list(fork=["bot/debug-journal-2026-12-04"])), "main")
+
+    def test_an_api_failure_falls_back_to_main(self):
+        """Main costs at worst the old conflict; a wrong base would carry the wrong commits."""
+        self.assertEqual(self._base(None), "main")
+
+    def test_unreadable_output_falls_back_to_main(self):
+        """A garbled reply is no reason to stop the flush."""
+        self.assertEqual(self._base("not json"), "main")
+
+
+class PrepareJournalBranchTests(DaemonPathsTestCase):
+    """prepare_journal_branch() checks today's branch out in the clone before the skill runs."""
+
+    TODAY = "bot/debug-journal-2026-12-05"
+    PENDING = "bot/debug-journal-2026-12-04"
+
+    def _prepare(self, fake):
+        with patch("triage_daemon.subprocess.run", fake):
+            return triage_daemon.prepare_journal_branch("2026-12-05")
+
+    def test_stacks_on_the_pending_pr(self):
+        fake = FakeGit(remote={self.PENDING}, pr_list=journal_pr_list(self.PENDING))
+        self.assertEqual(self._prepare(fake), self.PENDING)
+        self.assertEqual(fake.checkout()[-3:], ["-B", self.TODAY, f"origin/{self.PENDING}"])
+
+    def test_starts_from_main_when_nothing_is_pending(self):
+        fake = FakeGit()
+        self.assertEqual(self._prepare(fake), "main")
+        self.assertEqual(fake.checkout()[-3:], ["-B", self.TODAY, "origin/main"])
+
+    def test_a_base_that_cannot_be_fetched_falls_back_to_main(self):
+        """Its PR merged moments ago and the branch was deleted - main now holds that work."""
+        fake = FakeGit(remote=set(), pr_list=journal_pr_list(self.PENDING))
+        self.assertEqual(self._prepare(fake), "main")
+        self.assertEqual(fake.checkout()[-1], "origin/main")
+
+    def test_a_rerun_continues_todays_pushed_branch(self):
+        """Starting again from the base would make the push a non-fast-forward, and force pushes
+        are denied to this flow, so the second run's work could never land."""
+        fake = FakeGit(remote={self.TODAY, self.PENDING}, pr_list=journal_pr_list(self.PENDING, self.TODAY))
+        self._prepare(fake)
+        self.assertEqual(fake.checkout()[-1], f"origin/{self.TODAY}")
+
+    def test_fetches_name_their_destination_ref(self):
+        """origin/<branch> must exist for the checkout, however the clone's fetch mapping was configured."""
+        fake = FakeGit(remote={self.PENDING}, pr_list=journal_pr_list(self.PENDING))
+        self._prepare(fake)
+        fetches = [c for c in fake.commands if "fetch" in c]
+        self.assertIn(f"+refs/heads/{self.PENDING}:refs/remotes/origin/{self.PENDING}", [c[-1] for c in fetches])
+
+
+class StackedJournalPrTests(DaemonPathsTestCase):
+    """A stacked PR is opened against the PR it builds on, and says so."""
+
+    TODAY = "bot/debug-journal-2026-12-05"
+    PENDING = "bot/debug-journal-2026-12-04"
+
+    def _open(self, fake, base):
+        triage_daemon.prepare_journal_body()
+        triage_daemon.JOURNAL_BODY_FILE.write_text("Automated debug-journal update.\n\n- folded #1\n")
+        with patch("triage_daemon.subprocess.run", fake):
+            triage_daemon.open_journal_pr("2026-12-05", base)
+        create = fake.create()
+        return create, Path(create[create.index("--body-file") + 1]).read_text()
+
+    def test_opened_against_its_base_with_the_merge_order_first(self):
+        """So the diff is only today's work and the reviewer knows which to merge first."""
+        create, body = self._open(FakeGit(remote={self.TODAY, self.PENDING}), self.PENDING)
+        self.assertEqual(create[create.index("--base") + 1], self.PENDING)
+        lines = body.splitlines()
+        self.assertEqual(lines[0], "Automated debug-journal update.")
+        self.assertIn(f"Stacked on `{self.PENDING}`", body.split("- folded #1")[0])
+        self.assertIn("- folded #1", body)
+
+    def test_the_note_warns_the_diff_regrows_after_the_base_merges(self):
+        """Journal PRs are squash-merged, so once the base merges and this PR is retargeted the base's
+        edits reappear in its diff as additions. Without the warning a reviewer reads them as
+        re-adding entries the base just added (PR #6534 review)."""
+        note = triage_daemon.journal_stack_note(self.PENDING)
+        self.assertIn("squash-merged", note)
+        self.assertIn("review only the entries this PR's body lists", note)
+
+    def test_a_base_gone_by_open_time_targets_main(self):
+        """Its PR merged during the flush; `gh pr create --base` a deleted branch would fail and
+        leave the findings queued for a branch nobody opens."""
+        create, body = self._open(FakeGit(remote={self.TODAY}), self.PENDING)
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertNotIn("Stacked on", body)
+
+    def test_main_gets_no_stack_note(self):
+        create, body = self._open(FakeGit(remote={self.TODAY}), "main")
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertNotIn("Stacked on", body)
+
+    def test_flush_passes_the_branch_and_base_on(self):
+        """The skill must commit on the stacked branch, and the PR must target its base."""
+        with patch("triage_daemon.subprocess.run") as mock_run, patch.object(triage_daemon, "open_journal_pr") as mock_open:
+            mock_run.return_value = MagicMock(returncode=0, stdout=OPENED_PR_JSON)
+            triage_daemon.flush_journal("2026-12-05", self.PENDING)
+            prompt = mock_run.call_args_list[0][0][0][2]
+        self.assertIn(f"branch={self.TODAY}", prompt)
+        self.assertIn(f"base={self.PENDING}", prompt)
+        mock_open.assert_called_once_with("2026-12-05", self.PENDING)
+
+    def test_closing_check_reads_only_commits_past_the_stack_base(self):
+        """A stacked branch holds the pending PR's commits too; those are that PR's to report (#6460)."""
+        fake = FakeGit(remote={self.TODAY, self.PENDING})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/{self.PENDING}..{self.TODAY}")
+
+    def test_closing_check_falls_back_to_main_when_the_base_is_gone(self):
+        """A base that can't be fetched (merged and deleted) widens the check to origin/main rather than hiding commits."""
+        fake = FakeGit(remote={self.TODAY})
+        self._open(fake, self.PENDING)
+        log = next(c for c in fake.commands if "log" in c)
+        self.assertEqual(log[-1], f"origin/main..{self.TODAY}")
+
+
+class JournalSkillStackingTests(unittest.TestCase):
+    """The skill's side: it must stay on the branch the daemon stacked, or the stack is lost."""
+
+    SKILL = Path(__file__).resolve().parent.parent / ".claude" / "skills" / "journal-update" / "SKILL.md"
+
+    def test_the_skill_no_longer_creates_its_own_branch(self):
+        """`git checkout -b` from main is exactly what made every daily PR conflict."""
+        self.assertNotIn("git checkout -b", self.SKILL.read_text())
+
+    def test_the_skill_verifies_against_origin_main_when_stacked(self):
+        """A stacked tree's code is as old as the pending PR, so the files on disk are not main."""
+        self.assertIn("git grep <symbol> origin/main", self.SKILL.read_text())
+
+
 class JournalCreateGrantTests(unittest.TestCase):
     """The journal flow gave up `gh pr create` when the daemon took the job over."""
 
@@ -3839,7 +4046,7 @@ class JournalPrGateTests(DaemonPathsTestCase):
         with patch("triage_daemon.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=1, stdout="")
             triage_daemon.flush_journal("2026-09-14")
-        self.open_pr.assert_called_once_with("2026-09-14")
+        self.open_pr.assert_called_once_with("2026-09-14", "main")
 
     def test_findings_are_archived_when_the_pr_exists_despite_a_nonzero_exit(self):
         """The other half of the same run: once the PR is open the findings have landed, so

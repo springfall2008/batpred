@@ -165,7 +165,7 @@ class ControlMonitor:
         track["slot_end"] = slot_end
         event["slot_end"] = slot_end
 
-    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now):
+    def set_expectation(self, inverter_id, mode, slot_start, slot_end, target_percent, now, grace_s=GRACE_S):
         """
         Record what this inverter should be doing until the next plan run.
 
@@ -178,6 +178,9 @@ class ControlMonitor:
         events are matched and de-duplicated on. deadline is the end most recently commanded, which
         is what judgement stops at: a replan can shorten the active window, and the inverter then
         rightly leaves the mode at the new end even if the next plan run is skipped.
+
+        grace_s is how long after entering the mode before readings are judged: GRACE_S, or longer for an inverter
+        whose readings arrive less often, so a reading taken before the command is not judged as its failure.
         """
         current = self.tracking.get(inverter_id)
         if current and current["mode"] == mode and current["slot_start"] <= slot_start <= current["slot_end"]:
@@ -202,6 +205,7 @@ class ControlMonitor:
             "deadline": deadline,
             "target_percent": target_percent,
             "entered_at": now,
+            "grace_s": grace_s,
             "consecutive": 0,
             "pending_s": 0.0,
             "last_observed_at": None,
@@ -237,7 +241,7 @@ class ControlMonitor:
         if last is not None and now - last < MIN_GAP_S:
             return None
         track["last_observed_at"] = now
-        grace_end = track["entered_at"] + GRACE_S
+        grace_end = track["entered_at"] + track["grace_s"]
         if now < grace_end:
             return None
 

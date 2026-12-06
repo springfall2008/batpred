@@ -635,6 +635,29 @@ such as 30 or 36 if you have a small battery and thus don't need to forecast 2 d
   forecast_hours: 48
 ```
 
+### marginal_forecast_hours
+
+How many hours ahead the [marginal energy cost](output-data.md#marginal-energy-cost-data) matrix looks. After each plan Predbat works out what extra load would cost
+by re-running the plan with load added in one-hour windows that start every 2 hours from now, up to and including this many hours ahead.
+The default is 12, which gives 7 windows (now, +2h, ... +12h); an odd value rounds down to the window before it, so 13 gives the same 7 windows.
+
+The maximum is 23 hours (windows up to +22h), and larger values are reduced to 23. The matrix and the `grid_import`/`grid_export` attributes are keyed on the
+window's start time as HH:MM, so a window 24 hours ahead would have the same key as the window starting now and would replace it.
+
+The windows also stop at the end of the plan: a window is only calculated if its hour of extra load ends inside the period the plan is costed over, which is at least
+[forecast_plan_hours](customisation.md#calculation-options) (24 by default). If you have lowered `forecast_plan_hours` below the marginal horizon, the later windows are left out
+of the matrix rather than shown as free, and the log says how far the matrix reaches.
+
+Each window is run at four load levels, and each run is a full plan prediction, so the work grows with the number of windows: the default runs 28 what-if predictions
+every time the plan is calculated, and 23 runs 48. On low-powered hardware a larger value makes each plan calculation take longer. If you don't use the
+marginal cost sensors, setting 0 cuts the work to the 4 runs for the "now" window, which still drives the `rate_now_*` attributes and the cheap/moderate binary sensors.
+
+A Predbat gateway hub's live display carries the matrix only while its data packet fits the 1400-byte limit, so more windows make it more likely the display drops the matrix.
+
+```yaml
+  marginal_forecast_hours: 12
+```
+
 ### plan_random_delay
 
 Can set the maximum number of seconds of delay when recalculating the plan after it expires. The exact delay will be between 0 and this value.
@@ -787,12 +810,21 @@ daily pass that sets the inverter's default options (SoC limits, power percentag
 skipped. A change you make to one of the inverter's `_gecloud_` entities is still sent to the inverter.
 The EV charger settings above are not affected.
 
-- **ge_cloud_poll_settings** - Optional, defaults to false. GivEnergy limits how many API calls an account can make each month, and
+- **ge_cloud_poll_settings** - Optional, defaults to false. GivEnergy limits how many API calls an account can make each day, and
 reading the inverter's settings is done one register at a time, so Predbat reads them sparingly: the registers it controls at
 startup and every 12 hours, and all the others only when it has no stored copy from the last 7 days. They are also re-read
 straight away when Predbat leaves read only mode, and when a control failure shows the inverter is not doing what Predbat asked
 (at most once every 4 hours, plus once more 30 minutes later if a slot is still failing). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
 to `true` to read every register every 10 minutes instead, as older versions did, at the cost of many more API calls.
+
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often, in minutes, Predbat reads the inverter's live status
+(SoC, battery, grid, load and solar power), its meter and the EV charger: one of 5, 10, 15 or 30, so that a reading is taken one
+minute before every half-hour slot starts. GivEnergy gives each account a daily API allowance (see
+[GivEnergy API allowance](components.md#givenergy-api-allowance-gecloud)) for personal API keys. **With a personal API key, set
+this**: the default of 5 minutes (about 700 calls a day for one inverter) is about twice the paid allowance. Use 15 for a single
+inverter (about 260-300 calls a day), or 30 (about 160-200) with **ge_cloud_data** (about 50 calls a day more), a GivEnergy EV
+charger (three calls a poll, about 290 a day at 15 minutes), an EMS, more than one inverter, or other tools calling the
+GivEnergy API with your key. A partner connection set up by Predbat.com does not use a personal key.
 
 - **ge_cloud_evc_direct** - Optional, defaults to false. Set it to `true`, in place of **ge_cloud_direct**, when your inverter is
 controlled by something else, such as GivTCP or the GivEnergy app, and you only want GE Cloud for your EV charger.
@@ -851,9 +883,9 @@ If not specified, Predbat will control all plants found in your account.
 When **solax_automatic** is set to `true`, Predbat will:
 
 1. Discover all plants with inverters and batteries in your SolaX Cloud account
-2. Automatically configure `num_inverters` based on the number of plants found
-3. Set `inverter_type` to `SolaxCloud` for each plant
-4. Create and configure all required entities including:
+2. Give each plant an inverter slot of its own, with `inverter_type` `SolaxCloud`, after any inverters you configured by hand
+   in `apps.yaml` (those keep their slots, and `num_inverters` counts both)
+3. Create and configure all required entities including:
    - Battery power, SOC, capacity, and temperature sensors
    - Inverter and PV power sensors
    - Energy totals (yield, charged, discharged, imported, exported, load)
@@ -861,7 +893,13 @@ When **solax_automatic** is set to `true`, Predbat will:
    - Enable/disable switches for charge and export schedules
    - Reserve SOC setting
 
-No manual entity configuration is required when using automatic mode.
+No manual entity configuration is required when using automatic mode. The configuration is done by Predbat's discovery
+from what SolaX reports (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), so a plant that
+appears later is configured without a restart. A hand-written `SolaxCloud` inverter whose entities name the plant id is
+taken over, with a warning. Do not keep any other hand-written SolaX inverter (`SX4`, `SOLAX` or `SolaxCloud`) in
+`apps.yaml` as well: it would be counted and controlled twice, and Predbat logs a warning naming that slot.
+If no plant has both an inverter and a battery, SolaX reports an error and retries, waiting longer each time (up to about
+two hours) until one does.
 
 When SolaX Cloud is configured, Predbat creates the following entities for each plant ID:
 
@@ -910,7 +948,7 @@ Then manually configure all required entities following the standard Predbat inv
 
 #### Multi-inverter / Multi-plant setup
 
-If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration.
+If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration, in the order SolaX lists them.
 
 #### Supported inverter types (SolaX cloud)
 
@@ -1238,7 +1276,7 @@ Configuration keys:
 - `growatt_inverter_sn`: one serial or a list of serials authorised for this token
 - `growatt_base_url`: the OpenAPI base URL for the Growatt application registration, default `https://opencloud.growatt.com/prod-api`. It must include the `/prod-api` path, not just the host, because the endpoint paths (such as `/oauth2/getDeviceInfo`) are appended to it. A trailing slash is ignored
 - `growatt_automatic`: automatically bind all monitoring and schedule entities (recommended)
-- `growatt_automatic_ignore_pv`: preserve a manually configured `pv_power` source
+- `growatt_automatic_ignore_pv`: preserve a manually configured `pv_power` and `pv_today` source
 - `growatt_control_enable`: allow dispatch writes, default `true`; set false for monitoring only
 - `growatt_battery_rate_max`: optional W override when the reported battery rating is wrong or absent
 - `growatt_api_delay`: delay between different-device calls, default `0.2` seconds
@@ -1496,6 +1534,7 @@ the controls of your inverter inside home assistant.
 - **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it
 - **ge_cloud_poll_settings** - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS, more than one inverter or `ge_cloud_data`, to stay within GivEnergy's daily allowance
 - **ge_cloud_evc_direct** - Set to true instead of **ge_cloud_direct** to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone
 
 #### GivEnergy partner connection (Predbat.com)
@@ -2082,6 +2121,8 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
 - An inverter you configured by hand with a `givtcp_rest` entry (for example from the GivTCP template) is taken over by the GivTCP
   inverter at that URL, so it is not configured twice. `givtcp_rest` itself is never changed.
 - `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`.
+- A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
+  inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
   GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
   EMS yet; the log says so.
@@ -2182,6 +2223,11 @@ As described in the [Predbat installation instructions](install.md#solar-forecas
 in order to predict solar generation and battery charging.
 
 The Solar forecast configuration in `apps.yaml` should be configured for either for the [Solcast integration](#solcast-solar-forecast), [Forecast.solar](#forecastsolar-solar-forecast) or [Open-Meteo](#open-meteo-solar-forecast).
+
+When Predbat downloads the forecast directly (Solcast API, Forecast.solar or Open-Meteo) and a refresh fails, it carries on planning with the last forecast it cached.
+If the refresh keeps failing, then within about an hour `binary_sensor.predbat_components_healthy` turns off and `predbat.status` reports the Solar API component error with the reason,
+e.g. `Open-Meteo forecast not refreshed since Sun 08:12, using cached data`, where the time is when the cached forecast in use was downloaded. Serving a cached forecast that is not yet due for a refresh is normal and does not count as a failure.
+A cached forecast is kept for 7 days after its last successful download. Once it is gone the reason reads e.g. `Open-Meteo forecast download failing with no cached copy to use` instead, and there is no solar forecast for the plan until a download succeeds.
 
 ### Solcast Solar Forecast
 
@@ -2795,6 +2841,107 @@ Set **load_forecast_only** to `true` if you do not wish to use the Predbat forec
     - sensor.givtcp_{geserial}_load_energy_today_kwh_prediction$results
 ```
 
+## Additional House Load Forecast
+
+In addition to the normal historical or ML load forecast, Predbat can add named future load deltas to the forward plan. This is intended for known loads that may not be represented well by history, such as a dishwasher, cooking, hot water, or heating demand.
+
+Each item in **house_load_additional_forecast** is labelled by **name** and can be updated later from a Home Assistant automation using **select.predbat_load_forecast_delta_api**.
+
+The **energy**, **slot_energy**, **duration**, **start_time**, **end_time**, **enabled**, and **weighting** fields are resolved using the standard Predbat argument resolution, so as well as literal values they may reference a Home Assistant entity (for example `energy: sensor.dishwasher_last_cycle_kwh`).
+
+For appliances where you know the total cycle energy, use **energy** in kWh. Predbat will divide the total across the generated plan slots:
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+```
+
+With a 15-minute plan interval this adds 0.15kWh to each of the eight slots from 20:00 to 22:00, for a total of 1.2kWh.
+
+For advanced cases, use **slot_energy** when you want to set the kWh for each Predbat plan slot directly:
+
+```yaml
+  house_load_additional_forecast:
+    - name: heating
+      start_time: "20:00"
+      duration: 2.0
+      slot_energy: 0.5
+```
+
+The **slot_energy** value is kWh per Predbat plan slot, not the total energy for the full duration. With the default 30-minute plan interval, the example above adds 0.5kWh to each of the four slots from 20:00 to 22:00, for a total of 2.0kWh. With a 15-minute plan interval it would add 0.5kWh to each of eight slots, for a total of 4.0kWh.
+
+Set **enabled** to `false` to leave a named load configured but disabled by default. Predbat will still publish the binary sensor, but it will not add any load to the plan until the API sends `enabled=true`.
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher_eco
+      enabled: false
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+```
+
+Set **duration** to `0` to disable an entry completely.
+
+You can optionally set **end_time** instead of **duration**:
+
+```yaml
+  house_load_additional_forecast:
+    - name: cooking
+      start_time: "18:00"
+      end_time: "19:30"
+      energy: 1.2
+```
+
+If both are set, **end_time** sets the window and **duration** is ignored. A `load_forecast_delta_api` command that sends only one of them replaces the other one from `apps.yaml`.
+
+You can optionally set **weighting** to change the load profile across the duration. A `*` means normal weight `1.0`; if fewer weights are supplied than slots, the final weight is repeated. With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. The weights can be written as a string, as below, or as a YAML list such as `[2, 2, "*"]`.
+
+```yaml
+  house_load_additional_forecast:
+    - name: heating
+      start_time: "20:00"
+      duration: 2.0
+      slot_energy: 0.5
+      weighting: "2,2,*"
+```
+
+With a 30-minute plan interval this adds 1.0kWh, 1.0kWh, 0.5kWh, and 0.5kWh over the four slots.
+
+Using total **energy** with weighting:
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+      weighting: "2,2,*"
+```
+
+With a 30-minute plan interval this redistributes 1.2kWh as 0.4kWh, 0.4kWh, 0.2kWh, and 0.2kWh.
+
+These entries describe fixed future demand; Predbat does not choose their start time. YAML entries need a **start_time** and repeat every day, so a load is added on each day the plan covers. An API request may omit it to use the plan slot at which the request is received.
+
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with a **target_times** attribute showing the generated slots, across every day the plan covers, and **total_energy** their sum. Attributes include **enabled**, **energy**, **slot_energy**, **load_mode**, **plan_interval_minutes**, **slots**, **total_energy**, **source**, **auto_expire**, **expires_at**, **requested_start**, and **requested_end**.
+
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes them after their finish time. YAML entries are static load injections and do not get delete buttons; remove or edit them in `apps.yaml` instead.
+
+To update a named load from a Home Assistant automation, call **select.select_option** on **select.predbat_load_forecast_delta_api** with the format `name?start_time=HH:MM&duration=hours&energy=kWh`:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
+```
+
+For one-shot API forecasts, an omitted **start_time** is frozen when the request is received. Sending an active command again preserves that request time; delete it first to create a fresh window.
+
 ## Balance Inverters
 
 When you have two or more inverters it's possible they get out of sync so they are at different charge levels or they start to cross-charge (one discharges into another).
@@ -3377,3 +3524,7 @@ If you want to set days_previous to take an average of the house load over all t
     - 7
     - 8
 ```
+
+## Use the modern interface
+
+Both web interfaces are always available. Use **Try the new interface** or **Classic interface** in the menu to switch; your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and ASHP entities used by Overview.

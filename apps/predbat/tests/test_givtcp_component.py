@@ -3684,10 +3684,10 @@ class _RecordingCoordinator:
         self.calls = []
         self.slot_map = {}
 
-    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, fallback_user_settings=()):
+    def allow_automatic(self, name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
         """Record the opt-in and accept it."""
         self.allowed.append((name, tuple(skip_settings), tuple(keep_user_settings), include_pv_only))
-        self.fallbacks = tuple(fallback_user_settings)
+        self.resets = tuple(reset_settings)
         self.calls.append("allow")
         return True
 
@@ -3742,8 +3742,8 @@ def _test_automatic_opts_in(my_predbat=None):
     coordinator = _with_recording_coordinator(base)
     run_async(component.automatic_config())
     assert coordinator.allowed == [("givtcp", (), tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS), False)], coordinator.allowed
-    # The keys the previous configuration claimed only where every inverter could: where one cannot, the user's own value stays
-    assert set(coordinator.fallbacks) == {"pause_mode", "pause_start_time", "pause_end_time", "charge_limit_enable", "battery_voltage", "discharge_target_soc"}, coordinator.fallbacks
+    # GivTCP resets nothing: the previous configuration cleared nothing, so a setting an inverter cannot bind keeps the user's value
+    assert coordinator.resets == (), coordinator.resets
     assert [name for name, _ in coordinator.reports] == ["givtcp"], coordinator.reports
     assert "charge_rate" not in base.args, "GivTCP must not write a binding itself"
 

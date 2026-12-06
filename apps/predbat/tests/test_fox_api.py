@@ -14,7 +14,6 @@ import aiohttp
 import json
 from unittest.mock import MagicMock, patch, AsyncMock
 from fox import (
-    FOX_FALLBACK_USER_SETTINGS,
     validate_schedule,
     minutes_to_schedule_time,
     end_minute_inclusive_to_exclusive,
@@ -62,6 +61,7 @@ class MockFoxAPI:
         self.device_settings = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         self.inverter_sn_filter = []
 
@@ -103,6 +103,7 @@ class MockFoxAPIWithRequests(FoxAPI):
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         self.data_age = {}
         self.realtime_refresh_minutes = FOX_REFRESH_REALTIME
@@ -2496,6 +2497,7 @@ def test_api_get_scheduler_v2_uses_real_properties(my_predbat):
             "properties": {
                 "fdpwr": {"unit": "W", "precision": 1.0, "range": {"min": 0.0, "max": 12000.0}},
                 "fdsoc": {"unit": "%", "precision": 1.0, "range": {"min": 5.0, "max": 100.0}},
+                "maxsoc": {"unit": "%", "precision": 1.0, "range": {"min": 10.0, "max": 100.0}},
                 "exportlimit": {"unit": "W", "precision": 1.0, "range": {"min": 0.0, "max": 100000.0}},
             },
         },
@@ -2507,6 +2509,8 @@ def test_api_get_scheduler_v2_uses_real_properties(my_predbat):
     assert fox.fdpwr_max[deviceSN] == 12000
     # Real reported min (5) must win over the generic 10 default
     assert fox.fdsoc_min[deviceSN] == 5
+    # maxSoc has its own range, above the fdSoc one on EVO, and must be kept separately (#6543)
+    assert fox.maxsoc_min[deviceSN] == 10
     # The properties block itself must be preserved on the result, not discarded
     assert result["properties"]["exportlimit"]["range"] == {"min": 0.0, "max": 100000.0}
 
@@ -6295,6 +6299,90 @@ def test_apply_battery_schedule_discharge_only(my_predbat):
     return False
 
 
+def test_apply_battery_schedule_maxsoc_floored_at_device_min(my_predbat):
+    """
+    Test apply_battery_schedule keeps maxSoc inside the device's own maxsoc range (#6543)
+
+    EVO reports an fdsoc minimum of 5 but a maxsoc minimum of 10. With a 5% reserve the
+    ForceDischarge group used to carry maxSoc 5 (and a ForceCharge group with a 5% target
+    the same), which Fox accepts with errno 0 but the device then drops the whole schedule.
+    fdSoc and minSocOnGrid have their own range and must still carry the 5% reserve.
+    """
+    print("  - test_apply_battery_schedule_maxsoc_floored_at_device_min")
+
+    fox = MockFoxAPIWithSchedulerTracking()
+    deviceSN = "EVO1234567"
+
+    fox.device_detail[deviceSN] = {"hasBattery": True}
+    fox.fdpwr_max[deviceSN] = 5000
+    fox.fdsoc_min[deviceSN] = 5
+    fox.maxsoc_min[deviceSN] = 10
+    fox.local_schedule[deviceSN] = {
+        "reserve": 5,
+        "charge": {"enable": 1, "start_time": "02:00:00", "end_time": "03:00:00", "soc": 5, "power": 5000},
+        "discharge": {"enable": 1, "start_time": "04:55:00", "end_time": "05:00:00", "soc": 5, "power": 5000},
+    }
+
+    run_async(fox.apply_battery_schedule(deviceSN))
+
+    assert len(fox.set_scheduler_calls) == 1
+    groups = fox.set_scheduler_calls[0]["groups"]
+    for group in groups:
+        assert group["maxSoc"] >= 10, f"maxSoc below the device's maxsoc minimum of 10 in {group}"
+
+    discharge_groups = [group for group in groups if group.get("workMode") == "ForceDischarge"]
+    assert len(discharge_groups) == 1, f"Expected one ForceDischarge group, got {discharge_groups}"
+    group = discharge_groups[0]
+    assert group["maxSoc"] == 10, f"Expected maxSoc=10, got {group['maxSoc']}"
+    assert group["fdSoc"] == 5, f"Expected fdSoc=5 (fdsoc minimum is 5), got {group['fdSoc']}"
+    assert group["minSocOnGrid"] == 5, f"Expected minSocOnGrid=5, got {group['minSocOnGrid']}"
+
+    charge_groups = [group for group in groups if group.get("workMode") == "ForceCharge"]
+    assert len(charge_groups) == 1, f"Expected one ForceCharge group, got {charge_groups}"
+    group = charge_groups[0]
+    assert group["maxSoc"] == 10, f"Expected maxSoc=10, got {group['maxSoc']}"
+    assert group["fdSoc"] == 5, f"Expected fdSoc=5, got {group['fdSoc']}"
+    assert group["minSocOnGrid"] == 5, f"Expected minSocOnGrid=5, got {group['minSocOnGrid']}"
+
+    return False
+
+
+def test_scheduler_state_keeps_maxsoc_min(my_predbat):
+    """
+    Test the cached scheduler state carries maxsoc_min, so a restart restores it with fdsoc_min (#6543)
+    """
+    print("  - test_scheduler_state_keeps_maxsoc_min")
+
+    fox = MockFoxAPIWithRequests()
+    deviceSN = "EVO1234567"
+    fox.fdsoc_min[deviceSN] = 5
+    fox.maxsoc_min[deviceSN] = 10
+    state = fox._scheduler_state()
+    assert state["maxsoc_min"] == {deviceSN: 10}, f"Expected maxsoc_min in scheduler state, got {state}"
+
+    restarted = MockFoxAPIWithRequests()
+
+    class _Components:
+        """Report a storage component so load_cached_data does not return early."""
+
+        def get_component(self, name):
+            """Return a stand-in storage component."""
+            return object()
+
+    restarted.base.components = _Components()
+
+    async def _load_cache(key):
+        """Return the saved scheduler state and nothing else."""
+        return state if key == "scheduler_state" else None
+
+    restarted._load_cache = _load_cache
+    run_async(restarted.load_cached_data())
+    assert restarted.fdsoc_min == {deviceSN: 5}
+    assert restarted.maxsoc_min == {deviceSN: 10}, f"Expected maxsoc_min restored, got {restarted.maxsoc_min}"
+
+    return False
+
+
 def test_apply_battery_schedule_both_enabled(my_predbat):
     """
     Test apply_battery_schedule with both charge and discharge enabled
@@ -8350,7 +8438,7 @@ def test_fox_automatic_config_opts_in(my_predbat):
     calls, refreshes = _fox_opt_in_recorder(fox)
     run_async(fox.automatic_config())
     # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
     assert refreshes == [1], refreshes
     assert fox.args_set == {}, fox.args_set
     print("PASS: Fox opts in to the coordinator")
@@ -8579,9 +8667,9 @@ def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
     fox.device_list = [{"deviceSN": "TEST123"}]
     calls, _ = _fox_opt_in_recorder(fox)
     fox.refresh_discovery = lambda: None
-    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
     run_async(fox.run(120, first=False))
-    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": FOX_FALLBACK_USER_SETTINGS}], calls
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
     run_async(fox.run(240, first=False))
     assert len(calls) == 1, calls
     print("PASS: run() re-sends changed options only")
@@ -8605,18 +8693,13 @@ def test_fox_automatic_config_solar_only_is_info(my_predbat):
     return 0
 
 
-def test_fox_fallback_user_settings_cover_what_the_record_does_not_bind(my_predbat):
-    """FOX_FALLBACK_USER_SETTINGS is every per-inverter setting a Fox record never binds: battery_charge_today and inverter_mode, never soc_max or anything the record binds."""
-    print("**** test_fox_fallback_user_settings_cover_what_the_record_does_not_bind ****")
-    from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS
-
-    fox = _fox_discovery_api(my_predbat)
-    bound = set(fox._discovery_entities("BATT001", True, True, True, True))
-    assert not bound & set(FOX_FALLBACK_USER_SETTINGS), sorted(bound & set(FOX_FALLBACK_USER_SETTINGS))
-    assert {"battery_charge_today", "battery_discharge_today", "inverter_mode", "battery_calibration"} <= set(FOX_FALLBACK_USER_SETTINGS), FOX_FALLBACK_USER_SETTINGS
-    assert not set(FOX_FALLBACK_USER_SETTINGS) & (set(INVERT_SETTINGS) | SITE_SETTINGS | set(SUMMED_SETTINGS) | {"inverter_type"}), FOX_FALLBACK_USER_SETTINGS
-    assert set(FOX_FALLBACK_USER_SETTINGS) == BINDING_SETTINGS - bound - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}
-    print("PASS: Fox's fallback settings are what its record does not bind")
+def test_fox_keeps_settings_its_record_never_binds(my_predbat):
+    """Fox names no fallback or reset settings: what its record never binds (battery_charge_today, inverter_mode, ...) keeps the user's value by the coordinator's default."""
+    print("**** test_fox_keeps_settings_its_record_never_binds ****")
+    fox = _fox_driven_mock()
+    options = fox._automatic_options()
+    assert "fallback_user_settings" not in options and "reset_settings" not in options, options
+    print("PASS: Fox leaves settings its record never binds to the coordinator's default")
     return 0
 
 
@@ -8831,6 +8914,8 @@ def run_fox_api_tests(my_predbat):
         failed |= test_apply_battery_schedule_charge_only(my_predbat)
         failed |= test_apply_battery_schedule_charge_target_below_reserve(my_predbat)
         failed |= test_apply_battery_schedule_discharge_only(my_predbat)
+        failed |= test_apply_battery_schedule_maxsoc_floored_at_device_min(my_predbat)
+        failed |= test_scheduler_state_keeps_maxsoc_min(my_predbat)
         failed |= test_apply_battery_schedule_both_enabled(my_predbat)
         failed |= test_apply_battery_schedule_neither_enabled(my_predbat)
         failed |= test_apply_battery_schedule_limited_charge_power_sent_to_api(my_predbat)
@@ -8919,7 +9004,7 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
         failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
         failed |= test_fox_automatic_config_solar_only_is_info(my_predbat)
-        failed |= test_fox_fallback_user_settings_cover_what_the_record_does_not_bind(my_predbat)
+        failed |= test_fox_keeps_settings_its_record_never_binds(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback

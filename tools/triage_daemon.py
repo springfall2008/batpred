@@ -115,8 +115,10 @@ sync_repo() resets and cleans the checkout before every flow and would otherwise
 it. Once a day, if anything is queued, the daemon runs `/journal-update` under
 ALLOWED_TOOLS_JOURNAL: the only flow that can both edit a file and push, and correspondingly
 the narrowest edit scope of any (the debug journal and the cspell dictionary, named by exact
-path, nothing else). It opens a PR against main and cannot merge it - a human merge is the
-review gate, because every other flow reads that journal and trusts it.
+path, nothing else). Its branch is stacked on the newest journal PR still open, so the daily
+PRs never conflict with each other and each is opened against the one before it (or main);
+it cannot merge them - a human merge is the review gate, because every other flow reads that
+journal and trusts it.
 
 The allowlist deliberately includes general-purpose tools (python3,
 curl, ./run_all), which together amount to arbitrary code execution
@@ -1479,7 +1481,91 @@ def journal_pr_body():
     return defuse_closing_keywords(body)
 
 
-def open_journal_pr(today):
+def journal_stack_base(today):
+    """Return the branch today's journal update should build on: the newest open journal PR's, else main.
+
+    Every flush used to branch from main, so the daily PRs all rewrote the same entries
+    from the same starting point, and once the oldest merged every later one conflicted
+    with it (2026-12-05: four PRs pending, each needing a hand merge). Building on the
+    newest pending PR instead makes each one a fast-forward of the last, and it means
+    the flush reads a journal that already holds the pending findings, so it no longer
+    folds in a second copy of one waiting for review. The repository deletes a head
+    branch on merge, which retargets the PR stacked on it to main.
+
+    Today's own branch is never its own base - a restart can re-run the flush on a day
+    whose branch is already open. A PR from a fork is skipped even if its branch name
+    matches, and so is anything unreadable: an unreachable API falls back to main, which
+    costs at worst the old conflict, never a branch built on something unexpected.
+    """
+    today_branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    result = subprocess.run(
+        ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--limit", "500", "--json", "headRefName,isCrossRepository"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        print(f"[triage] journal: could not list open PRs ({result.stderr.strip()}) - building on main", flush=True)
+        return "main"
+    try:
+        prs = json.loads(result.stdout or "[]")
+    except ValueError:
+        return "main"
+    candidates = [pr.get("headRefName", "") for pr in prs if isinstance(pr, dict) and not pr.get("isCrossRepository") and str(pr.get("headRefName", "")).startswith(JOURNAL_BRANCH_PREFIX) and pr.get("headRefName") < today_branch]
+    # The branch names end in an ISO date, so the largest name is the newest PR.
+    return max(candidates) if candidates else "main"
+
+
+def prepare_journal_branch(today):
+    """Check out today's journal branch in the clone, stacked on any pending journal PR, and return its base.
+
+    Runs after sync_repo(), so the clone is on a clean main. When today's branch is already
+    on the remote (the flush ran earlier today and the daemon restarted), it continues from
+    that branch, so the push stays a fast-forward - force pushes are denied to this flow.
+
+    Each fetch names its destination ref explicitly rather than relying on the clone's
+    configured fetch mapping, so origin/<branch> exists however the clone was made. If the base
+    branch cannot be fetched (its PR merged in the last few seconds and the branch was
+    deleted), the update builds on main, which by then holds that PR's work.
+    """
+    branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    base = journal_stack_base(today)
+    start = "origin/main"
+    own = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], capture_output=True, text=True, check=False)
+    if own.returncode == 0:
+        start = f"origin/{branch}"
+    elif base != "main":
+        fetched = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], capture_output=True, text=True, check=False)
+        if fetched.returncode == 0:
+            start = f"origin/{base}"
+        else:
+            print(f"[triage] journal: could not fetch {base} - building on main", flush=True)
+            base = "main"
+    subprocess.run(["git", "-C", str(CLONE_DIR), "checkout", "-B", branch, start], check=True)
+    print(f"[triage] journal: {branch} starts from {start}, PR base {base}", flush=True)
+    return base
+
+
+def journal_stack_note(base):
+    """Return the line that tells a reviewer this PR is stacked, or "" when it targets main.
+
+    It also warns that the diff grows once the base merges. Journal PRs are squash-merged, so
+    the base's own commits never become ancestors of main. When GitHub retargets this PR, it
+    diffs from the original fork point, and the base's edits show again as additions although
+    main already holds them (PR #6534 review). The squash merge is still a no-op for those lines.
+    """
+    if base == "main":
+        return ""
+    return (
+        f"Stacked on `{base}`: this branch contains that pending journal PR's commits, so merge that one first. "
+        "GitHub retargets this PR to main when its branch is deleted on merge. "
+        "After that, the diff also shows that PR's journal edits again: it was squash-merged, so its commits are not in main's history, "
+        "but its content is, and merging this one changes nothing on those lines - review only the entries this PR's body lists. "
+        "If that PR is closed without merging, close this one too - its commits are in here.\n\n"
+    )
+
+
+def open_journal_pr(today, base="main"):
     """Open the draft PR for a journal branch the flush pushed, if it did not already exist.
 
     Done here rather than inside the flush because the body is written to a pre-created file: the flush
@@ -1489,6 +1575,10 @@ def open_journal_pr(today):
     longer needs a `gh pr create` grant at all.
 
     A flush that deliberately landed nothing pushes no branch, so there is nothing to open.
+
+    `base` is what prepare_journal_branch() built on. A stacked PR names that branch as its
+    base, so its diff is only today's work. If the base branch has gone by now (its PR merged
+    during the flush), the PR targets main instead, which already holds that work.
     """
     branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
     exists = subprocess.run(
@@ -1502,16 +1592,34 @@ def open_journal_pr(today):
         return
     if journal_pr_opened(today):
         return
+    if base != "main":
+        base_exists = subprocess.run(
+            ["git", "-C", str(CLONE_DIR), "ls-remote", "--exit-code", "--heads", "origin", base],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if base_exists.returncode != 0:
+            print(f"[triage] journal: {base} is gone (merged during the flush?) - opening against main", flush=True)
+            base = "main"
     # The local branch, not origin/<branch>: both are present after either granted push form
     # (checked), but the local ref is the one the flush definitely created, so reading it needs
     # no assumption about what a push does to remote-tracking refs.
     # Every commit the branch adds, whole messages, newest first: the first line is the tip's subject,
     # which is the title, and all of it is checked for closing references (below). The skill asks for
     # one commit, but a flush that commits again after a failed hook leaves earlier messages that a
-    # merge commit or rebase merge would land on main too. origin/main is what sync_repo() reset to
-    # before the flush branched, so the range is exactly the flush's own commits.
+    # merge commit or rebase merge would land on main too. The range starts at the branch the flush
+    # built on: origin/main, or for a stacked PR the pending journal PR's branch, whose commits are
+    # that PR's to report. The base is fetched again here, because prepare_journal_branch() skips it
+    # when today's branch already existed; if it can't be fetched, the range falls back to origin/main,
+    # which can only add commits to the check, never hide one.
+    since = "origin/main"
+    if base != "main":
+        fetched = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], capture_output=True, text=True, check=False)
+        if fetched.returncode == 0:
+            since = f"origin/{base}"
     message = subprocess.run(
-        ["git", "-C", str(CLONE_DIR), "log", "--format=%B", f"origin/main..{branch}"],
+        ["git", "-C", str(CLONE_DIR), "log", "--format=%B", f"{since}..{branch}"],
         capture_output=True,
         text=True,
         check=False,
@@ -1523,6 +1631,12 @@ def open_journal_pr(today):
     # rather than merely failing to open the PR.
     body_path = JOURNAL_BODY_FILE
     body = journal_pr_body()
+    # The stack note goes straight after the body's first line, which the skill keeps for the
+    # automated-update disclosure, so a reviewer sees the merge order before the details.
+    note = journal_stack_note(base)
+    if note:
+        first, _, rest = body.partition("\n")
+        body = f"{first}\n\n{note}{rest.lstrip(chr(10))}".rstrip()
     # The daemon can't rewrite a pushed commit, and a merge commit or rebase merge lands its message on
     # main verbatim, where a closing reference in it closes that issue or PR. Say so at the top, so the
     # person merging squash-merges (a squash takes the defused title and body instead).
@@ -1540,7 +1654,7 @@ def open_journal_pr(today):
             REPO,
             "--draft",
             "--base",
-            "main",
+            base,
             "--head",
             branch,
             "--title",
@@ -1558,19 +1672,22 @@ def open_journal_pr(today):
         print(f"[triage] journal: could not open the PR for {branch}: {result.stderr.strip()}", flush=True)
 
 
-def flush_journal(today):
+def flush_journal(today, base="main"):
     """Fold the queued findings into the debug journal and open a PR for a human to merge.
 
     Deliberately not a straight append. The skill re-checks each candidate against current
     main before folding it in, and re-checks the entries already in the journal against
     what has merged since - a journal that only ever grows becomes wrong, and a wrong entry
     is worse than a missing one because every later triage run trusts it.
+
+    `base` is the branch prepare_journal_branch() stacked today's branch on, already checked
+    out in the clone; the skill commits on it and the PR is opened against it.
     """
     cmd = (
         [
             "claude",
             "-p",
-            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH}",
+            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH} branch={JOURNAL_BRANCH_PREFIX}{today} base={base}",
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
@@ -1622,7 +1739,7 @@ def flush_journal(today):
     # skipped the one step that would have made it reviewable, and the branch sat there
     # unnoticed for five days. open_journal_pr() already no-ops when no branch was pushed
     # and when a PR exists, so the pushed branch is the honest test of what to open.
-    open_journal_pr(today)
+    open_journal_pr(today, base)
     # Archive only once the findings are on a branch a maintainer can review. Exit 0 from a
     # blocked run would otherwise sweep verified candidates into processed/ having landed
     # nothing, and journal_queue_entries()'s non-recursive glob means they are never
@@ -2685,7 +2802,7 @@ def main():
                 state["last_journal_flush"] = today
                 save_state(state)
                 sync_repo()
-                flush_journal(today)
+                flush_journal(today, prepare_journal_branch(today))
         except subprocess.CalledProcessError as exc:
             print(f"[triage] error: {exc}", flush=True)
         time.sleep(POLL_SECONDS)
