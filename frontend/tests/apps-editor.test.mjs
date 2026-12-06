@@ -51,7 +51,7 @@ config = ast.parse((root / 'apps/predbat/config.py').read_text())
 config.body = [node for node in config.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
 exec(compile(config, 'config.py', 'exec'), namespace)
 web = ast.parse((root / 'apps/predbat/web.py').read_text())
-names = {'_apps_schema_value', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
+names = {'_apps_schema_value', '_apps_schema_case_insensitive', 'APPS_SCHEMA_BOOLEAN_TEXT', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
 selected = [node for node in web.body if isinstance(node, ast.FunctionDef) and node.name in names or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)]
 exec(compile(ast.Module(body=selected, type_ignores=[]), 'web.py', 'exec'), namespace)
 print(json.dumps({'schema': namespace['build_apps_json_schema'](), 'specs': namespace['APPS_SCHEMA'], 'config_items': namespace['CONFIG_ITEMS']}))
@@ -306,4 +306,29 @@ test('an error in a setting brought in by a YAML merge key is marked where the s
   const errors = backendDiagnostics(doc)
   assert.equal(errors.length, 1, JSON.stringify(errors))
   assert.equal(doc.slice(errors[0].from, errors[0].to), '"maybe"')
+})
+
+test('an error in a list item is marked on that item, in block and flow lists', () => {
+  for (const [list, bad] of [
+    ['\n    - true\n    - "maybe"', '"maybe"'],
+    ['\n  - true\n  - "maybe"', '"maybe"'],
+    [' [true, "maybe"]', '"maybe"'],
+  ]) {
+    const doc = `${header}${filler}  car_charging_exclusive:${list}\n`
+    const errors = backendDiagnostics(doc)
+    assert.equal(errors.length, 1, JSON.stringify(errors))
+    assert.equal(doc.slice(errors[0].from, errors[0].to), bad, `${list}: ${errors[0].message} at ${errors[0].from}`)
+  }
+})
+
+test('boolean settings accept the text and entity forms Predbat converts at runtime', () => {
+  // get_arg() with a boolean default reads these through get_arg_bool(), and resolves an entity id first.
+  for (const value of ["'false'", "'True'", "'off'", "'ON'", "'Enabled'", 'switch.car_exclusive', 'input_boolean.exclusive']) {
+    assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive:\n  - ${value}\n`).map(error => error.message), [], value)
+    assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive: ${value}\n`).map(error => error.message), [], value)
+  }
+  for (const value of ['"maybe"', '"tru"', '123']) {
+    assert.ok(backendDiagnostics(`${header}  car_charging_exclusive:\n  - ${value}\n`).length, value)
+  }
+  assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive:\n  - "maybe"\n`).map(error => error.message), ['Expected true or false (or on/off, yes/no, enabled/disabled, or an entity id), but received `maybe`.'])
 })

@@ -35,6 +35,15 @@ export function parseAppsYamlState(state: EditorState) {
   for (const [path, pointer] of pointers) {
     if (!('valueFrom' in pointer)) pointers.set(path, { ...pointer, valueFrom: pointer.keyFrom, valueTo: pointer.keyTo })
   }
+  // The schema package records mapping keys only, so an error in a list item (such as a string in a list
+  // of booleans) had no position and was shown at the start of the file. Record each item too.
+  syntaxTree(state).iterate({
+    enter: node => {
+      if (node.name !== 'Item') return
+      const path = jsonPointerForPosition(state, node.from, 1, 'yaml')
+      if (path && !pointers.has(path)) pointers.set(path, { keyFrom: node.from, keyTo: node.to, valueFrom: node.from, valueTo: node.to })
+    },
+  })
   return {
     data: document.errors.length ? null : document.toJS(),
     pointers: new LocatingPointers(pointers),
@@ -100,6 +109,15 @@ export function createAppsYamlLinter() {
       return validate(view).map(diagnostic => {
         const key = blockKeys.get(`${diagnostic.from}:${diagnostic.to}`)
         if (key) diagnostic = { ...diagnostic, ...key }
+        // A boolean setting's text pattern (APPS_SCHEMA_BOOLEAN_TEXT in web.py) is unreadable in a message.
+        const text = /should match `\^\(\?:\[oO\]\[nN\].*but received `(.*)`$/s.exec(diagnostic.message)
+        if (text) {
+          return {
+            ...diagnostic,
+            message: `Expected true or false (or on/off, yes/no, enabled/disabled, or an entity id), but received \`${text[1]}\`.`,
+            renderMessage: undefined,
+          }
+        }
         if (prefix && 'valueFrom' in prefix && diagnostic.from === prefix.valueFrom && diagnostic.message.includes('^[a-z][a-z0-9_]*$')) {
           return {
             ...diagnostic,
