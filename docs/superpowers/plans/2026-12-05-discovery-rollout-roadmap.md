@@ -170,6 +170,11 @@ args), and each descriptor carries more than an arg does (`access`, `unit`, `for
 
 TODOs:
 
+- [x] Decided (maintainer, 6 Dec 2026): `apps.yaml` becomes a discovery source of its own. A built-in "manual"
+      source files a record for each hand-configured inverter, so `inverter.py` has one route to every inverter's
+      configuration, and cars and chargers follow the same pattern. Not a reader that falls back to args: that
+      would keep two routes for good. Building the manual record takes over what `get_arg` does for hand
+      configuration (entity indirection, templates, `re:` patterns, UI and API overrides).
 - [ ] Spec: the reader interface. A proposal to settle in the spec: `base.binding(setting, inverter_id)`
       returns a descriptor, plus `read_binding(descriptor)` that resolves it to a value. Also decide where
       the per-inverter options that are not bindings live: as manual-only binding settings, or a separate

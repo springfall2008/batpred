@@ -132,8 +132,8 @@ happened to run first - the catalogue observes them, it does not resolve them:
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
-**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`) and the **PredBat Hub**
-(unless `gateway_display_only` is set) do so far, and none of them writes any inverter setting itself. Every other component with an
+**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
+(unless `gateway_display_only` is set) and **SolaX Cloud** (`solax_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -465,6 +465,12 @@ configuration re-sorted every slot by serial at once; after a restart the hub's 
 order again, so a per-slot list in `apps.yaml` applies to the restart's order. The hub finds each unit's slot
 from discovery, so its rate caps and the inverters it tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
 reads them; the sensors are still published.
+
+SolaX Cloud does the same, logging `SolaX API: discovery configuration matches the previous automatic
+configuration` or a `Warn: SolaX API: discovery ...` line per difference. `battery_power_invert` is compared as on
+or off, as the old configuration wrote the text `True`, and `battery_temperature_history` only when SolaX holds the
+lowest discovered slot. It warns about an inverter you configured by hand as `SX4` or `SOLAX` beside the plants
+discovery configures, usually the same inverter left over from the SolaX Modbus template.
 
 ## What is, and is not, redacted
 

@@ -23,6 +23,7 @@ import argparse
 import traceback
 from math import isfinite
 from datetime import datetime, timezone, timedelta
+from bindings import INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
@@ -30,6 +31,7 @@ from mock_base import MockBase as SharedMockBase
 SOLAX_TIMEOUT = 20
 SOLAX_RETRIES = 5
 SOLAX_MIN_RESERVE_PERCENT = 10  # SolaX Cloud clamps target_soc/reserve controls to this floor; see control_info()
+SOLAX_MODBUS_INVERTER_TYPES = ("sx4", "solax")  # inverter_type values a hand-written SolaX Modbus slot uses (templates/solax_sx4.yaml)
 SOLAX_TEST_MODE_DURATION = 60 * 60  # Default timeOfDuration (seconds) for the standalone CLI raw commands
 SOLAX_MIN_MODE_DURATION = 60  # Shortest timeOfDuration (seconds) that can be requested
 SOLAX_CONTROL_RETRY_BACKOFF = 5 * 60  # First wait (seconds) before retrying a control mode the inverter rejected
@@ -381,6 +383,12 @@ class SolaxAPI(ComponentBase):
     Handles authentication and plant information retrieval
     """
 
+    # Discovery opt-in state, as class defaults so a test double that skips initialize() still has them
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the plants
+    no_plant_warned = False  # Warned that no plant has both an inverter and a battery
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
+
     def initialize(self, client_id, client_secret, region="eu", plant_id=None, automatic=False, enable_controls=True, plant_sn=None):
         """
         Initialise the SolaX API component
@@ -623,81 +631,184 @@ class SolaxAPI(ComponentBase):
         return {"automatic": self.automatic, "inverters": inverters}
 
     async def automatic_config(self):
+        """Hand the SolaX plants to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        SolaX writes no inverter binding itself: it opts in with the coordinator's defaults - no setting skipped or kept,
+        and no PV-only record, as a plant without a battery gets no record - and the coordinator binds what each plant's
+        record names. Inverter slots configured by hand in apps.yaml keep their place.
+
+        Returns True once opted in, so run() asks only once; a plant that appears later is configured from that later
+        report. Returns False, logging one Warn, when no plant has both an inverter and a battery (run() then reports the
+        component as failing, as it did when this raised) or when there is no coordinator (a bare base). Never raises.
         """
-        Automatically configure the base args based on the plants and devices found
+        if not self.automatic:
+            return False
+        if not self._discovery_plants():
+            if not self.no_plant_warned:
+                self.no_plant_warned = True
+                self.log("Warn: SolaX API: No plants with inverters and batteries found, cannot configure")
+            return False
+        if self.allow_automatic_config():
+            self.log("SolaX API: discovery configures the plants from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: SolaX API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _legacy_bindings(self):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg, one entry per plant in _discovery_plants() order.
+
+        Pure: it writes nothing. {} when no plant has both an inverter and a battery (the previous automatic_config()
+        raised then). battery_power_invert keeps the string "True" the previous configuration wrote.
         """
+        plants = self._discovery_plants()
+        if not plants:
+            return {}
+        stems = ["{}_solax_{}".format(self.prefix, plant) for plant in plants]
+        bindings = {"inverter_type": ["SolaxCloud" for _ in plants], "num_inverters": len(plants)}
+        entities = {
+            "load_today": "sensor.{}_total_load",
+            "import_today": "sensor.{}_total_imported",
+            "export_today": "sensor.{}_total_exported",
+            "pv_today": "sensor.{}_pv_yield",
+            "battery_power": "sensor.{}_battery_charge_discharge_power",
+            # PV and grid power are plant sensors summed over every inverter
+            "grid_power": "sensor.{}_grid_power",
+            "pv_power": "sensor.{}_pv_power",
+            "battery_temperature": "sensor.{}_battery_temperature",
+            "soc_max": "sensor.{}_battery_capacity",
+            "soc_kw": "sensor.{}_battery_soc",
+            "battery_rate_max": "sensor.{}_battery_max_power",
+            "inverter_limit": "sensor.{}_inverter_max_power",
+            "reserve": "number.{}_setting_reserve",
+            "charge_start_time": "select.{}_battery_schedule_charge_start_time",
+            "charge_end_time": "select.{}_battery_schedule_charge_end_time",
+            "charge_limit": "number.{}_battery_schedule_charge_target_soc",
+            "scheduled_charge_enable": "switch.{}_battery_schedule_charge_enable",
+            "charge_rate": "number.{}_battery_schedule_charge_rate",
+            "scheduled_discharge_enable": "switch.{}_battery_schedule_export_enable",
+            "discharge_target_soc": "number.{}_battery_schedule_export_target_soc",
+            "discharge_start_time": "select.{}_battery_schedule_export_start_time",
+            "discharge_end_time": "select.{}_battery_schedule_export_end_time",
+            "discharge_rate": "number.{}_battery_schedule_export_rate",
+        }
+        for setting, pattern in entities.items():
+            bindings[setting] = [pattern.format(stem) for stem in stems]
+        bindings["battery_power_invert"] = ["True" for _ in plants]
+        # Load power and battery health are plant values too, published under the plant's first inverter
+        bindings["load_power"] = ["sensor.{}_{}_load_power".format(stem, self.plant_inverters[plant][0]) for stem, plant in zip(stems, plants)]
+        bindings["battery_scaling"] = ["sensor.{}_{}_battery_soh".format(stem, self.plant_inverters[plant][0]) for stem, plant in zip(stems, plants)]
+        bindings["battery_min_soc"] = [SOLAX_MIN_RESERVE_PERCENT for _ in plants]
+        # Historical data from the first plant's battery
+        bindings["battery_temperature_history"] = "sensor.{}_battery_temperature".format(stems[0])
+        return bindings
 
-        # Find all plants with inverters and batteries
-        plants = []
-        for plant_id in self.plant_inverters:
-            inverter_sns = self.plant_inverters[plant_id]
-            if inverter_sns:
-                # Check if plant has at least one battery
-                has_battery = False
-                for device_sn in self.device_info:
-                    device = self.device_info[device_sn]
-                    if device.get("plantId") == plant_id and device.get("deviceType") == 2:  # Battery
-                        has_battery = True
-                        break
-                if has_battery:
-                    plants.append(plant_id)
-                    self.log(f"SolaX API: Found plant {plant_id} with {len(inverter_sns)} inverter(s) and battery")
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave SolaX's plants; log and return one line per difference.
 
-        num_inverters = len(plants)
-        if not num_inverters:
-            raise ValueError("SolaX API: No plants with inverters and batteries found, cannot configure")
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th plant, found in discovery_slot_map() by its device_id (slots, the coordinator's per-record list, is accepted
+        for the interface and not needed). A plant with no slot that is not on standby is one Warn line. Per-plant
+        settings are compared at that slot, battery_power_invert as a bool (the previous "True" is now the record's
+        invert); num_inverters not at all, as hand-configured slots now keep their place. A summed setting is compared
+        by content: each entity the legacy list counts must be in the live list, once. battery_temperature_history is
+        compared only when SolaX holds the lowest discovered slot, as the coordinator takes a site setting from the
+        lowest slot whose record carries it. A slot configured by hand as a SolaX Modbus inverter is a Warn
+        (_check_manual_solax_slots()). With no Warn it logs once that the two match.
 
-        self.log(f"SolaX API: Configuring {num_inverters} plant(s) for Predbat")
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: SolaX API: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
 
-        # Set basic inverter configuration
-        self.set_arg("inverter_type", ["SolaxCloud" for _ in range(num_inverters)])
-        self.set_arg("num_inverters", num_inverters)
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
 
-        # Set up entity references for each plant
-        # Load/import/export from plant realtime data
-        self.set_arg("load_today", [f"sensor.{self.prefix}_solax_{plant}_total_load" for plant in plants])
-        self.set_arg("import_today", [f"sensor.{self.prefix}_solax_{plant}_total_imported" for plant in plants])
-        self.set_arg("export_today", [f"sensor.{self.prefix}_solax_{plant}_total_exported" for plant in plants])
-        self.set_arg("pv_today", [f"sensor.{self.prefix}_solax_{plant}_pv_yield" for plant in plants])
-        self.set_arg("battery_power", [f"sensor.{self.prefix}_solax_{plant}_battery_charge_discharge_power" for plant in plants])
-        self.set_arg("battery_power_invert", [f"True" for plant in plants])
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
 
-        # PV and grid power are plant sensors summed over every inverter, as a plant can have a PV-only
-        # inverter and a separate battery inverter and either of them can be listed first
-        self.set_arg("grid_power", [f"sensor.{self.prefix}_solax_{plant}_grid_power" for plant in plants])
-        self.set_arg("pv_power", [f"sensor.{self.prefix}_solax_{plant}_pv_power" for plant in plants])
+    def _check_manual_solax_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as a SolaX Modbus inverter beside the SolaX Cloud plants discovery configures.
 
-        # Load power and battery health are plant values too, published under the first inverter
-        inverter_list = [self.plant_inverters[plant][0] for plant in plants]
-        self.set_arg("load_power", [f"sensor.{self.prefix}_solax_{plant}_{inv}_load_power" for plant, inv in zip(plants, inverter_list)])
-        self.set_arg("battery_scaling", [f"sensor.{self.prefix}_solax_{plant}_{inv}_battery_soh" for plant, inv in zip(plants, inverter_list)])
+        A slot left over from the SolaX Modbus template (templates/solax_sx4.yaml) is kept as a manual slot, and its
+        entities never name the serial, so discovery cannot tell it is the same inverter; the previous automatic
+        configuration overwrote it. Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning
+        when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SOLAX_MODBUS_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: SolaX API: inverter slot {} is configured by hand as {} beside the SolaX Cloud plant(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
 
-        # Sensors
-        self.set_arg("battery_temperature", [f"sensor.{self.prefix}_solax_{plant}_battery_temperature" for plant in plants])
-        self.set_arg("soc_max", [f"sensor.{self.prefix}_solax_{plant}_battery_capacity" for plant in plants])
-        self.set_arg("soc_kw", [f"sensor.{self.prefix}_solax_{plant}_battery_soc" for plant in plants])
-        self.set_arg("battery_rate_max", [f"sensor.{self.prefix}_solax_{plant}_battery_max_power" for plant in plants])
-        self.set_arg("inverter_limit", [f"sensor.{self.prefix}_solax_{plant}_inverter_max_power" for plant in plants])
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, plant in enumerate(self._discovery_plants()):
+            device_id = "solax:{}".format(self.plant_inverters[plant][0])
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: SolaX API: discovery gave plant {} no slot, the previous automatic configuration would configure it".format(plant))
 
-        # Control entities using the controls system
-        self.set_arg("reserve", [f"number.{self.prefix}_solax_{plant}_setting_reserve" for plant in plants])
-        self.set_arg("battery_min_soc", [SOLAX_MIN_RESERVE_PERCENT for plant in plants])
-        self.set_arg("charge_start_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_charge_start_time" for plant in plants])
-        self.set_arg("charge_end_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_charge_end_time" for plant in plants])
-        self.set_arg("charge_limit", [f"number.{self.prefix}_solax_{plant}_battery_schedule_charge_target_soc" for plant in plants])
-        self.set_arg("scheduled_charge_enable", [f"switch.{self.prefix}_solax_{plant}_battery_schedule_charge_enable" for plant in plants])
-        self.set_arg("charge_rate", [f"number.{self.prefix}_solax_{plant}_battery_schedule_charge_rate" for plant in plants])
-        self.set_arg("scheduled_discharge_enable", [f"switch.{self.prefix}_solax_{plant}_battery_schedule_export_enable" for plant in plants])
-        self.set_arg("discharge_target_soc", [f"number.{self.prefix}_solax_{plant}_battery_schedule_export_target_soc" for plant in plants])
-        self.set_arg("discharge_start_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_export_start_time" for plant in plants])
-        self.set_arg("discharge_end_time", [f"select.{self.prefix}_solax_{plant}_battery_schedule_export_end_time" for plant in plants])
-        self.set_arg("discharge_rate", [f"number.{self.prefix}_solax_{plant}_battery_schedule_export_rate" for plant in plants])
+        if slots:
+            self._check_manual_solax_slots(warnings, set(slot_of.values()), args)
+        # The coordinator takes a site setting from the lowest discovered slot whose record carries it, which is another
+        # source's when one holds a slot below SolaX's first plant
+        first_slot = slots.get(0)
+        site_elsewhere = first_slot is None or any(slot < first_slot for device_id, slot in slot_of.items() if not str(device_id).startswith("solax:"))
 
-        # Historical data (use first battery)
-        if plants:
-            self.set_arg("battery_temperature_history", f"sensor.{self.prefix}_solax_{plants[0]}_battery_temperature")
+        for setting, value in legacy.items():
+            if setting == "num_inverters" or (setting in SITE_SETTINGS and site_elsewhere):
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: SolaX API: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: SolaX API: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+            elif not isinstance(value, list):
+                if live != value:
+                    self._warn_check(warnings, "Warn: SolaX API: discovery set {} to {}, the previous automatic configuration would set {}".format(setting, live, value))
+            else:
+                for index, slot in sorted(slots.items()):
+                    expected = slot_value(value, index)
+                    actual = slot_value(live, slot)
+                    if setting in INVERT_SETTINGS:
+                        expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                    if actual != expected:
+                        self._warn_check(warnings, "Warn: SolaX API: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
 
-        self.log(f"SolaX API: Automatic configuration complete for {num_inverters} plant(s)")
+        if not warnings:
+            self._log_check_once("SolaX API: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     async def select_event(self, entity_id, value):
         """
@@ -3276,13 +3387,17 @@ class SolaxAPI(ComponentBase):
             await self.publish_controls()
             await self.save_counter_state()
 
-        # Filed every cycle, after this cycle's publish and before automatic_config(), which raises when
-        # no plant has a battery. refresh_discovery() owns the compare/retry/guard loop and never raises.
+        # Filed every cycle, after this cycle's publish and before automatic_config(), so a plant Predbat
+        # cannot drive is still described. refresh_discovery() owns the compare/retry/guard loop and never raises.
         self.refresh_discovery()
 
-        # Automatic configuration
-        if first and self.automatic:
-            await self.automatic_config()
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery coordinator.
+        # No plant Predbat can drive is an error, as it was when automatic_config() raised: the report is filed, and
+        # the controls and the success timestamp are skipped so the component is retried.
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
+            if not self.automatic_config_done and not self._discovery_plants():
+                return False
 
         # Apply controls
         if not is_readonly and self.enable_controls:
