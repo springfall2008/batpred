@@ -22,10 +22,15 @@ def make_web():
 
 def test_register_plugin_page_stores_fragment_handler():
     web = make_web()
+
     async def page_handler(request):
         return "<h1>Plugin content</h1>"
 
     web.register_page("example_page", "Example Plugin Page", "/example_page", "view-dashboard", handler=page_handler)
+
+    web.register_endpoint("/already_registered", page_handler, "GET")
+    with pytest.raises(ValueError, match="standalone endpoints"):
+        web.register_page("duplicate_endpoint", "Duplicate endpoint", "/already_registered", handler=page_handler)
 
     assert web.registered_pages["example_page"] == {
         "id": "example_page",
