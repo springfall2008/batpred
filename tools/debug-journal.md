@@ -1022,6 +1022,7 @@ What a report or log shows, and where to start. Where a symptom belongs to one i
 - **A component billing test against the real `my_predbat` must pin `plan_random_delay = 0`**, or `BillingReader` arms a random 0–30 minute hold-back and `queries` is empty. Copy the pin from `test_octopus_run_publishes_billing`. (GH#6024)
 - **`reset_inverter()` (`tests/test_infra.py`) moves the test clock to noon** — set the clocks *after* calling it.
 - If PR #5953 lands, car-slot consumption splits into `in_car_slot()` and `car_slot_average()`, so a semantics change must land in both Python sites plus the C++ kernel.
+- **`if 0:` debug blocks are invisible to the coverage floor.** CPython compiles the body away — no bytecode, no line event (`dis` on 3.9.6, 3.13.3 and 3.14.3 all show the body absent) — and coverage.py 7.x builds its statement set from the bytecode, so those lines never enter the denominator: a module carrying dead `if 0:` blocks can report 100% without them ever executing, and the floor checker will never flag them. Don't write tests to "cover" them and don't count them against the floor. (coverage campaign, 2026-12-06)
 
 ### Clocks and time
 

@@ -1817,12 +1817,14 @@ class Inverter(BatteryCurve):
         if INVERTER_TEST:
             self.self_test(minutes_now)
 
-    def mimic_target_soc(self, current_charge_limit, discharge=False):
+    def mimic_target_soc(self, current_charge_limit, discharge=False, freeze=False):
         """
         Function to turn on/off charging based on the current SoC and the set charge limit
 
         Parameters:
             current_charge_limit (float): The target SoC (State of Charge) limit for charging.
+            discharge (bool): The target is for a forced export rather than a charge.
+            freeze (bool): A freeze charge, which holds at the target even at 100%.
 
         Returns:
             None
@@ -1864,6 +1866,12 @@ class Inverter(BatteryCurve):
                 if self.inv_output_charge_control == "current":
                     self.hold_current_at_zero("charge")  # Set charge current to zero (i.e hold SoC)
                 self.base.log(f"Inverter {self.id} Current SoC {self.soc_percent}% is greater than Target SoC {current_charge_limit}. Grid Charge disabled.")
+            elif not freeze and current_charge_limit >= 100 and self.soc_percent == float(current_charge_limit):
+                # At a 100% target keep charging and let the battery stop itself: soc_percent rounds 99.5% up to 100, so a
+                # hold here would stop the top-up and flip-flop as SoC drifts across 99.5%, as adjust_charge_immediate() does not (#6501)
+                self.alt_charge_discharge_enable("charge", True)
+                if self.inv_output_charge_control == "current":
+                    self.release_current_to("charge", charge_power)
             elif self.soc_percent == float(current_charge_limit):  # If SoC target is reached
                 self.alt_charge_discharge_enable("charge", True)  # Make sure charging is on
                 if self.inv_output_charge_control == "current":
@@ -2271,9 +2279,25 @@ class Inverter(BatteryCurve):
         for direction in directions:
             self.current_holds.discard(direction)
 
-    def adjust_discharge_rate(self, new_rate, notify=True):
+    def limit_export_rate(self, watts):
+        """Turn an export ceiling below the smallest useful setting into a stop."""
+        has_rate_entity = any(is_entity_id(self.base.get_arg(arg, indirect=False, index=self.id, default=None)) for arg in ("discharge_rate", "discharge_rate_percent"))
+        if not (has_rate_entity or self.inv_output_charge_control == "current" or self.rate_without_entity("discharge")):
+            return 0
+        minimum = max(1, self.battery_rate_min * MINUTE_WATT)
+        if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
+            minimum = max(minimum, self.battery_rate_max_raw / 100)
+        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
+            minimum = max(minimum, self.nominal_capacity * 10 * self.inv_rate_step_percent_of_capacity)
+        if self.inv_output_charge_control == "current":
+            if not self.battery_voltage:
+                return 0
+            minimum = max(minimum, self.battery_voltage * 10**-self.inv_current_dp)
+        return watts if watts >= minimum else 0
+
+    def adjust_discharge_rate(self, new_rate, notify=True, strict_limit=False):
         """
-        Adjust discharging rate
+        Adjust discharging rate, with an exact upper limit when protecting export headroom.
 
         Inverter Class Parameters
         =========================
@@ -2295,11 +2319,16 @@ class Inverter(BatteryCurve):
 
         held_by_predbat = self.rate_without_entity("discharge")
         fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_discharge)
+        if strict_limit:
+            # Keep the allowance for devices that round down, but never accept a higher rate.
+            fuzzy_below = fuzzy if fuzzy_below is None else fuzzy_below
+            fuzzy = 0
+        applied = True
         if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current discharge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
             write_watts, write_percent = self.rate_controls("discharge_rate")
             if write_watts and not held_by_predbat:
-                self.write_and_poll_value(
+                applied = self.write_and_poll_value(
                     "discharge_rate",
                     self.base.get_arg("discharge_rate", indirect=False, index=self.id),
                     new_rate,
@@ -2308,7 +2337,9 @@ class Inverter(BatteryCurve):
                     fuzzy_below=fuzzy_below,
                 )
             if write_percent and not held_by_predbat:
-                self.write_and_poll_value("discharge_rate_percent", self.base.get_arg("discharge_rate_percent", indirect=False, index=self.id, required_unit="%"), min(int(new_rate / self.battery_rate_max_raw * 100), 100), fuzzy=5, required_unit="%")
+                entity = self.base.get_arg("discharge_rate_percent", indirect=False, index=self.id, required_unit="%")
+                percent = min(int(new_rate / self.battery_rate_max_raw * 100), 100)
+                applied = self.write_and_poll_value("discharge_rate_percent", entity, percent, fuzzy=0 if strict_limit else 5, required_unit="%") and applied
 
             if notify and self.base.set_inverter_notify:
                 self.base.call_notify(f"{self.base.prefix.capitalize()}: Inverter {self.id} discharge rate changes to {new_rate}W at {self.base.time_now_str()}")
@@ -2322,9 +2353,10 @@ class Inverter(BatteryCurve):
         # every cycle and let write_and_poll_value()'s own read-compare decide whether a write is
         # actually needed, which is a no-op when nothing has drifted.
         if self.inv_output_charge_control == "current":
-            self.set_current_from_power("discharge", new_rate)
+            applied = self.set_current_from_power("discharge", new_rate, strict_limit=strict_limit) and applied
+        return applied
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         """
         Adjust the battery charging target SoC % in GivTCP
 
@@ -2380,7 +2412,7 @@ class Inverter(BatteryCurve):
         # Inverters that need on/off controls rather than target SoC
         if not self.inv_has_target_soc:
             if isCharging:
-                self.mimic_target_soc(soc)
+                self.mimic_target_soc(soc, freeze=isFreezeCharge)
             elif isExporting:
                 self.mimic_target_soc(soc, discharge=True)
             else:
@@ -3009,7 +3041,7 @@ class Inverter(BatteryCurve):
                 self.write_and_poll_option("idle_end_time", idle_end_time_id, idle_end)
                 self.idle_end_minutes = idle_end_minutes
 
-    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None):
+    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None, discharge_rate_limit=None):
         """
         Adjust force export on/off and set the time window correctly
 
@@ -3214,8 +3246,12 @@ class Inverter(BatteryCurve):
         # Force export, turn it on after we change the window
         if force_export:
             self.adjust_inverter_mode(force_export, changed_start_end=times_changed)
-            if not self.inv_has_charge_enable_time and (self.inv_output_charge_control == "current"):
-                if self.inv_charge_control_immediate:
+            if self.inv_output_charge_control == "current":
+                if discharge_rate_limit is not None:
+                    # Some schedule commits clear the current register. Restore it without rounding up.
+                    if not self.set_current_from_power("discharge", discharge_rate_limit, strict_limit=True):
+                        return False
+                elif not self.inv_has_charge_enable_time and self.inv_charge_control_immediate:
                     self.enable_charge_discharge_with_time_current("discharge", True)
 
         # Notify
@@ -3376,7 +3412,7 @@ class Inverter(BatteryCurve):
             else:
                 self.set_current_from_power(direction, 0)
 
-    def set_current_from_power(self, direction, power):
+    def set_current_from_power(self, direction, power, strict_limit=False):
         """
         Set the timed charge/discharge current setting by converting power to current.
 
@@ -3399,8 +3435,10 @@ class Inverter(BatteryCurve):
             # entity is genuinely absent).
             self.log("Warn: Inverter {} battery_voltage is {}, skipping current calculation for {}".format(self.id, self.battery_voltage, direction))
             return
-        new_current = round(power / self.battery_voltage, self.inv_current_dp)
-        self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=1)
+        current = power / self.battery_voltage
+        steps_per_amp = 10**self.inv_current_dp
+        new_current = math.floor(current * steps_per_amp) / steps_per_amp if strict_limit else round(current, self.inv_current_dp)
+        return self.write_and_poll_value(f"timed_{direction}_current", self.base.get_arg(f"timed_{direction}_current", indirect=False, index=self.id), new_current, fuzzy=0 if strict_limit else 1)
 
     def call_service_template(self, service, data, domain="charge", extra_data=None):
         """
@@ -3519,7 +3557,9 @@ class Inverter(BatteryCurve):
                 # producing repeated short full-rate import bursts (batpred#4424/#4432).
                 if not self.call_service_template("charge_freeze_service", service_data, domain="charge", extra_data=extra_data):
                     self.call_service_template("charge_stop_service", service_data_stop, domain="charge")
-            elif target_soc == self.soc_percent:
+            elif target_soc == self.soc_percent and target_soc < 100:
+                # Not at a 100% target: soc_percent rounds 99.5% up to 100, so freezing there stops the BMS top-up and
+                # flip-flops with charging as SoC drifts across 99.5%; keep charging and let the battery stop itself (#6501)
                 if not self.call_service_template("charge_freeze_service", service_data, domain="charge", extra_data=extra_data):
                     self.call_service_template("charge_start_service", service_data, domain="charge", extra_data=extra_data)
             elif not self.inv_has_target_soc and target_soc < self.soc_percent:

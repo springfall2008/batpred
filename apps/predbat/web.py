@@ -111,6 +111,7 @@ from const import (
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
+PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION_DISPLAY
 from component_base import ComponentBase
 from config import APPS_SCHEMA, CONFIG_ITEMS
@@ -122,7 +123,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
-from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_TIME_OFFSETS
+from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
 
 def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every call site reads as before
@@ -683,6 +684,10 @@ def build_apps_json_schema():
 # The /entity history table has a row per half hour, each expanding to the 5-minute slots inside it
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
+
+# Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
+# no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
+CHART_TOOLBAR_ROW_PX = 32
 
 # Where the Components page's discovery pop-up shows each record container (coordinator.CONTAINER_SPEC)
 # and sub-record (SECTION_SPEC): in the at-a-glance summary, in this order, or only in the folded full
@@ -2548,10 +2553,14 @@ class WebInterface(ComponentBase):
         """
         midnight_str = (self.midnight_utc + timedelta(days=1)).strftime(TIME_FORMAT)
         text = ""
+        # ApexCharts draws its toolbar (zoom, selection, pan, reset, menu) absolutely positioned at the top right of
+        # the chart, in the same band as the top legend, and reserves no room for it: once the legend's long
+        # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
+        # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
+        # of its own above the legend at every width, and the zoom controls stay available.
+        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 if (width < 600) {
@@ -2574,6 +2583,9 @@ var options = {
     height: height,
     animations: {
         enabled: false
+    },
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
     }
   },
   span: {
@@ -2581,9 +2593,7 @@ var options = {
   },
 """
         else:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 width = width / 3 * 2;
@@ -2604,7 +2614,10 @@ var options = {
   chart: {
     type: 'line',
     width: width,
-    height: height
+    height: height,
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
+    }
   },
   span: {
     start: 'day'
@@ -2767,6 +2780,8 @@ var options = {
         text += "  var wrapper = document.createElement('div');\n"
         text += "  wrapper.appendChild(heading);\n"
         text += "  container.parentNode.insertBefore(wrapper, container);\n"
+        # The empty row the toolbar is lifted into (see chart_toolbar_row_px above)
+        text += "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
@@ -4662,7 +4677,7 @@ chart.render();
 
         def combined_series(history_key, forecast):
             series = prune_today(history_attribute(history, attributes=True, state_key=history_key), self.now_utc, self.midnight_utc, prune=False, prune_past_days=7, prune_future=True)
-            for offset, time_label in zip(MARGINAL_TIME_OFFSETS, time_labels):
+            for offset, time_label in zip(self.marginal_time_offsets, time_labels):
                 series[(self.now_utc + timedelta(minutes=offset)).isoformat()] = forecast.get(time_label, 0)
             return series
 
@@ -4816,6 +4831,9 @@ chart.render();
         if chart in ("PVCalibration", "PVAccuracy"):
             # PVAccuracy is the old name of this page, kept so saved links open it
             return self.get_pv_calibration_chart()
+        if chart in PREDHEAT_CHARTS:
+            # PredHeat runs on its own timer and publishes its own entities, so these do not wait for a Predbat plan
+            return self.get_predheat_chart(chart)
         now_str = self.now_utc.strftime(TIME_FORMAT)
         soc_kw_best = self.get_entity_results(self.prefix + ".soc_kw_best")
         battery_power_best = self.get_entity_results(self.prefix + ".battery_power_best")
@@ -5228,8 +5246,7 @@ chart.render();
 
                 # Build forward-looking series from matrix — use actual datetime from offset, not just HH:MM
                 fwd_low, fwd_med, fwd_high, fwd_ev, fwd_import_fwd, fwd_export_fwd = {}, {}, {}, {}, {}, {}
-                for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
-                    t_label = time_labels[idx]
+                for offset, t_label in zip(self.marginal_time_offsets, time_labels):
                     ts = (self.now_utc + timedelta(minutes=offset)).isoformat()
                     fwd_low[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[0], {}).get(t_label, 0)
                     fwd_med[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[1], {}).get(t_label, 0)
@@ -5292,6 +5309,10 @@ chart.render();
         if self.base.get_arg("load_ml_enable", False):
             text += f'<a href="./charts?chart=LoadML" class="{"active" if chart == "LoadML" else ""}">LoadML</a>'
             text += f'<a href="./charts?chart=LoadMLPower" class="{"active" if chart == "LoadMLPower" else ""}">LoadMLPower</a>'
+        # Only show the PredHeat charts when PredHeat is configured and switched on
+        if self.predheat_charts_enabled():
+            for predheat_chart in PREDHEAT_CHARTS:
+                text += f'<a href="./charts?chart={predheat_chart}" class="{"active" if chart == predheat_chart else ""}">{predheat_chart}</a>'
         text += "</div>"
 
         if chart not in ("MarginalCosts", "Curves", "PVCalibration", "PVAccuracy"):
@@ -5299,6 +5320,90 @@ chart.render();
         text += self.get_chart(chart=chart)
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    def predheat_charts_enabled(self):
+        """Whether the PredHeat charts belong in the Charts menu: PredHeat is configured in apps.yaml and switched on."""
+        return self.base.predheat is not None and bool(self.get_arg("predheat_enable", False))
+
+    def get_predheat_results(self, entity_id):
+        """
+        A PredHeat entity's forecast series, read from its live 'results' attribute.
+
+        PredHeat publishes with set_state_wrapper(), not Output.dashboard_item(), so its entities are never in
+        dashboard_values and get_entity_results() would find nothing. A None point (heat_to_temp while the heating
+        is off) is passed on as a JS null, which ApexCharts draws as a gap; written out as Python's None it would
+        be an undefined name that stops the chart script.
+        """
+        results = self.get_state_wrapper(entity_id, attribute="results", default=None)
+        if not isinstance(results, dict):
+            return {}
+        return {stamp: "null" if value is None else value for stamp, value in results.items()}
+
+    def get_predheat_history(self, entity_id, prune_past_days=0, offset_minutes=0):
+        """
+        A PredHeat entity's recorded state from midnight (or prune_past_days before it) until now.
+
+        offset_minutes moves each point forward, so a +1h prediction recorded at 10:00 is drawn at 11:00, the time
+        it was forecasting, where it can be read against the actual value.
+        """
+        history = history_attribute(self.get_history_wrapper(entity_id, prune_past_days + 2, required=False))
+        return prune_today(history, self.now_utc, self.midnight_utc, prune=True, prune_past_days=prune_past_days, offset_minutes=offset_minutes)
+
+    def get_predheat_chart(self, chart):
+        """
+        The PredHeat charts: Temperature, Heating Cost and Calibration, the three charts in
+        templates/example_chart_predheat.yaml_template drawn natively.
+        """
+        predheat = self.base.predheat
+        if predheat is None:
+            return "<br><h2>PredHeat is not configured &mdash; add a predheat section to apps.yaml to use these charts</h2>"
+        prefix = predheat.prefix + "."
+        temp_unit = predheat.display_unit
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+
+        def energy_axis(series_data):
+            """Energy goes on its own axis, as kWh and degrees share no sensible scale; None when no energy series has data."""
+            names = [series["name"] for series in series_data if series.get("unit") == "kWh" and series.get("data")]
+            return [{"title": "kWh", "series_names": names, "decimals": 1, "opposite": True}] if names else None
+
+        if chart == "PredHeat":
+            series_data = [
+                {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp"), "stroke_width": "2", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+                {"name": "Internal Temp Predicted", "data": self.get_predheat_results(prefix + "internal_temp"), "stroke_width": "4", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Predicted", "data": self.get_predheat_results(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Predicted", "data": self.get_predheat_results(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Heat To Temperature", "data": self.get_predheat_results(prefix + "heat_to_temp"), "opacity": "0.1", "stroke_width": "3", "stroke_curve": "stepline", "chart_type": "area", "color": "#f5c43d", "unit": temp_unit},
+                {"name": "Volume Temp Predicted", "data": self.get_predheat_results(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Predicted", "data": self.get_predheat_results(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+            ]
+            return self.render_chart(series_data, temp_unit, "PredHeat Temperature", now_str, extra_yaxis=energy_axis(series_data))
+        if chart == "PredHeatCost":
+            # PredHeat's costs come from the import rates, so they are in the minor currency unit
+            currency = self.currency_symbols[1]
+            series_data = [
+                {"name": "Actual", "data": self.get_predheat_results(prefix + "cost_today"), "stroke_width": "2", "color": "#3291a8", "unit": currency},
+                {"name": "Predicted", "data": self.get_predheat_results(prefix + "cost"), "stroke_width": "2", "color": "#eb2323", "unit": currency},
+            ]
+            return self.render_chart(series_data, currency, "PredHeat Heating Cost", now_str)
+        # Calibration: what PredHeat predicted 1, 2 and 8 hours ahead, each drawn at the time it was forecasting,
+        # against what then happened, from midnight yesterday
+        series_data = [
+            {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp", prune_past_days=1), "stroke_width": "3", "stroke_curve": "stepline", "color": "#3291a8", "unit": temp_unit},
+            {"name": "Internal Temp +1h", "data": self.get_predheat_history(prefix + "internal_temp_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#f5a442", "unit": temp_unit},
+            {"name": "Internal Temp +2h", "data": self.get_predheat_history(prefix + "internal_temp_h2", prune_past_days=1, offset_minutes=60 * 2), "stroke_curve": "stepline", "color": "#cd23eb", "unit": temp_unit},
+            {"name": "Internal Temp +8h", "data": self.get_predheat_history(prefix + "internal_temp_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#9b59b6", "unit": temp_unit},
+            {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#15eb8b", "unit": temp_unit},
+            {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+            {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#a8a8a7", "unit": temp_unit},
+            {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy", prune_past_days=1), "stroke_width": "2", "stroke_curve": "stepline", "color": "#eb2323", "unit": "kWh"},
+            {"name": "Energy +1h", "data": self.get_predheat_history(prefix + "heat_energy_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#e377c2", "unit": "kWh"},
+            {"name": "Energy +8h", "data": self.get_predheat_history(prefix + "heat_energy_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#8c564b", "unit": "kWh"},
+        ]
+        return self.render_chart(series_data, temp_unit, "PredHeat Calibration", now_str, extra_yaxis=energy_axis(series_data))
 
     def get_curves_chart(self):
         """

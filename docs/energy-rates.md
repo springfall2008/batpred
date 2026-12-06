@@ -54,6 +54,16 @@ Put the account number in `apps.yaml` and the API key in `secrets.yaml`, referen
 
 The API key can read and change your Octopus account, so keep it out of `apps.yaml`, which is more likely to be shared or attached to a bug report - see [Storing secrets](apps-yaml.md#storing-secrets).
 
+You don't need to set **metric_octopus_import**, **metric_octopus_export**, **metric_octopus_gas** or **metric_standing_charge** yourself.
+With **octopus_automatic** on (the default), Predbat finds the tariffs whose agreements are active on your account and points those settings at its own `predbat_octopus_` sensors.
+It sets the export and gas settings only when it finds an export or gas tariff.
+It re-checks your account every 30 minutes, so a change of tariff is picked up without editing `apps.yaml`.
+Any of these lines left in `apps.yaml` (for example the Octopus Energy integration's `re:` patterns from a template) are replaced for a tariff you have.
+A line for a tariff you don't have, such as **metric_octopus_export** with no export tariff, is not replaced: a `re:` pattern that matches no sensor is disabled with a warning in the log, and a sensor name that gives no rates records an error.
+So delete them all, which also keeps `apps.yaml` showing what is really used.
+Remove any **rates_import_octopus_url** or **rates_export_octopus_url** lines too: they take precedence over these settings, so Predbat would use the rates at those URLs instead.
+If you turn **octopus_automatic** off, nothing is set for you and you must configure these settings by hand.
+
 Predbat also reads your half-hourly billing from Octopus every few hours, for your import meter and your export meter if you have one, and shows it next to its own costs on the [History view](web-interface.md#plan-view) and in `sensor.predbat_billing` (see [Cost saving data](output-data.md#cost-saving-data)).
 
 ### Octopus Free energy sessions

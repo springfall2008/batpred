@@ -96,8 +96,10 @@ from tests.test_futurerate_agilepredict import test_futurerate_agilepredict
 from tests.test_car_charging_smart import run_car_charging_smart_tests
 from tests.test_battery_accuracy import run_battery_accuracy_tests
 from tests.test_plugin_startup import test_plugin_startup_order
+from tests.test_plugin_system import test_plugin_system
 from tests.test_active_flag import test_active_flag
 from tests.test_time_loop_guard import test_time_loop_guard
+from tests.test_states_refresh_on_reconnect import test_states_refresh_on_reconnect, test_refresh_states_after_reconnect, test_ha_core_running
 from tests.test_plan_execute_split import test_plan_execute_split
 from tests.test_savings_bookkeeping import run_savings_bookkeeping_tests
 from tests.test_component_health_status import (
@@ -132,6 +134,7 @@ from tests.test_iboost import run_iboost_smart_tests
 from tests.test_alert_feed import test_alert_feed
 from tests.test_solax import run_solax_tests
 from tests.test_sigenergy import run_sigenergy_tests
+from tests.test_stromligning import test_stromligning
 from tests.test_single_debug import run_single_debug
 from tests.replay_forward import replay_forward, summarise, chart_replay, soc_rms_error, parse_override, capture_log, write_replay_json
 from tests.test_replay_forward import run_replay_forward_tests
@@ -337,7 +340,8 @@ from tests.test_solcast import run_solcast_tests
 from tests.test_open_meteo import run_open_meteo_tests
 from tests.test_solar_model import test_solar_model
 from tests.test_annual_profiles import test_annual_profiles
-from tests.test_annual_load import test_annual_load, test_annual_load_octopus
+from tests.test_annual_http import test_annual_http
+from tests.test_annual_load import test_annual_load, test_annual_load_octopus, test_annual_load_shapes, test_annual_load_octopus_http
 from tests.test_annual_weather import test_annual_weather, test_annual_weather_orientation_cache, test_annual_weather_window
 from tests.test_annual_tariff import test_annual_tariff
 from tests.test_octopus_domain import test_octopus_domain
@@ -367,6 +371,7 @@ from tests.test_integer_config import (
     test_component_arg_specs_resolve_float_declared_keys_as_float,
 )
 from tests.test_predbat_metrics_data_age import test_data_age_metrics_round_trip
+from tests.test_predbat_metrics_noop import test_predbat_metrics_noop
 from tests.test_metrics_dashboard_control_conflicts import test_control_conflicts_metrics_round_trip, test_control_conflicts_dashboard_renders_section
 from tests.test_metrics_dashboard_control_failures import test_control_failures_metrics_round_trip, test_control_failures_dashboard_renders_section
 from tests.test_validate_config import test_validate_config, test_validate_config_retry, test_validate_config_secrets
@@ -430,6 +435,7 @@ from tests.test_discovery_automatic import test_discovery_automatic_all
 from tests.test_mock_base import test_mock_base_all
 from tests.test_solis import run_solis_tests
 from tests.test_load_ml import test_load_ml
+from tests.test_load_ml_component import test_load_ml_component
 from tests.test_load_ml_rollout import run_load_ml_rollout_tests
 from tests.test_ml_memory import run_ml_memory_tests
 from tests.test_ml_training_bitwise import run_ml_training_bitwise_tests
@@ -483,7 +489,7 @@ from tests.test_annual_integration import test_annual_integration
 from tests.test_annual_cli import test_annual_cli, test_annual_cli_fast_flag, test_annual_cli_machine, test_annual_cli_machine_end_to_end, test_annual_cli_export_compare_flags, test_annual_cli_apply_cli_overrides_config_shapes
 from tests.test_annual_cli import test_annual_cli_export_compare_table
 from tests.test_annual_cli import test_annual_cli_export_compare_table_partial_failure, test_annual_cli_export_compare_table_baseline_fallback, test_annual_cli_export_compare_table_months_requested_wording
-from tests.test_annual_job import test_annual_job
+from tests.test_annual_job import test_annual_job, test_annual_job_error_paths
 from tests.test_tariff_catalogue import test_tariff_catalogue
 from tests.test_annual_store import test_annual_store
 from tests.test_annual_costs import test_annual_costs
@@ -494,7 +500,9 @@ from tests.test_annual_export_sweep import (
     test_annual_export_sweep_rates_synthesised,
     test_annual_export_sweep_run,
     test_annual_export_sweep_tariff_threading,
+    test_annual_export_sweep_baseline_fallback,
 )
+from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
 from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
@@ -502,6 +510,7 @@ from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
 from tests.test_debug_history_capture import test_debug_history_capture, test_debug_history_capture_slot_alignment, test_debug_history_count_range
+from tests.test_additional_load_forecast import run_additional_load_forecast_tests
 
 # Mock the components and plugin system
 
@@ -754,8 +763,12 @@ def main():
         ("load_free_slot", test_load_free_slot, "Load free slot tests", False),
         ("octopus_slots_change", test_octopus_slots_change, "Octopus slots change-detection signature tests (in-progress re-clock vs genuine change)", False),
         ("plugin_startup", test_plugin_startup_order, "Plugin startup order tests", False),
+        ("plugin_system", test_plugin_system, "Plugin system tests (discovery strategies, hook bus, shutdown)", False),
         ("active_flag", test_active_flag, "Active flag cleared on exception tests", False),
         ("time_loop_guard", test_time_loop_guard, "Run-loop guard reports a missing HA interface and sets fatal_error (#5135)", False),
+        ("states_refresh_on_reconnect", test_states_refresh_on_reconnect, "State cache refreshed after a web socket reconnect (#6355)", False),
+        ("refresh_states_after_reconnect", test_refresh_states_after_reconnect, "Reconnect state refresh waits for HA to start and stays owed on failure (#6355)", False),
+        ("ha_core_running", test_ha_core_running, "ha_core_running() reads Home Assistant start-up state (#6355)", False),
         ("plan_execute_split", test_plan_execute_split, "plan_once/execute_once split and update_pred characterisation tests", False),
         ("savings_bookkeeping", run_savings_bookkeeping_tests, "Daily savings totals, rollover and repeated-call tests", False),
         ("component_health_status", test_component_health_status, "Component errors fail the recorded run status tests", False),
@@ -779,6 +792,7 @@ def main():
         ("octopus_charge_target", test_octopus_charge_target, "A charger-linked Octopus Intelligent target adds to the SoC at plug-in (#3034)", False),
         ("units", run_test_units, "Unit tests", False),
         ("manual_api", run_test_manual_api, "Manual API tests", False),
+        ("additional_load_forecast", run_additional_load_forecast_tests, "Additional load forecast tests", False),
         ("manual_soc", run_test_manual_soc, "Manual SOC target tests", False),
         ("manual_soc_max", run_test_manual_soc_max, "Manual SOC maximum (ceiling) target tests (issue #1578)", False),
         ("manual_times", run_test_manual_times, "Manual times tests", False),
@@ -869,6 +883,7 @@ def main():
         ("battery_rate_grid_update", run_battery_rate_grid_update_tests, "Battery rate grids: storage, fallback to manual curves, sensors", False),
         ("find_battery_size", run_find_battery_size_tests, "Find battery size tests", False),
         ("energydataservice", run_energydataservice_tests, "Energy data service tests", False),
+        ("stromligning", test_stromligning, "Strømligning rate mapping tests (today/tomorrow entities, unit scaling, timestamp robustness)", False),
         ("saving_session", test_saving_session, "Saving session tests", False),
         ("saving_session_null", test_saving_session_null_octopoints, "Saving session null octopoints test (issue #3079)", False),
         ("octopus_free_session_null_code", test_octopus_free_session_null_code, "Octopus free-session code: null acceptance test (issue #4835)", False),
@@ -925,8 +940,11 @@ def main():
         ("open_meteo", run_open_meteo_tests, "Open-Meteo solar forecast provider tests", False),
         ("solar_model", test_solar_model, "Shared solar GTI conversion model tests", False),
         ("annual_profiles", test_annual_profiles, "Annual prediction load profile table tests", False),
+        ("annual_http", test_annual_http, "Shared JSON-over-HTTP fetch helper tests", False),
         ("annual_load", test_annual_load, "Annual prediction load profile tests", False),
         ("annual_load_octopus", test_annual_load_octopus, "Annual prediction Octopus consumption tests", False),
+        ("annual_load_shapes", test_annual_load_shapes, "Annual load tilt, base-class and parser-edge tests", False),
+        ("annual_load_octopus_http", test_annual_load_octopus_http, "Annual Octopus consumption HTTP-path tests", False),
         ("annual_weather", test_annual_weather, "Annual prediction Open-Meteo weather tests", False),
         ("annual_weather_orientation_cache", test_annual_weather_orientation_cache, "Annual weather cache keys separate roof orientations", False),
         ("annual_weather_window", test_annual_weather_window, "Annual weather month-window fetch tests", False),
@@ -980,6 +998,7 @@ def main():
         ("float_keys_float_defaults", test_float_declared_keys_never_read_with_int_default, "No float-declared APPS_SCHEMA key is read with an int default (#4925)", False),
         ("component_arg_float_specs", test_component_arg_specs_resolve_float_declared_keys_as_float, "COMPONENT_LIST arg specs resolve float-declared keys as float (#4925)", False),
         ("data_age_metrics", test_data_age_metrics_round_trip, "Metrics dashboard data_age_days/data_age_required_days tests", False),
+        ("predbat_metrics_noop", test_predbat_metrics_noop, "Prometheus-absent no-op contract: factories, to_dict zeros and 503 handlers", False),
         ("control_conflicts_metrics", test_control_conflicts_metrics_round_trip, "Metrics dashboard control_conflicts round-trip tests", False),
         ("control_conflicts_dashboard", test_control_conflicts_dashboard_renders_section, "Metrics dashboard control_conflicts section render tests", False),
         ("control_failures_metrics", test_control_failures_metrics_round_trip, "Metrics dashboard control_failures round-trip tests", False),
@@ -1134,6 +1153,14 @@ def main():
         ("annual_cli_export_compare_table_baseline_fallback", test_annual_cli_export_compare_table_baseline_fallback, "Annual CLI export-compare table baseline-fallback and delta-sign tests", False),
         ("annual_cli_export_compare_table_months_requested_wording", test_annual_cli_export_compare_table_months_requested_wording, "Annual CLI export-compare table months_requested wording tests", False),
         ("annual_job", test_annual_job, "Annual subprocess job control tests", False),
+        ("annual_job_error_paths", test_annual_job_error_paths, "Annual subprocess cancel, supervisor-callback and progress-read error branches", False),
+        ("annual_run_single", test_annual_run_single, "Annual prediction end-to-end run tests (single month)", False),
+        ("annual_run_fast_mode", test_annual_run_fast_mode, "Annual prediction fast-mode run tests", False),
+        ("annual_run_weather", test_annual_run_weather, "Annual prediction weather-driven run tests", False),
+        ("annual_run_day_failures", test_annual_run_day_failures, "Annual prediction per-day failure handling tests", False),
+        ("annual_run_day_plans", test_annual_run_day_plans, "Annual prediction per-day plan shape tests", False),
+        ("annual_run_load_source", test_annual_run_load_source, "Annual prediction load-source handling tests", False),
+        ("annual_export_sweep_baseline_fallback", test_annual_export_sweep_baseline_fallback, "Annual export sweep baseline-fallback tests", False),
         ("annual_store", test_annual_store, "Annual run store tests", False),
         ("annual_costs", test_annual_costs, "Annual install cost and payback model tests", False),
         ("annual_export_sweep", test_annual_export_sweep, "Annual multi-export-tariff sweep tests", False),
@@ -1145,6 +1172,7 @@ def main():
         ("tariff_catalogue", test_tariff_catalogue, "Tariff catalogue tests", False),
         ("annual_integration", run_annual_integration_isolated, "Annual prediction integration tests", True),
         ("load_ml", test_load_ml, "ML Load Forecaster tests (MLP, training, persistence, validation)", True),
+        ("load_ml_component", test_load_ml_component, "LoadMLComponent wrapper tests (init guards, fetch variants, run gates, training outcomes, database history, entity publish)", False),
         # Autoregressive rollout collapse: long-range forecast must keep repeatable daily events (#4673)
         ("load_ml_rollout", run_load_ml_rollout_tests, "ML load rollout vs daily-pattern blend tests", False),
         # ML training memory: dataset construction, normalisation dtype and statistics accuracy

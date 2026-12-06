@@ -132,8 +132,9 @@ happened to run first - the catalogue observes them, it does not resolve them:
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
-**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`) and the **PredBat Hub**
-(unless `gateway_display_only` is set) do so far, and none of them writes any inverter setting itself. Every other component with an
+**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
+(unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`) and **Enphase** (`enphase_automatic`, once the site
+has a battery and both charge and export scheduling) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -251,12 +252,23 @@ the only thing naming the inverter:
 Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
+A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
+site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+(casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
+another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
+cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
+account covering several devices never takes a slot over:
+
+```text
+Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
 So an install still carrying the `givenergy_cloud.yaml` template bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
-`inverter_mode`, where your value stays. Any other manual slot naming the same serial is cleared,
+`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
 with its own warning. The serials are looked for in your settings as they were before discovery first
 wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
-that shares no serial with a discovered one is never changed.
+that shares no serial, URL or account id with a discovered one is never changed.
 
 ### A slot with no inverter_type
 
@@ -465,6 +477,29 @@ configuration re-sorted every slot by serial at once; after a restart the hub's 
 order again, so a per-slot list in `apps.yaml` applies to the restart's order. The hub finds each unit's slot
 from discovery, so its rate caps and the inverters it tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
 reads them; the sensors are still published.
+
+SolaX Cloud does the same, logging `SolaX API: discovery configuration matches the previous automatic
+configuration` or a `Warn: SolaX API: discovery ...` line per difference. `battery_power_invert` is compared as on
+or off, as the old configuration wrote the text `True`, and `battery_temperature_history` only when SolaX holds the
+lowest discovered slot. A hand-written `SolaxCloud` slot whose entities name the plant id is taken over (see
+Takeover above). It warns about any other inverter you configured by hand as `SX4`, `SOLAX` or `SolaxCloud` beside
+the plants discovery configures, usually the same inverter left over from the SolaX Modbus template.
+
+Enphase does the same, logging `Enphase: discovery configuration matches the previous automatic configuration` or a
+`Warn: Enphase: discovery ...` line per difference. `pv_today` and `pv_power` are not compared under
+`enphase_automatic_ignore_pv`. A hand-written `EnphaseCloud` slot whose entities name the site id, such as an older
+automatic configuration saved into `apps.yaml`, is taken over (see Takeover above). It warns about any other inverter
+you configured by hand as `EnphaseCloud` beside the site discovery configures: if it is the same system, remove it,
+or it is counted and driven twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
+Enphase does not hand it over, so nothing is configured for it.
+
+Enphase does the same, logging `Enphase: discovery configuration matches the previous automatic configuration` or a
+`Warn: Enphase: discovery ...` line per difference. `pv_today` and `pv_power` are not compared under
+`enphase_automatic_ignore_pv`. It warns about an inverter you configured by hand as `EnphaseCloud` beside the site
+discovery configures, usually an older automatic configuration saved into `apps.yaml`; when that slot's entities name
+the same site the warning says so, and the slot should be removed, as the site would otherwise be counted and driven
+twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
+Enphase does not hand it over, so nothing is configured for it.
 
 ## What is, and is not, redacted
 

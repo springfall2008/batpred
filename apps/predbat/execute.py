@@ -19,6 +19,8 @@ from datetime import timedelta, datetime
 from functools import partial
 from const import (
     MINUTE_WATT,
+    RUN_EVERY,
+    INVERTER_QUICK_UPDATE_SECONDS,
     EXPORT_LIMIT_IDLE,
     EXPORT_MODE_TARGET,
     EXPORT_MODE_FREEZE,
@@ -502,6 +504,19 @@ class Execute:
         self.log("Export allocation: needs {}kWh ceilings {}W adjust {} -> {}W".format([dp2(need) for need in needs], [dp0(rate) for rate in max_rates], export_rate_adjust, [dp0(rate) for rate in allocation]))
         return result
 
+    def export_reserve_rate(self, inverter, fleet_target_kwh):
+        """Return the watts this battery can spend on forced export until the next plan."""
+        target_kwh = fleet_target_kwh
+        if len(self.inverters) > 1:
+            fleet_target_percent = fleet_target_kwh * 100 / self.soc_max
+            target_percent = self.adjust_battery_target_multi(inverter, fleet_target_percent, False, True, check=True)
+            target_kwh = target_percent * inverter.soc_max / 100
+        # Allow one SoC reporting step and an extra minute for telemetry and control lag.
+        # Local inverter cut-offs are still needed if telemetry or the plan stops running.
+        headroom = inverter.soc_kw - max(target_kwh, inverter.reserve) - inverter.soc_max / 100
+        horizon = RUN_EVERY + INVERTER_QUICK_UPDATE_SECONDS / 60
+        return int(max(0, headroom) * self.battery_loss_discharge * MINUTE_WATT / horizon)
+
     def apply_rate_intent(self, intent):
         """
         Apply a balanced intent across the fleet, keeping balancing's own changes silent.
@@ -554,6 +569,9 @@ class Execute:
         """
         charge_rate = intent.get("charge_rate", None)
         discharge_rate = intent.get("discharge_rate", None)
+        export_cap = intent.get("export_cap")
+        if export_cap is not None:
+            discharge_rate = min(discharge_rate, export_cap)
 
         # A rate nobody claimed is only reset to maximum where the executor is actually driving
         # the windows. With both off - Monitor, Control SoC only - an unclaimed rate is left
@@ -570,6 +588,12 @@ class Execute:
         if discharge_rate is None:
             if reset_rates:
                 inverter.adjust_discharge_rate(int(inverter.battery_rate_max_discharge * MINUTE_WATT), notify=notify_discharge)
+        elif export_cap is not None:
+            if not inverter.adjust_discharge_rate(int(discharge_rate), notify=notify_discharge, strict_limit=True):
+                self.log("Inverter {} export stopped because the discharge cap could not be confirmed".format(inverter.id))
+                inverter.adjust_force_export(False)
+                inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+                discharge_rate = 0
         else:
             inverter.adjust_discharge_rate(int(discharge_rate), notify=notify_discharge)
 
@@ -696,6 +720,16 @@ class Execute:
         else:
             immediate_calls.append(call)
 
+    def start_capped_export(self, inverter, start, end, target):
+        """Start forced export only after the rate pass has applied a positive, capped rate."""
+        rate = inverter.requested_discharge_w
+        if rate and inverter.adjust_force_export(True, start, end, discharge_rate_limit=rate) is not False:
+            if target is not None:
+                inverter.adjust_export_immediate(target)
+        else:
+            inverter.adjust_force_export(False)
+            inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+
     def execute_plan(self):
         # Per-inverter detail segments, assembled into the status text after the headline status is
         # resolved - see build_status_extra() for why they can't be concatenated inline.
@@ -762,6 +796,7 @@ class Execute:
         # they send is the rate actually set this cycle - balanced - rather than the previous cycle's
         # (#5252). See queue_immediate().
         immediate_calls = [] if services_send_power(self.args) else None
+        capped_export_calls = []
         export_rate_alloc = self.allocate_fleet_export_rates()
         # Inverter id -> (mode, slot start minutes, slot end minutes, target percent), for the
         # control-failure monitor. Only the four judged modes are recorded.
@@ -816,6 +851,7 @@ class Execute:
             charge_rate = None
             discharge_rate = None
             rate_owner = "demand"
+            export_cap = None
             # Whether an unclaimed rate should be reset to maximum at all. This is what the
             # resetCharge / resetDischarge flags carried: in Monitor and Control-SoC-only modes
             # both windows are off and they started FALSE, so no rate was written. Predbat is
@@ -1186,17 +1222,20 @@ class Execute:
                 discharge_soc = max((export_target_percent_or_zero(self.export_limits_best[0]) * self.soc_max) / 100.0, self.reserve, self.best_soc_min)
                 self.log("Next export window will be: {} - {} at reserve {}".format(discharge_start_time, discharge_end_time, self.export_limits_best[0]))
                 if (self.minutes_now >= minutes_start) and (self.minutes_now < minutes_end) and (export_mode_of(self.export_limits_best[0]) != EXPORT_MODE_IDLE):
-                    if not self.set_export_freeze_only and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET and (self.soc_kw > discharge_soc):
-                        if self.set_export_low_power:
-                            export_rate_adjust = export_power_of(self.export_limits_best[0])
-                        else:
-                            export_rate_adjust = 1.0
-
-                        self.log("Exporting now - current SoC {}kWh and target {}kWh and power adjust {}".format(self.soc_kw, dp2(discharge_soc), export_rate_adjust))
-
-                        discharge_rate = export_rate_alloc.get(inverter.id, inverter.battery_rate_max_export * export_rate_adjust * MINUTE_WATT)
+                    target_export = not self.set_export_freeze_only and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET and self.soc_kw > discharge_soc
+                    if target_export:
+                        export_rate = export_rate_alloc[inverter.id]
+                        safe_rate = self.export_reserve_rate(inverter, discharge_soc)
+                        if safe_rate < export_rate:
+                            export_cap = inverter.limit_export_rate(safe_rate)
+                            self.log("Inverter {} export reduced from {}W to {}W near the target SoC".format(inverter.id, dp0(export_rate), export_cap))
+                    if target_export and export_cap != 0:
+                        discharge_rate = min(export_rate, export_cap) if export_cap is not None else export_rate
                         rate_owner = "export"
-                        inverter.adjust_force_export(True, discharge_start_time, discharge_end_time)
+                        if export_cap is None:
+                            inverter.adjust_force_export(True, discharge_start_time, discharge_end_time)
+                        elif not self.set_soc_enable:
+                            capped_export_calls.append(partial(self.start_capped_export, inverter, discharge_start_time, discharge_end_time, None))
                         if inverter.inv_charge_discharge_with_rate:
                             charge_rate = 0
                         isExporting = True
@@ -1216,6 +1255,8 @@ class Execute:
                         status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, int(target))))  # append multi-inverter target SoC's together
                         # Immediate export mode
                     else:
+                        # Return to demand when this battery has no usable export headroom.
+                        export_cap = None
                         inverter.adjust_force_export(False)
                         disabled_export = True
                         if self.set_export_freeze and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_FREEZE:
@@ -1254,7 +1295,10 @@ class Execute:
                         # We can't schedule freeze export only full export
                         # Don't turn off ECO mode for GE inverters except when we are within the export window as it will stop the battery being used
                         ge_inverters = inverter.inv_has_ge_eco_toggle or inverter.inv_has_ge_inverter_mode
-                        inverter.adjust_force_export(inverter.inv_has_discharge_enable_time and not ge_inverters, discharge_start_time, discharge_end_time)
+                        # A pre-armed window can start before the plan writes its export rate.
+                        # Near the target, leave it disabled until the active cycle can cap it.
+                        can_prearm = inverter.inv_has_discharge_enable_time and not ge_inverters and self.export_reserve_rate(inverter, discharge_soc) >= inverter.battery_rate_max_discharge * MINUTE_WATT
+                        inverter.adjust_force_export(can_prearm, discharge_start_time, discharge_end_time)
                     else:
                         self.log("Not setting export as we are not yet within the export window - next time is {} - {}".format(self.time_abs_str(minutes_start), self.time_abs_str(minutes_end)))
                         inverter.adjust_force_export(False)
@@ -1398,6 +1442,8 @@ class Execute:
                 "owner": rate_owner,
                 "reset_rates": reset_rates,
             }
+            if export_cap is not None:
+                intent[inverter.id]["export_cap"] = export_cap
 
             # Set the SoC just before or within the charge window
             if self.set_soc_enable:
@@ -1423,7 +1469,11 @@ class Execute:
                     elif not disabled_export:
                         # Each inverter's own share of the fleet target, the same split the export rates were allocated by, as an
                         # inverter driven by discharge_start_service stops itself at the target it is sent
-                        self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, self.adjust_battery_target_multi(inverter, export_target_percent, isCharging, isExporting, check=True)))
+                        immediate_target = self.adjust_battery_target_multi(inverter, export_target_percent, isCharging, isExporting, check=True)
+                        if export_cap is not None:
+                            capped_export_calls.append(partial(self.start_capped_export, inverter, discharge_start_time, discharge_end_time, immediate_target))
+                        else:
+                            self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, immediate_target))
                     else:
                         self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, int(EXPORT_LIMIT_IDLE)))  # Dead code right, but kept in case other logic changes
 
@@ -1559,7 +1609,7 @@ class Execute:
         self.apply_rate_intent(intent)
 
         # Now the rates are set, start or stop each inverter through its services, in the order the loop chose
-        for call in immediate_calls or []:
+        for call in (immediate_calls or []) + capped_export_calls:
             call()
 
         # After the queued calls, so a slot's grace period starts once its start service has been called
@@ -1643,7 +1693,7 @@ class Execute:
                     )
                 )
         if not check:
-            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting)
+            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting, isFreezeCharge=isFreezeCharge)
         return new_soc_percent
 
     def export_target_soc_percent(self):
