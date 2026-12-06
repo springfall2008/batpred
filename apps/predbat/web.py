@@ -924,7 +924,14 @@ class WebInterface(ComponentBase):
         # Register any dynamically registered endpoints
         for endpoint in self.registered_endpoints:
             if endpoint["method"] == "GET":
-                app.router.add_get(endpoint["path"], endpoint["handler"])
+                handler = endpoint["handler"]
+                plugin_page = next(
+                    (page for page in self.registered_pages.values() if page["path"] == endpoint["path"]),
+                    None,
+                )
+                if plugin_page:
+                    handler = self.wrap_plugin_page_handler(handler, plugin_page)
+                app.router.add_get(endpoint["path"], handler)
             elif endpoint["method"] == "POST":
                 app.router.add_post(endpoint["path"], endpoint["handler"])
             # Add more methods as needed
