@@ -23,10 +23,13 @@ reason this tool uses ruamel.yaml rather than a plain YAML dump.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import tempfile
+from unittest.mock import patch
 
+import aiohttp
 import chat_tools
 from utils import mask_secret_args, parse_yaml_path, compile_log_secret_pattern
 from chat_tools import CHAT_TOOL_DEFS, DOCS_READ_MAX_CHARS, read_docs, score_documents, search_docs, read_source, search_source, resolve_source_path, SourceAccessError, is_endpoint_key
@@ -252,7 +255,8 @@ def test_search_source(my_predbat):
 
 
 def test_search_source_rejects_bad_patterns(my_predbat):
-    """An over-long or uncompilable pattern is a clean error, never an exception."""
+    """An over-long, empty, non-string or uncompilable pattern is a clean error, never an exception,
+    and a file= argument that fails the source guards is reported the same way."""
     failed = False
     print("**** Testing search_source pattern validation ****")
     root = _make_source_tree()
@@ -266,6 +270,19 @@ def test_search_source_rejects_bad_patterns(my_predbat):
         if broken.get("success") or "regular expression" not in str(broken.get("error", "")).lower():
             print("ERROR: an uncompilable pattern did not report cleanly: {}".format(broken))
             failed = True
+
+        for bad_pattern in ("", None):
+            empty = search_source(bad_pattern, root=root)
+            if empty.get("success") or "pattern" not in str(empty.get("error", "")).lower():
+                print("ERROR: pattern {!r} was not refused with a message naming 'pattern': {}".format(bad_pattern, empty))
+                failed = True
+
+        # A file= argument that fails the source guards is reported as a result, not raised.
+        for bad_file, why in (("apps.yaml", "a non-source extension"), ("secrets.yaml", "a credential file"), ("../../../etc/passwd", "a path outside the root")):
+            refused = search_source("marker_symbol", file=bad_file, root=root)
+            if refused.get("success") or not refused.get("error"):
+                print("ERROR: file={} ({}) was not refused with a reason: {}".format(bad_file, why, refused))
+                failed = True
     finally:
         shutil.rmtree(root, ignore_errors=True)
     return failed
@@ -365,6 +382,51 @@ def test_read_source_refuses_everything_it_should(my_predbat):
     return failed
 
 
+def test_read_source_default_root_and_open_failure(my_predbat):
+    """read_source resolves the install directory itself when given no root, and turns a file
+    that exists but cannot be opened into a clean error result.
+
+    The open failure is scripted rather than made real with a permissions change: a test running
+    as root would sail past a chmod-000 file, while a patched open fails for every user alike.
+    """
+    failed = False
+    print("**** Testing read_source default root and open failure ****")
+
+    # With root=None the install directory comes from source_root() itself, so the tool works
+    # exactly as the model calls it: read_source("chat_tools.py") with no root at all.
+    result = read_source("chat_tools.py", root=None)
+    if not result.get("success"):
+        print("ERROR: reading a real source file with the default root failed: {}".format(result))
+        failed = True
+    elif not result.get("data", {}).get("total_lines"):
+        print("ERROR: the default-root read reported no total_lines, so the model cannot page")
+        failed = True
+
+    root = _make_source_tree()
+    try:
+        missing = read_source("no_such_file.py", root=root)
+        if missing.get("success") or "does not exist" not in str(missing.get("error", "")):
+            print("ERROR: a missing source file was not refused with 'does not exist': {}".format(missing))
+            failed = True
+
+        real_open = open
+
+        def refusing_open(file, mode="r", *args, **kwargs):
+            """Refuse only the read of the source file itself; everything else passes through."""
+            if mode == "r" and str(file).endswith("plan.py"):
+                raise OSError(5, "Input/output error")
+            return real_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", new=refusing_open):
+            unreadable = read_source("plan.py", root=root)
+        if unreadable.get("success") or "could not read" not in str(unreadable.get("error", "")).lower():
+            print("ERROR: an unreadable source file was not reported cleanly: {}".format(unreadable))
+            failed = True
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return failed
+
+
 class _FakeClock:
     """A scripted monotonic clock: returns each value from a list in order, then holds the last one."""
 
@@ -412,6 +474,76 @@ def test_search_source_bounds_a_single_large_file(my_predbat):
             failed = True
         if "partial" not in str(result.get("description", "")):
             print("ERROR: a scan stopped mid-file did not report itself as partial: {}".format(result.get("description")))
+            failed = True
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return failed
+
+
+def test_search_source_scan_budget_between_files(my_predbat):
+    """The between-files scan budget check stops the walk and reports the scan as partial.
+
+    Both fixture files are deliberately smaller than SOURCE_SCAN_CHECK_LINES so the per-line check
+    can never fire: only the top-of-file check can trip, which makes this deterministic whichever
+    order os.walk happens to yield the files in - exactly one of the two top-of-file checks lands
+    on the scripted over-budget timestamp.
+    """
+    failed = False
+    print("**** Testing search_source between-files scan budget ****")
+    root = tempfile.mkdtemp(prefix="predbat_src_")
+    try:
+        for name in ("first.py", "second.py"):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                handle.write("# marker_symbol line\n" * 10)
+
+        original_clock = chat_tools.time
+        chat_tools.time = _FakeClock([0.0, 0.0, chat_tools.SOURCE_SCAN_SECONDS + 1.0])
+        try:
+            result = search_source("marker_symbol", root=root)
+        finally:
+            chat_tools.time = original_clock
+
+        if not result.get("success"):
+            print("ERROR: search_source failed: {}".format(result))
+            failed = True
+        if "partial" not in str(result.get("description", "")):
+            print("ERROR: a budget-stopped scan did not report itself as partial: {}".format(result.get("description")))
+            failed = True
+        if result.get("total_matches", 0) >= 20:
+            print("ERROR: the scan was not stopped between files: {} matches".format(result.get("total_matches")))
+            failed = True
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return failed
+
+
+def test_search_source_skips_unreadable_files(my_predbat):
+    """A file the scan cannot open is skipped, not fatal: the rest of the tree is still searched.
+
+    A dangling symlink named *.py passes the extension and containment checks (its realpath is
+    inside the root) but cannot be opened - the walk must carry past it rather than lose the whole
+    search to one unreadable entry.
+    """
+    failed = False
+    print("**** Testing search_source skips unreadable files ****")
+    root = tempfile.mkdtemp(prefix="predbat_src_")
+    try:
+        with open(os.path.join(root, "readable.py"), "w", encoding="utf-8") as handle:
+            handle.write("marker_symbol = 'in a readable file'\n")
+        link = os.path.join(root, "broken.py")
+        try:
+            os.symlink("definitely_not_a_real_file.py", link)
+        except (OSError, NotImplementedError):
+            print("Info: symlinks unavailable on this platform, skipping the unreadable-file case")
+            return failed
+
+        result = search_source("marker_symbol", root=root)
+        if not result.get("success"):
+            print("ERROR: an unreadable file made search_source fail outright: {}".format(result))
+            failed = True
+        files = {hit["file"] for hit in result.get("data") or []}
+        if "readable.py" not in files:
+            print("ERROR: the readable file was not searched after the unreadable one: {}".format(files))
             failed = True
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -466,6 +598,15 @@ def test_host_allowlist(my_predbat):
         if host_allowed(host, allowed):
             print("ERROR: {} was allowed - substring matching would be an exfiltration hole".format(host))
             failed = True
+
+    # Blank allowlist entries are skipped, not matched against: an empty string is a substring of
+    # every host, so a blank entry that was compared instead of skipped would allow everything.
+    if not host_allowed("github.com", ["", "  ", "github.com"]):
+        print("ERROR: a blank allowlist entry blocked a legitimate host")
+        failed = True
+    if host_allowed("attacker.example", ["", "  "]):
+        print("ERROR: a blank-only allowlist matched a host")
+        failed = True
     return failed
 
 
@@ -503,6 +644,36 @@ def test_validate_fetch_target(my_predbat):
             failed = True
         except FetchRefusedError:
             pass
+
+    # Resolver-level failures: a host that resolves to nothing at all, and one that resolves to
+    # something that is not an IP literal. Both are refused before any request is made.
+    try:
+        validate_fetch_target("https://github.com/x", allowlist, resolver=lambda host: [])
+        print("ERROR: a host resolving to no addresses was accepted")
+        failed = True
+    except FetchRefusedError as error:
+        if "resolve" not in str(error).lower():
+            print("ERROR: the empty-resolution refusal did not name resolution: {}".format(error))
+            failed = True
+
+    try:
+        validate_fetch_target("https://github.com/x", allowlist, resolver=lambda host: ["not-an-ip-address"])
+        print("ERROR: a host resolving to an unparseable address was accepted")
+        failed = True
+    except FetchRefusedError as error:
+        if "could not be parsed" not in str(error).lower():
+            print("ERROR: the unparseable-address refusal did not say so: {}".format(error))
+            failed = True
+
+    # An https URL with no host at all: urlparse() accepts it, the empty hostname is what refuses.
+    try:
+        validate_fetch_target("https://", allowlist, resolver=public)
+        print("ERROR: an https URL with no host was accepted")
+        failed = True
+    except FetchRefusedError as error:
+        if "not a valid url" not in str(error).lower():
+            print("ERROR: the host-less URL refusal did not say why: {}".format(error))
+            failed = True
 
     return failed
 
@@ -592,6 +763,10 @@ class _FakeFetchResponse:
         """Return the scripted body, ignoring the requested byte limit for this simple fake."""
         return self._body
 
+    async def text(self):
+        """Return the scripted body as text, for callers that await response.text()."""
+        return self._body.decode("utf-8") if isinstance(self._body, bytes) else str(self._body)
+
     async def __aenter__(self):
         """Enter the async context manager, returning this fake response."""
         return self
@@ -626,6 +801,26 @@ class _FakeFetchSession:
         """Record the requested URL and return the scripted fake response for it."""
         self.requested.append(url)
         return self.responses[url]
+
+
+class _RaisingFetchSession:
+    """A fake aiohttp session whose every request raises, for the network-error path."""
+
+    def __init__(self, exception):
+        """Store the exception every get() call will raise."""
+        self._exception = exception
+
+    async def __aenter__(self):
+        """Enter the async context manager, returning this fake session."""
+        return self
+
+    async def __aexit__(self, *exc):
+        """Exit the async context manager without suppressing any exception."""
+        return False
+
+    def get(self, url, allow_redirects=False):
+        """Raise the scripted exception, as a failed connection or timeout would."""
+        raise self._exception
 
 
 def test_fetch_url_revalidates_every_redirect_hop(my_predbat):
@@ -714,6 +909,75 @@ def test_fetch_url_malformed_inputs_return_results(my_predbat):
         if not result.get("error"):
             print("ERROR: a malformed URL was refused without naming a reason: {!r} -> {}".format(url, result))
             failed = True
+    return failed
+
+
+def test_fetch_url_response_error_paths(my_predbat):
+    """Every non-success outcome of fetch_url is a result naming the reason, never an exception.
+
+    The redirect, HTTP status, content-type, truncation and network-error paths all share one
+    shape: a failure result whose error says what happened. The fake session scripts each one,
+    so the assertions are on what fetch_url reports, not on anything reaching the network.
+    """
+    failed = False
+    print("**** Testing fetch_url response error paths ****")
+    public = _resolver("140.82.121.4")
+    original_session_class = chat_tools.aiohttp.ClientSession
+
+    def with_session(session, url):
+        """Run fetch_url against a fake session, restoring the real ClientSession afterwards."""
+        chat_tools.aiohttp.ClientSession = lambda timeout=None: session
+        try:
+            return asyncio.run(chat_tools.fetch_url(url, resolver=public))
+        finally:
+            chat_tools.aiohttp.ClientSession = original_session_class
+
+    # A redirect with no destination header is a failure, not a crash.
+    result = with_session(_FakeFetchSession({"https://github.com/x": _FakeFetchResponse(302, headers={})}), "https://github.com/x")
+    if result.get("success") or "no destination" not in str(result.get("error", "")).lower():
+        print("ERROR: a destination-less redirect was not reported cleanly: {}".format(result))
+        failed = True
+
+    # A non-200 status is reported with its code.
+    result = with_session(_FakeFetchSession({"https://github.com/x": _FakeFetchResponse(404)}), "https://github.com/x")
+    if result.get("success") or "404" not in str(result.get("error", "")):
+        print("ERROR: an HTTP 404 was not reported with its code: {}".format(result))
+        failed = True
+
+    # A non-text content type is refused rather than decoded as binary.
+    result = with_session(_FakeFetchSession({"https://github.com/x": _FakeFetchResponse(200, headers={"Content-Type": "image/png"}, body=b"\x89PNG")}), "https://github.com/x")
+    if result.get("success") or "not text" not in str(result.get("error", "")).lower():
+        print("ERROR: a binary content type was not refused as non-text: {}".format(result))
+        failed = True
+
+    # An HTML body is reduced to text, not returned raw.
+    html_body = b"<html><body><h1>Title</h1><p>Hello &amp; welcome</p></body></html>"
+    result = with_session(_FakeFetchSession({"https://github.com/x": _FakeFetchResponse(200, headers={"Content-Type": "text/html; charset=utf-8"}, body=html_body)}), "https://github.com/x")
+    if not result.get("success"):
+        print("ERROR: an HTML page was not fetched: {}".format(result))
+        failed = True
+    elif "<h1>" in result["data"]["text"] or "Title" not in result["data"]["text"] or "Hello & welcome" not in result["data"]["text"]:
+        print("ERROR: the HTML page was not reduced to text: {!r}".format(result["data"]["text"]))
+        failed = True
+
+    # An oversized body is truncated at the cap and says so.
+    oversized = b"x" * (chat_tools.FETCH_MAX_BYTES + 1000)
+    result = with_session(_FakeFetchSession({"https://github.com/x": _FakeFetchResponse(200, headers={"Content-Type": "text/plain"}, body=oversized)}), "https://github.com/x")
+    marker = "\n\n... truncated at {} bytes".format(chat_tools.FETCH_MAX_BYTES)
+    if not result.get("success") or result["data"].get("truncated") is not True or "truncated at" not in result["data"]["text"]:
+        print("ERROR: an oversized body was not truncated and reported as such: {}".format(result))
+        failed = True
+    elif result["data"]["text"] != "x" * chat_tools.FETCH_MAX_BYTES + marker:
+        print("ERROR: the truncated body is not exactly the cap plus its marker: {} characters".format(len(result["data"]["text"])))
+        failed = True
+
+    # Connection and timeout errors are results, not exceptions.
+    for exception, why in ((aiohttp.ClientError("connection refused"), "a connection error"), (asyncio.TimeoutError(), "a timeout")):
+        result = with_session(_RaisingFetchSession(exception), "https://github.com/x")
+        if result.get("success") or "could not fetch" not in str(result.get("error", "")).lower():
+            print("ERROR: {} was not reported as a fetch failure: {}".format(why, result))
+            failed = True
+
     return failed
 
 
@@ -1228,6 +1492,79 @@ def _nested_path_checks(my_predbat):
     return failed
 
 
+def test_set_apps_config_file_error_paths(my_predbat):
+    """Filesystem failures around the apps.yaml write are results, not exceptions, and never
+    leave the file or the running config half-changed.
+
+    The write failure is scripted with a patched open rather than a permissions change: a test
+    running as root would sail past a chmod-444 file, while a patched open fails for every user
+    alike. The backup failure is real - copy2 into a directory that does not exist fails for
+    everyone.
+    """
+    failed = False
+    print("**** Testing set_apps_config file error paths ****")
+    root = tempfile.mkdtemp(prefix="predbat_apps_")
+    saved_args_value = my_predbat.args.get("num_inverters")
+    try:
+        # An apps.yaml that cannot be read: the open failure is reported, nothing else happens.
+        result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=os.path.join(root, "no_such_dir", "apps.yaml"), backup_path=os.path.join(root, "no_such_dir", "apps.yaml.backup"))
+        if result.get("success") or "could not read apps.yaml" not in str(result.get("error", "")).lower():
+            print("ERROR: an unreadable apps.yaml was not reported cleanly: {}".format(result))
+            failed = True
+
+        # An apps.yaml with no pred_bat section is refused before anything is written.
+        apps_path = os.path.join(root, "apps.yaml")
+        with open(apps_path, "w", encoding="utf-8") as handle:
+            handle.write("other_section:\n  num_inverters: 1\n")
+        original = open(apps_path, "r", encoding="utf-8").read()
+        result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=apps_path, backup_path=apps_path + ".backup")
+        if result.get("success") or "section not found" not in str(result.get("error", "")).lower():
+            print("ERROR: a missing {} section was not reported cleanly: {}".format(chat_tools.ROOT_YAML_KEY, result))
+            failed = True
+        if open(apps_path, "r", encoding="utf-8").read() != original:
+            print("ERROR: apps.yaml was modified despite the missing-section refusal")
+            failed = True
+
+        # A backup that cannot be taken stops the write before apps.yaml changes. These two cases
+        # need the valid fixture - the section-less one above is refused before a backup is even
+        # attempted, which would prove nothing about the backup or write paths.
+        valid_path = _apps_yaml_fixture(root)
+        valid_original = open(valid_path, "r", encoding="utf-8").read()
+        result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=valid_path, backup_path=os.path.join(root, "no_such_dir", "apps.yaml.backup"))
+        if result.get("success") or "could not back up" not in str(result.get("error", "")).lower():
+            print("ERROR: a failed backup was not reported cleanly: {}".format(result))
+            failed = True
+        if open(valid_path, "r", encoding="utf-8").read() != valid_original:
+            print("ERROR: apps.yaml was modified despite the failed backup")
+            failed = True
+
+        # A failed write leaves the file and the running config alone.
+        my_predbat.args["num_inverters"] = 1
+        real_open = open
+
+        def write_refusing_open(file, mode="r", *args, **kwargs):
+            """Refuse only the write of apps.yaml itself; reads and the backup copy pass through."""
+            if mode == "w":
+                raise OSError(30, "Read-only file system")
+            return real_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", new=write_refusing_open):
+            result = set_apps_config(my_predbat, "num_inverters", 2, apps_yaml_path=valid_path, backup_path=valid_path + ".backup")
+        if result.get("success") or "could not write apps.yaml" not in str(result.get("error", "")).lower():
+            print("ERROR: a failed write was not reported cleanly: {}".format(result))
+            failed = True
+        if open(valid_path, "r", encoding="utf-8").read() != valid_original:
+            print("ERROR: apps.yaml was modified despite the failed write")
+            failed = True
+        if my_predbat.args.get("num_inverters") != 1:
+            print("ERROR: the running config was updated despite the failed write: {}".format(my_predbat.args.get("num_inverters")))
+            failed = True
+    finally:
+        my_predbat.args["num_inverters"] = saved_args_value
+        shutil.rmtree(root, ignore_errors=True)
+    return failed
+
+
 def test_yaml_path_splitter_handles_nested_indices(my_predbat):
     """A path with more than one index parses, rather than raising.
 
@@ -1394,6 +1731,63 @@ def test_read_docs_returns_one_section_and_pages(my_predbat):
     return failed
 
 
+def test_read_docs_error_paths(my_predbat):
+    """read_docs reports unusable input as a tool result: no index, no section, bad paging."""
+    failed = False
+    print("**** Testing read_docs error paths ****")
+
+    # No storage at all, and an index that could not be fetched, are the same refusal.
+    for storage in (None, FakeCachedStorage(fail=True)):
+        result = asyncio.run(read_docs(storage, "apps-yaml/#solcast"))
+        if result.get("success") or "unavailable" not in str(result.get("error", "")).lower():
+            print("ERROR: a missing index did not report cleanly: {}".format(result))
+            failed = True
+
+    # A section handle is required, and must be a string.
+    for bad_section in ("", None, 42):
+        result = asyncio.run(read_docs(_DocsCache(), bad_section))
+        if result.get("success") or "section" not in str(result.get("error", "")).lower():
+            print("ERROR: section {!r} was not refused with a message naming 'section': {}".format(bad_section, result))
+            failed = True
+
+    # offset must be a whole number of characters.
+    result = asyncio.run(read_docs(_DocsCache(), "long/#big", offset="abc"))
+    if result.get("success") or "offset" not in str(result.get("error", "")).lower():
+        print("ERROR: a non-numeric offset was not refused: {}".format(result))
+        failed = True
+
+    # A non-numeric max_chars falls back to the default cap rather than failing the read.
+    result = asyncio.run(read_docs(_DocsCache(), "long/#big", max_chars="abc"))
+    if not result.get("success"):
+        print("ERROR: a non-numeric max_chars failed instead of using the default: {}".format(result))
+        failed = True
+    elif len(result["data"]["text"]) != DOCS_READ_MAX_CHARS:
+        print("ERROR: the default cap was not applied: got {} characters".format(len(result["data"]["text"])))
+        failed = True
+
+    return failed
+
+
+def test_fetch_docs_index_status_paths(my_predbat):
+    """_fetch_docs_index returns None for a non-200 response and the parsed index for a 200."""
+    failed = False
+    print("**** Testing _fetch_docs_index status handling ****")
+
+    not_found = _FakeFetchSession({chat_tools.DOCS_INDEX_URL: _FakeFetchResponse(404, body="{}")})
+    result = asyncio.run(chat_tools._fetch_docs_index(session_factory=lambda timeout=None: not_found))
+    if result is not None:
+        print("ERROR: a 404 search index was not rejected: {!r}".format(result))
+        failed = True
+
+    ok = _FakeFetchSession({chat_tools.DOCS_INDEX_URL: _FakeFetchResponse(200, body=json.dumps(DOCS_FIXTURE))})
+    result = asyncio.run(chat_tools._fetch_docs_index(session_factory=lambda timeout=None: ok))
+    if result != DOCS_FIXTURE:
+        print("ERROR: a 200 search index was not parsed: {!r}".format(result))
+        failed = True
+
+    return failed
+
+
 def run_chat_tools_tests(my_predbat):
     """Run every chat-only tool test, returning True if any of them failed."""
     failed = False
@@ -1402,10 +1796,15 @@ def run_chat_tools_tests(my_predbat):
     failed |= test_search_docs_uses_the_cache(my_predbat)
     failed |= test_search_docs_prefers_sections_and_hides_internal_docs(my_predbat)
     failed |= test_read_docs_returns_one_section_and_pages(my_predbat)
+    failed |= test_read_docs_error_paths(my_predbat)
+    failed |= test_fetch_docs_index_status_paths(my_predbat)
     failed |= test_search_source(my_predbat)
     failed |= test_search_source_rejects_bad_patterns(my_predbat)
+    failed |= test_search_source_scan_budget_between_files(my_predbat)
+    failed |= test_search_source_skips_unreadable_files(my_predbat)
     failed |= test_read_source(my_predbat)
     failed |= test_read_source_refuses_everything_it_should(my_predbat)
+    failed |= test_read_source_default_root_and_open_failure(my_predbat)
     failed |= test_search_source_bounds_a_single_large_file(my_predbat)
     failed |= test_source_extension_matching_edge_cases(my_predbat)
     failed |= test_host_allowlist(my_predbat)
@@ -1415,7 +1814,9 @@ def run_chat_tools_tests(my_predbat):
     failed |= test_validate_fetch_target_checks_every_resolved_address(my_predbat)
     failed |= test_fetch_url_revalidates_every_redirect_hop(my_predbat)
     failed |= test_fetch_url_malformed_inputs_return_results(my_predbat)
+    failed |= test_fetch_url_response_error_paths(my_predbat)
     failed |= test_set_apps_config_requires_a_key(my_predbat)
+    failed |= test_set_apps_config_file_error_paths(my_predbat)
     failed |= test_set_apps_config_refuses_credential_key(my_predbat)
     failed |= test_set_apps_config_refuses_endpoint_keys(my_predbat)
     failed |= test_set_apps_config_nested_paths(my_predbat)

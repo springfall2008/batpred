@@ -156,6 +156,10 @@ An actual line only appears if Home Assistant's recorder keeps that sensor's his
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
     See [Checking the grids](apps-yaml.md#checking-the-grids)
+- **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
+    - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
+    - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
+    - **PredHeatCalibration** - how well Predheat predicts: its internal temperature predictions 1, 2 and 8 hours ahead and its energy predictions 1 and 8 hours ahead, each drawn at the time it forecast, against the actual values since midnight yesterday. See [Predheat](predheat.md#charts)
 
 Example PV chart:
 

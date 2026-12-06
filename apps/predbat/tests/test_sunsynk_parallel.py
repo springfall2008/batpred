@@ -448,6 +448,54 @@ def test_parallel_group_energy_and_balance():
     return failed
 
 
+def test_parallel_export_today_from_the_site_ct():
+    """GH#6542: a group with a CT publishes the site-wide CT integrated once, not the members' etodayTo summed.
+
+    The CT is the whole site's flow, so it is integrated once for the master from the first
+    non-zero reading among the members polled; the slave's raw counter is not added to it.
+    """
+    failed = False
+    s = _parallel_pair()
+    start = LONDON.localize(datetime(2026, 10, 18, 18, 0))
+    saved = {}
+
+    async def fake_fetch(sn):
+        """Leave the pair's readings as they are and report the poll as successful."""
+        return True
+
+    async def fake_save(name, data):
+        """Capture what would be written to storage."""
+        saved[name] = data
+
+    # The master reads 0 (as a unit that cannot see the CT might); the slave carries the site reading.
+    # Both members are polled through refresh_live, so its inverter_list filter decides who integrates.
+    s.grid_power_ct = {MASTER: 0.0, SLAVE: 2400.0}
+    for minutes in (0, 5):
+        with patch.object(s, "fetch_device_data", side_effect=fake_fetch), patch.object(s, "save_cache", side_effect=fake_save), _clock(s, start + timedelta(minutes=minutes)):
+            run_async_local(s.refresh_live())
+    if "grid_energy" not in saved:
+        print("ERROR: refresh_live should have integrated and saved the site CT total")
+        failed = True
+    with _clock(s, start + timedelta(minutes=5)):
+        energy = s.group_energy(MASTER)
+    # 2.4 kW for 5 minutes = 0.2 kWh; summing etodayTo would give 4.7.
+    if energy.get("export_today") != 0.2:
+        print(f"ERROR: group export_today {energy.get('export_today')}, expected 0.2 kWh from the CT")
+        failed = True
+    if energy.get("import_today") != 42.3:
+        print(f"ERROR: group import_today should still be summed (42.3), got {energy.get('import_today')}")
+        failed = True
+    # The slave was polled and carries a non-zero CT reading, so only the filter keeps it out.
+    if set(s.grid_energy) != {MASTER}:
+        print(f"ERROR: only the driven master integrates the CT, got {s.grid_energy}")
+        failed = True
+    # A member whose poll failed this cycle must not supply its stale reading.
+    if s._site_ct_power(MASTER, {MASTER}) != 0.0:
+        print(f"ERROR: an unpolled slave's CT reading was used, got {s._site_ct_power(MASTER, {MASTER})}")
+        failed = True
+    return failed
+
+
 def test_parallel_battery_integrator():
     """Trapezoidal integration, split at a sign change, skipping gaps and restarting at local midnight."""
     failed = False
@@ -868,6 +916,7 @@ def run_sunsynk_parallel_tests(my_predbat):
         ("battery_fallback", test_parallel_battery_power_without_a_bms_link_falls_back_to_the_master),
         ("missing_value_withheld", test_parallel_group_value_missing_on_one_unit_is_withheld),
         ("energy_and_balance", test_parallel_group_energy_and_balance),
+        ("export_today_site_ct", test_parallel_export_today_from_the_site_ct),
         ("battery_integrator", test_parallel_battery_integrator),
         ("ratings", test_parallel_ratings),
         ("automatic_config", test_parallel_automatic_config_registers_one_inverter),
