@@ -4051,9 +4051,9 @@ chart.render();
             raise web.HTTPNotFound()
         headers = {"Cache-Control": "no-cache"}
         if filename.endswith(".woff2"):
-            # aiohttp guesses the type from its own MimeTypes() table, which only knows .woff2 when the host has a
-            # system mime.types list that includes it (common on Linux, absent on macOS and slim images), and
-            # otherwise serves the font as application/octet-stream - so name the type here
+            # aiohttp guesses the type from its own MimeTypes() table, which holds only Python's built-in types
+            # (it reads no system mime.types file). That table has .woff2 from Python 3.14 only, so on 3.12 and
+            # 3.13 the font would go out as application/octet-stream - name the type here (#6572)
             headers["Content-Type"] = "font/woff2"
         response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):

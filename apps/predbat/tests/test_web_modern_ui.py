@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import os
+from mimetypes import MimeTypes
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -99,6 +100,14 @@ async def check_modern_ui_assets():
                     assert response.status == 200, name
                     if name.endswith(".woff2"):
                         assert response.content_type == "font/woff2"
+                # Python 3.12 and 3.13 have no .woff2 in mimetypes' built-in table, which is all aiohttp's own
+                # MimeTypes() guesser reads (3.14 added it), so the handler must name the type itself (#6572)
+                guesser_without_woff2 = MimeTypes()
+                guesser_without_woff2.types_map[True].pop(".woff2", None)
+                with patch("aiohttp.web_fileresponse.CONTENT_TYPES", guesser_without_woff2):
+                    response = await client.get("/ui/predbat_ui_retro.woff2")
+                    assert response.status == 200
+                    assert response.content_type == "font/woff2", response.content_type
                 for name in (
                     "apps.yaml",
                     "secrets.yaml",
