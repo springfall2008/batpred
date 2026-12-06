@@ -28,13 +28,17 @@ def test_register_plugin_page_stores_fragment_handler():
 
     web.register_page("example_page", "Example Plugin Page", "/example_page", "view-dashboard", handler=page_handler)
 
-    web.register_endpoint("/already_registered", page_handler, "GET")
-    web.register_page("promoted_endpoint", "Promoted endpoint", "/already_registered", handler=page_handler)
+    # Mirror the Tariff Savings plugin: register its page first, then its
+    # independent API endpoints from the same on_web_start hook.
+    web.register_endpoint("/api/example_page", page_handler, "GET")
+    web.register_endpoint("/api/example_page/run", page_handler, "GET")
+    web.register_endpoint("/api/example_page/run_all", page_handler, "GET")
 
-    # The page route takes ownership of its URL, removing an earlier
-    # standalone registration so the same path is not registered twice.
-    assert not any(endpoint["path"] == "/already_registered" for endpoint in web.registered_endpoints)
-    assert web.registered_pages["promoted_endpoint"]["path"] == "/already_registered"
+    assert [endpoint["path"] for endpoint in web.registered_endpoints] == [
+        "/api/example_page",
+        "/api/example_page/run",
+        "/api/example_page/run_all",
+    ]
 
     assert web.registered_pages["example_page"] == {
         "id": "example_page",
