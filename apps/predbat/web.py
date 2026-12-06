@@ -645,8 +645,8 @@ class WebInterface(ComponentBase):
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
 
-    def register_page(self, page_id, title, path, icon=None):
-        """Register a plugin page in the dashboard Plugins menu."""
+    def register_page(self, page_id, title, path, icon=None, handler=None):
+        """Register a plugin HTML-fragment page in the dashboard Plugins menu."""
         if not isinstance(page_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", page_id):
             raise ValueError("Invalid plugin page id")
         if not isinstance(title, str) or not title.strip():
@@ -655,48 +655,41 @@ class WebInterface(ComponentBase):
             raise ValueError("Plugin page path must be a safe absolute local path")
         if path.startswith("/api/"):
             raise ValueError("API endpoints cannot be registered as navigation pages")
-        if not any(endpoint["path"] == path and endpoint["method"] == "GET" for endpoint in self.registered_endpoints):
-            raise ValueError(f"Plugin page path {path} must be registered as a GET endpoint first")
+        if not callable(handler):
+            raise ValueError("Plugin page handler must be callable and return an HTML fragment")
         if page_id in self.registered_pages or any(page["path"] == path for page in self.registered_pages.values()):
             raise ValueError("Plugin page id and path must be unique")
         if icon is not None and (not isinstance(icon, str) or not re.fullmatch(r"[a-zA-Z0-9-]+", icon)):
             raise ValueError("Icon must be a Material Design Icons name without mdi- prefix")
-        self.registered_pages[page_id] = {"id": page_id, "title": title.strip(), "path": path, "icon": icon}
+        self.registered_pages[page_id] = {
+            "id": page_id,
+            "title": title.strip(),
+            "path": path,
+            "icon": icon,
+            "handler": handler,
+        }
         self.log(f"Registered plugin page: {title.strip()} ({path})")
 
-    def wrap_plugin_page_handler(self, handler, page):
-        """Wrap a plugin HTML page with the standard Predbat header and navigation."""
+    async def html_plugin_page(self, request, page):
+        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        result = page["handler"](request)
+        if asyncio.iscoroutine(result):
+            result = await result
 
-        async def wrapped(request):
-            response = await handler(request)
-            if not isinstance(response, web.Response) or response.content_type != "text/html":
-                return response
+        if isinstance(result, web.Response):
+            if result.status >= 400:
+                return result
+            if result.content_type != "text/html":
+                return web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
+            fragment = result.text
+        elif isinstance(result, str):
+            fragment = result
+        else:
+            return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
 
-            page_html = response.text
-            header_html = self.get_header(page["title"])
-            header_head, header_body = header_html.split("</head>", 1)
-            header_head = header_head.split("<head>", 1)[1]
-            header_body = header_body.split("<body>", 1)[1]
-
-            # Plugin pages own their content and styling; add Predbat's shared head
-            # resources and menu without replacing the plugin's document or body.
-            head_match = re.search(r"<head(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
-            body_match = re.search(r"<body(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
-            if not head_match or not body_match or not re.search(r"</head>", page_html, re.IGNORECASE):
-                return response
-
-            head_end = re.search(r"</head>", page_html, re.IGNORECASE)
-            page_html = page_html[:head_end.start()] + header_head + page_html[head_end.start():]
-
-            body_match = re.search(r"<body(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
-            body_end = body_match.end()
-            page_html = page_html[:body_end] + header_body + page_html[body_end:]
-
-            response.body = page_html.encode(response.charset or "utf-8")
-            response.headers.pop("Content-Length", None)
-            return response
-
-        return wrapped
+        page_html = self.get_header(page["title"])
+        page_html += '<main class="plugin-page-content">' + fragment + "</main></body></html>"
+        return web.Response(text=page_html, content_type="text/html", charset="utf-8")
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -921,21 +914,23 @@ class WebInterface(ComponentBase):
         if hasattr(self.base, "plugin_system") and self.base.plugin_system:
             self.base.plugin_system.call_hooks("on_web_start")
 
-        # Register any dynamically registered endpoints
+        # Register plugin API/custom endpoints independently from plugin pages.
         for endpoint in self.registered_endpoints:
             if endpoint["method"] == "GET":
-                handler = endpoint["handler"]
-                plugin_page = next(
-                    (page for page in self.registered_pages.values() if page["path"] == endpoint["path"]),
-                    None,
-                )
-                if plugin_page:
-                    handler = self.wrap_plugin_page_handler(handler, plugin_page)
-                app.router.add_get(endpoint["path"], handler)
+                app.router.add_get(endpoint["path"], endpoint["handler"])
             elif endpoint["method"] == "POST":
                 app.router.add_post(endpoint["path"], endpoint["handler"])
             # Add more methods as needed
             self.log(f"Added registered endpoint: {endpoint['method']} {endpoint['path']}")
+
+        # Plugin pages are first-class Predbat pages: Predbat owns the document,
+        # header and navigation, while each plugin supplies only its page content.
+        for page in self.registered_pages.values():
+            app.router.add_get(
+                page["path"],
+                lambda request, registered_page=page: self.html_plugin_page(request, registered_page),
+            )
+            self.log(f"Added plugin page: {page['title']} ({page['path']})")
 
         runner = web.AppRunner(app)
         await runner.setup()
