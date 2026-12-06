@@ -259,3 +259,22 @@ test('every declared numeric range rejects values outside its bounds', () => {
     if (Object.hasOwn(spec, 'max')) assert.ok(fieldDiagnostics(name, spec.max + 1).length, name)
   }
 })
+
+// Cloud integrations (GE Cloud, Fox, Solis, Teslemetry...) bind load_today at runtime, so their apps.yaml omits it.
+const backendDiagnostics = doc => support.createAppsYamlLinter()({ state: EditorState.create({ doc, extensions: [yaml(), support.stateExtensions(backendDefinitions.schema)] }) })
+
+test('cloud templates that leave load_today to their integration have no editor errors', async () => {
+  for (const name of ['ge_cloud_octopus_standalone', 'fox_cloud', 'solis_cloud', 'teslemetry']) {
+    const doc = await readFile(new URL(`../../templates/${name}.yaml`, import.meta.url), 'utf8')
+    assert.doesNotMatch(doc, /^\s*load_today:/m, `${name} template should omit load_today`)
+    assert.deepEqual(backendDiagnostics(doc).map(error => error.message), [], name)
+  }
+})
+
+test('a missing required setting marks its parent key, not the whole block', () => {
+  const doc = 'pred_bat:\n  class: PredBat\n  prefix: predbat\n  timezone: Europe/London\n'
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /module/)
+  assert.deepEqual([errors[0].from, errors[0].to], [0, 'pred_bat'.length])
+})

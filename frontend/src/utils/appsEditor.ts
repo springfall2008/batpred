@@ -43,8 +43,26 @@ export function createAppsYamlLinter() {
     }))
     if (errors.length) return errors
     try {
-      const prefix = getJsonPointers(view.state, 'yaml').get('/pred_bat/prefix')
+      const pointers = getJsonPointers(view.state, 'yaml')
+      const prefix = pointers.get('/pred_bat/prefix')
+      // An error about a whole block (such as a missing required key) arrives spanning the block's value,
+      // which underlines every line of apps.yaml under pred_bat. Mark the block's key instead. The schema
+      // package gives a block value no separate key range, so find the key on the line the value starts.
+      const blockKeys = new Map<string, { from: number, to: number }>()
+      for (const [path, pointer] of pointers) {
+        // Like parseAppsYamlState, treat a pointer without a value range as spanning its key range.
+        const [valueFrom, valueTo] = 'valueFrom' in pointer ? [pointer.valueFrom, pointer.valueTo] : [pointer.keyFrom, pointer.keyTo]
+        if (!path) continue
+        const line = view.state.doc.lineAt(valueFrom)
+        if (line.number === view.state.doc.lineAt(valueTo).number) continue
+        const name = path.slice(path.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
+        const column = /^\d+$/.test(name) ? -1 : line.text.lastIndexOf(name, valueFrom - line.from)
+        const from = column < 0 ? line.from + line.text.search(/\S|$/) : line.from + column
+        blockKeys.set(`${valueFrom}:${valueTo}`, { from, to: column < 0 ? line.to : from + name.length })
+      }
       return validate(view).map(diagnostic => {
+        const key = blockKeys.get(`${diagnostic.from}:${diagnostic.to}`)
+        if (key) diagnostic = { ...diagnostic, ...key }
         if (prefix && 'valueFrom' in prefix && diagnostic.from === prefix.valueFrom && diagnostic.message.includes('^[a-z][a-z0-9_]*$')) {
           return {
             ...diagnostic,
