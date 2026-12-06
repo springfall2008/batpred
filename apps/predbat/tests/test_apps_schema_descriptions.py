@@ -175,6 +175,37 @@ def test_added_keys_edge_cases(my_predbat):
         print("ERROR: a one-entry charge_limit_enable on two inverters is flagged: {}".format(errors["charge_limit_enable"]))
         failed += 1
 
+    # GivTCP leaves out these controls on inverters that lack them (givtcp.py DISCHARGE_TARGET_UNSUPPORTED_MODELS) and the
+    # runtime ignores a missing one, so a template line pointing at an absent or unavailable entity must stay quiet
+    for name, entity in (("discharge_target_soc", "number.givtcp_ce1234_discharge_target_soc_1"), ("charge_limit_enable", "switch.givtcp_ce1234_enable_charge_target")):
+        errors, _ = _validate_args(my_predbat, {name: [entity]})
+        if name in errors:
+            print("ERROR: {} pointing at an entity the inverter does not publish is flagged: {}".format(name, errors[name]))
+            failed += 1
+        errors, _ = _validate_args(my_predbat, {name: [entity]}, {entity: "unavailable"})
+        if name in errors:
+            print("ERROR: {} pointing at an unavailable entity is flagged: {}".format(name, errors[name]))
+            failed += 1
+        # The coordinator writes a blank entry for an inverter in a mixed fleet that lacks the control (bindings.desired_args)
+        errors, _ = _validate_args(my_predbat, {"num_inverters": 2, name: [entity, None]}, {entity: "on" if name == "charge_limit_enable" else "50"})
+        if name in errors:
+            print("ERROR: {} with a blank entry for the second inverter is flagged: {}".format(name, errors[name]))
+            failed += 1
+
+    # Predbat's Octopus component points octopus_saving_session at its own entity, which is not published again until the
+    # next device fetch after a restart - so the entity being absent at the first validation must stay quiet
+    errors, _ = _validate_args(my_predbat, {"octopus_saving_session": "binary_sensor.predbat_octopus_a_123_saving_session"})
+    if "octopus_saving_session" in errors:
+        print("ERROR: octopus_saving_session pointing at a not-yet-published entity is flagged: {}".format(errors["octopus_saving_session"]))
+        failed += 1
+
+    # A list 're:' lookup that matches nothing becomes [None] rather than being removed (userinterface.py resolve_arg_re)
+    for name in ("battery_temperature_history", "grid_power"):
+        errors, _ = _validate_args(my_predbat, {name: [None]})
+        if name in errors:
+            print("ERROR: {} holding an unmatched list lookup ([None]) is flagged: {}".format(name, errors[name]))
+            failed += 1
+
     errors, _ = _validate_args(my_predbat, {"inverter_clock_skew_start": "abc"})
     if "inverter_clock_skew_start" not in errors:
         print("ERROR: inverter_clock_skew_start 'abc' passed validation, so the key is not validated")
