@@ -12,7 +12,6 @@
 
 import html
 
-
 """Web UI component generators for CSS and JavaScript.
 
 Contains functions that generate CSS stylesheets and JavaScript code for
@@ -8947,14 +8946,14 @@ def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_s
     """
     text = ""
     plugin_links = ""
-    for page in (plugin_pages or []):
+    for page in plugin_pages or []:
         page_title = html.escape(str(page.get("title", "")), quote=True)
         page_path = html.escape(str(page.get("path", "")), quote=True)
         page_icon = page.get("icon")
         icon_html = ""
         if page_icon and str(page_icon).replace("-", "").isalnum():
             icon_html = '<span class="mdi mdi-' + html.escape(str(page_icon), quote=True) + '" aria-hidden="true" style="margin-right: 8px;"></span>'
-        plugin_links += '<a href="./' + page_path.lstrip("/") + '">' + icon_html + page_title + '</a>\n'
+        plugin_links += '<a href="./' + page_path.lstrip("/") + '">' + icon_html + page_title + "</a>\n"
     plugin_menu = ""
     if plugin_links:
         plugin_menu = '<div class="menu-dropdown"><button class="menu-dropdown-toggle" type="button" data-menu="plugins-menu" onclick="toggleMenuDropdown(event, \'plugins-menu\')">Plugins &#9662;</button></div>'
