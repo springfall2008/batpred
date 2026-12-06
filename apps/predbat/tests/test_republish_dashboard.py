@@ -35,6 +35,15 @@ def test_republish_dashboard(my_predbat):
     quiet = ["check_entity_refresh", "validate_config_check_retry", "dynamic_load_car_poll", "car_charging_now_poll", "octopus_cap_poll", "quick_inverter_data_update"]
     with patch.object(ha, "websocket_active", True, create=True):
         with patch.multiple(my_predbat, **{name: lambda *args, **kwargs: None for name in quiet}):
+            # While the reconnect's state re-read is still owed (Home Assistant has not finished starting), nothing is posted
+            ha.states_refresh_pending = True
+            with patch.object(ha, "refresh_states_after_reconnect", return_value=False, create=True):
+                my_predbat.update_time_loop(None)
+            if not my_predbat.republish_pending or ha.get_state(entity) is not None:
+                print("ERROR: dashboard republished while the state re-read was still owed")
+                failed = True
+            ha.states_refresh_pending = False
+
             my_predbat.update_time_loop(None)
             if my_predbat.republish_pending:
                 print("ERROR: republish_pending still set after update_time_loop")
