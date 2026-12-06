@@ -1,3 +1,11 @@
+/** A page a plugin registered with WebInterface.register_page(). */
+export type PluginPageSummary = {
+  id: string
+  title: string
+  /** Material Design Icons name, used by the classic menu only. */
+  icon: string | null
+}
+
 export type PredbatStatus = {
   calculating: boolean
   updating?: boolean
@@ -18,6 +26,7 @@ export type PredbatStatus = {
   read_only: boolean
   active: boolean
   chat_enabled: boolean
+  plugin_pages?: PluginPageSummary[]
   load_ml_enabled: boolean
   predheat_enabled?: boolean
 
