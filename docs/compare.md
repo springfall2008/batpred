@@ -33,7 +33,7 @@ From time to time Octopus change and withdraw their tariffs so the URL's the com
 A full list of available Octopus products is at <https://api.oegb-kraken.energy/v1/products/>.
 
 Octopus has moved its API from `api.octopus.energy` to `api.oegb-kraken.energy`, and the old address will stop working in due course.
-If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a reminder; change them to `api.oegb-kraken.energy` when convenient.
+If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a warning reminder; change them to `api.oegb-kraken.energy` when convenient.
 
 If you view this page, search for the tariff by name, then copy the URL it shows into a new tab.
 

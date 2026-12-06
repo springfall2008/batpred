@@ -172,9 +172,15 @@ The example below shows Predbat import and export rates charted for the last 7 d
 
 ### Compare View
 
-The Compare View provides access to Predbat's [Compare Energy Tariff feature](compare.md) which enables you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
+The Compare View provides access to view Predbat's [Compare Energy Tariff feature](compare.md) which enables you compare what Predbat predicts it would cost you (or you'd gain from export) on different energy tariffs with your predicted load and solar generation.
 
 ![image](images/web-interface-compare-view.png)
+
+The view gives four sets of data:
+- a table of compared tariffs, when the comparison was last run, the true cost (which includes valuing stored battery charge at the end of the plan), actual cost, import, export kWh, final SoC, 7 day average cost, etc.  The 'Compare now' button enables you to start running a full comparison
+- a chart showing each of the compared tariff' true cost over the past 10 days history alongwith the actual cost per day
+- a 7 day rolling average comparing each tariff
+- each of the Predbat plans produced by the last Compare run.
 
 ### Chat View
 
