@@ -26,6 +26,12 @@
             raise ValueError("Plugin page path must be a safe absolute local path")
         if path.startswith("/api/"):
             raise ValueError("API endpoints cannot be registered as navigation pages")
+        if not callable(handler):
+            raise ValueError("Plugin page handler must be callable and return an HTML fragment")
+        if page_id in self.registered_pages or any(page["path"] == path for page in self.registered_pages.values()):
+            raise ValueError("Plugin page id and path must be unique")
+        if icon is not None and (not isinstance(icon, str) or not re.fullmatch(r"[a-zA-Z0-9-]+", icon)):
+            raise ValueError("Icon must be a Material Design Icons name without mdi- prefix")
         # A plugin may have registered this URL as a standalone endpoint before
         # opting into the page API. The page route owns the URL, so discard any
         # earlier endpoint registration rather than failing the entire web
@@ -34,12 +40,6 @@
         if conflicting_endpoints:
             self.registered_endpoints = [endpoint for endpoint in self.registered_endpoints if endpoint["path"] != path]
             self.log(f"Plugin page {path} replaces {len(conflicting_endpoints)} standalone endpoint registration(s)")
-        if not callable(handler):
-            raise ValueError("Plugin page handler must be callable and return an HTML fragment")
-        if page_id in self.registered_pages or any(page["path"] == path for page in self.registered_pages.values()):
-            raise ValueError("Plugin page id and path must be unique")
-        if icon is not None and (not isinstance(icon, str) or not re.fullmatch(r"[a-zA-Z0-9-]+", icon)):
-            raise ValueError("Icon must be a Material Design Icons name without mdi- prefix")
         self.registered_pages[page_id] = {
             "id": page_id,
             "title": title.strip(),
