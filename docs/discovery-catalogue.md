@@ -469,8 +469,9 @@ reads them; the sensors are still published.
 SolaX Cloud does the same, logging `SolaX API: discovery configuration matches the previous automatic
 configuration` or a `Warn: SolaX API: discovery ...` line per difference. `battery_power_invert` is compared as on
 or off, as the old configuration wrote the text `True`, and `battery_temperature_history` only when SolaX holds the
-lowest discovered slot. It warns about an inverter you configured by hand as `SX4` or `SOLAX` beside the plants
-discovery configures, usually the same inverter left over from the SolaX Modbus template.
+lowest discovered slot. It warns about an inverter you configured by hand as `SX4`, `SOLAX` or `SolaxCloud` beside the
+plants discovery configures, usually the same inverter left over from the SolaX Modbus template or an older
+hand-written SolaX Cloud setup.
 
 ## What is, and is not, redacted
 

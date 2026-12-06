@@ -52,9 +52,12 @@ Delivery: one plan, three PRs, one per component, each from `main`.
   writes the record's `invert=True`.
 - The checker skips `battery_temperature_history` when another source holds a lower slot, as the Hub's does: the
   coordinator takes a site setting from the lowest discovered slot that carries it.
-- A slot configured by hand as a SolaX Modbus inverter (`inverter_type` `SX4` or `SOLAX`, from `templates/solax_sx4.yaml`)
-  beside SolaX Cloud is a checker Warn: today the cloud overwrote it, now it is kept and would be counted and driven
-  twice. Keep this warning when the rest of the checker is retired, as Solis does.
+- A slot configured by hand as a SolaX inverter beside SolaX Cloud is a checker Warn: `inverter_type` `SX4` or `SOLAX`
+  (from `templates/solax_sx4.yaml`), or `SolaxCloud` written by hand as `docs/apps-yaml.md` describes, whose entities
+  name the plant id rather than the serial. Today the cloud overwrote it; now it is kept and would be counted and
+  driven twice. Keep this warning when the rest of the checker is retired, as Solis does.
+- Every component in this batch lists its own cloud `inverter_type` in that hand-slot check too (`EnphaseCloud`,
+  `GrowattCloud`), as Fox and Solis do (final review of the SolaX branch, 6 Dec 2026).
 
 **Enphase** (`enphase.py`)
 

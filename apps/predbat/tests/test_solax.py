@@ -479,6 +479,22 @@ def _solax_automatic_tests():
     assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
     print("✓ accept a leftover Modbus slot: one Warn")
 
+    # test_accept_solax_hand_written_cloud_slot_warns
+    # The hand configuration docs/apps-yaml.md describes names the plant id, never the serial, so discovery cannot match
+    # the slot and the plant also takes a slot of its own; the previous configuration overwrote it
+    stem = "predbat_solax_{}".format(DISCOVERY_PLANT)
+    apps_yaml = {
+        "num_inverters": 1,
+        "inverter_type": ["SolaxCloud"],
+        "reserve": ["number.{}_setting_reserve".format(stem)],
+        "charge_rate": ["number.{}_battery_schedule_charge_rate".format(stem)],
+        "soc_kw": ["sensor.{}_battery_soc".format(stem)],
+    }
+    base, api, lines = _solax_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["SolaxCloud", "SolaxCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: SolaX API: inverter slot 0 is configured by hand as SolaxCloud")]) == 1, lines
+    print("✓ accept a hand-written SolaxCloud slot: one Warn")
+
     # test_accept_solax_after_gecloud_checker_quiet
     record = _ge_record("GE00001")
     record["entities"]["battery_temperature_history"] = _ro("sensor.ge_battery_temperature")

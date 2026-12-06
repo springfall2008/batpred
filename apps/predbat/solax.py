@@ -31,7 +31,7 @@ from mock_base import MockBase as SharedMockBase
 SOLAX_TIMEOUT = 20
 SOLAX_RETRIES = 5
 SOLAX_MIN_RESERVE_PERCENT = 10  # SolaX Cloud clamps target_soc/reserve controls to this floor; see control_info()
-SOLAX_MODBUS_INVERTER_TYPES = ("sx4", "solax")  # inverter_type values a hand-written SolaX Modbus slot uses (templates/solax_sx4.yaml)
+SOLAX_INVERTER_TYPES = ("sx4", "solax", "solaxcloud")  # inverter_type values of a hand-written SolaX slot: the Modbus template (templates/solax_sx4.yaml) or SolaX Cloud by hand
 SOLAX_TEST_MODE_DURATION = 60 * 60  # Default timeOfDuration (seconds) for the standalone CLI raw commands
 SOLAX_MIN_MODE_DURATION = 60  # Shortest timeOfDuration (seconds) that can be requested
 SOLAX_CONTROL_RETRY_BACKOFF = 5 * 60  # First wait (seconds) before retrying a control mode the inverter rejected
@@ -716,8 +716,8 @@ class SolaxAPI(ComponentBase):
         invert); num_inverters not at all, as hand-configured slots now keep their place. A summed setting is compared
         by content: each entity the legacy list counts must be in the live list, once. battery_temperature_history is
         compared only when SolaX holds the lowest discovered slot, as the coordinator takes a site setting from the
-        lowest slot whose record carries it. A slot configured by hand as a SolaX Modbus inverter is a Warn
-        (_check_manual_solax_slots()). With no Warn it logs once that the two match.
+        lowest slot whose record carries it. A slot configured by hand as a SolaX inverter is a Warn
+        (_check_manual_solax_slots()), including one written by hand as SolaxCloud. With no Warn it logs once that the two match.
 
         Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
         or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
@@ -741,16 +741,17 @@ class SolaxAPI(ComponentBase):
         self._log_check_once(line)
 
     def _check_manual_solax_slots(self, warnings, discovered, args):
-        """Warn about each slot configured by hand as a SolaX Modbus inverter beside the SolaX Cloud plants discovery configures.
+        """Warn about each slot configured by hand as a SolaX inverter beside the SolaX Cloud plants discovery configures.
 
-        A slot left over from the SolaX Modbus template (templates/solax_sx4.yaml) is kept as a manual slot, and its
-        entities never name the serial, so discovery cannot tell it is the same inverter; the previous automatic
-        configuration overwrote it. Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning
-        when the rest of the checker is retired.
+        A slot left over from the SolaX Modbus template (templates/solax_sx4.yaml), or a SolaxCloud slot written by hand
+        as docs/apps-yaml.md describes, is kept as a manual slot, and its entities name the plant id rather than the
+        serial, so discovery cannot tell it is the same inverter; the previous automatic configuration overwrote it.
+        Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning when the rest of the checker
+        is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
-            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SOLAX_MODBUS_INVERTER_TYPES:
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SOLAX_INVERTER_TYPES:
                 self._warn_check(
                     warnings,
                     "Warn: SolaX API: inverter slot {} is configured by hand as {} beside the SolaX Cloud plant(s) discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
