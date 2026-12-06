@@ -213,6 +213,12 @@ def test_solis_gs_current_hold(my_predbat, ha):
             ("an export-only reset releases only the export hold", lambda: (inv.release_current_holds(["discharge"]), rates()), 0.0, full_discharge, None),
             ("voltage unknown: a release keeps the hold, as the write after it can not happen", lambda: (setattr(inv, "battery_voltage", None), inv.release_current_holds(), setattr(inv, "battery_voltage", 50.0), rates()), 0.0, full_discharge, None),
             ("reset or calibration releases every hold before writing full rates", lambda: (inv.release_current_holds(), rates()), full_charge, full_discharge, None),
+            ("charge hold before a 100% target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            # soc_percent rounds 99.5% up to 100, so a hold at a 100% target would stop the top-up short of full (#6501)
+            ("a 100% target reading 100% keeps charging: the hold is released", lambda: at_soc(100, lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True))), full_charge, full_discharge, None),
+            ("and is not re-sent each cycle", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True)), full_charge, full_discharge, 0),
+            # A freeze charge's target is the current SoC, which also reads 100 from 99.5%: a freeze still holds there
+            ("a freeze charge reading 100% still holds at 0 A", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True, isFreezeCharge=True)), 0.0, full_discharge, None),
         ]
         for description, action, expect_charge, expect_discharge, expect_writes in steps:
             writes_before = inv.count_register_writes
@@ -2999,34 +3005,43 @@ def test_call_adjust_charge_immediate(test_name, my_predbat, ha, inv, dummy_item
 
 
 def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
-    """An overshot software charge target should hold, preserving native targets and stop fallbacks."""
+    """
+    An overshot software charge target should hold, preserving native targets and stop fallbacks.
+    At a 100% target a rounded 100% SoC (99.5% reads 100) keeps charging rather than freezing (#6501).
+    """
     failed = False
     original_args = dict(my_predbat.args)
     original_soc = inv.soc_percent
     original_native_target = inv.inv_has_target_soc
     original_solis_control = inv.inv_has_solis_energy_control
     original_rate = dummy_items["number.charge_rate"]
+    # name, native target SoC, soc_percent, target, explicit freeze, freeze service configured, expected service
     cases = [
-        ("software_overshoot", False, 20, False, True, "charge_freeze"),
-        ("software_overshoot_without_freeze", False, 20, False, False, "charge_stop"),
-        ("native_overshoot", True, 20, False, True, "charge_start"),
-        ("native_overshoot_without_freeze", True, 20, False, False, "charge_start"),
-        ("software_at_target", False, 22, False, True, "charge_freeze"),
-        ("software_at_target_without_freeze", False, 22, False, False, "charge_start"),
-        ("software_below_target", False, 25, False, True, "charge_start"),
-        ("explicit_freeze", False, 20, True, True, "charge_freeze"),
-        ("explicit_freeze_without_service", False, 20, True, False, "charge_stop"),
-        ("charge_ended", False, 0, False, True, "charge_stop"),
+        ("software_overshoot", False, 22, 20, False, True, "charge_freeze"),
+        ("software_overshoot_without_freeze", False, 22, 20, False, False, "charge_stop"),
+        ("native_overshoot", True, 22, 20, False, True, "charge_start"),
+        ("native_overshoot_without_freeze", True, 22, 20, False, False, "charge_start"),
+        ("software_at_target", False, 22, 22, False, True, "charge_freeze"),
+        ("software_at_target_without_freeze", False, 22, 22, False, False, "charge_start"),
+        ("software_below_target", False, 22, 25, False, True, "charge_start"),
+        ("explicit_freeze", False, 22, 20, True, True, "charge_freeze"),
+        ("explicit_freeze_without_service", False, 22, 20, True, False, "charge_stop"),
+        ("charge_ended", False, 22, 0, False, True, "charge_stop"),
+        ("native_100_at_100", True, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100", False, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100_without_freeze", False, 100, 100, False, False, "charge_start"),
+        ("explicit_freeze_at_100", False, 100, 100, True, True, "charge_freeze"),
+        ("native_99_at_99", True, 99, 99, False, True, "charge_freeze"),
     ]
     try:
         my_predbat.args.update({"charge_start_service": "charge_start", "charge_stop_service": "charge_stop", "discharge_stop_service": "discharge_stop", "charge_rate": "number.charge_rate", "device_id": "DID0"})
         my_predbat.args.pop("charge_rate_percent", None)
         dummy_items["number.charge_rate"] = 1101
-        inv.soc_percent = 22
         inv.inv_has_solis_energy_control = False
         ha.service_store_enable = True
-        for name, native_target, target, freeze, has_freeze, expected_service in cases:
+        for name, native_target, soc_percent, target, freeze, has_freeze, expected_service in cases:
             print("**** Running Test: charge_target_{} ****".format(name))
+            inv.soc_percent = soc_percent
             inv.inv_has_target_soc = native_target
             my_predbat.args["charge_freeze_service"] = "charge_freeze" if has_freeze else None
             my_predbat.last_service_hash.pop("charge", None)
@@ -3050,6 +3065,23 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
             result = ha.get_service_store()
             if result:
                 print("ERROR: charge target {} repeated commands {}".format(name, result))
+                failed = True
+
+        # #6501: SoC crossing 99.5% (rounded 99 -> 100) at a 100% target must not switch the charge to a freeze
+        my_predbat.args["charge_freeze_service"] = "charge_freeze"
+        for native_target in [True, False]:
+            print("**** Running Test: charge_target_100_rounding_crossing native={} ****".format(native_target))
+            inv.inv_has_target_soc = native_target
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            inv.soc_percent = 99
+            inv.adjust_charge_immediate(100)
+            ha.service_store = []
+            inv.soc_percent = 100
+            inv.adjust_charge_immediate(100)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target 100 crossing native={} sent {}".format(native_target, result))
                 failed = True
     finally:
         my_predbat.args = original_args

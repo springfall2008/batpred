@@ -52,6 +52,7 @@ class ActiveTestInverter:
         self.inv_has_timed_pause = True
         self.current_hold_cycle_calls = []
         self.current_holds_released_directions = []
+        self.battery_target_calls = []
         self.inv_reserve_above_soc_charges_from_grid = False
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
@@ -180,8 +181,11 @@ class ActiveTestInverter:
         self.pause_charge = pause_charge
         self.pause_discharge = pause_discharge
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
+        # Every write this cycle, so a test can see the freeze flag even when a later write resets the target
+        self.battery_target_calls.append((soc, isFreezeCharge))
         self.current_charge_limit = soc
         self.isCharging = isCharging
         self.isExporting = isExporting
@@ -304,6 +308,7 @@ def run_execute_test(
     set_charge_freeze_only=False,
     inverter_discharge_time_minutes_start=None,
     inverter_discharge_time_minutes_end=None,
+    assert_battery_target_freeze=None,
 ):
     if assert_immediate_charge_soc_freeze_array is None:
         assert_immediate_charge_soc_freeze_array = []
@@ -460,6 +465,7 @@ def run_execute_test(
 
     for inverter in my_predbat.inverters:
         inverter.current_hold_cycle_calls = []
+        inverter.battery_target_calls = []
     status, status_extra = my_predbat.execute_plan()
 
     if assert_status_extra is not None and assert_status_extra != status_extra:
@@ -551,6 +557,13 @@ def run_execute_test(
         if assert_soc_target != inverter.soc_target:
             print("ERROR: Inverter {} SOC target should be {} got {}".format(inverter.id, assert_soc_target, inverter.soc_target))
             failed = True
+        # A freeze charge must reach adjust_battery_target() flagged as one: at a SoC reading 100% a current-controlled
+        # inverter (Solis GS) otherwise takes it for a 100% charge target and releases its 0 A hold (#6501)
+        if assert_battery_target_freeze is not None:
+            freeze_flags = [freeze for _, freeze in inverter.battery_target_calls]
+            if not freeze_flags or any(freeze != assert_battery_target_freeze for freeze in freeze_flags):
+                print("ERROR: Inverter {} adjust_battery_target isFreezeCharge should be {} on every write got {}".format(inverter.id, assert_battery_target_freeze, inverter.battery_target_calls))
+                failed = True
 
         if assert_immediate_soc_target_array:
             assert_immediate_soc_target = assert_immediate_soc_target_array[inverter.id]
@@ -2764,6 +2777,8 @@ def run_execute_tests(my_predbat):
         assert_immediate_soc_target_array=[100, 60],
         soc_kw=5.5,
         soc_kw_array=[5, 0.5],
+        # A normal charge, including the inverter whose share is 100%, is not flagged as a freeze
+        assert_battery_target_freeze=False,
     )
     if failed:
         return failed
@@ -4408,6 +4423,7 @@ def run_execute_tests(my_predbat):
         assert_charge_time_enable=True,
         assert_charge_start_time_minutes=-1,
         assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_battery_target_freeze=True,
     )
     if failed:
         return failed
@@ -4451,6 +4467,7 @@ def run_execute_tests(my_predbat):
         has_timed_pause=False,
         assert_charge_start_time_minutes=-1,
         assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_battery_target_freeze=True,
     )
     if failed:
         return failed
