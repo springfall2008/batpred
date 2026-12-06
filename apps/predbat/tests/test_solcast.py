@@ -6707,6 +6707,109 @@ def test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_p
     return failed
 
 
+def test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat):
+    """
+    A forecast download that fails and falls back to an expired cached copy must not refresh the
+    component's success stamp, and health_message() must name the failing source (#6551). A valid
+    cache hit (no download needed) and a fresh download must both still count as success.
+    """
+    print("  - test_fetch_pv_forecast_stale_cache_is_not_success")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.forecast_solar = [{"latitude": 51.5, "longitude": -0.1, "declination": 30, "azimuth": 0, "kwp": 3.0, "efficiency": 0.9}]
+        forecast_response = {
+            "result": {"watts": {"2025-06-15T12:00:00+0000": 500, "2025-06-15T12:30:00+0000": 600}},
+            "message": {"info": {"time": "2025-06-15T11:30:00+0000"}},
+        }
+        pv_today = f"sensor.{test_api.mock_base.prefix}_pv_today"
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            # 1. Fresh download - a success
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a fresh download must stamp success with no health message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+            forecast_urls = [r["url"] for r in test_api.request_log if "forecast.solar" in r["url"]]
+            if not forecast_urls:
+                print("ERROR: expected a Forecast.Solar download")
+                return True
+
+            # 2. Valid cache hit, download now failing - still a success, as nothing needed downloading
+            test_api.mock_responses.clear()
+            solar.last_success_timestamp = None
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a valid cache hit must count as success, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+            # 3. Cache expired and the download fails - stale data still feeds the plan, but no success stamp
+            for url in set(forecast_urls):
+                _backdate_storage_meta(solar.storage, "solar", solar.solar_cache_key(url, {}), hours_ago=24)
+            old_stamp = datetime(2025, 6, 15, 7, 12, 0, tzinfo=timezone.utc)
+            solar.last_success_timestamp = old_stamp
+            test_api.dashboard_items.clear()
+            run_async(solar.fetch_pv_forecast())
+            if pv_today not in test_api.dashboard_items:
+                print("ERROR: the stale cached forecast must still be published")
+                failed = True
+            if solar.last_success_timestamp != old_stamp:
+                print(f"ERROR: a stale cache fallback must not stamp success, got {solar.last_success_timestamp}")
+                failed = True
+            message = solar.health_message()
+            if message != "Forecast.Solar forecast not refreshed since Sun 08:12, using cached data":
+                print(f"ERROR: unexpected health message {message}")
+                failed = True
+
+            # 4. Download recovers - success again and the message clears
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp == old_stamp or solar.health_message() is not None:
+                print(f"ERROR: a recovered download must stamp success and clear the message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_note_stale_forecast_sources(my_predbat):
+    """note_stale_forecast() names each forecast source once, tells the Open-Meteo ensemble apart, and ignores non-forecast URLs such as the postcode lookup (#6551)."""
+    print("  - test_note_stale_forecast_sources")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.note_stale_forecast("https://api.postcodes.io/postcodes/SW1A1AA")
+        if solar.stale_forecast_sources:
+            print(f"ERROR: a postcode lookup must not mark the forecast stale, got {solar.stale_forecast_sources}")
+            failed = True
+        solar.note_stale_forecast("https://ensemble-api.open-meteo.com/v1/ensemble?latitude=1")
+        solar.note_stale_forecast("https://api.open-meteo.com/v1/forecast?latitude=1")
+        solar.note_stale_forecast("https://api.open-meteo.com/v1/forecast?latitude=2")
+        solar.note_stale_forecast("https://api.solcast.com.au/rooftop_sites/abc/forecasts")
+        if solar.stale_forecast_sources != ["Open-Meteo ensemble", "Open-Meteo", "Solcast"]:
+            print(f"ERROR: unexpected stale sources {solar.stale_forecast_sources}")
+            failed = True
+        message = solar.health_message()
+        if message != "Open-Meteo ensemble and Open-Meteo and Solcast forecast not refreshed, using cached data":
+            print(f"ERROR: unexpected health message {message}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
 def test_discovered_sites_append_only_and_deduplicated(my_predbat):
     """
     self.discovered_sites accumulates across repeated site-fetch cycles without duplicating an
@@ -7197,6 +7300,8 @@ def run_solcast_tests(my_predbat):
     failed |= test_build_discovery_no_active_marker_before_first_successful_fetch(my_predbat)
     failed |= test_fetch_pv_forecast_sets_active_forecast_source_only_on_success(my_predbat)
     failed |= test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_primary(my_predbat)
+    failed |= test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat)
+    failed |= test_note_stale_forecast_sources(my_predbat)
     failed |= test_discovered_sites_append_only_and_deduplicated(my_predbat)
     failed |= test_refresh_discovery_skips_repeat_calls_when_unchanged(my_predbat)
     failed |= test_refresh_discovery_failure_contained_and_retried(my_predbat)
