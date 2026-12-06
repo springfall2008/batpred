@@ -4,7 +4,7 @@ import { type Diagnostic } from '@codemirror/lint'
 import { type CompletionContext, type Completion } from '@codemirror/autocomplete'
 import { getJSONSchema, getJsonPointers, jsonPointerForPosition, type FoundCursorData } from '@invopop/codemirror-json-schema'
 import { yamlCompletion, yamlSchemaLinter } from '@invopop/codemirror-json-schema/yaml'
-import { syntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { parseDocument, stringify } from 'yaml'
 
 /** Keep setting descriptions in hovers without exposing JSON Schema internals. */
@@ -12,13 +12,24 @@ export const appsYamlHoverOptions = {
   getHoverTexts: ({ schema }: FoundCursorData) => ({ message: schema.description ?? '', typeInfo: '' }),
 }
 
-/** Parse Home Assistant's secret references without resolving or exposing secrets. */
+/** Parse Home Assistant's secret references without resolving or exposing secrets. YAML 1.1, as Predbat's
+ * PyYAML loader reads apps.yaml: on/off/yes/no are booleans there, but strings to the default YAML 1.2. */
 function parseAppsYaml(text: string) {
-  return parseDocument(text, { customTags: [{ tag: '!secret', resolve: (value: string) => value }] })
+  return parseDocument(text, { version: '1.1', customTags: [{ tag: '!secret', resolve: (value: string) => value }] })
+}
+
+/** The schema package finds settings in syntaxTree(state), which holds only what has been parsed so far:
+ * the first 3000 characters of a new editor. Errors in unparsed settings would be placed at the start of
+ * the file, so finish the parse and return a state that carries the whole tree. */
+function fullyParsed(state: EditorState) {
+  if (syntaxTree(state).length >= state.doc.length) return state
+  ensureSyntaxTree(state, state.doc.length, 1000)
+  return state.update({}).state
 }
 
 /** Supply parsed values and editor positions to schema completion and validation. */
 export function parseAppsYamlState(state: EditorState) {
+  state = fullyParsed(state)
   const document = parseAppsYaml(state.doc.toString())
   const pointers = getJsonPointers(state, 'yaml')
   for (const [path, pointer] of pointers) {
@@ -33,7 +44,8 @@ export function parseAppsYamlState(state: EditorState) {
 /** Report YAML syntax errors as well as schema errors, including before saving. */
 export function createAppsYamlLinter() {
   const validate = yamlSchemaLinter({ jsonParser: parseAppsYamlState })
-  return (view: EditorView): Diagnostic[] => {
+  return (editor: EditorView): Diagnostic[] => {
+    const view = { state: fullyParsed(editor.state) } as EditorView
     const document = parseAppsYaml(view.state.doc.toString())
     const errors = document.errors.map(error => ({
       from: Math.min(error.pos[0], view.state.doc.length),

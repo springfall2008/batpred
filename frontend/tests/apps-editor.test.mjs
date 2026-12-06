@@ -278,3 +278,25 @@ test('a missing required setting marks its parent key, not the whole block', () 
   assert.match(errors[0].message, /module/)
   assert.deepEqual([errors[0].from, errors[0].to], [0, 'pred_bat'.length])
 })
+
+// A boolean setting, taken from the backend schema so the tests follow it.
+const booleanSetting = Object.entries(backendSchema).find(([, property]) => property.type === 'boolean')[0]
+const header = 'pred_bat:\n  module: predbat\n  class: PredBat\n'
+// More than CodeMirror's initial 3000-character parse, as in a real apps.yaml.
+const filler = Array.from({ length: 200 }, (_, index) => `  # filler comment line ${index} to push later settings beyond the initial parse\n`).join('')
+
+test('an error late in a long apps.yaml is marked on its setting, not at the start of the file', () => {
+  const doc = `${header}${filler}  ${booleanSetting}: "maybe"\n`
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1, JSON.stringify(errors))
+  assert.ok(errors[0].from > filler.length, `error at ${errors[0].from}: ${errors[0].message}`)
+  assert.equal(doc.slice(errors[0].from, errors[0].to), '"maybe"')
+})
+
+test('YAML 1.1 booleans are read the way Predbat reads apps.yaml', () => {
+  for (const value of ['on', 'off', 'yes', 'no', 'True', 'false']) {
+    const doc = `${header}  ${booleanSetting}: ${value}\n`
+    assert.deepEqual(backendDiagnostics(doc).map(error => error.message), [], value)
+    assert.equal(typeof support.parseAppsYamlState(EditorState.create({ doc, extensions: [yaml()] })).data.pred_bat[booleanSetting], 'boolean', value)
+  }
+})
