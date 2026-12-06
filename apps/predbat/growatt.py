@@ -143,6 +143,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
     automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
     automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
     automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
+    automatic_options_sent = None  # The allow_automatic_config() options last sent, so a change is sent again
 
     def _token_needs_refresh(self):
         """Refresh ten minutes before expiry, not OAuthMixin's generic two hours.
@@ -731,7 +732,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         """
         if not self.automatic or not self.device_list:
             return False
-        if self.allow_automatic_config(**self._automatic_options()):
+        options = self._automatic_options()
+        if self.allow_automatic_config(**options):
+            self.automatic_options_sent = options
             self._legacy_bindings(log=self.log)
             self.log("Growatt: discovery configures the inverters from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
@@ -743,8 +746,30 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         return False
 
     def _automatic_options(self):
-        """The options Growatt opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
-        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": ("export_limit",)}
+        """The options Growatt opts in to the discovery coordinator with, as allow_automatic_config() keywords.
+
+        skip_settings holds pv_today and pv_power under growatt_automatic_ignore_pv, and every energy counter not every
+        device reports: the records bind such a counter for no device, and a skipped setting is left as args hold it -
+        the user's own value, or the counter last bound for every device while one poll omits it - where an unbound
+        summed setting would otherwise be cleared and leave Predbat with no load data.
+        """
+        skip = ["pv_today", "pv_power"] if self.automatic_ignore_pv else []
+        complete = self._counters_every_device_reports()
+        skip.extend(leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf not in complete and leaf not in skip)
+        return {"skip_settings": tuple(skip), "keep_user_settings": ("export_limit",)}
+
+    def _refresh_automatic_options(self):
+        """Once opted in, send the coordinator new options when they have changed (an energy counter joining or leaving skip_settings).
+
+        Called by run() before refresh_discovery(), so a report that stops binding a counter never reaches the
+        coordinator before the counter is skipped. Coordinator.allow_automatic() replaces the options and runs a pass.
+        """
+        if self.automatic_options_sent is None:
+            return
+        options = self._automatic_options()
+        if options != self.automatic_options_sent:
+            if self.allow_automatic_config(**options):
+                self.automatic_options_sent = options
 
     def _legacy_bindings(self, log=None):
         """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, one entry per device in device_list order.
@@ -775,7 +800,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             if all(getter(sn) > 0 for sn in devices):
                 bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
             elif arg == "soc_max":
-                log("Info: Growatt does not report a battery capacity for {}; soc_max is left unset so Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
+                log("Info: Growatt does not report a battery capacity for {}; its soc_max is your apps.yaml value if you set one, otherwise Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
         # export_limit is bound to the limit Predbat plans with (export_limit_plan_w); an export_limit in apps.yaml wins
         bindings["export_limit"] = [self._sensor_name(sn, "export_limit") for sn in devices]
         # No reserve is bound: GrowattCloud does not claim has_reserve_soc, so inverter.py gives it a Predbat-owned reserve entity
@@ -891,7 +916,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 expected = slot_value(value, index)
                 actual = slot_value(live, slot)
                 if setting == "export_limit":
-                    user = slot_value(self.apps_yaml_value(setting), slot)
+                    user_value = self.apps_yaml_value(setting)
+                    # A single value is the user's for every inverter, kept whole as overwrite=False kept it
+                    user = user_value if user_value is not None and not isinstance(user_value, (list, tuple)) else slot_value(user_value, slot)
                     if user is not None:
                         self._log_check_once("Info: Growatt: export_limit[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(slot, user))
                         continue
@@ -1770,6 +1797,8 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 self.log("Warn: Growatt control update failed for {}: {}".format(sn, error))
             await self.publish_schedule_settings_ha(sn)
         await self.publish_data()
+        # Before the report: a counter one device stopped reporting is skipped before the report stops binding it
+        self._refresh_automatic_options()
         self.refresh_discovery()
         if first and not live_ok:
             self.log("Warn: Growatt first telemetry poll returned nothing, deferring startup")

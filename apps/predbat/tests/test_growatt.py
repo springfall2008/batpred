@@ -982,7 +982,7 @@ def test_growatt_zero_capacity_leaves_soc_max_unset():
     assert "sensor.predbat_growatt_sph123_battery_capacity" not in client.published
     # automatic_config() logs the previous configuration's line on opting in
     run_async_local(client.automatic_config())
-    assert any("soc_max is left unset" in message for message in client.log_messages)
+    assert any("otherwise Predbat estimates the battery size" in message for message in client.log_messages)
     # The discovery record carries no capacity either, and still agrees with automatic_config()
     records = validated_inverters(client.build_discovery())
     assert "soc_max" not in records[0].get("ratings", {})
@@ -2929,9 +2929,10 @@ def test_growatt_record_counters_all_or_none():
 
 
 def test_growatt_record_counters_bound_once_every_device_reports():
-    """Once the second device reports load_today, both records bind it."""
+    """The second device's load_today arrives a poll later: unbound in both records until then, bound in both after."""
     client, sn, other = _two_device_client()
     del client.device_energy[other]["load_today"]
+    assert all("load_today" not in entities for entities in _record_entities(client).values())
     client.device_energy[other]["load_today"] = 3.0
     entities = _record_entities(client)
     assert all("load_today" in entities[serial] for serial in (sn, other)), entities
@@ -3104,6 +3105,43 @@ def test_accept_growatt_partial_counters_not_summed():
     assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
 
 
+def test_accept_growatt_user_total_kept_when_a_device_lacks_it():
+    """[Growatt] SPH456 reports no load_today and apps.yaml names the house's own load_today: it is kept, as before, not deleted."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"load_today": ["sensor.house_load_today"]}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml, missing={"SPH456": ["load_today"]})
+    assert base.args.get("load_today") == ["sensor.house_load_today"], base.args.get("load_today")
+    assert "load_today" in client._automatic_options()["skip_settings"], client._automatic_options()
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it():
+    """[Growatt] load_today bound for both devices stays bound through a poll where SPH456 omits it, and is no longer skipped once it returns."""
+    base, client, lines = _growatt_site()
+    bound = ["sensor.predbat_growatt_sph123_load_today", "sensor.predbat_growatt_sph456_load_today"]
+    assert base.args["load_today"] == bound, base.args.get("load_today")
+    # A poll without batteryList: SPH456's load_today goes missing; run() updates the options before filing the report
+    del client.device_energy["SPH456"]["load_today"]
+    client._refresh_automatic_options()
+    client.refresh_discovery()
+    assert base.args.get("load_today") == bound, base.args.get("load_today")
+    client.device_energy["SPH456"]["load_today"] = 3.0
+    client._refresh_automatic_options()
+    client.refresh_discovery()
+    assert base.args.get("load_today") == bound and "load_today" not in client._automatic_options()["skip_settings"], (base.args.get("load_today"), client._automatic_options())
+
+
+def test_accept_growatt_single_export_limit_two_devices_checker_quiet():
+    """[Growatt] A single export_limit value in apps.yaml is the user's for every inverter: kept whole, and no Warn for the second slot."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": 3000}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml)
+    assert base.args["export_limit"] == 3000, base.args.get("export_limit")
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
 def test_accept_growatt_hand_written_cloud_slot_warns():
     """[Growatt] A hand-written GrowattCloud slot naming no serial of these devices is kept, and one Warn names it."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GrowattCloud"], "charge_limit": ["number.my_growatt_charge_soc"]}
@@ -3247,6 +3285,9 @@ def run_growatt_tests(my_predbat):
         ("accept_user_export_limit", test_accept_growatt_user_export_limit_wins),
         ("accept_ignore_pv", test_accept_growatt_ignore_pv),
         ("accept_partial_counters", test_accept_growatt_partial_counters_not_summed),
+        ("accept_user_total_kept", test_accept_growatt_user_total_kept_when_a_device_lacks_it),
+        ("accept_bound_total_kept_through_poll", test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it),
+        ("accept_single_export_limit_quiet", test_accept_growatt_single_export_limit_two_devices_checker_quiet),
         ("accept_hand_written_slot_warns", test_accept_growatt_hand_written_cloud_slot_warns),
         ("accept_hand_slot_serial_taken_over", test_accept_growatt_hand_written_slot_naming_the_serial_taken_over),
         ("checker_warns_on_difference", test_growatt_checker_warns_on_difference),
