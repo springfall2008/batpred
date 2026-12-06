@@ -40,44 +40,29 @@ import io
 from io import StringIO
 import hashlib
 import copy
-from ruamel.yaml import YAML
-from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from web_helper import (
-    get_header_html,
-    get_plan_css,
-    get_plan_renderer_js,
-    get_editor_js,
-    get_editor_css,
-    get_log_css,
-    get_charts_css,
-    get_apps_css,
-    get_html_config_css,
-    get_apps_js,
-    get_apps_filter_js,
-    get_filter_css,
-    get_components_css,
-    get_discovery_css,
-    get_entity_modal_css,
-    get_component_edit_modal_css,
-    get_entity_modal_js,
-    get_component_edit_modal_js,
-    get_discovery_modal_js,
-    get_logfile_js,
-    get_entity_toggle_js,
-    get_entity_control_css,
-    get_entity_css,
-    get_entity_js,
-    get_refresh_inverter_js,
-    get_restart_button_js,
-    get_browse_css,
-    get_entity_detailed_row_js,
-    get_internals_css,
-    get_kraken_key_page_html,
-    get_internals_js,
-    get_dashboard_css,
-    get_dashboard_collapsible_js,
-)
+
+class LazyWebHelper:
+    """
+    Stands in for the web_helper module until a page first needs one of its HTML, CSS or JavaScript builders.
+
+    web_helper is almost all page text (hundreds of kilobytes of string literals), so importing it when the web
+    server starts holds that text in memory for a Predbat nobody has opened a page on. Looking an attribute up on
+    this object imports the module on the first call and returns the real function from then on.
+    """
+
+    def __getattr__(self, name):
+        """
+        Return the named builder from web_helper, importing the module the first time it is asked for
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        import web_helper as helper_module
+
+        return getattr(helper_module, name)
+
+
+web_helper = LazyWebHelper()
 
 from utils import (
     strptime_aware,
@@ -99,6 +84,7 @@ from utils import (
     log_line_included,
     predbat_log_file_prev,
     is_secret_key,
+    PackedRates,
 )
 from utils import is_data_numerical, ROOT_YAML_KEY, SECRET_MASK, YAML_DUMP_WIDTH, parse_yaml_path, resolve_nested_yaml_value, update_nested_yaml_value  # noqa: F401 - re-exported: moved to utils.py, agent_tools.py/chat_tools.py must not import from web.py
 from const import (
@@ -125,18 +111,97 @@ from const import (
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
+PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION_DISPLAY
 from component_base import ComponentBase
-from config import APPS_SCHEMA
+from config import APPS_SCHEMA, CONFIG_ITEMS
 from battery_curve import charge_day
 from battery_rate_grid import rate_grid_curve, rate_grid_table
 from compare import check_compare_list
 import debug_history
-from web_annual import AnnualPage
-from web_chat import WebChat
 from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboard_body
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
-from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_TIME_OFFSETS
+from web_theme import WebTheme
+from web_house import WebHouse
+from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
+
+
+def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every call site reads as before
+    """
+    Build a ruamel.yaml parser, importing ruamel only when the first one is needed.
+    Only the apps.yaml editor and the discovery download use it, so a Predbat that never serves those pages never loads ruamel.
+    """
+    from ruamel.yaml import YAML as RuamelYAML
+
+    return RuamelYAML(*args, **kwargs)
+
+
+class LazyPage:
+    """
+    Stands in for a web page object (the annual and chat pages) until a request first needs it.
+
+    The page's module, and everything that module imports, is loaded by the factory on first use rather than when the web
+    server starts, so a Predbat nobody opens those pages on never holds that code in memory.
+    """
+
+    def __init__(self, factory):
+        """
+        Keep the factory that builds the real page; nothing is imported or built yet
+        """
+        self._factory = factory
+        self._page = None
+
+    def loaded(self):
+        """
+        Return True once the real page has been built
+        """
+        return self._page is not None
+
+    def get(self):
+        """
+        Return the real page, building it (and importing its module) on the first call
+        """
+        if self._page is None:
+            self._page = self._factory()
+        return self._page
+
+    def __getattr__(self, name):
+        """
+        Route handlers (html_*) come back as coroutine functions that build the page on their first request,
+        so aiohttp can register them as routes without the page existing; any other attribute builds the page now
+        """
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name.startswith("html_"):
+
+            async def handler(request):
+                """
+                Hand the request to the real page's handler of the same name
+                """
+                return await getattr(self.get(), name)(request)
+
+            handler.__name__ = name
+            return handler
+        return getattr(self.get(), name)
+
+
+def make_annual_page(web_interface):
+    """
+    Build the annual page, importing web_annual (and the annual engine behind it) only now
+    """
+    from web_annual import AnnualPage
+
+    return AnnualPage(web_interface)
+
+
+def make_chat_page(web_interface):
+    """
+    Build the chat page, importing web_chat (and the chat agent and its tools behind it) only now
+    """
+    from web_chat import WebChat
+
+    return WebChat(web_interface)
+
 
 # How many of the newest debug-history snapshots the dashboard's one-click archive bundles.
 # debug_history_count reaches 500 since #5070 and the archive is built in memory, so this is the
@@ -144,9 +209,174 @@ from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, 
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
+class UIFileResponse(web.FileResponse):
+    """Keep compressed UI files safe for persistent ingress connections."""
+
+    async def _start_compression(self, request):
+        """Avoid compressed trailers on responses that must have no body."""
+        # aiohttp otherwise writes an empty compressed stream after the 304/HEAD headers.
+        if request.method != "HEAD" and self.status != 304:
+            await super()._start_compression(request)
+
+
+def _optional_float(value):
+    """Return a finite float for an optional Home Assistant value, otherwise None."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if result == result and abs(result) != float("inf") else None
+
+
+def _apps_schema_value(spec):
+    """Convert one Predbat validation spec to JSON Schema."""
+    scalar_types = {
+        "none": {"type": "null"},
+        "integer": {"type": "integer"},
+        "float": {"type": "number"},
+        "string": {"type": "string"},
+        "boolean": {"type": "boolean"},
+        "dict": {"type": "object"},
+        "sensor": {"type": ["string", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
+        "integer_list": {"type": ["integer", "array"], "items": {"type": "integer"}},
+        "float_list": {"type": ["number", "array"], "items": {"type": "number"}},
+        "string_list": {"type": ["string", "array"], "items": {"type": "string"}},
+        "boolean_list": {"type": ["boolean", "array"], "items": {"type": "boolean"}},
+        "dict_list": {"type": ["object", "array"], "items": {"type": "object"}},
+        "sensor_list": {"type": ["string", "number", "boolean", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
+        "int_float_dict": {"type": "object", "additionalProperties": {"type": "number"}},
+    }
+    choices = [copy.deepcopy(scalar_types[item]) for item in spec.get("type", "string").split("|") if item in scalar_types]
+    if "entries" in spec:
+        for choice in choices:
+            if "items" not in choice:
+                choice["items"] = copy.deepcopy(choice)
+                choice["type"] = [choice["type"], "array"]
+    if spec.get("or_auto"):
+        choices.append({"const": "auto"})
+    schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
+    if spec.get("allowed"):
+        schema = {"enum": spec["allowed"]}
+    if "min" in spec:
+        schema["minimum"] = spec["min"]
+    if "max" in spec:
+        schema["maximum"] = spec["max"]
+    return schema
+
+
+def build_apps_json_schema():
+    """Build the editor JSON Schema for a Predbat apps.yaml file."""
+    properties = {
+        "module": {"type": "string", "const": "predbat", "description": "AppDaemon module to load for this app. Predbat must use the value 'predbat'."},
+        "class": {"type": "string", "const": "PredBat", "description": "Python application class AppDaemon starts. Predbat must use the value 'PredBat'."},
+        "dependencies": {"type": "array", "items": {"type": "string"}, "description": "Names of other AppDaemon apps that must finish starting before Predbat is initialised."},
+        "prefix": {
+            "type": "string",
+            "default": "predbat",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "description": "Prefix added to every Home Assistant entity Predbat creates. Change it only when running multiple instances; use lowercase letters, numbers and underscores.",
+        },
+        "timezone": {"type": "string", "default": "Europe/London", "description": "IANA timezone used to align tariffs, forecasts and plan times, for example Europe/London."},
+        "template": {"type": "boolean", "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
+    }
+    config_by_name = {item.get("name"): item for item in CONFIG_ITEMS if item.get("name")}
+    for name, spec in APPS_SCHEMA.items():
+        value_schema = _apps_schema_value(spec)
+        value_schema["description"] = spec["description"]
+        properties[name] = value_schema
+
+    for name, item in config_by_name.items():
+        value_schema = properties.get(name)
+
+        if value_schema is None:
+            item_type = item.get("type")
+            if item_type == "switch":
+                value_schema = {"type": "boolean"}
+            elif item_type == "input_number":
+                value_schema = {"type": "number"}
+            elif item_type == "select":
+                value_schema = {"type": "string"}
+            else:
+                continue
+
+            properties[name] = value_schema
+
+        # Prefer the proper CONFIG_ITEMS description
+        if item.get("description"):
+            value_schema["description"] = item["description"]
+        elif not value_schema.get("description"):
+            value_schema["description"] = item.get(
+                "friendly_name",
+                name.replace("_", " ").capitalize(),
+            )
+
+        if "min" in item:
+            value_schema["minimum"] = item["min"]
+        if "max" in item:
+            value_schema["maximum"] = item["max"]
+        if isinstance(item.get("options"), list):
+            value_schema["enum"] = list(item["options"])
+            if "default" in item and item["default"] not in value_schema["enum"]:
+                value_schema["enum"].append(item["default"])
+        if isinstance(item.get("default"), (str, int, float, bool, list, dict)):
+            value_schema["default"] = item["default"]
+
+    # PredHeat already owns these entity mappings. Describing the nested keys
+    # here lets the editor offer the same Home Assistant entity autocomplete inside
+    # the predheat block instead of encouraging duplicate Overview settings.
+    properties["predheat"].update(
+        {
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["gas", "pump"],
+                    "description": "Heating-system type modelled by PredHeat. Pump mode also enables the Overview ASHP card.",
+                },
+                "weather": {
+                    "type": "string",
+                    "x-ha-entity": True,
+                    "description": "Home Assistant weather entity used by PredHeat and by Overview for current conditions and weather effects.",
+                },
+                "heating_energy": {
+                    "type": "string",
+                    "x-ha-entity": True,
+                    "description": "Cumulative heating-energy entity used by PredHeat to calculate today's ASHP energy for Overview.",
+                },
+            },
+            "additionalProperties": True,
+        }
+    )
+
+    # Only the AppDaemon loader keys must be written in the file. APPS_SCHEMA "required" items such as
+    # load_today are often bound at runtime by a cloud integration (GE Cloud, Fox, Solis, ...), so their
+    # templates omit them; the engine checks those after binding and only warns.
+    required = ["module", "class"]
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://predbat.local/apps.schema.json",
+        "title": "Predbat apps.yaml",
+        "type": "object",
+        "properties": {"pred_bat": {"$ref": "#/$defs/predbatApp"}},
+        "required": ["pred_bat"],
+        "additionalProperties": True,
+        "$defs": {
+            "predbatApp": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": True,
+            }
+        },
+    }
+
+
 # The /entity history table has a row per half hour, each expanding to the 5-minute slots inside it
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
+
+# Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
+# no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
+CHART_TOOLBAR_ROW_PX = 32
 
 # Where the Components page's discovery pop-up shows each record container (coordinator.CONTAINER_SPEC)
 # and sub-record (SECTION_SPEC): in the at-a-glance summary, in this order, or only in the folded full
@@ -154,7 +384,7 @@ HISTORY_TABLE_SLOT_MINUTES = 5
 # A container this page has never been told about still reaches the summary (see
 # _discovery_glance_html), but test_component_discovery_places_every_container fails until it is placed.
 DISCOVERY_GLANCE_CONTAINERS = ("hardware_ids", "account_ids", "info", "ratings", "coverage", "tariff", "capabilities")
-DISCOVERY_FOLDED_CONTAINERS = ("entities",)
+DISCOVERY_FOLDED_CONTAINERS = ("entities", "extra_entities")
 
 # Status-map entries (Coordinator._component_status) for a component with nothing to show, in words:
 # the short form for a card's Discovery line, and a sentence for the pop-up. A load_error entry is filed
@@ -500,8 +730,15 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/discovery",
     "/browse",
     "/internals",
+    "/api/apps_schema",
+    "/api/apps_yaml",
+    "/api/config",
+    "/api/components",
+    "/api/discovery",
+    "/api/browse",
     "/api/internals",
     "/kraken_key",
+    "/ui/kraken_key",
     "/download",
     "/debug_",
 )
@@ -530,8 +767,10 @@ class WebInterface(ComponentBase):
         # Plugin registration system
         self.registered_endpoints = []
 
-        self.annual_page = AnnualPage(self)
-        self.chat_page = WebChat(self)
+        self.annual_page = LazyPage(lambda: make_annual_page(self))
+        self.chat_page = LazyPage(lambda: make_chat_page(self))
+        self.theme_page = WebTheme(self)
+        self.house_page = WebHouse(self)
 
     def web_auth_enabled(self):
         """Return True when a web username or password is configured, so the login gate is active."""
@@ -717,6 +956,7 @@ class WebInterface(ComponentBase):
         app.router.add_post("/chat/rename", self.chat_page.html_chat_rename)
         app.router.add_post("/chat/delete", self.chat_page.html_chat_delete)
         app.router.add_get("/chat/history", self.chat_page.html_chat_history)
+        app.router.add_post("/chat/system-context", self.chat_page.html_chat_system_context)
         app.router.add_post("/chat/send", self.chat_page.html_chat_send)
         app.router.add_get("/chat/stream", self.chat_page.html_chat_stream)
         app.router.add_post("/chat/confirm", self.chat_page.html_chat_confirm)
@@ -739,21 +979,22 @@ class WebInterface(ComponentBase):
         else:
             app = web.Application()
         app.router.add_get("/", self.html_default)
-        app.router.add_get("/plan", self.html_plan)
+        app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
         app.router.add_get("/apps", self.html_apps)
         app.router.add_post("/apps", self.html_apps_post)
         app.router.add_get("/apps_value", self.html_apps_value)
-        app.router.add_get("/charts", self.html_charts)
+        app.router.add_get("/charts", self.html_charts_legacy)
         app.router.add_get("/config", self.html_config)
         app.router.add_get("/entity", self.html_entity)
         app.router.add_post("/entity", self.html_entity_post)
         app.router.add_post("/config", self.html_config_post)
-        app.router.add_get("/dash", self.html_dash)
+        app.router.add_get("/dash", self.html_dash_legacy)
         app.router.add_post("/dash", self.html_dash_post)
         app.router.add_get("/dash_content", self.html_dash_content)
         app.router.add_get("/components", self.html_components)
         app.router.add_get("/discovery", self.html_discovery)
+        app.router.add_get("/api/discovery", self.html_api_discovery)
         app.router.add_get("/component_discovery", self.html_component_discovery)
         app.router.add_get("/component_entities", self.html_component_entities)
         app.router.add_post("/component_restart", self.html_component_restart)
@@ -777,28 +1018,43 @@ class WebInterface(ComponentBase):
         app.router.add_post("/plan_override", self.html_plan_override)
         app.router.add_post("/rate_override", self.html_rate_override)
         app.router.add_post("/restart", self.html_restart)
+        app.router.add_post("/api/restart", self.html_restart)
         app.router.add_post("/inverter_refresh", self.html_inverter_refresh)
         app.router.add_get("/api/state", self.html_api_get_state)
         app.router.add_get("/api/ping", self.html_api_ping)
         app.router.add_post("/api/state", self.html_api_post_state)
         app.router.add_post("/api/service", self.html_api_post_service)
         app.router.add_get("/api/plan_data", self.html_api_plan_data)
+        app.router.add_get("/api/chart_data", self.html_api_chart_data)
+        app.router.add_get("/api/compare", self.html_api_compare)
+        app.router.add_get("/api/apps_schema", self.html_api_apps_schema)
+        app.router.add_get("/api/apps_yaml", self.html_api_apps_yaml)
+        app.router.add_post("/api/apps_yaml", self.html_api_apps_yaml_post)
         app.router.add_get("/api/plan_history", self.html_api_plan_history)
         app.router.add_get("/api/log", self.html_api_get_log)
         app.router.add_get("/api/entities", self.html_api_get_entities)
+        app.router.add_get("/api/config", self.html_api_config)
+        app.router.add_post("/api/config", self.html_config_post)
+        app.router.add_get("/api/components", self.html_api_components)
+        app.router.add_get("/api/browse", self.html_api_browse)
         app.router.add_post("/api/login", self.html_api_login)
         app.router.add_get("/browse", self.html_browse)
         app.router.add_get("/download", self.html_download_file)
         app.router.add_get("/images/{filename}", self.html_logo_image)
         app.router.add_get("/internals", self.html_internals)
         app.router.add_get("/api/internals", self.html_api_internals)
+        app.router.add_get("/api/internals/threads", self.html_api_internals_threads)
         app.router.add_get("/api/internals/download", self.html_api_internals_download)
         app.router.add_get("/kraken_key", self.html_kraken_key)
         app.router.add_post("/api/kraken_key", self.html_api_kraken_key)
         app.router.add_get("/api/status", self.html_api_get_status)
+        app.router.add_post("/api/dashboard_control", self.html_api_dashboard_control)
+        app.router.add_get("/api/power_flow", self.html_api_power_flow)
+        app.router.add_get("/overview", self.html_dash_legacy)
         app.router.add_get("/metrics", metrics_handler)
         app.router.add_get("/metrics/json", metrics_json_handler)
         app.router.add_get("/metrics_dashboard", self.html_metrics_dashboard)
+        self._register_modern_ui_routes(app)
 
         # Notify plugin system that web interface is ready
         if hasattr(self.base, "plugin_system") and self.base.plugin_system:
@@ -831,7 +1087,9 @@ class WebInterface(ComponentBase):
         # orphaned - burning a CPU core for up to several minutes with nothing left
         # tracking it - while the fresh AnnualPage created on the next start() reports
         # idle and would happily let a second run be started alongside it.
-        await self.annual_page.job.cancel()
+        # A page nobody opened has no job to cancel, and must not be built just to find that out.
+        if self.annual_page.loaded():
+            await self.annual_page.job.cancel()
         await runner.cleanup()
 
         self.api_started = False
@@ -1303,7 +1561,7 @@ class WebInterface(ComponentBase):
             <span id="inverterRefreshStatus" style="font-size: 13px; color: #666;"></span>
         </div>
         """
-        text += get_refresh_inverter_js()
+        text += web_helper.get_refresh_inverter_js()
         text += self.get_power_flow_diagram()
 
         # Text description of the plan
@@ -1647,10 +1905,10 @@ class WebInterface(ComponentBase):
             </form>
         </div>"""
         # CSS
-        text += get_entity_css()
+        text += web_helper.get_entity_css()
 
         # Add JavaScript and CSS for entity list and search (with attribute selection support)
-        text += get_entity_js(selected_entities_json, entity_attributes_json)
+        text += web_helper.get_entity_js(selected_entities_json, entity_attributes_json)
 
         if entity_selections:
             # Group entities by unit of measurement
@@ -1799,7 +2057,7 @@ class WebInterface(ComponentBase):
 </script>"""
 
                 # Add JavaScript for toggling detail rows
-                text += get_entity_detailed_row_js()
+                text += web_helper.get_entity_detailed_row_js()
         else:
             text += "<h2>Select one or more entities</h2>\n"
 
@@ -1881,7 +2139,7 @@ class WebInterface(ComponentBase):
         html = '<div class="entity-edit-container" style="margin-top: 15px; padding: 15px; border: 1px solid var(--border-color, #ddd); border-radius: 5px; background-color: var(--background-secondary, #f9f9f9);">'
 
         # Add CSS for dark mode support
-        html += get_entity_control_css()
+        html += web_helper.get_entity_control_css()
 
         html += f'<form method="post" action="./entity" style="display: flex; align-items: center; gap: 10px;">'
         html += f'<input type="hidden" name="entity_id" value="{entity_id}">'
@@ -1897,7 +2155,7 @@ class WebInterface(ComponentBase):
             html += f"</div>"
 
             # Add JavaScript for toggle functionality
-            html += get_entity_toggle_js()
+            html += web_helper.get_entity_toggle_js()
 
         elif control_type == "number":
             min_val = self.get_state_wrapper(entity_id=entity_id, attribute="min", default=None)
@@ -1948,7 +2206,7 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
@@ -1984,10 +2242,14 @@ class WebInterface(ComponentBase):
         """
         midnight_str = (self.midnight_utc + timedelta(days=1)).strftime(TIME_FORMAT)
         text = ""
+        # ApexCharts draws its toolbar (zoom, selection, pan, reset, menu) absolutely positioned at the top right of
+        # the chart, in the same band as the top legend, and reserves no room for it: once the legend's long
+        # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
+        # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
+        # of its own above the legend at every width, and the zoom controls stay available.
+        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 if (width < 600) {
@@ -2010,6 +2272,9 @@ var options = {
     height: height,
     animations: {
         enabled: false
+    },
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
     }
   },
   span: {
@@ -2017,9 +2282,7 @@ var options = {
   },
 """
         else:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 width = width / 3 * 2;
@@ -2040,7 +2303,10 @@ var options = {
   chart: {
     type: 'line',
     width: width,
-    height: height
+    height: height,
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
+    }
   },
   span: {
     start: 'day'
@@ -2203,6 +2469,8 @@ var options = {
         text += "  var wrapper = document.createElement('div');\n"
         text += "  wrapper.appendChild(heading);\n"
         text += "  container.parentNode.insertBefore(wrapper, container);\n"
+        # The empty row the toolbar is lifted into (see chart_toolbar_row_px above)
+        text += "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
@@ -2653,21 +2921,275 @@ chart.render();
 
     async def html_api_get_status(self, request):
         """
-        Get current Predbat status (calculating state and battery info)
+        Get current Predbat dashboard status.
+
+        This endpoint provides the live operational state used by the dashboard.
+        Existing fields are retained for backwards compatibility.
         """
         try:
+            # Existing calculation state
             calculating = self.get_arg("active", False)
+
             if self.base.update_pending:
                 calculating = True
 
+            # Existing battery HTML used by the legacy dashboard
             battery_icon = self.get_battery_status_icon()
 
-            status_data = {"calculating": calculating, "battery_html": battery_icon}
+            # Predbat status entity
+            status_entity = self.prefix + ".status"
+
+            status = self.get_state_wrapper(status_entity, default="Unknown")
+
+            detail = self.get_state_wrapper(status_entity, attribute="detail", default="")
+
+            last_updated = self.get_state_wrapper(status_entity, attribute="last_updated", default=None)
+
+            # Time Predbat was last started
+            last_started = self.get_state_wrapper(self.prefix + ".last_started", default=None)
+
+            # Current operating mode
+            mode = self.get_arg("mode", "")
+
+            # Dashboard controls
+            debug_enable = self.get_arg("debug_enable", False)
+
+            read_only = self.get_arg("set_read_only", False)
+
+            predbat_active, _ = self.get_ha_config("active", None)
+
+            update_entity = "update.predbat_version"
+            updating = self.get_state_wrapper(update_entity, attribute="in_progress", default=False) is True
+            update_available = self.get_state_wrapper(update_entity, default="off") == "on"
+            latest_version = self.get_state_wrapper(update_entity, attribute="latest_version", default=None)
+            if latest_version in (None, "", "unknown", "unavailable", "check HACS"):
+                latest_version = None
+
+            # Configuration health
+            config_errors = len(self.arg_errors)
+
+            status_data = {
+                # Existing API fields
+                "calculating": calculating,
+                "updating": updating,
+                "battery_html": battery_icon,
+                # Dashboard status
+                "status": status,
+                "detail": detail,
+                "last_updated": last_updated,
+                "last_started": last_started,
+                "version": THIS_VERSION_DISPLAY,
+                "latest_version": latest_version,
+                "update_available": update_available,
+                # Predbat configuration
+                "mode": mode,
+                "debug_enable": debug_enable,
+                "read_only": read_only,
+                "active": predbat_active,
+                "chat_enabled": self.chat_enabled(),
+                "load_ml_enabled": bool(self.base.get_arg("load_ml_enable", False)),
+                "predheat_enabled": bool(getattr(self.base, "predheat", None) and self.base.get_arg("predheat_enable", False)),
+                # Configuration health
+                "config_ok": config_errors == 0,
+                "config_errors": config_errors,
+            }
 
             return web.Response(content_type="application/json", text=json.dumps(status_data))
+
         except Exception as e:
             self.log("Error getting status: {}".format(e))
+
             return web.Response(status=500, content_type="application/json", text=json.dumps({"error": str(e)}))
+
+    async def html_api_dashboard_control(self, request):
+        """
+        Update a Predbat dashboard control.
+
+        This provides the React dashboard with a JSON API for the same
+        controls exposed by the legacy /dash page.
+
+        Supported controls:
+        - mode
+        - debug_enable
+        - set_read_only
+        - active
+        """
+        try:
+            data = await request.json()
+
+            control = data.get("control")
+            value = data.get("value")
+
+            # Mode is represented by a Home Assistant select entity.
+            if control == "mode":
+                if not isinstance(value, str):
+                    return web.json_response({"result": "error", "error": "Mode must be a string"}, status=400)
+
+                entity_id = f"select.{self.prefix}_mode"
+
+                await self.set_state_external(entity_id, value)
+
+            # The remaining dashboard controls are Home Assistant switches.
+            elif control in ["debug_enable", "set_read_only", "active"]:
+                if not isinstance(value, bool):
+                    return web.json_response({"result": "error", "error": "Switch value must be boolean"}, status=400)
+
+                entity_id = f"switch.{self.prefix}_{control}"
+
+                await self.set_state_external(entity_id, value)
+
+            else:
+                return web.json_response({"result": "error", "error": f"Unsupported control: {control}"}, status=400)
+
+            self.log(f"Dashboard control updated: {control} = {value}")
+
+            return web.json_response({"result": "ok", "control": control, "value": value})
+
+        except Exception as e:
+            self.log(f"ERROR: Failed to update dashboard control: {str(e)}")
+
+            return web.json_response({"result": "error", "error": str(e)}, status=500)
+
+    async def html_api_power_flow(self, request):
+        """
+        Return live power-flow and Overview data for the React dashboard.
+
+        Uses the same values and sign conventions as the legacy SVG diagram so
+        the React UI does not have to reinterpret inverter data. Optional
+        Overview entities resolve here so the browser never needs Home
+        Assistant credentials.
+        """
+        try:
+            grid_power = self.base.grid_power
+            battery_power = self.base.battery_power
+            pv_power = self.base.pv_power
+            load_power = self.base.load_power
+
+            # Car charging is handled the same way as the legacy power-flow view.
+            car_configured = self.base.car_charging_power_configured
+            car_power = self.base.car_charging_power
+            car_inside_clamp = self.base.car_energy_reported_load
+            house_power = max(0, load_power - car_power) if car_configured and car_inside_clamp else load_power
+
+            sun_state = self.get_state_wrapper(entity_id="sun.sun", default=None)
+            predheat_config = self.get_arg("predheat", default={}, indirect=False)
+            if not isinstance(predheat_config, dict):
+                predheat_config = {}
+            weather_entity = predheat_config.get("weather") or self.get_arg("weather", default=None, indirect=False) or "weather.forecast_home"
+            weather_state = self.get_state_wrapper(entity_id=weather_entity, default=None)
+            weather_temperature = _optional_float(self.get_state_wrapper(entity_id=weather_entity, attribute="temperature", default=None))
+            weather_temperature_unit = self.get_state_wrapper(entity_id=weather_entity, attribute="temperature_unit", default="")
+            weather = None
+            if weather_state not in (None, "unknown", "unavailable") or weather_temperature is not None:
+                weather = {
+                    "state": weather_state,
+                    "temperature": weather_temperature,
+                    "temperature_unit": weather_temperature_unit or "",
+                }
+
+            pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
+
+            car_status_values = self.get_arg("car_charging_status", default=[])
+            if not car_status_values:
+                car_status_values = self.get_arg("car_charging_planned", default=[])
+            if not isinstance(car_status_values, list):
+                car_status_values = [car_status_values] if car_status_values else []
+            car_status = next((str(value) for value in car_status_values if value not in (None, "unknown", "unavailable")), None)
+
+            car_soc = _optional_float(self.get_arg("car_charging_soc", default=None, index=0))
+
+            car_energy_values = self.get_arg("car_charging_energy", default=[])
+            if not isinstance(car_energy_values, list):
+                car_energy_values = [car_energy_values] if car_energy_values else []
+            resolved_car_energy = [_optional_float(value) for value in car_energy_values]
+            car_energy_today = sum(value for value in resolved_car_energy if value is not None) if any(value is not None for value in resolved_car_energy) else None
+            if car_energy_today is None and getattr(self.base, "car_charging_energy", None):
+                car_energy_today = sum(self.base.get_from_incrementing(self.base.car_charging_energy, minute) for minute in range(self.base.minutes_now + 1))
+
+            ashp = None
+            predheat_is_pump = bool(predheat_config) and str(predheat_config.get("mode", "pump")).lower() == "pump"
+            ashp_enabled = predheat_is_pump
+            if "ashp_enable" in self.base.args:
+                ashp_enabled = self.get_arg("ashp_enable", default=False, indirect=False)
+            if ashp_enabled:
+                ashp_power_entity = self.get_arg("ashp_power", default=None, indirect=False)
+                ashp_status_entity = self.get_arg("ashp_status", default=None, indirect=False)
+                internal_temperature_entity = self.get_arg("internal_temperature", default=None, indirect=False)
+                ashp_energy_entity = self.get_arg("heat_energy", default=None, indirect=False)
+                if not ashp_energy_entity:
+                    ashp_energy_entity = self.get_arg("ashp_energy_today", default=None, indirect=False)
+                ashp_power = None
+                ashp_status = None
+                ashp_energy = None
+                internal_temperature = None
+
+                if ashp_power_entity:
+                    ashp_power = _optional_float(self.get_state_wrapper(entity_id=ashp_power_entity, default=None, required_unit="W"))
+                if ashp_status_entity:
+                    status_value = self.get_state_wrapper(entity_id=ashp_status_entity, default=None)
+                    if status_value not in (None, "unknown", "unavailable"):
+                        ashp_status = str(status_value)
+                if ashp_energy_entity:
+                    ashp_energy = _optional_float(self.get_state_wrapper(entity_id=ashp_energy_entity, default=None, required_unit="kWh"))
+                elif predheat_is_pump:
+                    ashp_energy = _optional_float(getattr(getattr(self.base, "predheat", None), "heat_energy_today", None))
+
+                if predheat_is_pump:
+                    predheat_internal_temperature = getattr(getattr(self.base, "predheat", None), "internal_temperature", None)
+                    if isinstance(predheat_internal_temperature, dict):
+                        internal_temperature = _optional_float(predheat_internal_temperature.get(0))
+
+                if internal_temperature is None and internal_temperature_entity:
+                    internal_temperature = _optional_float(self.get_state_wrapper(entity_id=internal_temperature_entity, default=None))
+
+                ashp = {"power": ashp_power, "status": ashp_status, "energy_today": ashp_energy, "internal_temperature": internal_temperature}
+
+            # Match the existing diagram's direction thresholds/sign conventions.
+            grid_importing = grid_power <= -10
+            battery_discharging = battery_power >= 10
+            battery_charging = battery_power <= -10
+            pv_generating = pv_power > 0
+
+            return web.json_response(
+                {
+                    "grid_power": grid_power,
+                    "updated_at": self.base.power_flow_updated_at,
+                    "battery_power": battery_power,
+                    "pv_power": pv_power,
+                    "load_power": load_power,
+                    "house_power": house_power,
+                    "soc_percent": self.base.soc_percent,
+                    "grid_importing": grid_importing,
+                    "battery_charging": battery_charging,
+                    "battery_discharging": battery_discharging,
+                    "pv_generating": pv_generating,
+                    "sun_state": sun_state,
+                    "currency_symbols": self.currency_symbols,
+                    "pv_forecast_today": pv_forecast_today,
+                    "totals": {
+                        "load_today": _optional_float(getattr(self.base, "load_minutes_now", None)),
+                        "pv_today": _optional_float(getattr(self.base, "pv_today_now", None)),
+                        "import_today": _optional_float(getattr(self.base, "import_today_now", None)),
+                        "export_today": _optional_float(getattr(self.base, "export_today_now", None)),
+                        "cost_today": _optional_float(getattr(self.base, "cost_today_sofar", None)) or 0,
+                    },
+                    "weather": weather,
+                    "car": {
+                        "configured": car_configured,
+                        "power": car_power,
+                        "inside_clamp": car_inside_clamp,
+                        "charging": car_configured and car_power >= 10,
+                        "status": car_status,
+                        "soc": car_soc,
+                        "energy_today": car_energy_today,
+                    },
+                    "ashp": ashp,
+                }
+            )
+
+        except Exception as e:
+            self.log(f"ERROR: Failed to get power-flow data: {str(e)}")
+            return web.json_response({"error": str(e)}, status=500)
 
     async def html_api_ping(self, request):
         """
@@ -2727,6 +3249,14 @@ chart.render();
 
         # Get JSON data (with timestamps embedded in the JSON)
         plan_json = self.get_state_wrapper(entity_id=plan_entity, attribute="raw", default=None)
+        if plan_json:
+            # Work on our own copy rather than modifying the
+            # object returned from Home Assistant state.
+            plan_json = dict(plan_json)
+
+            plan_json["car_charging_from_battery"] = bool(getattr(self.base, "car_charging_from_battery", True))
+
+            plan_json["car_energy_reported_load"] = bool(getattr(self.base, "car_energy_reported_load", False))
         plan_timestamp = plan_json.get("timestamp", None) if plan_json else None
 
         yesterday_json = self.get_state_wrapper(entity_id=yesterday_entity, attribute="json", default=None)
@@ -2834,6 +3364,12 @@ chart.render();
 
     async def html_plan(self, request):
         """
+        Serve the classic plan interface.
+        """
+        return await self.html_plan_legacy(request)
+
+    async def html_plan_legacy(self, request):
+        """
         Return the Predbat plan as an HTML page with client-side JSON rendering
         """
         self.default_page = "./plan"
@@ -2842,7 +3378,7 @@ chart.render();
         text = self.get_header("Predbat Plan", refresh=5 * 60)  # Set a long refresh interval just in case, but JS will handle it
 
         # Add CSS
-        text += get_plan_css()
+        text += web_helper.get_plan_css()
 
         # Add warning/error divs
         text += '<div id="staleWarning" style="display:none; padding:10px; background:#fff3cd; color:#856404; border:1px solid #ffc107; margin-bottom:10px;">&#9888;&#65039; Plan data is stale</div>'
@@ -2919,7 +3455,7 @@ chart.render();
         text += "</script>"
 
         # Include renderer JavaScript (which declares newestDataTimestamp variable)
-        text += get_plan_renderer_js()
+        text += web_helper.get_plan_renderer_js()
 
         # Initialise newestDataTimestamp from the initial data loaded, and start automatic updates
         text += "<script>"
@@ -2935,6 +3471,18 @@ chart.render();
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    async def html_dash_legacy_direct(self, request):
+        """
+        Emergency/direct access to the legacy dashboard.
+        """
+        return await self.html_dash_legacy(request)
+
+    async def html_plan_legacy_direct(self, request):
+        """
+        Emergency/direct access to the legacy plan.
+        """
+        return await self.html_plan_legacy(request)
 
     async def html_log(self, request):
         """
@@ -2966,7 +3514,7 @@ chart.render();
         # Remove refresh from header since we'll update dynamically
         text = self.get_header("Predbat Log", refresh=0)
         text += """<body>"""
-        text += get_log_css()
+        text += web_helper.get_log_css()
 
         if errors:
             active_all = ""
@@ -3019,7 +3567,7 @@ chart.render();
         text += "</table>"
 
         # Add JavaScript for dynamic updates
-        text += get_logfile_js(filter_type)
+        text += web_helper.get_logfile_js(filter_type)
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
@@ -3176,7 +3724,7 @@ chart.render();
             if "{" in value:
                 text = self.base.resolve_arg(arg, value, indirect=False, quiet=True)
                 if text is None:
-                    text = '<span style="background-color:#FFAAAA"> {} </p>'.format(value)
+                    text = '<span style="background-color:#FFAAAA"> {} </p>'.format(html_module.escape(value))
                 else:
                     text = self.render_type(arg, text, parent_path, row_counter)
             elif pat and (arg != "service") and not is_pure_string:
@@ -3190,13 +3738,13 @@ chart.render();
                     unit_of_measurement = self.get_state_wrapper(entity_id=entity_id, attribute="unit_of_measurement", default="")
 
                 if state is not None:
-                    text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(entity_id, value, state, unit_of_measurement)
+                    text = '<a href="./entity?entity_id={}">{}</a> = {}{}'.format(urllib.parse.quote(entity_id, safe=""), html_module.escape(value), html_module.escape(str(state)), html_module.escape(str(unit_of_measurement)))
                 else:
-                    text = '<span style="background-color:#FFAAAA"> {} = ?{} </span>'.format(value, unit_of_measurement)
+                    text = '<span style="background-color:#FFAAAA"> {} = ?{} </span>'.format(html_module.escape(value), html_module.escape(str(unit_of_measurement)))
             else:
-                text = str(value)
+                text = html_module.escape(str(value))
         else:
-            text = str(value)
+            text = html_module.escape(str(value))
         return text
 
     async def html_file(self, filename, data):
@@ -3326,11 +3874,15 @@ chart.render();
         if data:
             try:
                 data = mask_secret_yaml_text(data)
-            except Exception as e:
+            except Exception:
                 # Fail closed - serving the raw file because the parse failed is the leak this
                 # route exists to avoid. The unmasked download is still one click away.
-                self.log("Warn: Unable to redact apps.yaml for download: {}".format(e))
-                data = "# Predbat could not parse apps.yaml to redact it, so it has not been served.\n" "# Fix the YAML error, or use the unmasked download if you intend to share credentials.\n" "# Error: {}\n".format(e)
+                self.log("Warn: Unable to redact apps.yaml for download: invalid YAML")
+                data = (
+                    "# Predbat could not parse apps.yaml to redact it, so it has not been served.\n"
+                    "# Fix the YAML error, or use the unmasked download if you intend to share credentials.\n"
+                    "# Parser details were omitted because they may contain credentials.\n"
+                )
         return await self.html_file("apps_masked.yaml.txt", data)
 
     async def html_debug_apps_live(self, request):
@@ -3355,6 +3907,46 @@ chart.render();
             html_plan = None
         return await self.html_file("predbat_plan.html", html_plan)
 
+    def _register_modern_ui_routes(self, app):
+        """Mount modern pages and their assets alongside the classic interface."""
+        app.router.add_get("/api/theme", self.theme_page.get)
+        app.router.add_post("/api/theme", self.theme_page.post)
+        app.router.add_get("/api/house", self.house_page.get)
+        app.router.add_delete("/api/house", self.house_page.reset)
+        app.router.add_put("/api/house/positions", self.house_page.put_positions)
+        app.router.add_get("/api/house/image/{variant}", self.house_page.get_image)
+        app.router.add_put("/api/house/image/{variant}", self.house_page.put_image)
+        app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
+        app.router.add_get("/ui", self.html_modern_ui_redirect)
+        app.router.add_get("/ui/", self.html_modern_ui)
+        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
+            app.router.add_get("/ui/" + page, self.html_modern_ui)
+        app.router.add_get("/ui/{filename:predbat_ui[^/]*}", self.html_modern_ui_asset)
+
+    async def html_modern_ui_redirect(self, request):
+        """Keep relative assets and API calls anchored to the UI directory."""
+        return web.HTTPFound("./ui/", headers={"Cache-Control": "no-store"})
+
+    async def html_modern_ui(self, request):
+        """Serve the built React entry point for a modern UI page."""
+        return await self.html_modern_ui_asset(request, "predbat_ui.html")
+
+    async def html_modern_ui_asset(self, request, filename=None):
+        """Serve only flat, prefixed UI assets from the installation directory."""
+        filename = filename if filename is not None else request.match_info.get("filename", "")
+        if not re.fullmatch(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:html|js|css|webp|svg|png|woff2)", filename):
+            raise web.HTTPNotFound()
+        asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+        if os.path.islink(asset_path) or not os.path.isfile(asset_path):
+            if filename == "predbat_ui.html":
+                return web.Response(status=503, text="Modern web interface files are unavailable")
+            raise web.HTTPNotFound()
+        response = UIFileResponse(asset_path, headers={"Cache-Control": "no-cache"})
+        if filename.endswith((".html", ".js", ".css", ".svg")):
+            response.headers["Vary"] = "Accept-Encoding"
+            response.enable_compression()
+        return response
+
     async def html_dash_content(self, request):
         """
         Return just the dashboard body content for AJAX refresh (preserves scroll position)
@@ -3364,13 +3956,19 @@ chart.render();
 
     async def html_dash(self, request):
         """
+        Serve the classic dashboard interface.
+        """
+        return await self.html_dash_legacy(request)
+
+    async def html_dash_legacy(self, request):
+        """
         Render apps.yaml as an HTML page
         """
 
         self.default_page = "./dash"
         text = self.get_header("Predbat Dashboard", refresh=0)
-        text += get_dashboard_css()
-        text += get_dashboard_collapsible_js()
+        text += web_helper.get_dashboard_css()
+        text += web_helper.get_dashboard_collapsible_js()
         text += """
 <script>
 (function() {
@@ -3496,6 +4094,422 @@ chart.render();
             results.append((inverter.id, data))
         return results
 
+    def get_battery_chart_data(self, soc_kw_best=None):
+        """
+        Return the HTML for a chart
+        """
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        actual = {}
+        if self.base.soc_kwh_history:
+            history = self.base.soc_kwh_history
+            for minute in range(0, self.minutes_now, self.plan_interval_minutes):
+                minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
+                actual[minute_timestamp.strftime(TIME_FORMAT)] = history.get(self.minutes_now - minute, 0)
+        actual[now_str] = self.base.soc_kw
+
+        if soc_kw_best is None:
+            soc_kw_best = self.get_entity_results(self.prefix + ".soc_kw_best")
+
+        # Earlier plans' one- and eight-hour forecasts are shifted onto the
+        # instant they predicted, allowing a direct comparison with Actual.
+        soc_best_history = self.get_history_with_now_attrs(self.prefix + ".soc_kw_best", 7)
+        predicted_h1 = prune_today(history_attribute(soc_best_history, attributes=True, state_key="soc_h1"), self.now_utc, self.midnight_utc, prune=True, offset_minutes=60)
+        predicted_h8 = prune_today(history_attribute(soc_best_history, attributes=True, state_key="soc_h8"), self.now_utc, self.midnight_utc, prune=True, offset_minutes=60 * 8)
+
+        return {
+            "chart": "battery",
+            "ready": bool(soc_kw_best),
+            "generated_at": now_str,
+            "soc_max": self.base.soc_max,
+            "series": {
+                "actual": actual,
+                "optimized": soc_kw_best,
+                "base": self.get_entity_results(self.prefix + ".soc_kw"),
+                "base10": self.get_entity_results(self.prefix + ".soc_kw_base10"),
+                "optimized10": self.get_entity_results(self.prefix + ".soc_kw_best10"),
+                "predicted_h1": predicted_h1,
+                "predicted_h8": predicted_h8,
+                "charge_limit_base": self.get_entity_results(self.prefix + ".charge_limit_kw"),
+                "charge_limit_optimized": self.get_entity_results(self.prefix + ".best_charge_limit_kw"),
+                "export_limit_optimized": self.get_entity_results(self.prefix + ".best_export_limit_kw"),
+                "record": self.get_entity_results(self.prefix + ".record"),
+            },
+        }
+
+    def get_power_chart_data(self):
+        """Return Predbat's optimised power forecast for the modern chart."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        predicted_grid = self.get_entity_results(self.prefix + ".grid_power_best")
+        series = {
+            "battery": self.get_entity_results(self.prefix + ".battery_power_best"),
+            "solar": self.get_entity_results(self.prefix + ".pv_power_best"),
+            # Prediction stores import as positive, while Predbat's live power
+            # convention uses negative import and positive export. Normalise the
+            # chart API so forecast and live power use the same direction.
+            "grid": {timestamp: -value for timestamp, value in predicted_grid.items()},
+            "load": self.get_entity_results(self.prefix + ".load_power_best"),
+            # iBoost is published as cumulative energy. The frontend converts
+            # each interval's change to kW before drawing it on the power axis.
+            "iboost_energy": self.get_entity_results(self.prefix + ".iboost_best"),
+        }
+
+        return {
+            "chart": "power",
+            "ready": any(series[key] for key in ("battery", "solar", "grid", "load")),
+            "generated_at": now_str,
+            "series": series,
+        }
+
+    def get_cost_chart_data(self):
+        """Return actual and forecast cumulative costs for the modern chart."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        optimized = self.get_entity_results(self.prefix + ".best_metric")
+
+        return {
+            "chart": "cost",
+            "ready": bool(optimized),
+            "generated_at": now_str,
+            "currency_symbol": self.currency_symbols[0],
+            "currency_unit": self.currency_symbols[1],
+            "series": {
+                "actual": self.get_entity_results(self.prefix + ".cost_today"),
+                "actual_import": self.get_entity_results(self.prefix + ".cost_today_import"),
+                "actual_export": self.get_entity_results(self.prefix + ".cost_today_export"),
+                "base": self.get_entity_results(self.prefix + ".metric"),
+                "optimized": optimized,
+                "base10": self.get_entity_results(self.prefix + ".base10_metric"),
+                "optimized10": self.get_entity_results(self.prefix + ".best10_metric"),
+            },
+        }
+
+    def get_rates_chart_data(self):
+        """Return forecast tariffs and measured average rates for the modern chart."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        hourly_history = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_hour", 2, required=False))
+        today_history = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_today", 2, required=False))
+
+        def rates_with_current_value(entity_id):
+            results = dict(self.get_entity_results(entity_id))
+            current = _optional_float(self.get_state_wrapper(entity_id=entity_id, default=None))
+            if current is not None:
+                results[now_str] = current
+            return results
+
+        series = {
+            # `results` contains only tariff changes for flat tariffs. Adding
+            # the live state makes the active rate visible at Now as well.
+            "import": rates_with_current_value(self.prefix + ".rates"),
+            "export": rates_with_current_value(self.prefix + ".rates_export"),
+            "gas": self.get_entity_results(self.prefix + ".rates_gas"),
+            "actual_hourly": prune_today(hourly_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
+            "actual_today": prune_today(today_history, self.now_utc, self.midnight_utc, prune=False, prune_future=False),
+        }
+
+        return {
+            "chart": "rates",
+            "ready": bool(series["import"] or series["export"]),
+            "generated_at": now_str,
+            "currency_symbol": self.currency_symbols[0],
+            "currency_unit": self.currency_symbols[1],
+            "series": series,
+        }
+
+    def get_inday_chart_data(self):
+        """Return today's actual, original and adjusted cumulative load forecasts."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        adjustment_history = history_attribute(self.get_history_wrapper(self.prefix + ".load_inday_adjustment", 2, required=False))
+        series = {
+            "actual": self.get_entity_results(self.prefix + ".load_energy_actual"),
+            "predicted": self.get_entity_results(self.prefix + ".load_energy_predicted"),
+            "adjusted": self.get_entity_results(self.prefix + ".load_energy_adjusted"),
+            "adjustment_factor": prune_today(adjustment_history, self.now_utc, self.midnight_utc, prune=True),
+        }
+
+        return {
+            "chart": "inday",
+            "ready": bool(series["actual"] or series["predicted"] or series["adjusted"]),
+            "generated_at": now_str,
+            "series": series,
+        }
+
+    def get_solar_chart_data(self):
+        """Return seven days of measured solar power and the current two-day forecast."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        actual_history = history_attribute(self.get_history_wrapper(self.prefix + ".pv_power", 7, required=False))
+        forecast_history = self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0_uncalibrated", 7, required=False)
+        forecast_history_calibrated = self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", 7, required=False)
+        energy_actual_history = history_attribute(self.get_history_wrapper(self.prefix + ".pv_energy_h0", 7, required=False))
+        today_history = self.get_history_wrapper("sensor." + self.prefix + "_pv_today", 7, required=False)
+        energy_total = history_attribute(today_history, attributes=True, state_key="totalCL")
+        energy_remaining = history_attribute(today_history, attributes=True, state_key="remainingCL")
+        energy_forecast = {timestamp: max(total - energy_remaining.get(timestamp, 0), 0) for timestamp, total in energy_total.items()}
+
+        forecast = {}
+        forecast_low = {}
+        forecast_high = {}
+        forecast_calibrated = {}
+        for day_name in ("today", "tomorrow"):
+            entity = "sensor.{}_pv_{}".format(self.prefix, day_name)
+            forecast.update(self.get_entity_detailedForecast(entity, "pv_estimate"))
+            forecast_low.update(self.get_entity_detailedForecast(entity, "pv_estimate10"))
+            forecast_high.update(self.get_entity_detailedForecast(entity, "pv_estimate90"))
+            forecast_calibrated.update(self.get_entity_detailedForecast(entity, "pv_estimateCL"))
+
+        series = {
+            "actual": prune_today(actual_history, self.now_utc, self.midnight_utc, prune=False),
+            "forecast_history": prune_today(history_attribute(forecast_history), self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "forecast_history_calibrated": prune_today(history_attribute(forecast_history_calibrated, attributes=True, state_key="nowCL"), self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "forecast": prune_today(forecast, self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "forecast_low": prune_today(forecast_low, self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "forecast_high": prune_today(forecast_high, self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "forecast_calibrated": prune_today(forecast_calibrated, self.now_utc, self.midnight_utc, prune=False, intermediate=True),
+            "energy_actual": prune_today(energy_actual_history, self.now_utc, self.midnight_utc, prune=False),
+            "energy_forecast": prune_today(energy_forecast, self.now_utc, self.midnight_utc, prune=False),
+        }
+
+        return {
+            "chart": "solar",
+            "ready": bool(series["actual"] or series["forecast_calibrated"] or series["forecast"]),
+            "generated_at": now_str,
+            "series": series,
+        }
+
+    def get_savings_chart_data(self):
+        """Return daily and cumulative savings history for the modern chart."""
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+        daily_predbat = history_attribute(self.get_history_wrapper(self.prefix + ".savings_yesterday_predbat", 28, required=False), daily=True, offset_days=-1, pounds=True, first=False)
+        daily_pv_battery = history_attribute(self.get_history_wrapper(self.prefix + ".savings_yesterday_pvbat", 28, required=False), daily=True, offset_days=-1, pounds=True, first=False)
+        total_predbat = history_attribute(self.get_history_with_now_attrs(self.prefix + ".savings_total_predbat", 28), daily=True, pounds=True, first=False)
+        total_pv_battery = history_attribute(self.get_history_with_now_attrs(self.prefix + ".savings_total_pvbat", 28), daily=True, pounds=True, first=False)
+
+        def running_total_when_unavailable(daily, total):
+            """Use daily savings until Predbat has published a cumulative total."""
+            if total and any(value != 0 for value in total.values()):
+                return total
+
+            running_total = 0
+            return {day: dp2(running_total := running_total + value) for day, value in daily.items()}
+
+        def latest_total(total):
+            latest_day = next(reversed(total), None)
+            return total.get(latest_day, 0)
+
+        total_predbat = running_total_when_unavailable(daily_predbat, total_predbat)
+        total_pv_battery = running_total_when_unavailable(daily_pv_battery, total_pv_battery)
+        series = {
+            "daily_predbat": daily_predbat,
+            "daily_pv_battery": daily_pv_battery,
+            "daily_cost": history_attribute(self.get_history_wrapper(self.prefix + ".cost_yesterday", 28, required=False), daily=True, offset_days=-1, pounds=True, first=False),
+            "total_predbat": total_predbat,
+            "total_pv_battery": total_pv_battery,
+        }
+
+        return {
+            "chart": "savings",
+            "ready": any(series.values()),
+            "generated_at": now_str,
+            "currency_symbol": self.currency_symbols[0],
+            "totals": {
+                "predbat": latest_total(total_predbat),
+                "pv_battery": latest_total(total_pv_battery),
+            },
+            "series": series,
+        }
+
+    def get_battery_degradation_chart_data(self):
+        """Return recent calculated battery capacity and degradation history."""
+        inverters = []
+        for inverter_id in range(int(self.base.get_arg("num_inverters", 1))):
+            suffix = "" if inverter_id == 0 else "_{}".format(inverter_id)
+            sensor_id = "sensor." + self.prefix + "_soc_max_calculated" + suffix
+            history = self.get_history_wrapper(sensor_id, 28, required=False)
+            calculated = history_attribute(history, daily=True, first=False)
+            nominal = history_attribute(history, attributes=True, state_key="nominal_capacity", daily=True, first=False)
+            degradation = history_attribute(history, attributes=True, state_key="degradation_percent", daily=True, first=False)
+            current = self.base.dashboard_values.get(sensor_id, {})
+            today = self.now_utc.strftime("%Y-%m-%d")
+
+            for target, value in (
+                (calculated, current.get("state")),
+                (nominal, current.get("attributes", {}).get("nominal_capacity")),
+                (degradation, current.get("attributes", {}).get("degradation_percent")),
+            ):
+                try:
+                    target[today] = float(value)
+                except (ValueError, TypeError):
+                    pass
+
+            inverters.append(
+                {
+                    "id": inverter_id,
+                    "nominal": nominal,
+                    "calculated": calculated,
+                    "degradation": degradation,
+                }
+            )
+
+        return {
+            "chart": "degradation",
+            "ready": any(item["calculated"] or item["nominal"] or item["degradation"] for item in inverters),
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "automatic_scaling": bool(self.base.battery_scaling_auto),
+            "inverters": inverters,
+        }
+
+    def get_marginal_costs_chart_data(self):
+        """Return historical and forecast marginal energy costs."""
+        sensor_id = "sensor." + self.prefix + "_marginal_energy_costs"
+        sensor_attrs = self.base.dashboard_values.get(sensor_id, {}).get("attributes", {})
+        matrix = sensor_attrs.get("matrix", {})
+        history = self.get_history_with_now_attrs(sensor_id, 7)
+        time_labels = list(next(iter(matrix.values()), {}).keys())
+
+        def combined_series(history_key, forecast):
+            series = prune_today(history_attribute(history, attributes=True, state_key=history_key), self.now_utc, self.midnight_utc, prune=False, prune_past_days=7, prune_future=True)
+            for offset, time_label in zip(self.marginal_time_offsets, time_labels):
+                series[(self.now_utc + timedelta(minutes=offset)).isoformat()] = forecast.get(time_label, 0)
+            return series
+
+        levels = []
+        labels = {"low": "Low", "med": "Medium", "high": "High", "ev": "EV"}
+        for state_name, kwh in zip(MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS):
+            forecast = matrix.get(kwh, matrix.get(str(kwh), {}))
+            levels.append(
+                {
+                    "id": state_name,
+                    "label": labels[state_name],
+                    "kwh": kwh,
+                    "current_cost": sensor_attrs.get("rate_now_{}_consumption".format(state_name)),
+                    "cheap": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_cheap".format(self.prefix, state_name), {}).get("state") == "on",
+                    "moderate": self.base.dashboard_values.get("binary_sensor.{}_marginal_rate_now_{}_is_moderate".format(self.prefix, state_name), {}).get("state") == "on",
+                    "series": combined_series("rate_now_{}_consumption".format(state_name), forecast),
+                }
+            )
+
+        return {
+            "chart": "marginal",
+            "ready": bool(matrix),
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "currency_unit": self.currency_symbols[1],
+            "levels": levels,
+            "grid_import": combined_series("grid_import_now", sensor_attrs.get("grid_import", {})),
+            "grid_export": combined_series("grid_export_now", sensor_attrs.get("grid_export", {})),
+        }
+
+    def get_carbon_chart_data(self):
+        """Return actual and forecast household carbon emissions."""
+        intensity_start = self.midnight_utc + timedelta(minutes=self.minutes_now)
+        series = {
+            "actual": self.get_entity_results(self.prefix + ".carbon_today"),
+            "base": self.get_entity_results(self.prefix + ".carbon"),
+            "optimized": self.get_entity_results(self.prefix + ".carbon_best"),
+            "intensity": {(intensity_start + timedelta(minutes=minute)).strftime(TIME_FORMAT): value for minute, value in self.base.carbon_intensity.items() if minute >= 0},
+        }
+
+        return {
+            "chart": "carbon",
+            "ready": bool(series["actual"] or series["base"] or series["optimized"]),
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "series": series,
+        }
+
+    def get_load_ml_chart_data(self):
+        """Return learned load energy and power history with the current forecast."""
+        stats_history = self.get_history_with_now_attrs("sensor." + self.prefix + "_load_ml_stats", 7)
+        forecast_energy = self.get_entity_results("sensor." + self.prefix + "_load_ml_forecast")
+        forecast_power = {}
+        previous_timestamp = None
+        previous_energy = 0
+        for timestamp in sorted(forecast_energy):
+            energy = forecast_energy[timestamp]
+            if previous_timestamp:
+                hours = (strptime_aware(timestamp, TIME_FORMAT) - strptime_aware(previous_timestamp, TIME_FORMAT)).total_seconds() / 3600
+                if hours > 0:
+                    forecast_power[timestamp] = dp4(max(energy - previous_energy, 0) / hours)
+            previous_timestamp = timestamp
+            previous_energy = energy
+
+        load_power = prune_today(history_attribute(self.get_history_wrapper(self.prefix + ".load_power", 7, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=7)
+        car_power = prune_today(history_attribute(self.get_history_wrapper(self.prefix + ".car_charging_power", 7, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=7)
+        series = {
+            "energy_actual": prune_today(history_attribute(stats_history, attributes=True, state_key="load_today"), self.now_utc, self.midnight_utc, prune=False),
+            "energy_predicted_h1": prune_today(history_attribute(stats_history, attributes=True, state_key="load_today_h1"), self.now_utc, self.midnight_utc, prune=False, offset_minutes=60),
+            "energy_predicted_h8": prune_today(history_attribute(stats_history, attributes=True, state_key="load_today_h8"), self.now_utc, self.midnight_utc, prune=False, offset_minutes=480),
+            "energy_forecast": forecast_energy,
+            "power_actual": load_power,
+            "power_actual_less_car": subtract_series(load_power, car_power),
+            "car_power": car_power,
+            "power_forecast": forecast_power,
+            "power_history": prune_today(history_attribute(stats_history, attributes=True, state_key="power_today"), self.now_utc, self.midnight_utc, prune=False),
+            "power_history_h1": prune_today(history_attribute(stats_history, attributes=True, state_key="power_today_h1"), self.now_utc, self.midnight_utc, prune=False, offset_minutes=60),
+            "power_history_h8": prune_today(history_attribute(stats_history, attributes=True, state_key="power_today_h8"), self.now_utc, self.midnight_utc, prune=False, offset_minutes=480),
+            "pv_actual": prune_today(history_attribute(self.get_history_wrapper(self.prefix + ".pv_power", 7, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=7),
+            "pv_forecast": self.get_entity_results(self.prefix + ".pv_power_best"),
+            "temperature": prune_today(self.get_entity_results("sensor." + self.prefix + "_temperature"), self.now_utc, self.midnight_utc, prune_future=True, prune_future_days=2, prune=True, prune_past_days=7),
+        }
+
+        return {
+            "chart": "loadml",
+            "ready": bool(series["energy_actual"] or series["energy_forecast"] or series["power_actual"]),
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "car_configured": bool(self.base.car_charging_power_configured),
+            "series": series,
+        }
+
+    def get_predheat_chart_data(self):
+        """Return PredHeat temperature history and its current heating forecast."""
+        predheat = getattr(self.base, "predheat", None)
+        enabled = bool(predheat and self.base.get_arg("predheat_enable", False))
+        series = {name: {} for name in ("internal_actual", "external_actual", "internal_forecast", "external_forecast", "target", "heat_to")}
+        if enabled:
+            for name in ("internal", "external"):
+                entity = predheat.prefix + "." + name + "_temp"
+                series[name + "_actual"] = prune_today(history_attribute(self.get_history_wrapper(entity, 1, required=False)), self.now_utc, self.midnight_utc, prune=True, prune_past_days=1)
+                # PredHeat publishes directly to entity state, not the Predbat dashboard cache.
+                series[name + "_forecast"] = self.get_state_wrapper(entity, attribute="results", default={}) or {}
+            series["target"] = self.get_state_wrapper(predheat.prefix + ".target_temp", attribute="results", default={}) or {}
+            series["heat_to"] = self.get_state_wrapper(predheat.prefix + ".heat_to_temp", attribute="results", default={}) or {}
+        return {
+            "chart": "predheat",
+            "ready": any(series.values()),
+            "enabled": enabled,
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "series": series,
+        }
+
+    async def html_api_chart_data(self, request):
+        """Return chart data for the modern interface as JSON."""
+        chart = request.query.get("chart", "battery").strip().lower()
+        if chart == "curves":
+            from web_curve_data import curves_chart_data
+
+            return web.json_response(curves_chart_data(self.base, self.prefix, self.now_utc))
+        if chart == "battery":
+            return web.json_response(self.get_battery_chart_data())
+        if chart == "power":
+            return web.json_response(self.get_power_chart_data())
+        if chart == "cost":
+            return web.json_response(self.get_cost_chart_data())
+        if chart == "rates":
+            return web.json_response(self.get_rates_chart_data())
+        if chart == "inday":
+            return web.json_response(self.get_inday_chart_data())
+        if chart == "solar":
+            return web.json_response(self.get_solar_chart_data())
+        if chart == "savings":
+            return web.json_response(self.get_savings_chart_data())
+        if chart == "degradation":
+            return web.json_response(self.get_battery_degradation_chart_data())
+        if chart == "marginal":
+            return web.json_response(self.get_marginal_costs_chart_data())
+        if chart == "carbon":
+            return web.json_response(self.get_carbon_chart_data())
+        if chart == "loadml":
+            return web.json_response(self.get_load_ml_chart_data())
+        if chart == "predheat":
+            return web.json_response(self.get_predheat_chart_data())
+        return web.json_response({"error": "Unknown chart type"}, status=400)
+
     def get_chart(self, chart):
         """
         Return the HTML for a chart
@@ -3506,29 +4520,11 @@ chart.render();
         if chart in ("PVCalibration", "PVAccuracy"):
             # PVAccuracy is the old name of this page, kept so saved links open it
             return self.get_pv_calibration_chart()
+        if chart in PREDHEAT_CHARTS:
+            # PredHeat runs on its own timer and publishes its own entities, so these do not wait for a Predbat plan
+            return self.get_predheat_chart(chart)
         now_str = self.now_utc.strftime(TIME_FORMAT)
-        soc_kw_h0 = {}
-        if self.base.soc_kwh_history:
-            hist = self.base.soc_kwh_history
-            for minute in range(0, self.minutes_now, self.plan_interval_minutes):
-                minute_timestamp = self.midnight_utc + timedelta(minutes=minute)
-                stamp = minute_timestamp.strftime(TIME_FORMAT)
-                soc_kw_h0[stamp] = hist.get(self.minutes_now - minute, 0)
-        soc_kw_h0[now_str] = self.base.soc_kw
-        soc_kw = self.get_entity_results(self.prefix + ".soc_kw")
         soc_kw_best = self.get_entity_results(self.prefix + ".soc_kw_best")
-        # What earlier plans predicted for now, shifted forward by the horizon they were made at, so
-        # each lands on the moment it was forecasting and can be read straight against Actual.
-        # Pruned to today like the chart's other series - unpruned, the 7-day history this is read from
-        # stretched the Battery chart back across the whole week.
-        soc_best_history = self.get_history_with_now_attrs(self.prefix + ".soc_kw_best", 7)
-        soc_kw_best_h1 = prune_today(history_attribute(soc_best_history, attributes=True, state_key="soc_h1"), self.now_utc, self.midnight_utc, prune=True, offset_minutes=60)
-        soc_kw_best_h8 = prune_today(history_attribute(soc_best_history, attributes=True, state_key="soc_h8"), self.now_utc, self.midnight_utc, prune=True, offset_minutes=60 * 8)
-        soc_kw_best10 = self.get_entity_results(self.prefix + ".soc_kw_best10")
-        soc_kw_base10 = self.get_entity_results(self.prefix + ".soc_kw_base10")
-        charge_limit_kw = self.get_entity_results(self.prefix + ".charge_limit_kw")
-        best_charge_limit_kw = self.get_entity_results(self.prefix + ".best_charge_limit_kw")
-        best_export_limit_kw = self.get_entity_results(self.prefix + ".best_export_limit_kw")
         battery_power_best = self.get_entity_results(self.prefix + ".battery_power_best")
         pv_power_best = self.get_entity_results(self.prefix + ".pv_power_best")
         grid_power_best = self.get_entity_results(self.prefix + ".grid_power_best")
@@ -3544,33 +4540,34 @@ chart.render();
         rates = self.get_entity_results(self.prefix + ".rates")
         rates_export = self.get_entity_results(self.prefix + ".rates_export")
         rates_gas = self.get_entity_results(self.prefix + ".rates_gas")
-        record = self.get_entity_results(self.prefix + ".record")
 
         text = ""
 
         if not soc_kw_best:
             text += "<br><h2>Loading...</h2>"
         elif chart == "Battery":
+            battery_data = self.get_battery_chart_data(soc_kw_best=soc_kw_best)
+            battery_series = battery_data["series"]
             series_data = [
-                {"name": "Base", "data": soc_kw, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
-                {"name": "Base10", "data": soc_kw_base10, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#e8972c"},
-                {"name": "Best", "data": soc_kw_best, "opacity": "1.0", "stroke_width": "4", "stroke_curve": "smooth", "color": "#eb2323"},
-                {"name": "Best10", "data": soc_kw_best10, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#cd23eb"},
-                {"name": "Actual", "data": soc_kw_h0, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
-                {"name": "Predicted (+1h)", "data": soc_kw_best_h1, "opacity": "0.7", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5a442"},
-                {"name": "Predicted (+8h)", "data": soc_kw_best_h8, "opacity": "0.7", "stroke_width": "2", "stroke_curve": "smooth", "color": "#9b59b6"},
-                {"name": "Charge Limit Base", "data": charge_limit_kw, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline", "color": "#15eb8b"},
+                {"name": "Base", "data": battery_series["base"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "Base10", "data": battery_series["base10"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#e8972c"},
+                {"name": "Best", "data": battery_series["optimized"], "opacity": "1.0", "stroke_width": "4", "stroke_curve": "smooth", "color": "#eb2323"},
+                {"name": "Best10", "data": battery_series["optimized10"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#cd23eb"},
+                {"name": "Actual", "data": battery_series["actual"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "color": "#3291a8"},
+                {"name": "Predicted (+1h)", "data": battery_series["predicted_h1"], "opacity": "0.7", "stroke_width": "2", "stroke_curve": "smooth", "color": "#f5a442"},
+                {"name": "Predicted (+8h)", "data": battery_series["predicted_h8"], "opacity": "0.7", "stroke_width": "2", "stroke_curve": "smooth", "color": "#9b59b6"},
+                {"name": "Charge Limit Base", "data": battery_series["charge_limit_base"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline", "color": "#15eb8b"},
                 {
                     "name": "Charge Limit Best",
-                    "data": best_charge_limit_kw,
+                    "data": battery_series["charge_limit_optimized"],
                     "opacity": "0.2",
                     "stroke_width": "4",
                     "stroke_curve": "stepline",
                     "chart_type": "area",
                     "color": "#e3e019",
                 },
-                {"name": "Best Export Limit", "data": best_export_limit_kw, "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": "#15eb1c"},
-                {"name": "Record", "data": record, "opacity": "0.5", "stroke_width": "4", "stroke_curve": "stepline", "color": "#000000", "chart_type": "area"},
+                {"name": "Best Export Limit", "data": battery_series["export_limit_optimized"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline", "color": "#15eb1c"},
+                {"name": "Record", "data": battery_series["record"], "opacity": "0.5", "stroke_width": "4", "stroke_curve": "stepline", "color": "#000000", "chart_type": "area"},
             ]
             # Multi-inverter installs: each battery's actual SoC in % of its own capacity, on a 0-100% axis
             # of their own, off until picked in the legend
@@ -3618,31 +4615,24 @@ chart.render();
             ]
             text += self.render_chart(series_data, self.currency_symbols[1], "Home Cost Prediction", now_str)
         elif chart == "Rates":
-            cost_today_hist = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_today", 2, required=False))
-            cost_hour_hist = history_attribute(self.get_history_wrapper(self.prefix + ".ppkwh_hour", 2, required=False))
-
-            cost_pkwh_today = prune_today(cost_today_hist, self.now_utc, self.midnight_utc, prune=False, prune_future=False)
-            cost_pkwh_hour = prune_today(cost_hour_hist, self.now_utc, self.midnight_utc, prune=False, prune_future=False)
+            rates_data = self.get_rates_chart_data()
+            rates_series = rates_data["series"]
             series_data = [
-                {"name": "Import", "data": rates, "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
-                {"name": "Export", "data": rates_export, "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
-                {"name": "Gas", "data": rates_gas, "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
-                {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": cost_pkwh_hour, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
-                {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": cost_pkwh_today, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
+                {"name": "Import", "data": rates_series["import"], "opacity": "1.0", "stroke_width": "3", "stroke_curve": "stepline"},
+                {"name": "Export", "data": rates_series["export"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Gas", "data": rates_series["gas"], "opacity": "0.2", "stroke_width": "2", "stroke_curve": "stepline", "chart_type": "area"},
+                {"name": "Hourly {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_hourly"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
+                {"name": "Today {}/kWh".format(self.currency_symbols[1]), "data": rates_series["actual_today"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "stepline"},
             ]
             text += self.render_chart(series_data, self.currency_symbols[1], "Energy Rates", now_str)
         elif chart == "InDay":
-            load_energy_actual = self.get_entity_results(self.prefix + ".load_energy_actual")
-            load_energy_predicted = self.get_entity_results(self.prefix + ".load_energy_predicted")
-            load_energy_adjusted = self.get_entity_results(self.prefix + ".load_energy_adjusted")
-            inday_adjust_hist = history_attribute(self.get_history_wrapper(self.prefix + ".load_inday_adjustment", 2, required=False))
-            adjustment_factor = prune_today(inday_adjust_hist, self.now_utc, self.midnight_utc, prune=True)
+            inday_series = self.get_inday_chart_data()["series"]
 
             series_data = [
-                {"name": "Actual", "data": load_energy_actual, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
-                {"name": "Predicted", "data": load_energy_predicted, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
-                {"name": "Adjusted", "data": load_energy_adjusted, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
-                {"name": "Adjustment Factor", "data": adjustment_factor, "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "%"},
+                {"name": "Actual", "data": inday_series["actual"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
+                {"name": "Predicted", "data": inday_series["predicted"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
+                {"name": "Adjusted", "data": inday_series["adjusted"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "kWh"},
+                {"name": "Adjustment Factor", "data": inday_series["adjustment_factor"], "opacity": "1.0", "stroke_width": "2", "stroke_curve": "smooth", "unit": "%"},
             ]
             secondary_axis = [
                 {
@@ -3655,32 +4645,33 @@ chart.render();
             ]
             text += self.render_chart(series_data, "kWh", "In Day Adjustment", now_str, extra_yaxis=secondary_axis)
         elif chart == "PV" or chart == "PV7":
-            pv_power_hist = history_attribute(self.get_history_wrapper(self.prefix + ".pv_power", 7, required=False))
-            pv_power = prune_today(pv_power_hist, self.now_utc, self.midnight_utc, prune=chart == "PV")
-            # The uncalibrated forecast: h0's state is the calibrated one while calibration is on, which would
-            # draw the same line as Forecast History CL below
-            pv_forecast_hist = history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0_uncalibrated", 7, required=False))
-            pv_forecast_histCL = history_attribute(self.get_history_wrapper("sensor." + self.prefix + "_pv_forecast_h0", 7, required=False), attributes=True, state_key="nowCL")
-
-            pv_forecast = prune_today(pv_forecast_hist, self.now_utc, self.midnight_utc, prune=chart == "PV", intermediate=True)
-            pv_forecastCL = prune_today(pv_forecast_histCL, self.now_utc, self.midnight_utc, prune=chart == "PV", intermediate=True)
-            pv_today_forecast = prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_estimate"), self.now_utc, self.midnight_utc, prune=False, intermediate=True)
-            pv_today_forecast10 = prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_estimate10"), self.now_utc, self.midnight_utc, prune=False, intermediate=True)
-            pv_today_forecast90 = prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_estimate90"), self.now_utc, self.midnight_utc, prune=False, intermediate=True)
-            pv_today_forecastCL = prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_today", "pv_estimateCL"), self.now_utc, self.midnight_utc, prune=False, intermediate=True)
-            pv_today_forecast.update(prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_tomorrow", "pv_estimate"), self.now_utc, self.midnight_utc, prune=False, intermediate=True))
-            pv_today_forecast10.update(prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_tomorrow", "pv_estimate10"), self.now_utc, self.midnight_utc, prune=False, intermediate=True))
-            pv_today_forecast90.update(prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_tomorrow", "pv_estimate90"), self.now_utc, self.midnight_utc, prune=False, intermediate=True))
-            pv_today_forecastCL.update(prune_today(self.get_entity_detailedForecast("sensor." + self.prefix + "_pv_tomorrow", "pv_estimateCL"), self.now_utc, self.midnight_utc, prune=False, intermediate=True))
+            solar_series = self.get_solar_chart_data()["series"]
+            prune_to_today = chart == "PV"
 
             series_data = [
-                {"name": "PV Power", "data": pv_power, "opacity": "1.0", "stroke_width": "3", "stroke_curve": "smooth", "color": "#f5c43d"},
-                {"name": "Forecast History", "data": pv_forecast, "opacity": "0.3", "stroke_width": "3", "stroke_curve": "smooth", "color": "#a8a8a7", "chart_type": "area"},
-                {"name": "Forecast History CL", "data": pv_forecastCL, "opacity": "0.3", "stroke_width": "3", "stroke_curve": "smooth", "color": "#e90a0a", "chart_type": "area"},
-                {"name": "Forecast", "data": pv_today_forecast, "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#a8a8a7"},
-                {"name": "Forecast 10%", "data": pv_today_forecast10, "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#6b6b6b"},
-                {"name": "Forecast 90%", "data": pv_today_forecast90, "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#cccccc"},
-                {"name": "Forecast CL", "data": pv_today_forecastCL, "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#e90a0a"},
+                {"name": "PV Power", "data": prune_today(solar_series["actual"], self.now_utc, self.midnight_utc, prune=prune_to_today), "opacity": "1.0", "stroke_width": "3", "stroke_curve": "smooth", "color": "#f5c43d"},
+                {
+                    "name": "Forecast History",
+                    "data": prune_today(solar_series["forecast_history"], self.now_utc, self.midnight_utc, prune=prune_to_today, intermediate=True),
+                    "opacity": "0.3",
+                    "stroke_width": "3",
+                    "stroke_curve": "smooth",
+                    "color": "#a8a8a7",
+                    "chart_type": "area",
+                },
+                {
+                    "name": "Forecast History CL",
+                    "data": prune_today(solar_series["forecast_history_calibrated"], self.now_utc, self.midnight_utc, prune=prune_to_today, intermediate=True),
+                    "opacity": "0.3",
+                    "stroke_width": "3",
+                    "stroke_curve": "smooth",
+                    "color": "#e90a0a",
+                    "chart_type": "area",
+                },
+                {"name": "Forecast", "data": solar_series["forecast"], "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#a8a8a7"},
+                {"name": "Forecast 10%", "data": solar_series["forecast_low"], "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#6b6b6b"},
+                {"name": "Forecast 90%", "data": solar_series["forecast_high"], "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#cccccc"},
+                {"name": "Forecast CL", "data": solar_series["forecast_calibrated"], "opacity": "0.3", "stroke_width": "2", "stroke_curve": "smooth", "chart_type": "area", "color": "#e90a0a"},
             ]
             text += self.render_chart(series_data, "kW", "Solar Forecast", now_str)
         elif chart == "LoadML":
@@ -3944,8 +4935,7 @@ chart.render();
 
                 # Build forward-looking series from matrix — use actual datetime from offset, not just HH:MM
                 fwd_low, fwd_med, fwd_high, fwd_ev, fwd_import_fwd, fwd_export_fwd = {}, {}, {}, {}, {}, {}
-                for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
-                    t_label = time_labels[idx]
+                for offset, t_label in zip(self.marginal_time_offsets, time_labels):
                     ts = (self.now_utc + timedelta(minutes=offset)).isoformat()
                     fwd_low[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[0], {}).get(t_label, 0)
                     fwd_med[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[1], {}).get(t_label, 0)
@@ -3977,14 +4967,18 @@ chart.render();
 
     async def html_charts(self, request):
         """
-        Render apps.yaml as an HTML page
+        Serve the classic charts interface.
         """
+        return await self.html_charts_legacy(request)
+
+    async def html_charts_legacy(self, request):
+        """Render the legacy charts interface."""
         args = request.query
         chart = args.get("chart", "Battery")
         self.default_page = "./charts?chart={}".format(chart)
         text = self.get_header("Predbat Charts", refresh=60 * 5)
         text += "<body>\n"
-        text += get_charts_css()
+        text += web_helper.get_charts_css()
 
         text += '<div class="charts-menu">'
         text += "<h3>Charts</h3> "
@@ -4004,6 +4998,10 @@ chart.render();
         if self.base.get_arg("load_ml_enable", False):
             text += f'<a href="./charts?chart=LoadML" class="{"active" if chart == "LoadML" else ""}">LoadML</a>'
             text += f'<a href="./charts?chart=LoadMLPower" class="{"active" if chart == "LoadMLPower" else ""}">LoadMLPower</a>'
+        # Only show the PredHeat charts when PredHeat is configured and switched on
+        if self.predheat_charts_enabled():
+            for predheat_chart in PREDHEAT_CHARTS:
+                text += f'<a href="./charts?chart={predheat_chart}" class="{"active" if chart == predheat_chart else ""}">{predheat_chart}</a>'
         text += "</div>"
 
         if chart not in ("MarginalCosts", "Curves", "PVCalibration", "PVAccuracy"):
@@ -4011,6 +5009,90 @@ chart.render();
         text += self.get_chart(chart=chart)
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    def predheat_charts_enabled(self):
+        """Whether the PredHeat charts belong in the Charts menu: PredHeat is configured in apps.yaml and switched on."""
+        return self.base.predheat is not None and bool(self.get_arg("predheat_enable", False))
+
+    def get_predheat_results(self, entity_id):
+        """
+        A PredHeat entity's forecast series, read from its live 'results' attribute.
+
+        PredHeat publishes with set_state_wrapper(), not Output.dashboard_item(), so its entities are never in
+        dashboard_values and get_entity_results() would find nothing. A None point (heat_to_temp while the heating
+        is off) is passed on as a JS null, which ApexCharts draws as a gap; written out as Python's None it would
+        be an undefined name that stops the chart script.
+        """
+        results = self.get_state_wrapper(entity_id, attribute="results", default=None)
+        if not isinstance(results, dict):
+            return {}
+        return {stamp: "null" if value is None else value for stamp, value in results.items()}
+
+    def get_predheat_history(self, entity_id, prune_past_days=0, offset_minutes=0):
+        """
+        A PredHeat entity's recorded state from midnight (or prune_past_days before it) until now.
+
+        offset_minutes moves each point forward, so a +1h prediction recorded at 10:00 is drawn at 11:00, the time
+        it was forecasting, where it can be read against the actual value.
+        """
+        history = history_attribute(self.get_history_wrapper(entity_id, prune_past_days + 2, required=False))
+        return prune_today(history, self.now_utc, self.midnight_utc, prune=True, prune_past_days=prune_past_days, offset_minutes=offset_minutes)
+
+    def get_predheat_chart(self, chart):
+        """
+        The PredHeat charts: Temperature, Heating Cost and Calibration, the three charts in
+        templates/example_chart_predheat.yaml_template drawn natively.
+        """
+        predheat = self.base.predheat
+        if predheat is None:
+            return "<br><h2>PredHeat is not configured &mdash; add a predheat section to apps.yaml to use these charts</h2>"
+        prefix = predheat.prefix + "."
+        temp_unit = predheat.display_unit
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+
+        def energy_axis(series_data):
+            """Energy goes on its own axis, as kWh and degrees share no sensible scale; None when no energy series has data."""
+            names = [series["name"] for series in series_data if series.get("unit") == "kWh" and series.get("data")]
+            return [{"title": "kWh", "series_names": names, "decimals": 1, "opposite": True}] if names else None
+
+        if chart == "PredHeat":
+            series_data = [
+                {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp"), "stroke_width": "2", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+                {"name": "Internal Temp Predicted", "data": self.get_predheat_results(prefix + "internal_temp"), "stroke_width": "4", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Predicted", "data": self.get_predheat_results(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Predicted", "data": self.get_predheat_results(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Heat To Temperature", "data": self.get_predheat_results(prefix + "heat_to_temp"), "opacity": "0.1", "stroke_width": "3", "stroke_curve": "stepline", "chart_type": "area", "color": "#f5c43d", "unit": temp_unit},
+                {"name": "Volume Temp Predicted", "data": self.get_predheat_results(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Predicted", "data": self.get_predheat_results(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+            ]
+            return self.render_chart(series_data, temp_unit, "PredHeat Temperature", now_str, extra_yaxis=energy_axis(series_data))
+        if chart == "PredHeatCost":
+            # PredHeat's costs come from the import rates, so they are in the minor currency unit
+            currency = self.currency_symbols[1]
+            series_data = [
+                {"name": "Actual", "data": self.get_predheat_results(prefix + "cost_today"), "stroke_width": "2", "color": "#3291a8", "unit": currency},
+                {"name": "Predicted", "data": self.get_predheat_results(prefix + "cost"), "stroke_width": "2", "color": "#eb2323", "unit": currency},
+            ]
+            return self.render_chart(series_data, currency, "PredHeat Heating Cost", now_str)
+        # Calibration: what PredHeat predicted 1, 2 and 8 hours ahead, each drawn at the time it was forecasting,
+        # against what then happened, from midnight yesterday
+        series_data = [
+            {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp", prune_past_days=1), "stroke_width": "3", "stroke_curve": "stepline", "color": "#3291a8", "unit": temp_unit},
+            {"name": "Internal Temp +1h", "data": self.get_predheat_history(prefix + "internal_temp_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#f5a442", "unit": temp_unit},
+            {"name": "Internal Temp +2h", "data": self.get_predheat_history(prefix + "internal_temp_h2", prune_past_days=1, offset_minutes=60 * 2), "stroke_curve": "stepline", "color": "#cd23eb", "unit": temp_unit},
+            {"name": "Internal Temp +8h", "data": self.get_predheat_history(prefix + "internal_temp_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#9b59b6", "unit": temp_unit},
+            {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#15eb8b", "unit": temp_unit},
+            {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+            {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#a8a8a7", "unit": temp_unit},
+            {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy", prune_past_days=1), "stroke_width": "2", "stroke_curve": "stepline", "color": "#eb2323", "unit": "kWh"},
+            {"name": "Energy +1h", "data": self.get_predheat_history(prefix + "heat_energy_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#e377c2", "unit": "kWh"},
+            {"name": "Energy +8h", "data": self.get_predheat_history(prefix + "heat_energy_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#8c564b", "unit": "kWh"},
+        ]
+        return self.render_chart(series_data, temp_unit, "PredHeat Calibration", now_str, extra_yaxis=energy_axis(series_data))
 
     def get_curves_chart(self):
         """
@@ -4371,15 +5453,15 @@ chart.render();
             all_states_json = "{}"
 
         # Add CSS styles for edit functionality and for the filter box
-        text += get_apps_css()
-        text += get_filter_css()
+        text += web_helper.get_apps_css()
+        text += web_helper.get_filter_css()
         text += "<body>\n"
 
         # JavaScript for edit functionality
-        text += get_apps_js(all_states_json)
+        text += web_helper.get_apps_js(all_states_json)
 
         # JavaScript for the filter box
-        text += get_apps_filter_js()
+        text += web_helper.get_apps_filter_js()
 
         # Add message container
         text += '<div id="messageContainer" class="message-container"></div>\n'
@@ -4823,7 +5905,7 @@ chart.render();
         self.default_page = "./config"
         text = self.get_header("Predbat Config", refresh=60)
         text += "<body>\n"
-        text += get_html_config_css()
+        text += web_helper.get_html_config_css()
 
         text += """
         <div class="filter-container">
@@ -4926,6 +6008,76 @@ chart.render();
             res = res.replace(" ", "&nbsp;")
 
         return res
+
+    def get_compare_data(self):
+        """Return tariff comparison results and history for the modern interface."""
+        actual = history_attribute(self.get_history_wrapper(self.prefix + ".cost_yesterday", 28, required=False), daily=True, offset_days=-1, pounds=True)
+        if self.base.num_cars > 0:
+            car = history_attribute(self.get_history_wrapper(self.prefix + ".cost_yesterday_car", 28, required=False), daily=True, offset_days=-1, pounds=True)
+            actual_no_car = self.subtract_daily(actual, car)
+        else:
+            actual_no_car = {}
+
+        tariffs = []
+        for configured in self.get_arg("compare_list", []):
+            tariff_id = configured.get("id", "")
+            result = self.base.comparison.get_comparison(tariff_id) if self.base.comparison else {}
+            metric_history = {}
+            cost_at_1am = {}
+            entity_id = result.get("entity_id")
+            if entity_id:
+                entity_history = self.get_history_wrapper(entity_id, 28, required=False)
+                metric_history = history_attribute(entity_history, state_key="metric", attributes=True, daily=True, pounds=True)
+                cost_at_1am = self.history_daily_at_hour(entity_history)
+
+            date = result.get("date", "")
+            try:
+                stamp = datetime.strptime(date, "%Y-%m-%d %H:%M:%S").strftime(TIME_FORMAT_DAILY)
+                metric_history[stamp] = dp2(result.get("metric", 0) / 100)
+            except (ValueError, TypeError):
+                pass
+
+            average, average_days = self.average_cost_window(cost_at_1am, 7)
+            rolling = {key: dp2(value / 100) for key, value in self.rolling_7d_average(cost_at_1am).items()}
+            tariffs.append(
+                {
+                    "id": tariff_id,
+                    "name": configured.get("name", ""),
+                    "date": date,
+                    "true_cost": dp2(result.get("metric", 0) / 100) if result else None,
+                    "cost": dp2(result.get("cost", 0) / 100) if result else None,
+                    "cost10": dp2(result.get("cost10", 0) / 100) if result else None,
+                    "average7": dp2(average / 100) if average is not None else None,
+                    "average_days": average_days,
+                    "export_kwh": result.get("export_kwh"),
+                    "import_kwh": result.get("import_kwh"),
+                    "soc": result.get("soc"),
+                    "final_iboost": result.get("final_iboost"),
+                    "final_carbon_g": result.get("final_carbon_g"),
+                    "best": result.get("best", False),
+                    "existing": result.get("existing_tariff", False),
+                    "history": metric_history,
+                    "rolling7": rolling,
+                    "plan": result.get("raw"),
+                }
+            )
+
+        return {
+            "active": self.get_arg("compare_active", False),
+            "configured": bool(tariffs),
+            "ready": any(tariff["date"] for tariff in tariffs),
+            "generated_at": self.now_utc.strftime(TIME_FORMAT),
+            "currency_symbol": self.currency_symbols[0],
+            "show_iboost": self.base.iboost_enable,
+            "show_carbon": self.base.carbon_enable,
+            "actual": actual,
+            "actual_no_car": actual_no_car,
+            "tariffs": tariffs,
+        }
+
+    async def html_api_compare(self, request):
+        """Return tariff comparison data as JSON."""
+        return web.json_response(self.get_compare_data())
 
     async def html_compare(self, request):
         """
@@ -5139,7 +6291,7 @@ chart.render();
         # Calculate MD5 checksum of the content for external change detection
         file_checksum = hashlib.md5(apps_yaml_content.encode("utf-8")).hexdigest() if apps_yaml_content else ""
 
-        text += get_editor_css()
+        text += web_helper.get_editor_css()
         text += """
 
 <div class="editor-container">
@@ -5182,7 +6334,7 @@ chart.render();
         text += """
     </div>
 </div>"""
-        text += get_editor_js()
+        text += web_helper.get_editor_js()
         text += """
 </div>"""
 
@@ -5200,6 +6352,45 @@ chart.render();
             return web.json_response({"checksum": checksum, "content": content})
         except Exception as e:
             return web.json_response({"error": str(e)}, status=500)
+
+    async def html_api_apps_schema(self, request):
+        """Return JSON Schema used by the modern apps.yaml editor."""
+        return web.json_response(build_apps_json_schema())
+
+    async def html_api_apps_yaml(self, request):
+        """Return the unmasked apps.yaml content for editing."""
+        try:
+            with open("apps.yaml", "r") as handle:
+                content = handle.read()
+            checksum = hashlib.md5(content.encode("utf-8")).hexdigest()
+            return web.json_response({"content": content, "checksum": checksum})
+        except OSError as error:
+            return web.json_response({"error": str(error)}, status=500)
+
+    async def html_api_apps_yaml_post(self, request):
+        """Save apps.yaml after checking it has not changed on disk."""
+        try:
+            payload = await request.json()
+            content = payload.get("content")
+            if not isinstance(content, str):
+                return web.json_response({"error": "No content provided to save"}, status=400)
+
+            with open("apps.yaml", "r") as handle:
+                current = handle.read()
+            checksum = hashlib.md5(current.encode("utf-8")).hexdigest()
+            if payload.get("checksum") != checksum:
+                return web.json_response({"error": "apps.yaml changed on disk; reload before saving"}, status=409)
+
+            content = content.replace("\r\n", "\n").replace("\r", "\n")
+            shutil.copy2("apps.yaml", "apps.yaml.backup")
+            with open("apps.yaml", "w") as handle:
+                handle.write(content)
+            saved_checksum = hashlib.md5(content.encode("utf-8")).hexdigest()
+            self.log("Apps.yaml successfully saved to apps.yaml; backup created at apps.yaml.backup")
+            return web.json_response({"saved": True, "checksum": saved_checksum})
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            self.log("ERROR: Failed to save apps.yaml: {}".format(error))
+            return web.json_response({"error": str(error)}, status=500)
 
     async def html_apps_editor_post(self, request):
         """
@@ -5245,7 +6436,19 @@ chart.render();
         """
         Redirect to the default page
         """
-        return web.HTTPFound(self.default_page)
+        destination = json.dumps(self.default_page).replace("<", "\\u003c")
+        text = """<!doctype html><html><head><title>Predbat</title></head><body>
+<script>
+const key = 'predbat-interface:' + location.pathname;
+let modern = false;
+try {
+    if (new URLSearchParams(location.search).get('ui') === 'classic') localStorage.removeItem(key);
+    modern = localStorage.getItem(key) === 'modern';
+} catch {}
+location.replace(modern ? './ui/' : DESTINATION);
+</script>
+<a href="./dash">Open Predbat</a></body></html>""".replace("DESTINATION", destination)
+        return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     def get_grid_power_icon(self):
         """
@@ -5453,8 +6656,19 @@ chart.render();
                 return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
             # Refresh plan
-            self.base.update_pending = True
-            self.base.plan_valid = False
+            # Setting a rate updates the manual rate input number,
+            # whose event already triggers a re-plan.
+            #
+            # Clearing a rate only updates the manual selector directly,
+            # so it needs to explicitly request a new plan here.
+            if action in [
+                "Clear Import",
+                "Clear Export",
+                "Clear Load",
+                "Clear SOC",
+            ]:
+                self.base.update_pending = True
+                self.base.plan_valid = False
 
             # Return html plan again
             self.log("Rate override processed successfully")
@@ -5511,8 +6725,8 @@ chart.render();
                     return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
             # Refresh plan
-            self.base.update_pending = True
-            self.base.plan_valid = False
+            # self.base.update_pending = True
+            # self.base.plan_valid = False
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)
@@ -5587,6 +6801,19 @@ chart.render();
         """Return the discovery coordinator, or None when there is no component registry."""
         components = getattr(self.base, "components", None)
         return getattr(components, "coordinator", None) if components else None
+
+    async def html_api_discovery(self, request):
+        """Return the redacted discovery catalogue, or raw values when explicitly requested."""
+        coordinator = self._coordinator()
+        if coordinator is None:
+            return web.json_response({"error": "The discovery catalogue is not available yet."}, status=503)
+
+        raw = str(request.query.get("raw", "")).lower() in ("1", "true", "yes", "on")
+        try:
+            return web.json_response(coordinator.catalogue_raw() if raw else coordinator.catalogue())
+        except Exception as e:
+            self.log("Warn: Web: failed to read the discovery catalogue: {}".format(e))
+            return web.json_response({"error": "Unable to read the discovery catalogue."}, status=500)
 
     def _discovery_value_html(self, value):
         """Render one catalogue value - a scalar, a list or a nested container - as HTML.
@@ -5666,7 +6893,7 @@ chart.render();
         self.default_page = "./discovery"
         text = self.get_header("Predbat Discovery", refresh=60)
         text += "<body>\n"
-        text += get_discovery_css()
+        text += web_helper.get_discovery_css()
         text += "<h2>Discovery Catalogue</h2>\n"
 
         coordinator = self._coordinator()
@@ -5737,6 +6964,98 @@ chart.render();
         text += self._discovery_document_html(catalogue)
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    async def html_api_components(self, request):
+        """Return component status and display-safe configuration as JSON."""
+        from components import COMPONENT_LIST
+
+        active_components = set(self.base.components.get_active())
+        result = []
+
+        for component_name in self.base.components.get_all():
+            component_info = COMPONENT_LIST.get(component_name, {})
+            is_active = component_name in active_components
+            is_alive = self.base.components.is_alive(component_name)
+            load_error = self.base.components.load_error(component_name)
+            status = "error" if load_error or (is_active and not is_alive) else "active" if is_active else "disabled"
+            event_filter = component_info.get("event_filter", "")
+            settings = []
+
+            for arg_info in component_info.get("args", {}).values():
+                config_key = arg_info.get("config", "")
+                if not config_key:
+                    continue
+                value = self.get_arg(config_key, arg_info.get("default", ""), indirect=False)
+                if arg_info.get("secret"):
+                    value = "Configured" if value else "Not set"
+                elif isinstance(value, (dict, list)):
+                    value = "Configured" if value else "Not set"
+                elif value is None or value == "":
+                    value = "Not set"
+                else:
+                    value = str(value)
+                settings.append({"name": config_key, "required": bool(arg_info.get("required")), "value": value})
+
+            result.append(
+                {
+                    "id": component_name,
+                    "name": component_info.get("name", component_name),
+                    "status": status,
+                    "can_restart": bool(component_info.get("can_restart", True)) and (is_active or bool(load_error)),
+                    "last_updated": format_time_ago(self.base.components.last_updated_time(component_name)),
+                    "error": load_error,
+                    "error_count": self.base.components.get_error_count(component_name),
+                    "entity_count": self.count_entities_matching_filter(event_filter) if event_filter else None,
+                    "event_filter": event_filter or None,
+                    "settings": settings,
+                }
+            )
+
+        order = {"error": 0, "active": 1, "disabled": 2}
+        result.sort(key=lambda component: (order[component["status"]], component["name"].lower()))
+        return web.json_response({"components": result})
+
+    async def html_api_config(self, request):
+        """Return enabled Home Assistant configuration controls as JSON."""
+        items = []
+        schema = build_apps_json_schema()["$defs"]["predbatApp"]["properties"]
+        for item in self.base.CONFIG_ITEMS:
+            if not self.base.user_config_item_enabled(item) or not item.get("entity"):
+                continue
+            value = item.get("value")
+            if value is None:
+                value = item.get("default", "")
+            options = list(item.get("options", []))
+            if item.get("type") == "select" and value not in options:
+                options.append(value)
+            friendly_name = item.get("friendly_name", "")
+            description = schema.get(item.get("name", ""), {}).get("description", "")
+            if not description or description == friendly_name:
+                if item.get("type") == "switch":
+                    description = f"Turns {friendly_name.lower()} on or off."
+                elif item.get("type") in ["input_number", "number"]:
+                    description = f"Sets {friendly_name.lower()} between {item.get('min', 0)} and {item.get('max', 100)}."
+                elif item.get("type") == "select":
+                    description = f"Selects the value used for {friendly_name.lower()}."
+                else:
+                    description = f"Shows the current value of {friendly_name.lower()}."
+            items.append(
+                {
+                    "name": item.get("name", ""),
+                    "friendly_name": friendly_name,
+                    "description": description,
+                    "entity": item["entity"],
+                    "type": item.get("type", ""),
+                    "value": value,
+                    "default": item.get("default", ""),
+                    "unit": self.base.convert_currency_unit(item.get("unit", "")),
+                    "min": item.get("min"),
+                    "max": item.get("max"),
+                    "step": item.get("step"),
+                    "options": options,
+                }
+            )
+        return web.json_response({"items": items, "errors": dict(self.base.arg_errors)})
 
     def _discovery_status_map(self):
         """The catalogue's per-component status map, or {} when there is no catalogue to read."""
@@ -5894,13 +7213,13 @@ chart.render();
         self.default_page = "./components"
         text = self.get_header("Predbat Components", refresh=60)
         text += "<body>\n"
-        text += get_components_css()
-        text += get_entity_modal_css()
-        text += get_component_edit_modal_css()
-        text += get_entity_modal_js()
-        text += get_component_edit_modal_js()
-        text += get_discovery_css()
-        text += get_discovery_modal_js()
+        text += web_helper.get_components_css()
+        text += web_helper.get_entity_modal_css()
+        text += web_helper.get_component_edit_modal_css()
+        text += web_helper.get_entity_modal_js()
+        text += web_helper.get_component_edit_modal_js()
+        text += web_helper.get_discovery_css()
+        text += web_helper.get_discovery_modal_js()
 
         # Discovery status per component: the ones listed here get an info button (see html_component_discovery)
         discovery_status = self._discovery_status_map()
@@ -6129,7 +7448,7 @@ chart.render();
 </div>
 """
 
-        text += get_restart_button_js()
+        text += web_helper.get_restart_button_js()
 
         # Add JavaScript for toggling disabled components
         text += """
@@ -6386,6 +7705,8 @@ document.addEventListener('DOMContentLoaded', function() {
                                 converted_value = yaml_parser.load(stream)
                     else:
                         # String type - always quote strings for safety
+                        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
                         converted_value = DoubleQuotedScalarString(str(new_value))
 
                     data[ROOT_YAML_KEY][config_key] = converted_value
@@ -6422,6 +7743,45 @@ document.addEventListener('DOMContentLoaded', function() {
             traceback.print_exc()
             return web.json_response({"success": False, "message": str(e)}, status=500)
 
+    async def html_api_browse(self, request):
+        """List one directory for the modern read-only file browser."""
+        requested_path = request.query.get("path", "").strip("/")
+        base_dir = os.path.realpath(os.getcwd())
+        safe_path = os.path.realpath(os.path.join(base_dir, requested_path))
+
+        if os.path.commonpath([base_dir, safe_path]) != base_dir:
+            return web.json_response({"error": "Access denied"}, status=403)
+        if not os.path.isdir(safe_path):
+            return web.json_response({"error": "Directory not found"}, status=404)
+
+        files = []
+        try:
+            for name in os.listdir(safe_path):
+                if name.startswith("."):
+                    continue
+                item_path = os.path.join(safe_path, name)
+                item_real_path = os.path.realpath(item_path)
+                if os.path.commonpath([base_dir, item_real_path]) != base_dir:
+                    continue
+                try:
+                    stat_info = os.stat(item_real_path)
+                except (OSError, PermissionError):
+                    continue
+                relative_path = os.path.relpath(item_real_path, base_dir).replace("\\", "/")
+                files.append(
+                    {
+                        "name": name,
+                        "isDirectory": os.path.isdir(item_real_path),
+                        "path": "/" + relative_path,
+                        "updatedAt": datetime.fromtimestamp(stat_info.st_mtime).astimezone().isoformat(),
+                        "size": None if os.path.isdir(item_real_path) else stat_info.st_size,
+                    }
+                )
+        except PermissionError:
+            return web.json_response({"error": "Permission denied"}, status=403)
+
+        return web.json_response({"files": files})
+
     async def html_browse(self, request):
         """
         Return the Browse page as an HTML page with file browsing functionality
@@ -6435,17 +7795,17 @@ document.addEventListener('DOMContentLoaded', function() {
 
         # Security check - prevent directory traversal attacks
         # Normalize the path and ensure it's within the current working directory
-        base_dir = os.getcwd()
-        safe_path = os.path.abspath(os.path.join(base_dir, current_path))
+        base_dir = os.path.realpath(os.getcwd())
+        safe_path = os.path.realpath(os.path.join(base_dir, current_path))
 
         # Ensure the path is within the base directory
-        if not safe_path.startswith(base_dir):
+        if os.path.commonpath([base_dir, safe_path]) != base_dir:
             safe_path = base_dir
             current_path = "."
 
         text = self.get_header("Predbat File Browser", refresh=0)
         text += "<body>\n"
-        text += get_browse_css()
+        text += web_helper.get_browse_css()
 
         # Breadcrumb navigation
         text += '<div class="breadcrumb-container">\n'
@@ -6475,8 +7835,8 @@ document.addEventListener('DOMContentLoaded', function() {
             file_path = os.path.join(safe_path, view_file) if current_path != "." else view_file
             try:
                 # Security check for file path
-                file_abs_path = os.path.abspath(file_path)
-                if not file_abs_path.startswith(base_dir):
+                file_abs_path = os.path.realpath(file_path)
+                if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                     raise PermissionError("Access denied")
 
                 if os.path.isfile(file_abs_path):
@@ -6534,7 +7894,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 # List directory contents
                 for item in os.listdir(safe_path):
-                    item_path = os.path.join(safe_path, item)
+                    item_path = os.path.realpath(os.path.join(safe_path, item))
+                    if os.path.commonpath([base_dir, item_path]) != base_dir:
+                        continue
 
                     # Skip hidden files and directories
                     if item.startswith(".") and item not in [".."]:
@@ -6634,19 +7996,19 @@ document.addEventListener('DOMContentLoaded', function() {
             return web.Response(text="File not specified", status=400)
 
         # Security check - prevent directory traversal attacks
-        base_dir = os.getcwd()
-        safe_path = os.path.abspath(os.path.join(base_dir, current_path))
+        base_dir = os.path.realpath(os.getcwd())
+        safe_path = os.path.realpath(os.path.join(base_dir, current_path))
 
         # Ensure the path is within the base directory
-        if not safe_path.startswith(base_dir):
+        if os.path.commonpath([base_dir, safe_path]) != base_dir:
             return web.Response(text="Access denied", status=403)
 
         file_path = os.path.join(safe_path, download_file)
 
         try:
             # Security check for file path
-            file_abs_path = os.path.abspath(file_path)
-            if not file_abs_path.startswith(base_dir):
+            file_abs_path = os.path.realpath(file_path)
+            if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                 return web.Response(text="Access denied", status=403)
 
             if os.path.isfile(file_abs_path):
@@ -6750,7 +8112,7 @@ document.addEventListener('DOMContentLoaded', function() {
         self.default_page = "./kraken_key"
         text = self.get_header("Predbat Kraken API Key", refresh=0)
         text += "<body>\n"
-        text += get_kraken_key_page_html()
+        text += web_helper.get_kraken_key_page_html()
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text, headers={"Cache-Control": "no-store"})
 
@@ -6804,8 +8166,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         text = self.get_header("Predbat Internals", refresh=0)
         text += "<body>\n"
-        text += get_internals_css()
-        text += get_internals_js()
+        text += web_helper.get_internals_css()
+        text += web_helper.get_internals_js()
 
         text += '<div class="internals-container">\n'
         text += '<div class="breadcrumb-container">\n'
@@ -7051,6 +8413,8 @@ document.addEventListener('DOMContentLoaded', function() {
                         obj = getattr(obj, part)
                     else:
                         return web.Response(content_type="application/json", text=json.dumps({"success": False, "error": f"Path not found: {path}"}))
+                    # A packed rate series is browsed as the dict it stands for
+                    obj = PackedRates.unpack(obj)
 
             # Get members of the object
             members = self._get_object_members(obj, path)
@@ -7059,6 +8423,33 @@ document.addEventListener('DOMContentLoaded', function() {
         except Exception as e:
             self.log(f"Error in internals API: {str(e)}")
             return web.Response(content_type="application/json", text=json.dumps({"success": False, "error": str(e)}))
+
+    async def html_api_internals_threads(self, request):
+        """Return thread stacks and asyncio tasks as JSON."""
+        try:
+            frames = sys._current_frames()
+            known_threads = {thread.ident: thread for thread in threading.enumerate()}
+            threads = []
+
+            for thread_id, frame in frames.items():
+                thread = known_threads.get(thread_id)
+                stack = [{"file": item.filename, "line": item.lineno, "name": item.name, "code": item.line or ""} for item in traceback.extract_stack(frame)]
+                threads.append(
+                    {
+                        "name": thread.name if thread else f"Thread-{thread_id}",
+                        "id": thread_id,
+                        "alive": thread.is_alive() if thread else None,
+                        "daemon": thread.daemon if thread else None,
+                        "stack": stack,
+                        "tasks": self._get_thread_asyncio_tasks(frame),
+                    }
+                )
+
+            threads.sort(key=lambda item: item["name"].lower())
+            return web.json_response({"success": True, "threads": threads})
+        except Exception as e:
+            self.log(f"Error getting thread stacks: {e}")
+            return web.json_response({"success": False, "error": str(e)}, status=500)
 
     async def html_api_internals_download(self, request):
         """
@@ -7143,6 +8534,9 @@ document.addEventListener('DOMContentLoaded', function() {
         # Handle None
         if obj is None:
             return None
+
+        # A packed rate series is written as the dict it stands for
+        obj = PackedRates.unpack(obj)
 
         # Handle primitives (no circular reference check needed)
         if isinstance(obj, (str, int, float, bool)):
@@ -7278,6 +8672,8 @@ document.addEventListener('DOMContentLoaded', function() {
         """
         Analyze a value and return information about it
         """
+        # A packed rate series is shown as the dict it stands for
+        value = PackedRates.unpack(value)
         value_type = type(value).__name__
         expandable = False
         display_value = None

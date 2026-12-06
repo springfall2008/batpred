@@ -115,4 +115,46 @@ def test_annual_weekday_sampling(my_predbat):
         print("  ERROR: the default mode should equal percentile mode, got {} and {}".format(default_days, percentile_days))
         failed = True
 
+    print("Test: weekday_spread falls back to any unused candidate when the target weekday is missing")
+    # July 2026 keeps only Monday+Tuesday pairs, so the candidate filter (actuals on the day
+    # AND the next) leaves exactly the four Mondays - every kept Tuesday loses its Wednesday
+    # successor. Four samples therefore pick exactly those four, and the targets for the other
+    # three weekdays fall through to the any-unused-candidate fallback.
+    july_kept = (6, 7, 13, 14, 20, 21, 27, 28)
+    missing = tuple(day for day in range(1, 32) if day not in july_kept)
+    samples = select_samples(full_month(2026, 7, missing), 2026, 7, 4, sampling="weekday_spread")
+    days = [day for day, _ in samples]
+    if days != [date(2026, 7, 6), date(2026, 7, 13), date(2026, 7, 20), date(2026, 7, 27)]:
+        print("  ERROR: expected exactly the four Mondays, got {}".format(days))
+        failed = True
+    if any(day.weekday() != 0 for day in days):
+        print("  ERROR: every chosen day should be a Monday, got {}".format(days))
+        failed = True
+    if abs(sum(weight for _, weight in samples) - 31.0) > 1e-9:
+        print("  ERROR: weights should still sum to the month length, got {}".format(sum(weight for _, weight in samples)))
+        failed = True
+
+    print("Test: weekday_spread stops when the candidate pool runs out, weights scaled up to the month")
+    # Six kept days (three Mon+Tue pairs) leave exactly three candidates; five samples can
+    # only be served three of them, and the fourth iteration must break out rather than
+    # pad the draw with duplicates.
+    july_kept = (6, 7, 13, 14, 20, 21)
+    missing = tuple(day for day in range(1, 32) if day not in july_kept)
+    samples = select_samples(full_month(2026, 7, missing), 2026, 7, 5, sampling="weekday_spread")
+    days = [day for day, _ in samples]
+    if days != [date(2026, 7, 6), date(2026, 7, 13), date(2026, 7, 20)]:
+        print("  ERROR: expected exactly the three available Mondays, got {}".format(days))
+        failed = True
+    if abs(sum(weight for _, weight in samples) - 31.0) > 1e-9:
+        print("  ERROR: weights should still sum to the month length, got {}".format(sum(weight for _, weight in samples)))
+        failed = True
+
+    print("Test: zero samples returns an empty list in both modes")
+    if select_samples(full_month(2026, 7, ()), 2026, 7, 0, sampling="weekday_spread") != []:
+        print("  ERROR: zero samples should return no days in weekday_spread mode")
+        failed = True
+    if select_samples(full_month(2026, 7, ()), 2026, 7, 0) != []:
+        print("  ERROR: zero samples should return no days in percentile mode")
+        failed = True
+
     return failed

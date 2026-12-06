@@ -75,7 +75,10 @@ The dashboard auto-refreshes every 30 seconds and contains the following section
 The System Health row includes a **Data Age** card, showing how many days of historical load data (`load_today`) Predbat was able to retrieve from Home Assistant, going back from now. This is a measure of how much history is *available*, not how stale the latest reading is - a higher number generally means better load forecasting, since day-of-week weighted forecasts (the `days_previous` setting) need enough history to match against. The card is only flagged as a warning when the retrieved depth falls short of what your `days_previous` configuration actually needs (shown in the "need Xd" sub-label) - for example, if `days_previous` includes `7`, Predbat needs at least 7 days of history, and a shortfall usually means Home Assistant's recorder purged old data before Predbat could read it, or a load sensor is newly added.
 - **Battery Status** - shows battery SoC doughnut and power meters for current battery charge, discharge, house load, PV, grid import and grid export
 - **Energy Today** - shows total energy today for house load, grid import, grid export and PV generation
-- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat
+- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
+A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
+A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -150,6 +153,10 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
     See [Checking the grids](apps-yaml.md#checking-the-grids)
+- **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
+    - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
+    - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
+    - **PredHeatCalibration** - how well Predheat predicts: its internal temperature predictions 1, 2 and 8 hours ahead and its energy predictions 1 and 8 hours ahead, each drawn at the time it forecast, against the actual values since midnight yesterday. See [Predheat](predheat.md#charts)
 
 Example PV chart:
 
@@ -245,7 +252,17 @@ leaving the key box empty when you edit one keeps the key already in the file, s
 cannot wipe your credentials. See [AI Chat Agent](apps-yaml.md#ai-chat-agent) for the file format
 if you would rather edit it by hand.
 
-Below the providers are the agent's three permission toggles - **Confirm writes**, **Web search**
+Below the providers is a **System context** box. Describe your installation there - the solar
+array, battery, inverter, car charger and any sensor names worth knowing - and the model can use
+that description to interpret your setup instead of guessing from entity names alone. It is sent
+to the provider on every turn of a conversation that has it switched on, so do not put API keys or
+passwords in it. **Save to apps.yaml** writes it alongside the providers and restarts Predbat as
+usual. The **System context** checkbox in the footer decides whether the conversation you are
+reading includes it: new chats default to on, the choice is remembered per conversation, and
+changing it takes effect from your next message rather than restarting anything. See
+[System context](apps-yaml.md#system-context) for an example and what works well in the text.
+
+Below that are the agent's three permission toggles - **Confirm writes**, **Web search**
 and **HA state access**. They are the same switches as `switch.predbat_chat_confirm_writes`,
 `switch.predbat_chat_web_search` and `switch.predbat_ai_ha_state_enable` under
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
@@ -374,6 +391,8 @@ These are intended for debugging and developer activities, in normal use you can
 
 The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
+In the modern interface, open **System → Kraken API Key**.
+
 1. Sign in to your E.ON Next (or EDF) online account in a desktop browser, open the developer tools (**F12**) and choose the **Network** tab.
 2. Refresh the page, filter on `graphql`, click one of the requests and copy the value of the **Authorization** request header.
 3. Paste it into the page, choose your supplier and click **Check account**.
@@ -391,3 +410,136 @@ Provides a quick link to the [Predbat documentation](https://springfall2008.gith
 As it says, toggles the Predbat web interface between light and dark mode.
 
 ![image](images/web-interface-dark-mode-power-chart.png)
+
+## Use the modern interface
+
+Both interfaces are available together. The classic interface is the default; select **Try the new interface** in its menu to open the modern interface at `./ui/`.
+
+The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
+
+Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+
+### Configure the Overview page
+
+![image](images/web-interface-overview-view.webp)
+
+Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
+
+The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
+
+```yaml
+pred_bat:
+  # Weather and temperature shown on Overview
+  weather: weather.forecast_home
+```
+
+Add the EV entries only when Predbat's supported charger integrations haven't configured them automatically. Use one list item per car, in the same order for every setting:
+
+```yaml
+pred_bat:
+  # Tell Predbat how many cars the lists below describe.
+  num_cars: 1
+
+  # Current charger power in W, kW or another convertible power unit.
+  car_charging_power:
+    - sensor.your_ev_charger_power
+
+  # Charger connection state, such as unplugged, connected or charging.
+  car_charging_status:
+    - sensor.your_ev_charger_status
+
+  # Current vehicle battery state of charge as a percentage.
+  car_charging_soc:
+    - sensor.your_ev_battery_percentage
+
+  # Daily incrementing charger energy in kWh.
+  car_charging_energy:
+    - sensor.your_ev_charger_energy_today
+```
+
+To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
+
+```yaml
+pred_bat:
+  # Show the ASHP card without a PredHeat configuration.
+  ashp_enable: true
+
+  # Optional current electrical power draw and operating mode.
+  ashp_power: sensor.heat_pump_power
+  ashp_status: sensor.heat_pump_status
+
+  # Optional indoor temperature in °C.
+  internal_temperature: sensor.living_room_temperature
+
+  # Optional daily heat-pump electricity use in kWh.
+  heat_energy: sensor.heat_pump_energy_today
+```
+
+ashp_status should point to an entity that returns `off` / `hot_water` / `heating` depending on the status. An example helper for this:
+
+```yaml
+
+{% set output = states('sensor.heat_pump_energy_output') | float(0) %}
+{% set unit = state_attr('sensor.heat_pump_energy_output', 'unit_of_measurement') %}
+{% set watts = output * 1000 if unit == 'kW' else output %}
+
+{% if watts < 100 %}
+  off
+{% elif is_state('sensor.ch_or_dhw', 'HW') %}
+  hot_water
+{% else %}
+  heating
+{% endif %}
+
+```
+
+When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
+
+Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading, weather effects and their toggle.
+
+The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
+
+### Customise the Overview house
+
+You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+
+Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
+
+The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; for any variation without a custom image, Overview continues to show the original artwork and its original line positions.
+
+Images are displayed without stretching or cropping. The original artwork uses a 5:4 aspect ratio (1500 × 1200 pixels), which is recommended but not required. All custom images share one set of line positions, so keep the house, solar panels, battery, car and heat pump in the same relative positions across your variations. Different image shapes or layouts may make this harder to achieve.
+
+In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
+
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+
+### Chart controls
+
+When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
+
+All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
+
+### Tariff helper
+
+The modern Config view includes a tariff helper which reviews Predbat's current configuration controls and its published import and export prices. It is a review tool: it does not change the tariff source, edit `apps.yaml`, or apply a setting until you select **Apply**.
+
+The helper reads the current and next 48 hours of rates from the same data used by the Rates chart. It classifies the import tariff as:
+
+- **Dynamic** when any import price is negative, or when at least eight distinct prices are published (rounded to 0.1 in the configured minor currency unit).
+- **Time of use** when there is more than one import price, or the difference between the lowest and highest price is at least 4 per kWh.
+- **Flat** when neither of those conditions applies.
+
+Export prices are treated separately. An export tariff is considered variable when its highest and lowest prices differ by at least 3 per kWh. If Predbat has no future export-rate data, the helper reports it as unavailable and makes no export suggestions.
+
+The helper can suggest changes to these existing Predbat controls when they are available:
+
+| Control | Flat or time-of-use suggestion | Dynamic or variable suggestion |
+| --- | --- | --- |
+| **Combine Charge Slots** | On, so adjacent low-price periods form one practical window | Off, preserving individual half-hour prices |
+| **Set Charge Low Power Mode** | On, spreading charging across a known low-price window | Off, concentrating charging into the cheapest periods |
+| **Combine Export Slots** | On when export prices are broadly flat | Off when export prices vary, preserving individual peaks |
+| **Set Export Low Power Mode** | On when there is little price benefit from exporting faster | Off when export prices vary, concentrating export into the most valuable periods |
+
+Only controls whose suggested value differs from their current value are shown. Each suggestion displays the exact current and proposed values with a reason, and is selected individually so you can exclude any change before applying the remainder. Applying the selection updates the normal Home Assistant configuration entities through the same Config API as the controls below it.
+
+The tariff helper does not calculate a personalised saving or analyse historical household consumption. Predbat's normal optimiser already combines the selected controls with the load forecast, solar forecast, battery losses and available capacity when it builds the plan; the helper only chooses sensible control behaviour for the shape of the published tariff.
