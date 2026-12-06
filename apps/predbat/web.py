@@ -4049,7 +4049,13 @@ chart.render();
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
-        response = UIFileResponse(asset_path, headers={"Cache-Control": "no-cache"})
+        headers = {"Cache-Control": "no-cache"}
+        if filename.endswith(".woff2"):
+            # aiohttp guesses the type from its own MimeTypes() table, which only knows .woff2 when the host has a
+            # system mime.types list that includes it (common on Linux, absent on macOS and slim images), and
+            # otherwise serves the font as application/octet-stream - so name the type here
+            headers["Content-Type"] = "font/woff2"
+        response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):
             response.headers["Vary"] = "Accept-Encoding"
             response.enable_compression()
