@@ -13,9 +13,10 @@ data. Delegates caching to the StorageComponent with stale-while-revalidate
 semantics for multi-pod deployments.
 """
 
+import array
 import asyncio
 import math
-import requests
+from http_sync import http_get, HttpError, HttpJSONDecodeError
 import re
 from datetime import datetime, timedelta, timezone
 from predbat_metrics import record_api_call
@@ -23,14 +24,20 @@ from const import (
     TIME_FORMAT,
     TIME_FORMAT_OCTOPUS,
     DISPATCH_SOURCE_CHARGER_SCHEDULE,
+    OCTOPUS_MANUAL_DISPATCH_SOURCES,
     DISPATCH_SOURCE_CHARGING_UNLISTED,
     REPEAT_FULL_LOG_SECONDS,
     OCTOPUS_DISPATCH_HOLD_MINUTES,
+    OCTOPUS_DISPATCH_TAIL_MINUTES,
     OCTOPUS_DISPATCH_WINDOW_HOLD_MINUTES,
     DISPATCH_BILLING_CHOICES,
     OCTOPUS_STATE_SMART_CONTROL_IN_PROGRESS,
     OCTOPUS_STATES_NOT_DISPATCHING,
     OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES,
+    PREDICT_STEP,
+    DYNAMIC_LOAD_CAR_START_MINUTES,
+    OCTOPUS_API_URL,
+    OCTOPUS_BACKEND_API_URL,
 )
 from utils import (
     RepeatLogGate,
@@ -43,15 +50,19 @@ from utils import (
     round_out_to_period,
     filter_payment_method,
     is_edge_block_body,
+    is_entity_id,
     Backoff,
     parse_retry_after,
     TOKEN_MINT_BACKOFF_BASE_SECONDS,
     TOKEN_MINT_BACKOFF_MAX_SECONDS,
+    TOKEN_MINT_RATE_LIMIT_BACKOFF_MAX_SECONDS,
     GRAPHQL_RATE_LIMIT_BACKOFF_BASE_SECONDS,
     GRAPHQL_RATE_LIMIT_BACKOFF_MAX_SECONDS,
     strptime_aware,
+    migrate_octopus_url,
 )
-from component_base import ComponentBase
+from component_base import ComponentBase, new_http_session
+from billing import BillingReader, billing_slot_key, saving_session_rate
 from mock_base import MockBase as SharedMockBase
 import aiohttp
 import hashlib
@@ -69,6 +80,183 @@ DATE_TIME_STR_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # Sentinel distinguishing "attribute not present on the entity" from a genuinely empty list,
 # since both would otherwise look the same (falsy) to callers.
 _ATTRIBUTE_UNSET = object()
+
+# Where the URL cache (rate series and free sessions per URL) is kept between restarts. JSON with each run of
+# minutes held as a start and a list loads without building a YAML node per value, which took tens of MB at
+# startup and left that memory with the process. Earlier versions wrote a YAML mapping with one line per minute
+# under OCTOPUS_URL_CACHE_LEGACY_NAME. That file is read only when there is no JSON cache, which is the first
+# start after upgrading, and is saved straight away as JSON. It stops loading 8 hours after the old version last
+# saved it, and the storage cleanup then removes it.
+OCTOPUS_URL_CACHE_MODULE = "octopus_free"
+OCTOPUS_URL_CACHE_NAME = "url_cache_json"
+OCTOPUS_URL_CACHE_LEGACY_NAME = "url_cache"
+
+
+class PackedUrlCacheRates:
+    """
+    One cached run of minute -> rate held as a start minute and an array of doubles.
+
+    A rate URL's data is around 10,000 consecutive minutes. As a dict that costs an int key, a float and a hash
+    slot per minute (about 0.7 MB), held for the life of the process; this keeps 8 bytes a minute. The cache
+    hands out to_dict(), a new dict for each read, so a caller can change what it gets without reaching the cache.
+    """
+
+    __slots__ = ("start", "rates")
+
+    def __init__(self, start, rates):
+        """Hold the rate for minute `start + index` in rates[index], an array of doubles."""
+        self.start = start
+        self.rates = rates
+
+    def __len__(self):
+        """Return the number of minutes held."""
+        return len(self.rates)
+
+    def __eq__(self, other):
+        """Equal to another packed run with the same minutes and rates, or to the dict it stands for."""
+        if isinstance(other, PackedUrlCacheRates):
+            return self.start == other.start and self.rates == other.rates
+        if isinstance(other, dict):
+            return self.to_dict() == other
+        return NotImplemented
+
+    __hash__ = None
+
+    def __repr__(self):
+        """Show the start and length rather than every rate."""
+        return "PackedUrlCacheRates(start={}, minutes={})".format(self.start, len(self.rates))
+
+    def to_dict(self):
+        """Return a new minute -> rate dict holding the same data, minutes ascending."""
+        return dict(zip(range(self.start, self.start + len(self.rates)), self.rates))
+
+    @classmethod
+    def from_run(cls, start, rates):
+        """Hold the list `rates` for the minutes from `start` packed when every rate is a float, else return the dict it stands for."""
+        if rates and all(type(rate) is float for rate in rates):
+            return cls(start, array.array("d", rates))
+        return {start + index: rate for index, rate in enumerate(rates)}
+
+    @classmethod
+    def pack_copy(cls, data):
+        """
+        Return what the cache should hold for `data`, never `data` itself when it is a dict: packed when it is a
+        run of consecutive int minutes (in any order) with float rates, otherwise a copy of the dict. Anything else
+        (the free session list) is returned as it is.
+        """
+        if not isinstance(data, dict):
+            return data
+        if data and all(type(minute) is int for minute in data):
+            start = min(data)
+            end = max(data)
+            # The keys are distinct ints, so as many keys as minutes in the span means none is missing. Downloaded
+            # rates arrive newest half hour first (the Octopus API's order), so the run is read in ascending order.
+            if end - start + 1 == len(data):
+                rates = [data[minute] for minute in range(start, end + 1)]
+                if all(type(rate) is float for rate in rates):
+                    return cls(start, array.array("d", rates))
+        return dict(data)
+
+    @staticmethod
+    def unpack(data):
+        """Return cached data as the caller's own: a new dict for a packed run or a minute dict, anything else as it is."""
+        if isinstance(data, PackedUrlCacheRates):
+            return data.to_dict()
+        if isinstance(data, dict):
+            return dict(data)
+        return data
+
+
+def _encode_url_cache_data(data):
+    """
+    Encode one cache entry's data for JSON
+    A minute -> rate dict that holds every minute from its first to its last becomes {"start", "rates"}, whatever
+    order the minutes were added in, any other minute dict {"minutes": [[minute, rate], ...]}, and anything else
+    (the free session list) {"value": data}. Downloaded rates arrive newest half hour first (the Octopus API's
+    order), so the run is written in ascending order and reloads ascending, as the old YAML cache did.
+    A packed run (PackedUrlCacheRates) is written as {"start", "rates"} without being unpacked.
+    """
+    if isinstance(data, PackedUrlCacheRates):
+        return {"start": data.start, "rates": data.rates.tolist()}
+    if isinstance(data, dict) and data and all(type(minute) is int for minute in data):
+        start = min(data)
+        end = max(data)
+        # The keys are distinct ints, so as many keys as minutes in the span means none is missing
+        if end - start + 1 == len(data):
+            return {"start": start, "rates": [data[minute] for minute in range(start, end + 1)]}
+        return {"minutes": [[minute, rate] for minute, rate in data.items()]}
+    return {"value": data}
+
+
+def _decode_url_cache_data(encoded, packed=False):
+    """
+    Decode what _encode_url_cache_data() produced, back to the dict or value it was made from
+    With packed=True a run of float rates comes back as PackedUrlCacheRates, without building the dict first.
+    """
+    if "rates" in encoded:
+        start = encoded["start"]
+        if packed:
+            return PackedUrlCacheRates.from_run(start, encoded["rates"])
+        return {start + index: rate for index, rate in enumerate(encoded["rates"])}
+    if "minutes" in encoded:
+        return {minute: rate for minute, rate in encoded["minutes"]}
+    return encoded["value"]
+
+
+def encode_octopus_url_cache(cache):
+    """
+    Return the URL cache as JSON-ready data: the stamp and midnight_utc as ISO strings and the data compacted
+    """
+    encoded = {}
+    for url, entry in cache.items():
+        midnight_utc = entry.get("midnight_utc")
+        encoded[url] = {
+            "stamp": entry["stamp"].isoformat(),
+            "midnight_utc": midnight_utc.isoformat() if midnight_utc is not None else None,
+            "data": _encode_url_cache_data(entry.get("data")),
+        }
+    return encoded
+
+
+def decode_octopus_url_cache(encoded, log=None, packed=False):
+    """
+    Rebuild the URL cache from encode_octopus_url_cache() output, skipping (and logging) any entry that cannot be read
+    With packed=True each run of float rates is held as PackedUrlCacheRates, as the in-memory cache keeps it.
+    """
+    cache = {}
+    for url, entry in encoded.items():
+        try:
+            midnight_utc = entry.get("midnight_utc")
+            cache[url] = {
+                "stamp": datetime.fromisoformat(entry["stamp"]),
+                "midnight_utc": datetime.fromisoformat(midnight_utc) if midnight_utc is not None else None,
+                "data": _decode_url_cache_data(entry["data"], packed=packed),
+            }
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            if log:
+                log("Warn: Octopus: Skipping unreadable URL cache entry for {}: {}".format(url, e))
+    return cache
+
+
+def adopt_legacy_octopus_url_cache(legacy, log=None):
+    """
+    Return the in-memory URL cache for one loaded from the YAML file earlier versions wrote
+    YAML already gives stamp and midnight_utc back as datetimes, so each entry keeps them and only its data is
+    packed, as the JSON cache holds it. An entry without a datetime stamp, or whose midnight_utc is set but is not a
+    datetime, is skipped (and logged).
+    """
+    cache = {}
+    if not isinstance(legacy, dict):
+        return cache
+    for url, entry in legacy.items():
+        midnight_utc = entry.get("midnight_utc") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("stamp"), datetime) or (midnight_utc is not None and not isinstance(midnight_utc, datetime)):
+            if log:
+                log("Warn: Octopus: Skipping unreadable entry for {} in the old URL cache".format(url))
+            continue
+        cache[url] = {"stamp": entry["stamp"], "midnight_utc": midnight_utc, "data": PackedUrlCacheRates.pack_copy(entry.get("data"))}
+    return cache
+
 
 # Night-rate window definitions: start time, end time, whether the window crosses midnight.
 # Keys: "eco7" (Economy 7), "go" (Octopus GO / generic day-night), "iog" (Intelligent GO TOU).
@@ -102,7 +290,11 @@ OCTOPUS_SLOT_MAX_DEFAULT = 48  # 24 hours with 30-minute slots
 OCTOPUS_SLOT_MAX_CAPPED = 12  # 6 hours with 30-minute slots
 OCTOPUS_SLOT_MAX_MINUTES = 30  # octopus_slot_max is set in 30-minute slots, the cap itself is counted in dispatch minutes (#5510)
 IO_RATE_TOLERANCE = 0.01  # A dispatch lowers a rate by pence; anything closer is rate_min_base's dp2 rounding against the unrounded tariff feed (#5392)
+SMART_CONTROL_PENDING_SECONDS = 300  # How long a Smart Control change Octopus accepted is held against its polls - over two 2-minute device polls, not just the one straight after it
 OCTOPUS_SLOT_MIN_MINUTES = 5  # Shorter dispatches are only low rate where the car was seen charging (dispatch_too_short())
+OCTOPUS_CAP_LAG_MINUTES = 2 * PREDICT_STEP  # The minutes before a car charging reading (or no reading) count towards the daily cap too, and so do the latest ones (#6252)
+OCTOPUS_CAP_BRIDGE_MINUTES = PREDICT_STEP  # Two "not charging" readings this close are one stretch of the record of the time no car charged in, across a plan cycle
+OCTOPUS_CAP_KEEP_DAYS = 2  # That record is kept this long, past the start of the previous midday-to-midday period
 
 # Per-device settings read from the Octopus intelligent settings query. Kept as a list so a poll
 # whose settings query fails can carry the previous values forward rather than dropping the device.
@@ -114,6 +306,7 @@ INTELLIGENT_DEVICE_SETTING_KEYS = ["suspended", "weekday_target_time", "weekday_
 # rather than the catalogue drifting out of step with what apps.yaml actually points at.
 OCTOPUS_CAR_ENTITY_SPEC = {
     "octopus_intelligent_slot": ("binary_sensor", "intelligent_dispatch", "r"),
+    "octopus_intelligent_smart_control": ("switch", "intelligent_smart_charge", "rw"),
     "octopus_ready_time": ("select", "intelligent_target_time", "rw"),
     "octopus_charge_limit": ("number", "intelligent_target_soc", "rw"),
 }
@@ -199,6 +392,10 @@ def parse_date_time(dt_str):
 # recover from a misclassification. Measured in time rather than a count of blocked requests:
 # one poll sends several queries, so a count of five was reached within a couple of minutes.
 EDGE_BLOCK_REFRESH_AFTER_SECONDS = 30 * 60
+# Once the token mint has been refused this long without a break, report the component as
+# failed. Public rate downloads keep succeeding through a mint block, so without this the
+# component looked healthy while every authenticated call (dispatches, saving sessions) failed.
+OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS = 60 * 60
 
 
 api_token_query = """mutation {{
@@ -439,6 +636,15 @@ intelligent_settings_mutation = """mutation {{
   }}
 }}"""
 
+intelligent_smart_control_mutation = """mutation {{
+  updateDeviceSmartControl(input: {{
+    deviceId: "{device_id}"
+    action: {action}
+  }}) {{
+    id
+  }}
+}}"""
+
 intelligent_settings_mutation_schedule = """{{
     dayOfWeek: {day_of_week}
     time: "{target_time}"
@@ -520,14 +726,16 @@ class OctopusEnergyApiClient:
     dispatch queries, and saving session management.
     """
 
-    def __init__(self, api_key, log, timeout_in_seconds=20):
+    def __init__(self, api_key, log, timeout_in_seconds=20, session_factory=None):
         if api_key is None:
             raise Exception("OctopusAPI: API KEY is not set")
 
         self.api_key = api_key
         self.log = log
-        self.base_url = "https://api.octopus.energy"
-        self.backend_url = "https://api.backend.octopus.energy"
+        # Called for every HTTP session; the owning component passes its http_session
+        self._session_factory = session_factory or new_http_session
+        self.base_url = OCTOPUS_API_URL
+        self.backend_url = OCTOPUS_BACKEND_API_URL
 
         self.default_headers = {"user-agent": f"{user_agent_value}/1.0"}
         self.timeout = aiohttp.ClientTimeout(total=None, sock_connect=timeout_in_seconds, sock_read=timeout_in_seconds)
@@ -543,8 +751,15 @@ class OctopusEnergyApiClient:
         if self.session is not None:
             return self.session
 
-        self.session = aiohttp.ClientSession(headers=self.default_headers, skip_auto_headers=["User-Agent"])
+        self.session = self._session_factory(headers=self.default_headers, skip_auto_headers=["User-Agent"])
         return self.session
+
+    async def async_reset_client_session(self):
+        """Close the session so the next request starts a fresh one, with no cookies or pooled connections."""
+        session = self.session
+        self.session = None
+        if session is not None:
+            await session.close()
 
 
 def _slot_tou_label(node):
@@ -641,26 +856,6 @@ def _merge_minute_windows(minutes):
     return sorted(tuple(window) for window in windows)
 
 
-def _tou_window_to_local(start_minute, end_minute, utc_offset_minutes):
-    """
-    Shift a TOU window given in UTC minutes into wall-clock minutes from local midnight.
-
-    The measurements API labels UTC instants, so a meter whose off-peak period is fixed to local
-    time reports it shifted by whatever offset was in force when it was sampled. Both ends move
-    together so the window keeps its length, and the pair is then normalised as a unit so the start
-    falls within the day while a window crossing midnight keeps an end beyond 1440.
-    """
-    start_minute += utc_offset_minutes
-    end_minute += utc_offset_minutes
-    while start_minute < 0:
-        start_minute += 24 * 60
-        end_minute += 24 * 60
-    while start_minute >= 24 * 60:
-        start_minute -= 24 * 60
-        end_minute -= 24 * 60
-    return start_minute, end_minute
-
-
 def _localise_wall_clock(local_tz, wall_clock):
     """
     Attach a zone to a naive wall-clock time, taking the offset in force at that time.
@@ -681,17 +876,15 @@ def _localise_wall_clock(local_tz, wall_clock):
             wall_clock = wall_clock.replace(second=0, microsecond=0) + timedelta(minutes=1)
 
 
-def _tou_windows_from_measurements(response_data):
+def _tou_samples_from_measurements(response_data):
     """
-    Derive the meter's off-peak windows from measurement TOU bucket labels.
+    Read the labelled half-hours out of a measurements response as (UTC start, TOU label) pairs.
 
-    Returns (start_minute, end_minute) offsets from UTC midnight, or None when the response carries
-    no labels or only a single bucket, in which case there is nothing to distinguish an off-peak
-    period and the caller should fall back to the hard-wired windows.
+    Returns them in time order, or None when the response carries no labels at all.
     """
     if not response_data:
         return None
-    labels_by_slot = {}
+    samples = []
     for prop in (response_data.get("account", {}) or {}).get("properties", []) or []:
         for edge in (prop.get("measurements", {}) or {}).get("edges", []) or []:
             node = edge.get("node", {}) or {}
@@ -699,15 +892,54 @@ def _tou_windows_from_measurements(response_data):
             label = _slot_tou_label(node)
             if not stamp or not label:
                 continue
-            start = str2time(stamp).astimezone(timezone.utc)
-            labels_by_slot.setdefault(start.hour * 60 + start.minute, []).append(label)
-    if not labels_by_slot:
+            samples.append((str2time(stamp).astimezone(timezone.utc), label))
+    # Order by time alone, so a half-hour the response repeats keeps the API's own order
+    return sorted(samples, key=lambda sample: sample[0]) if samples else None
+
+
+def _dominant_label(labels):
+    """
+    Pick the label voted most often from a time-ordered list.
+
+    A slot's votes can tie on the local clock, where the changeover day adds or removes one. A tie
+    goes to the label seen most recently - the meter's current schedule - so the result never
+    depends on set ordering.
+    """
+    last_seen = {label: index for index, label in enumerate(labels)}
+    return max(last_seen, key=lambda label: (labels.count(label), last_seen[label]))
+
+
+def _tou_windows_from_samples(samples, local_tz=None):
+    """
+    Derive the meter's off-peak windows from labelled half-hour samples.
+
+    Returns (start_minute, end_minute) offsets from UTC midnight, or from local midnight when
+    local_tz is given, or None when there are no samples or only a single bucket, in which case
+    there is nothing to distinguish an off-peak period and the caller should fall back to the
+    hard-wired windows.
+
+    The labels are stamped as UTC instants. A meter switching on local time moves by an hour in UTC
+    across a clock change, so for such a meter each slot is placed by its own local wall-clock time
+    rather than shifted afterwards by a single offset - a sample straddling the change would
+    otherwise split its votes between two UTC positions, and today's offset would misplace the
+    days sampled before the change.
+    """
+    if not samples:
         return None
-    dominant = {slot: max(set(values), key=values.count) for slot, values in labels_by_slot.items()}
+    labels_by_slot = {}
+    for start, label in samples:
+        start = start.astimezone(local_tz or timezone.utc)
+        labels_by_slot.setdefault(start.hour * 60 + start.minute, []).append(label)
+    dominant = {slot: _dominant_label(values) for slot, values in labels_by_slot.items()}
     off_peak = _off_peak_tou_label(set(dominant.values()))
     if not off_peak or len(set(dominant.values())) < 2:
         return None
     return _merge_minute_windows(sorted(slot for slot, label in dominant.items() if label == off_peak))
+
+
+def _tou_windows_from_measurements(response_data, local_tz=None):
+    """Derive the meter's off-peak windows straight from a measurements response - see _tou_windows_from_samples."""
+    return _tou_windows_from_samples(_tou_samples_from_measurements(response_data), local_tz=local_tz)
 
 
 class OctopusAPI(ComponentBase):
@@ -721,8 +953,10 @@ class OctopusAPI(ComponentBase):
     def initialize(self, key, account_id, automatic):
         """Initialise the Octopus API component"""
         self.api_key = key
-        self.api = OctopusEnergyApiClient(key, self.log)
+        self.api = OctopusEnergyApiClient(key, self.log, session_factory=self.http_session)
         self.account_id = account_id
+        # What Octopus actually billed, half-hour by half-hour, published as sensor.predbat_billing
+        self.billing = BillingReader(self, "octopus_user", "billing")
         self.graphql_token = None
         self.graphql_expiration = None
         self.consecutive_edge_blocks = 0
@@ -763,11 +997,18 @@ class OctopusAPI(ComponentBase):
         self.device_fetched_at = None
         self.sensor_updated_at = None
         self.automatic = automatic
+        # The tariff keys automatic_config() last ran with; None until it has run (GH#5994)
+        self.automatic_config_tariff_keys = None
         self.commands = []
+        self.smart_control_pending = {}  # device_id -> (suspended, expiry) for a Smart Control change Octopus accepted but may not yet report
         self.mpan = None
-        self.tou_windows = None
+        self.tou_samples = None
         self.tou_windows_day = None
         self.free_electricity_events = []
+        # Whether this process has seen a Free Electricity session for the account - the only evidence of
+        # enrolment there is, since the campaign has no joined flag. Kept once set, so the discovery programme
+        # outlives the session; not persisted, as the events themselves are not (build_discovery()).
+        self.free_electricity_seen = False
 
         # API request metrics for monitoring
         self.requests_total = 0
@@ -810,10 +1051,82 @@ class OctopusAPI(ComponentBase):
             self.commands.append({"command": "set_intelligent_target_percentage", "value": value, "device_id": device_id})
 
     async def switch_event(self, entity_id, service):
-        pass
+        """
+        Handle a turn on/off/toggle of an Intelligent Smart Control switch by queueing the command that sends it to
+        Octopus. The switch shows the change once Octopus has accepted it, as the target time and SoC do, so it
+        never shows a state Octopus does not have. Only the latest change per device is kept in the queue.
+        """
+        suffix = self.get_entity_suffix(entity_id)
+        device_id = self.suffix_to_device_id(suffix)
+        if not device_id or self.device_id_to_index_suffix(device_id) != suffix or entity_id != self.get_entity_name("switch", "intelligent_smart_charge", index=suffix):
+            return
+        device = self.intelligent_devices.get(device_id)
+        if not device:
+            return
+        queued = [command for command in self.commands if self.is_smart_control_command(command, device_id)]
+        if service == "turn_on":
+            enabled = True
+        elif service == "turn_off":
+            enabled = False
+        elif service == "toggle":
+            # Toggle from the change already asked for, if there is one, so two toggles cancel out
+            enabled = not queued[-1]["value"] if queued else bool(device.get("suspended"))
+        else:
+            return
+        self.commands = [command for command in self.commands if not self.is_smart_control_command(command, device_id)]
+        self.commands.append({"command": "set_intelligent_smart_control", "value": enabled, "device_id": device_id})
+
+    @staticmethod
+    def is_smart_control_command(command, device_id):
+        """
+        Whether a queued command sets Smart Control for device_id.
+        """
+        return command.get("command") == "set_intelligent_smart_control" and command.get("device_id") == device_id
+
+    def apply_smart_control_pending(self, device_id, device):
+        """
+        Hold a Smart Control change Octopus has just accepted against its polls for SMART_CONTROL_PENDING_SECONDS,
+        as Octopus can go on reporting the old state for a while, and the switch would otherwise flip back.
+
+        The hold runs its full time even once a poll agrees: a poll whose settings query failed reuses the state
+        already on show, so agreeing is no sign Octopus has caught up.
+        """
+        pending = self.smart_control_pending.get(device_id)
+        if not pending:
+            return
+        suspended, expiry = pending
+        if datetime.now() >= expiry:
+            self.smart_control_pending.pop(device_id, None)
+        else:
+            device["suspended"] = suspended
+
+    def publish_smart_control_switch(self, device_id, device):
+        """
+        Publish the Smart Control switch of an Intelligent device, on while the device is not suspended. It is
+        published for suspended devices too, so that Smart Control can be turned back on.
+        """
+        self.dashboard_item(
+            self.get_entity_name("switch", "intelligent_smart_charge", index=self.device_id_to_index_suffix(device_id)),
+            "off" if device.get("suspended") else "on",
+            attributes={"friendly_name": "Octopus Intelligent Smart Control ({})".format(device.get("model") or self.device_id_to_index_suffix(device_id)), "icon": "mdi:ev-station"},
+            app="octopus",
+        )
 
     def is_alive(self):
-        return self.api_started and self.account_data
+        """Report unhealthy once the token mint has been refused for a while, however much cached or public data is still arriving."""
+        return bool(self.api_started and self.account_data) and not self.token_mint_failing()
+
+    def token_mint_failing(self):
+        """Return True when the token mint has been refused continuously for OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS."""
+        started_at = self.token_mint_backoff.started_at
+        return started_at is not None and (datetime.now(timezone.utc) - started_at).total_seconds() >= OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS
+
+    def health_message(self):
+        """Say why Octopus is unhealthy, so the run status names the refused sign-in rather than just the component."""
+        if not self.token_mint_failing():
+            return None
+        hours = (datetime.now(timezone.utc) - self.token_mint_backoff.started_at).total_seconds() / 3600
+        return "sign-in {} by Octopus for {:.0f}h, retrying automatically".format("rate limited" if self.token_mint_backoff.reason == "rate limited" else "blocked", hours)
 
     def _data_age_minutes(self, fetched_at):
         """Return how many minutes ago fetched_at was, or 9999 if not set."""
@@ -828,6 +1141,7 @@ class OctopusAPI(ComponentBase):
         if first:
             # Load cached data (restores tariff_fetched_at / device_fetched_at timestamps)
             await self.load_octopus_cache()
+            await self.billing.load()
             self.log("OctopusAPI: Started")
 
         # Process any queued commands
@@ -850,9 +1164,12 @@ class OctopusAPI(ComponentBase):
             if await self.async_get_account(self.account_id):
                 self.tariff_fetched_at = datetime.now()
 
+        tariffs_changed = False
         if tariff_due or first:
             # Rebuild tariff structure from account_data (no API call, needed after cache load)
+            tariff_keys_before = set(self.tariffs)
             await self.async_find_tariffs()
+            tariffs_changed = set(self.tariffs) != tariff_keys_before
 
         if device_due:
             # 10-minute API refresh for saving sessions
@@ -860,8 +1177,10 @@ class OctopusAPI(ComponentBase):
             self.get_saving_session_data()
             self.device_fetched_at = datetime.now()
 
-        if device_due or first:
-            # Download rate data into tariff structure (uses storage cache, needed after cache load)
+        if device_due or first or tariffs_changed:
+            # Download rate data into tariff structure (uses storage cache, needed after cache load). Also on a cycle that
+            # found new tariffs, so their rates are there as soon as they are wired - e.g. the first successful account fetch
+            # after a failed one at startup, which would otherwise wait for the next device refresh (GH#5994)
             await self.fetch_tariffs(self.tariffs)
 
         if sensor_due:
@@ -871,6 +1190,8 @@ class OctopusAPI(ComponentBase):
             self.sensor_updated_at = datetime.now()
             await self.async_update_intelligent_devices(self.account_id)
             await self.async_intelligent_update_sensor(self.account_id)
+
+        await self.async_update_billing(first)
 
         if tariff_due or device_due:
             # Don't save cache every 2 minutes, if we lose it then we re-fresh it anyhow
@@ -930,10 +1251,49 @@ class OctopusAPI(ComponentBase):
 
         return True
 
+    async def async_update_billing(self, first):
+        """Read the half-hourly billing for the modelled import/export MPANs when due, and publish sensor.predbat_billing.
+
+        Only the MPANs Predbat takes its rates from are read, so another meter on the account can't
+        inflate the bill or hide a day. The first run publishes the restored cache without reading anything.
+        """
+        import_mpan = (self.tariffs.get("import") or {}).get("mpan")
+        if not import_mpan:
+            return
+        now_utc = datetime.now(timezone.utc)
+        self.billing.random_delay = self.get_arg("plan_random_delay", 0) > 0
+        # Weekend Happy Hours are billed at the full rate and refunded later as an account credit
+        self.billing.credits_account = self.account_id
+        self.billing.credit_events = self.billing_credit_events()
+        # The first run only publishes what was cached, keeping a restart free of API calls; the read follows a cycle later
+        if not first and self.billing.due(now_utc):
+            export_mpan = (self.tariffs.get("export") or {}).get("mpan")
+            mpans = {"import": (self.account_id, import_mpan), "export": (self.account_id, export_mpan) if export_mpan else None}
+            await self.billing.read(self.async_graphql_query, mpans, now_utc, "octopus", app="octopus")
+        elif first:
+            self.billing.publish("octopus", now_utc, app="octopus")
+
+    def billing_credit_events(self):
+        """The joined Weekend Happy Hours, as {"start", "end"} UTC slot keys, whose billed import Octopus refunds later as a credit.
+
+        A joined event's own eventType is used, falling back to the events list's, as get_saving_session_data() does.
+        """
+        event_type = {event.get("id"): event.get("eventType") for event in (self.saving_sessions or {}).get("events", []) or [] if event}
+        spans = []
+        for event in ((self.saving_sessions or {}).get("account", {}) or {}).get("joinedEvents", []) or []:
+            if not event or (event.get("eventType") or event_type.get(event.get("eventId"))) != "WEEKEND_HAPPY_HOUR":
+                continue
+            start = billing_slot_key(event.get("startAt"))
+            end = billing_slot_key(event.get("endAt"))
+            if start and end and start < end:
+                spans.append({"start": start, "end": end})
+        return spans
+
     async def final(self):
         """
         Final cleanup before stopping
         """
+        self.billing.stop()
         await self.api.async_close()
 
     async def process_commands(self, account_id):
@@ -954,6 +1314,11 @@ class OctopusAPI(ComponentBase):
                 value = command.get("value", None)
                 device_id = command.get("device_id", None)
                 await self.async_set_intelligent_target_schedule(account_id, target_time=value, device_id=device_id)
+                done_command = True
+            elif command_name == "set_intelligent_smart_control":
+                # A newer change for the same device, made while this batch was being sent, replaces this one
+                if not any(self.is_smart_control_command(queued, command.get("device_id", None)) for queued in self.commands):
+                    await self.async_set_intelligent_smart_control(command.get("device_id", None), command.get("value", True))
                 done_command = True
             elif command_name == "join_saving_session_event":
                 event_code = command.get("event_code", None)
@@ -1045,7 +1410,6 @@ class OctopusAPI(ComponentBase):
             return self.tariffs
 
         now = datetime.now()
-        old_tariff_keys = set(self.tariffs.keys())
 
         tariffs = {}
         gas = self.account_data.get("account", {}).get("gasAgreements", [])
@@ -1139,10 +1503,16 @@ class OctopusAPI(ComponentBase):
                     tariffs["gas"]["standing"] = self.tariffs.get("gas", {}).get("standing", None)
         self.tariffs = tariffs
 
-        # Re-run automatic config if tariff structure changed (e.g. export agreement became active)
+        # Re-run automatic config if the tariff structure has changed (e.g. an export agreement became active) since
+        # automatic_config() last ran. Comparing with the tariffs it was given, not the previous fetch, also wires the rates
+        # when the first account fetch failed: the first-cycle configure then ran with no tariffs, and the later empty ->
+        # populated change must still reconfigure, or every plan fails with "Import rates are all zero" until a restart
+        # (GH#5994). Until it has run at all - on a healthy boot the first fetch comes before run()'s first-cycle configure -
+        # there is nothing to compare with, and that configure follows anyway.
         new_tariff_keys = set(self.tariffs.keys())
-        if old_tariff_keys and new_tariff_keys != old_tariff_keys and self.automatic:
-            self.log("OctopusAPI: Tariff structure changed from {} to {}, reconfiguring".format(old_tariff_keys, new_tariff_keys))
+        configured_keys = self.automatic_config_tariff_keys
+        if self.automatic and configured_keys is not None and new_tariff_keys != configured_keys:
+            self.log("OctopusAPI: Tariff structure changed from {} to {}, reconfiguring".format(configured_keys, new_tariff_keys))
             self.automatic_config(self.tariffs)
             self.refresh_discovery()
 
@@ -1168,6 +1538,7 @@ class OctopusAPI(ComponentBase):
                 # Always call fetch_previous_dispatch when completed dispatches are available to merge historical data.
                 for device_id in intelligent_devices:
                     device = intelligent_devices[device_id]
+                    self.apply_smart_control_pending(device_id, device)
                     if "completed_dispatches" in device:
                         self.intelligent_devices[device_id] = device
                         await self.fetch_previous_dispatch(device_id)
@@ -1286,6 +1657,34 @@ class OctopusAPI(ComponentBase):
             device["weekday_target_soc"] = target_percentage
         else:
             self.log("Warn: OctopusAPI: Try to set target schedule, but no intelligent device ID {} found".format(device_id))
+
+    async def async_set_intelligent_smart_control(self, device_id, enabled):
+        """
+        Turn Octopus Smart Control on (UNSUSPEND) or off (SUSPEND) for an intelligent device, and show it on the switch
+        once Octopus accepts it. If Octopus rejects it the switch is left as it was.
+
+        It is sent even when the device already shows the asked-for state: that state can be up to a poll old, so
+        skipping it could drop a change the user really asked for.
+        """
+        device = self.intelligent_devices.get(device_id)
+        if not device:
+            self.log("Warn: OctopusAPI: Try to set Smart Control, but no intelligent device ID {} found".format(device_id))
+            return False
+        action = "UNSUSPEND" if enabled else "SUSPEND"
+        self.log("OctopusAPI: Setting Smart Control {} for intelligent device {}".format(action, device_id))
+        try:
+            result = await self.async_graphql_query(intelligent_smart_control_mutation.format(device_id=device_id, action=action), "set-intelligent-smart-control", returns_data=False)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            self.log("Warn: OctopusAPI: Smart Control {} for intelligent device {} raised {}".format(action, device_id, error))
+            result = None
+        if not result or result.get("updateDeviceSmartControl") is None:
+            self.log("Warn: OctopusAPI: Failed to {} Smart Control for intelligent device {}, the switch stays as it was".format(action, device_id))
+            self.publish_smart_control_switch(device_id, device)
+            return False
+        device["suspended"] = not enabled
+        self.smart_control_pending[device_id] = (not enabled, datetime.now() + timedelta(seconds=SMART_CONTROL_PENDING_SECONDS))
+        self.publish_smart_control_switch(device_id, device)
+        return True
 
     async def async_join_saving_session_events(self, account_id, event_code):
         """
@@ -1520,17 +1919,18 @@ class OctopusAPI(ComponentBase):
             if reward is None:
                 reward = default_octopoints  # Inject default when API doesn't provide reward
             if start and end:
-                return_joined_events.append(
-                    {
-                        "start": start,
-                        "end": end,
-                        "octopoints_per_kwh": reward,
-                        "rewarded_octopoints": event.get("rewardGivenInOctoPoints", None),
-                        "id": event_id,
-                        "code": event_code.get(event_id, None),
-                        "event_type": event.get("eventType", None) or event_type.get(event_id, None),
-                    }
-                )
+                joined_event = {
+                    "start": start,
+                    "end": end,
+                    "octopoints_per_kwh": reward,
+                    "id": event_id,
+                    "code": event_code.get(event_id, None),
+                    "event_type": event.get("eventType", None) or event_type.get(event_id, None),
+                }
+                # Only a feed that reports awards lists one, null until Octopus posts it (the History view counts those as pending)
+                if "rewardGivenInOctoPoints" in event:
+                    joined_event["rewarded_octopoints"] = event.get("rewardGivenInOctoPoints")
+                return_joined_events.append(joined_event)
 
         saving_attributes = {"friendly_name": "Octopus Intelligent Saving Sessions", "icon": "mdi:currency-usd", "joined_events": return_joined_events, "available_events": return_available_events}
 
@@ -1596,6 +1996,7 @@ class OctopusAPI(ComponentBase):
         Automatic configuration of entities
         """
         self.log("OctopusAPI: Automatic configuration of entities")
+        self.automatic_config_tariff_keys = set(tariffs)
         self.set_arg("octopus_saving_session", self.get_entity_name("binary_sensor", "saving_session"))
         self.set_arg("octopus_saving_session_join", self.get_entity_name("select", "saving_session_join"))
         self.set_arg("octopus_free_electricity", self.get_entity_name("sensor", "free_electricity"))
@@ -1625,6 +2026,7 @@ class OctopusAPI(ComponentBase):
             # num_cars past what Predbat actually supports (see fetch_config_options' clamp).
             active_devices = {device_id: device for device_id, device in devices.items() if not device.get("suspended")}
             slot_list = []
+            smart_control_list = []
             ready_list = []
             limit_list = []
             # Sort so a given device always lands in the same car slot. The slot index is what
@@ -1635,6 +2037,7 @@ class OctopusAPI(ComponentBase):
             for device_id in sorted(active_devices):
                 index_suffix = self.device_id_to_index_suffix(device_id)
                 slot_list.append(self.get_entity_name("binary_sensor", "intelligent_dispatch", index=index_suffix))
+                smart_control_list.append(self.get_entity_name("switch", "intelligent_smart_charge", index=index_suffix))
                 ready_list.append(self.get_entity_name("select", "intelligent_target_time", index=index_suffix))
                 limit_list.append(self.get_entity_name("number", "intelligent_target_soc", index=index_suffix))
             # With no active device left the wiring is cleared - but only wiring that is still what
@@ -1646,6 +2049,7 @@ class OctopusAPI(ComponentBase):
                 self.log("OctopusAPI: No active intelligent devices, and the car slot wiring is not from here - leaving it alone")
             else:
                 self.set_arg("octopus_intelligent_slot", slot_list)
+                self.set_arg("octopus_intelligent_smart_control", smart_control_list)
                 if other_owner:
                     self.log("OctopusAPI: Car ready time and charge limit are wired by the {} component, leaving them alone".format(slot_owner))
                 else:
@@ -1693,9 +2097,9 @@ class OctopusAPI(ComponentBase):
         device_id. self.mpan is still the fallback for import alone, the one direction it is known
         to describe. mpan is only known for electricity (import/export); this component tracks no
         separate MPRN for gas, so a gas record's account_ids carries only the account id rather
-        than mislabelling it with the electricity MPAN. Both mpan and account genuinely identify the customer, so they go in
-        account_ids, the pseudonym container the redactor tokenises - see the module's docstring
-        and docs/superpowers/specs/2026-09-10-discovery-catalogue-design.md. The tariff and product
+        than mislabelling it with the electricity MPAN. Both mpan and account identify the customer rather than a
+        product, so they go in account_ids, the container for account identifiers (published readable,
+        like every identifier - see docs/discovery-catalogue.md). The tariff and product
         codes describe a publicly listed Octopus product rather than the customer, so they go in
         the clear, in the nested `tariff` sub-record's info container, alongside flags built from
         this component's own existing classifiers (is_intelligent_go_tariff, has_six_hour_cap) plus
@@ -1707,17 +2111,15 @@ class OctopusAPI(ComponentBase):
 
         One `cars` record per ACTIVE (non-suspended) intelligent device: get_active_intelligent_device_ids()
         is the exact filter automatic_config() itself applies when wiring the car slots into
-        apps.yaml, so the catalogue never lists a slot that is no longer being wired. Its three
-        entities (octopus_intelligent_slot, octopus_ready_time, octopus_charge_limit - see
-        OCTOPUS_CAR_ENTITY_SPEC) are included only when they actually exist in the state store:
+        apps.yaml, so the catalogue never lists a slot that is no longer being wired. Its four
+        entities (octopus_intelligent_slot, octopus_intelligent_smart_control, octopus_ready_time,
+        octopus_charge_limit - see OCTOPUS_CAR_ENTITY_SPEC) are included only when they actually exist in the state store:
         async_intelligent_update_sensor() publishes them per device, never as a fixed set, so the
         catalogue must not claim one exists that Home Assistant has never seen. Vehicle battery
         size and charge-point power are reported in ratings where Octopus's own vehicle/charger
         catalogue lookup found them. The Intelligent device id itself is carried in account_ids
-        (not left as a bare structural device_id) since it is a UUID unique to this account's
-        vehicle enrolment, not a public identifier - without a pseudonym container present, this
-        record's device_id would have nothing to mark it as identity-derived and would publish the
-        raw UUID verbatim (see coordinator.py's _has_pseudonym_container).
+        as well as in the device_id, labelling it as a UUID unique to this account's vehicle
+        enrolment rather than a public product identifier.
 
         Reporting is independent of self.automatic: it records what Octopus's own account
         describes, not whether this component wired Predbat's apps.yaml to it - that distinction is
@@ -1774,12 +2176,9 @@ class OctopusAPI(ComponentBase):
         for device_id in self.get_active_intelligent_device_ids():
             device = self.intelligent_devices.get(device_id, {})
             index_suffix = self.device_id_to_index_suffix(device_id)
-            # account_ids carries the Intelligent device id itself: it is a UUID assigned by
-            # Octopus to this specific account's vehicle enrolment, not a public identifier like a
-            # tariff or product code, so it belongs in the pseudonymised container on the same
-            # reasoning the meter records above apply to mpan/account - see _has_pseudonym_container.
-            # Without it the record's device_id ("octopus:{uuid}") has no pseudonym container
-            # anywhere in it and is never noted at all, publishing the raw UUID verbatim.
+            # account_ids carries the Intelligent device id itself: it is a UUID assigned by Octopus to
+            # this specific account's vehicle enrolment, not a public identifier like a tariff or
+            # product code, so it is labelled as an account identifier alongside mpan/account above
             record = {"device_id": "octopus:{}".format(device_id), "account_ids": {"intelligent_device_id": device_id}}
 
             ratings = {}
@@ -1795,7 +2194,50 @@ class OctopusAPI(ComponentBase):
 
             cars.append(record)
 
-        return {"automatic": self.automatic, "meters": meters, "cars": cars}
+        return {"automatic": self.automatic, "meters": meters, "cars": cars, "programmes": self._discovery_programmes(meters)}
+
+    def _discovery_programmes(self, meters):
+        """The Octoplus flexibility programmes the account is in, for the discovery catalogue.
+
+        saving_session: the account has joined the Saving Sessions campaign (hasJoinedCampaign, which the
+        cache restores across a restart). free_electricity: a Free Electricity session has been seen for
+        the account - that campaign has no joined flag, so a session is the only evidence, and once seen
+        the programme stays for the life of the process rather than flickering as sessions come and go.
+        Both rewrite rates for their windows (fetch_octopus_sessions()), hence rate_override, and both link
+        to the import meter. Their entities are the ones automatic_config() binds - the saving session
+        sensor and its join select, which Predbat writes, and the free electricity sensor - once Home
+        Assistant has seen them; reported whether or not self.automatic wired them.
+        """
+        import_meter = next((record["device_id"] for record in meters if record.get("direction") == "import"), None)
+        if import_meter is None and self.mpan:
+            import_meter = "octopus:{}".format(self.mpan)
+        programmes = []
+
+        def programme(kind, entities):
+            """One programme record of this kind on the import meter."""
+            record = {"device_id": "octopus:{}:{}".format(kind, self.account_id), "kind": kind}
+            if import_meter:
+                record["meter"] = import_meter
+            record["account_ids"] = {"account": self.account_id}
+            record["effects"] = ["rate_override"]
+            seen = self.discovery_entities(entities)
+            if seen:
+                record["entities"] = seen
+            return record
+
+        if (self.saving_sessions or {}).get("account", {}).get("hasJoinedCampaign"):
+            programmes.append(
+                programme(
+                    "saving_session",
+                    {
+                        "octopus_saving_session": {"entity_id": self.get_entity_name("binary_sensor", "saving_session"), "domain": "binary_sensor", "access": "r"},
+                        "octopus_saving_session_join": {"entity_id": self.get_entity_name("select", "saving_session_join"), "domain": "select", "access": "rw"},
+                    },
+                )
+            )
+        if self.free_electricity_seen:
+            programmes.append(programme("free_electricity", {"octopus_free_electricity": {"entity_id": self.get_entity_name("sensor", "free_electricity"), "domain": "sensor", "access": "r"}}))
+        return programmes
 
     async def async_get_saving_sessions(self, account_id):
         """
@@ -1886,6 +2328,8 @@ class OctopusAPI(ComponentBase):
         # dropping the free sessions until the next poll (#5745). An answer with no events still clears them.
         if campaign_data is not None:
             self.free_electricity_events = free_events
+            if free_events:
+                self.free_electricity_seen = True
         elif self.free_electricity_events:
             self.log("Warn: OctopusAPI: Free electricity events not returned, keeping the last known ones")
 
@@ -1898,6 +2342,8 @@ class OctopusAPI(ComponentBase):
 
         # Map to existing internal format
         # New API doesn't distinguish available vs joined — treat all as joined
+        # ... and doesn't report the Octopoints awarded, so rewardGivenInOctoPoints is left out rather than null: null says an award
+        # is still to come, which this feed can never post
         result = {"events": [], "account": {"hasJoinedCampaign": len(saving_events) > 0, "joinedEvents": []}}  # No "available" events (no separate list in new API)
         for event in saving_events:
             result["account"]["joinedEvents"].append(
@@ -1905,7 +2351,6 @@ class OctopusAPI(ComponentBase):
                     "eventId": event.get("code"),
                     "startAt": event.get("startAt"),
                     "endAt": event.get("endAt"),
-                    "rewardGivenInOctoPoints": None,
                 }
             )
 
@@ -1923,7 +2368,7 @@ class OctopusAPI(ComponentBase):
         or None if the product info could not be fetched or tariff_code was not found (caller should fall back).
         """
         if product_code not in self._product_info_cache:
-            url = f"https://api.octopus.energy/v1/products/{product_code}/"
+            url = f"{OCTOPUS_API_URL}/v1/products/{product_code}/"
             product_info = await self.fetch_url_cached(url, json_only=True)
             if not product_info or not isinstance(product_info, dict):
                 self.log("Warn: OctopusAPI: Could not fetch product info for {}".format(product_code))
@@ -2001,21 +2446,23 @@ class OctopusAPI(ComponentBase):
         """
         return bool(tariff_code) and "IOG-SMB" in tariff_code
 
-    async def async_get_tou_night_windows(self, days=7):
+    async def async_get_tou_night_windows(self, days=7, local_tz=None):
         """
         Read the meter's real off-peak windows from the measurements API's TOU bucket labels.
 
         Octopus labels every half-hour interval with the time-of-use bucket it bills against, which
         is the meter's actual switching schedule rather than something inferred from the tariff
-        code. Returns (start_minute, end_minute) offsets from UTC midnight, or None when the labels
-        are unavailable so the caller falls back to the hard-wired windows. The result is cached
-        for the day, since a meter's schedule does not change between polls.
+        code. Returns (start_minute, end_minute) offsets from UTC midnight, or from local midnight
+        when local_tz is given for a meter on local time, or None when the labels are unavailable
+        so the caller falls back to the hard-wired windows. The labelled samples are cached for the
+        day, since a meter's schedule does not change between polls, and either clock is read from
+        them.
         """
         if not self.mpan or not self.account_id:
             return None
         today = self.now_utc_exact.astimezone(timezone.utc).strftime(DATE_STR_FORMAT)
         if self.tou_windows_day == today:
-            return self.tou_windows
+            return _tou_windows_from_samples(self.tou_samples, local_tz=local_tz)
 
         end_at = self.now_utc_exact.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         start_at = end_at - timedelta(days=days)
@@ -2032,14 +2479,13 @@ class OctopusAPI(ComponentBase):
         except Exception as error:  # noqa: BLE001 - a diagnostic lookup must never break rate fetching
             self.log("Warn: OctopusAPI: TOU bucket lookup failed ({}), falling back to hard-wired windows".format(error))
             response_data = None
-        windows = _tou_windows_from_measurements(response_data)
         # Only a lookup that returned data settles the day. A failed or rate-limit-held one is
         # retried on the next fetch rather than leaving the hard-wired windows in place until
         # UTC midnight.
         if response_data is not None:
             self.tou_windows_day = today
-        self.tou_windows = windows
-        return windows
+        self.tou_samples = _tou_samples_from_measurements(response_data)
+        return _tou_windows_from_samples(self.tou_samples, local_tz=local_tz)
 
     def _fallback_night_window(self, tariff_code, log_unknown=True):
         """
@@ -2064,9 +2510,9 @@ class OctopusAPI(ComponentBase):
         Get day and night rates from Octopus.
 
         Selects the correct night/day window based on the tariff type:
-        - IOG TOU (product_code contains INTELLI+IOG+TOU): 23:30 to 05:30 (crosses midnight)
-        - Economy 7 (tariff_code starts with E-2R-) or unknown (400-error fallback): 00:30 to 07:30
-        - GO and other day/night tariffs: 00:30 to 05:30
+        - IOG TOU (product_code contains INTELLI+IOG+TOU): 23:30 to 05:30 local (crosses midnight)
+        - Economy 7 (tariff_code starts with E-2R-): 00:30 to 07:30 UTC
+        - GO, and any tariff code not recognised: 00:30 to 05:30 local
         """
         mdata = []
         self.log("Info: OctopusAPI: tariff has day and night rates, fetching both")
@@ -2094,21 +2540,15 @@ class OctopusAPI(ComponentBase):
                 # The guaranteed window taken below is the only fixed part of an IOG day.
                 self.log("Info: OctopusAPI: Tariff {} is Intelligent GO, its off-peak periods are dispatch-driven so the TOU labels are not read as a schedule".format(tariff_code))
             else:
-                tou_windows = await self.async_get_tou_night_windows()
+                # The labels are UTC instants, but only some meters are on a UTC-fixed schedule. Read
+                # them on whichever clock this tariff's off-peak period is really fixed to - holding a
+                # summer-sampled window at its UTC offset would run it an hour early through winter.
+                anchor_utc = self._fallback_night_window(tariff_code, log_unknown=False).get("utc", False)
+                tou_windows = await self.async_get_tou_night_windows(local_tz=None if anchor_utc else self.now_utc_exact.tzinfo)
                 if tou_windows:
-                    # The labels are UTC instants, but only some meters are on a UTC-fixed schedule.
-                    # Anchor them to whichever clock this tariff's off-peak period is really fixed to,
-                    # converting the offsets to wall-clock minutes for a local one - holding a
-                    # summer-sampled window at its UTC offset would run it an hour early through winter.
-                    anchor_utc = self._fallback_night_window(tariff_code, log_unknown=False).get("utc", False)
-                    if anchor_utc:
-                        windows = sorted((start_minute, end_minute, True) for start_minute, end_minute in tou_windows)
-                    else:
-                        utc_offset = self.now_utc_exact.utcoffset()
-                        utc_offset_minutes = int(utc_offset.total_seconds() // 60) if utc_offset else 0
-                        windows = sorted((*_tou_window_to_local(start_minute, end_minute, utc_offset_minutes), False) for start_minute, end_minute in tou_windows)
-                    applied_windows = [(start_minute, end_minute) for start_minute, end_minute, _ in windows]
-                    self.log("Info: OctopusAPI: Using off-peak windows {} ({} minutes from midnight) from measurement TOU labels, anchored to {}".format(applied_windows, "UTC" if anchor_utc else "local", "UTC" if anchor_utc else "local time"))
+                    windows = [(start_minute, end_minute, anchor_utc) for start_minute, end_minute in tou_windows]
+                    clock_name = "UTC" if anchor_utc else "local"
+                    self.log("Info: OctopusAPI: Using off-peak windows {} ({} minutes from midnight) from measurement TOU labels, anchored to {} time".format(tou_windows, clock_name, clock_name))
             if not windows:
                 window = self._fallback_night_window(tariff_code)
                 start_minute = window["start"][0] * 60 + window["start"][1]
@@ -2118,10 +2558,10 @@ class OctopusAPI(ComponentBase):
                 windows = [(start_minute, end_minute, window.get("utc", False))]
                 self.log("Info: OctopusAPI: Using hard-wired night rate window {} anchored to {} based on tariff code {}".format(window, "UTC" if window.get("utc", False) else "local time", tariff_code))
 
-            # Anchor each window to whichever clock it is fixed to. Economy 7 and any TOU-derived
-            # schedule are UTC, so anchoring them locally would run them an hour early through
-            # British Summer Time; GO and Intelligent GO are local wall-clock windows and must not
-            # move with the seasons. A hand-configured schedule may mix the two.
+            # Anchor each window to whichever clock it is fixed to. Economy 7 is UTC, so anchoring it
+            # locally would run it an hour early through British Summer Time; GO and Intelligent GO
+            # are local wall-clock windows and must not move with the seasons. A TOU-derived schedule
+            # takes its tariff's clock, and a hand-configured one may mix the two.
             utc_midnight = self.now_utc_exact.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
             local_tz = self.now_utc_exact.tzinfo
             local_midnight_naive = self.now_utc_exact.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
@@ -2177,7 +2617,7 @@ class OctopusAPI(ComponentBase):
             self.requests_total += 1
             timeout = aiohttp.ClientTimeout(total=20)
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with self.http_session(timeout=timeout) as session:
                     async with session.get(url, headers={"accept": "application/json", "user-agent": "predbat/1.0"}) as response:
                         if response.status not in [200, 201]:
                             self.failures_total += 1
@@ -2204,7 +2644,8 @@ class OctopusAPI(ComponentBase):
                             self.failures_total += 1
                             self.log("Warn: OctopusAPI: Error downloading Octopus data from URL {} (No Results) - {}".format(url, detail))
                             return {}
-                        url = data.get("next", None)
+                        # The new host still links further pages on the old one (GH#5786)
+                        url = migrate_octopus_url(data.get("next", None))
                         pages += 1
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 self.failures_total += 1
@@ -2253,7 +2694,7 @@ class OctopusAPI(ComponentBase):
                 tariff_type = "gas"
             else:
                 tariff_type = "electricity"
-            standard_url = f"https://api.octopus.energy/v1/products/{product_code}/{tariff_type}-tariffs/{tariff_code}/standard-unit-rates/"
+            standard_url = f"{OCTOPUS_API_URL}/v1/products/{product_code}/{tariff_type}-tariffs/{tariff_code}/standard-unit-rates/"
             if tariff_type == "electricity":
                 # Always check product links first to determine the correct rate endpoint type,
                 # avoiding the 400 round-trip for tariffs that only expose day/night rate endpoints.
@@ -2273,7 +2714,7 @@ class OctopusAPI(ComponentBase):
                 # is not on the public REST API — fetch the equivalent INTELLI-FLUX-IMPORT tariff instead
                 flux_import_product = product_code.replace("FLUX-EXPORT", "FLUX-IMPORT")
                 flux_import_tariff_code = tariff_code.replace("FLUX-EXPORT", "FLUX-IMPORT")
-                flux_import_url = f"https://api.octopus.energy/v1/products/{flux_import_product}/electricity-tariffs/{flux_import_tariff_code}/standard-unit-rates/"
+                flux_import_url = f"{OCTOPUS_API_URL}/v1/products/{flux_import_product}/electricity-tariffs/{flux_import_tariff_code}/standard-unit-rates/"
                 import_data = await self.fetch_url_cached(flux_import_url)
                 if import_data:
                     tariffs[tariff]["data"] = import_data
@@ -2285,7 +2726,7 @@ class OctopusAPI(ComponentBase):
                         self.log("OctopusAPI: Using current import rates as fallback for {} export tariff (FLUX-IMPORT also unavailable)".format(product_code))
                     else:
                         self.log("Warn: OctopusAPI: No import data available for INTELLI-FLUX-EXPORT fallback, export rates will be zero")
-            tariffs[tariff]["standing"] = await self.fetch_url_cached(f"https://api.octopus.energy/v1/products/{product_code}/{tariff_type}-tariffs/{tariff_code}/standing-charges/")
+            tariffs[tariff]["standing"] = await self.fetch_url_cached(f"{OCTOPUS_API_URL}/v1/products/{product_code}/{tariff_type}-tariffs/{tariff_code}/standing-charges/")
 
             rates = self.get_octopus_rates_direct(tariff)
             standing = self.get_octopus_rates_direct(tariff, standingCharge=True)
@@ -2365,7 +2806,13 @@ class OctopusAPI(ComponentBase):
 
         request_context = response.request_info.headers[integration_context_header] if integration_context_header in response.request_info.headers else "Unknown"
 
-        text = await response.text()
+        try:
+            text = await response.text()
+        except UnicodeDecodeError as error:
+            # A body that does not decode in the charset it declares (a proxy cutting a multi-byte character short) is a failed read like
+            # unreadable JSON, rather than a ValueError that escapes the caller's connection-error handler and fails the whole run
+            self.log(f"Warn: OctopusAPI: Failed to decode response - {url} ({request_context}) - status {response.status}: {error}")
+            return None
 
         if response.status >= 400:
             if response.status >= 500:
@@ -2417,7 +2864,9 @@ class OctopusAPI(ComponentBase):
             reason: How the mint was refused - "edge/WAF blocked" or "rate limited".
             retry_after: Seconds the server asked us to wait, or None.
         """
-        delay = self.token_mint_backoff.start(reason, retry_after)
+        # KT-CT-1199 is a per-key limit that an hourly retry can keep tripped, so let it rest longer
+        max_seconds = TOKEN_MINT_RATE_LIMIT_BACKOFF_MAX_SECONDS if reason == "rate limited" else None
+        delay = self.token_mint_backoff.start(reason, retry_after, max_seconds=max_seconds)
         self.log("Warn: OctopusAPI: Token mint {} (block {}) - this is rate limiting, not a bad API key. Backing off for {}s".format(reason, self.token_mint_backoff.count, delay))
 
     def log_token_mint_backoff(self):
@@ -2477,6 +2926,13 @@ class OctopusAPI(ComponentBase):
             self.log_token_mint_backoff()
             return None
 
+        # An edge/WAF block on the mint has been seen to stick to one HTTP session for days, while a
+        # fresh process on the same key was let straight through (Nov 2026). So retry a blocked mint
+        # from a fresh session, with no cookies or pooled connections carried over from the block.
+        if self.token_mint_backoff.count and self.token_mint_backoff.reason == "edge/WAF blocked":
+            self.log("OctopusAPI: Starting a fresh HTTP session to retry the token mint after edge/WAF block {}".format(self.token_mint_backoff.count))
+            await self.api.async_reset_client_session()
+
         client = await self.api.async_create_client_session()
         url = f"{self.api.base_url}/v1/graphql/"
         payload = {"query": api_token_query.format(api_key=self.api_key)}
@@ -2488,7 +2944,7 @@ class OctopusAPI(ComponentBase):
                 # Handled here rather than in async_read_response so it is logged as the edge
                 # block it is - the generic "Unauthenticated request" line reads like a bad
                 # API key and sends anyone diagnosing this down the wrong path.
-                if token_response.status == 403 and is_edge_block_body(await token_response.text()):
+                if token_response.status == 403 and is_edge_block_body(await token_response.text(errors="replace")):
                     self.failures_total += 1
                     self.start_token_mint_backoff()
                     # The block says nothing about the token already held, so do not fail this
@@ -2522,14 +2978,20 @@ class OctopusAPI(ComponentBase):
                 else:
                     self.log("Warn: OctopusAPI: Failed to retrieve auth token")
                     return None
-        except TimeoutError:
-            self.log(f"Warn: OctopusAPI: Failed to connect. Timeout of {self.api.timeout} exceeded.")
+        except (TimeoutError, aiohttp.ClientError) as error:
+            # A timeout, no network, a DNS failure or a dropped connection: a failed mint the caller handles by keeping the
+            # data it has, rather than an exception that fails the whole run (and the component's start)
+            self.failures_total += 1
+            if isinstance(error, TimeoutError):
+                self.log(f"Warn: OctopusAPI: Failed to connect. Timeout of {self.api.timeout} exceeded.")
+            else:
+                self.log(f"Warn: OctopusAPI: Failed to connect to mint a token: {error}")
             return None
 
     async def async_graphql_query(self, query, request_context, returns_data=True, ignore_errors=False, _retry_count=0, use_backend=False):
         """
         Execute a graphql query with automatic token refresh on auth errors.
-        If use_backend=True, uses api.backend.octopus.energy with no JWT prefix
+        If use_backend=True, uses the backend host (OCTOPUS_BACKEND_API_URL) with no JWT prefix
         (required for saving sessions since Feb 2026 API migration).
 
         While a rate limit pause is running (see start_graphql_rate_limit_backoff) a query is not sent
@@ -2599,7 +3061,7 @@ class OctopusAPI(ComponentBase):
                     # Log the response in full first: the WAF return and the retry below both leave before the
                     # response logger further down. A second-attempt 401/403 is not logged here: its body is logged
                     # by async_read_response_retry below
-                    error_text = await response.text()
+                    error_text = await response.text(errors="replace")
                     log_response(response.status, error_text, always_full=True)
                     edge_block_token = None
                     if response.status == 403 and is_edge_block_body(error_text):
@@ -2688,10 +3150,15 @@ class OctopusAPI(ComponentBase):
                         if returns_data:
                             self.log(f"Warn: OctopusAPI: Failed to retrieve data from graphql query {request_context}")
                     return None
-        except TimeoutError:
+        except (TimeoutError, aiohttp.ClientError) as error:
+            # A timeout, no network, a DNS failure or a dropped connection: a failed query, so a poll keeps what the
+            # component already has (see async_update_intelligent_devices) instead of failing the whole run
             self.failures_total += 1
             log_request_beside_failure()
-            self.log(f"Warn: OctopusAPI: Failed to connect, timeout exceeded.")
+            if isinstance(error, TimeoutError):
+                self.log(f"Warn: OctopusAPI: Failed to connect, timeout exceeded.")
+            else:
+                self.log(f"Warn: OctopusAPI: Failed to connect for graphql query {request_context}: {error}")
             record_api_call("octopus", False, "connection_error")
 
         return None
@@ -3068,6 +3535,7 @@ class OctopusAPI(ComponentBase):
                         active_event = True
             dispatch_attributes = {"friendly_name": "Octopus Intelligent Dispatches", "icon": "mdi:flash", **device}
             self.dashboard_item(self.get_entity_name("binary_sensor", "intelligent_dispatch", index=device_index), "on" if active_event else "off", attributes=dispatch_attributes, app="octopus")
+            self.publish_smart_control_switch(device_id, device)
             dispatch_slots.append(planned + completed)
 
             weekday_target_time = device.get("weekday_target_time", None)
@@ -3209,9 +3677,9 @@ class Octopus:
         Download octopus free session data directly from a URL, no caching.
         """
         try:
-            r = requests.get(url, timeout=120)
-        except requests.exceptions.RequestException as e:
-            # RequestException covers ReadTimeout as well as ConnectionError - a read timeout is not a ConnectionError (#5743)
+            r = http_get(url, timeout=120)
+        except HttpError as e:
+            # HttpError covers HttpTimeout as well as HttpConnectionError - a read timeout is not a connection error (#5743)
             self.log("Warn: Octopus: Unable to download Octopus data from URL {} ({})".format(url, type(e).__name__))
             self.record_status("Warn: Unable to download Octopus free session data", debug=url, had_errors=True)
             return None
@@ -3231,10 +3699,19 @@ class Octopus:
             return
         try:
             self.octopus_url_cache_loaded = True
-            data = run_async(storage.load("octopus_free", "url_cache"))
+            data = run_async(storage.load(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_NAME))
             if data:
-                self.octopus_url_cache = data
-                self.log("Octopus: Loaded URL cache from storage ({} entries)".format(len(data)))
+                self.octopus_url_cache = decode_octopus_url_cache(data, log=self.log, packed=True)
+                self.log("Octopus: Loaded URL cache from storage ({} entries)".format(len(self.octopus_url_cache)))
+                return
+            # No JSON cache: on the first start after upgrading, fall back once on the YAML file the old version wrote,
+            # so a failed first download still has rates. Saving it as JSON straight away means it is never read again.
+            legacy = run_async(storage.load(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_LEGACY_NAME))
+            if legacy:
+                self.octopus_url_cache = adopt_legacy_octopus_url_cache(legacy, log=self.log)
+                self.log("Octopus: Loaded URL cache from the previous version's YAML file ({} entries), saving it as JSON".format(len(self.octopus_url_cache)))
+                if self.octopus_url_cache:
+                    self._save_octopus_url_cache_to_storage()
         except Exception as e:
             self.log("Warn: Octopus: Failed to load URL cache from storage: {}".format(e))
 
@@ -3254,7 +3731,7 @@ class Octopus:
             self.log("Octopus: Pruned {} stale URL cache entries (older than 2 days)".format(len(stale)))
 
         try:
-            run_async(storage.save("octopus_free", "url_cache", self.octopus_url_cache, format="yaml", expiry=datetime.now(timezone.utc) + timedelta(hours=8)))
+            run_async(storage.save(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_NAME, encode_octopus_url_cache(self.octopus_url_cache), format="json", expiry=datetime.now(timezone.utc) + timedelta(hours=8)))
         except Exception as e:
             self.log("Warn: Octopus: Failed to save URL cache to storage: {}".format(e))
 
@@ -3278,7 +3755,7 @@ class Octopus:
             # Cache is valid if: age < 30 minutes AND midnight_utc hasn't changed (to avoid stale data after midnight)
             if age.total_seconds() < (30 * 60) and cached_midnight == self.midnight_utc:
                 self.log("Octopus: Return cached octopus data for {} age {} minutes".format(url, dp1(age.total_seconds() / 60)))
-                return self.octopus_url_cache[url]["data"]
+                return PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
             elif cached_midnight != self.midnight_utc:
                 self.log("Octopus: Cached octopus data for {} is stale (midnight crossed), re-downloading".format(url))
 
@@ -3402,6 +3879,11 @@ class Octopus:
         Download octopus rates directly from a URL or return from cache if recent
         Retry 3 times and then throw error
         """
+        legacy_url = url
+        url = migrate_octopus_url(url)
+        if url != legacy_url and legacy_url not in self.octopus_url_migrated:
+            self.octopus_url_migrated.add(legacy_url)
+            self.log("Warn: Octopus: URL {} uses the old Octopus API address, using {} instead - please update apps.yaml".format(legacy_url, url))
 
         self.log("Octopus: Download Octopus rates from {}".format(url))
 
@@ -3409,12 +3891,17 @@ class Octopus:
         # Done before any in-memory population so the one-shot storage load cannot clobber freshly cached entries.
         self._load_octopus_url_cache_from_storage()
 
+        # Rates cached under the old address before the upgrade stay the fallback for a failed download
+        if url != legacy_url and url not in self.octopus_url_cache and legacy_url in self.octopus_url_cache:
+            self.octopus_url_cache[url] = self.octopus_url_cache.pop(legacy_url)
+
         # Check the cache first
         now = datetime.now()
         if url in self.octopus_url_cache:
             stamp = self.octopus_url_cache[url]["stamp"]
             cached_midnight = self.octopus_url_cache[url].get("midnight_utc")
-            pdata = self.octopus_url_cache[url]["data"]
+            # Each read is a new dict the caller owns, so changing it cannot reach the cache
+            pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
             age = now - stamp
             # Cache is valid if: age < 30 minutes AND midnight_utc hasn't changed (to avoid stale rates after midnight)
             if age.total_seconds() < (30 * 60) and cached_midnight == self.midnight_utc:
@@ -3434,7 +3921,7 @@ class Octopus:
             self.log("Warn: Octopus: Unable to download Octopus data from URL {} (data empty)".format(url))
             self.record_status("Warn: Octopus: Unable to download Octopus data from cloud", debug=url, had_errors=True)
             if url in self.octopus_url_cache:
-                pdata = self.octopus_url_cache[url]["data"]
+                pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
                 return pdata
             else:
                 raise ValueError
@@ -3447,7 +3934,7 @@ class Octopus:
             self.log("Warn: Octopus: Downloaded data from URL {} has no current or future rates - the product may have been retired, check the URL in apps.yaml".format(url))
             self.record_status("Warn: Octopus: URL has no current rates, check apps.yaml", debug=url, had_errors=True)
             if url in self.octopus_url_cache:
-                pdata = self.octopus_url_cache[url]["data"]
+                pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
                 return pdata
             else:
                 raise ValueError
@@ -3456,7 +3943,8 @@ class Octopus:
         self.octopus_url_cache[url] = {}
         self.octopus_url_cache[url]["stamp"] = now
         self.octopus_url_cache[url]["midnight_utc"] = self.midnight_utc
-        self.octopus_url_cache[url]["data"] = pdata
+        # Held packed (or as a copy), so the dict returned below is the caller's own
+        self.octopus_url_cache[url]["data"] = PackedUrlCacheRates.pack_copy(pdata)
         self._save_octopus_url_cache_to_storage()
         return pdata
 
@@ -3472,9 +3960,9 @@ class Octopus:
             if self.debug_enable:
                 self.log("Download {}".format(url))
             try:
-                r = requests.get(url, headers={"accept": "application/json", "user-agent": "predbat/1.0"}, timeout=20)
-            except requests.exceptions.RequestException as e:
-                # RequestException covers ReadTimeout as well as ConnectionError - a read timeout is not a ConnectionError (#5743)
+                r = http_get(url, headers={"accept": "application/json", "user-agent": "predbat/1.0"}, timeout=20)
+            except HttpError as e:
+                # HttpError covers HttpTimeout as well as HttpConnectionError - a read timeout is not a connection error (#5743)
                 self.log("Warn: Octopus: Unable to download Octopus data from URL {} ({})".format(url, type(e).__name__))
                 self.record_status("Warn: Unable to download Octopus data from cloud", debug=url, had_errors=True)
                 return {}
@@ -3484,7 +3972,7 @@ class Octopus:
                 return {}
             try:
                 data = r.json()
-            except requests.exceptions.JSONDecodeError:
+            except HttpJSONDecodeError:
                 self.failures_total += 1
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {} (JSONDecodeError)".format(url))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
@@ -3495,7 +3983,8 @@ class Octopus:
                 self.log("Warn: Octopus: Error downloading Octopus data from URL {} (No Results)".format(url))
                 self.record_status("Warn: Octopus: Error downloading Octopus data from cloud", debug=url, had_errors=True)
                 return {}
-            url = data.get("next", None)
+            # The new host still links further pages on the old one (GH#5786)
+            url = migrate_octopus_url(data.get("next", None))
             pages += 1
 
         mdata = filter_payment_method(mdata)
@@ -3709,7 +4198,7 @@ class Octopus:
         :return: True if the dispatch is eligible for the off-peak rate
         """
         # Ignore bump-charge slots as their cost won't change
-        if source == "bump-charge" or source == "BOOST":
+        if source in OCTOPUS_MANUAL_DISPATCH_SOURCES:
             return False
         # A charger's own schedule on a tariff with no dispatch rate: car load only, never a cheap slot
         if source == DISPATCH_SOURCE_CHARGER_SCHEDULE:
@@ -3754,17 +4243,37 @@ class Octopus:
 
         An explicit apps.yaml octopus_slot_max always wins. Otherwise IOG-SMB tariffs, which
         Octopus enforces a 6-hour daily cap on, default to 12 slots; every other tariff
-        (including the older INTELLI-VAR) stays uncapped.
+        (including the older INTELLI-VAR) stays uncapped. The tariff code comes from
+        octopus_import_tariff_code().
         """
         if "octopus_slot_max" in self.args:
             return self.get_arg("octopus_slot_max", OCTOPUS_SLOT_MAX_DEFAULT)
 
+        if OctopusAPI.has_six_hour_cap(self.octopus_import_tariff_code()):
+            return OCTOPUS_SLOT_MAX_CAPPED
+        return OCTOPUS_SLOT_MAX_DEFAULT
+
+    def octopus_import_tariff_code(self):
+        """
+        The Octopus import tariff code, or None if it is not known.
+
+        Taken from the Octopus Direct component when there is one. Otherwise (rates from the Octopus
+        Energy integration, #6478) from the metric_octopus_import entity's tariff attribute, falling
+        back to tariff_code, the same attributes import_export_is_agile() reads in futurerate.py.
+        """
         components = getattr(self, "components", None)
         octopus_api = components.get_component("octopus") if components else None
         tariff_code = octopus_api.tariffs.get("import", {}).get("tariffCode") if octopus_api else None
-        if OctopusAPI.has_six_hour_cap(tariff_code):
-            return OCTOPUS_SLOT_MAX_CAPPED
-        return OCTOPUS_SLOT_MAX_DEFAULT
+        if tariff_code:
+            return tariff_code
+
+        import_entity = self.get_arg("metric_octopus_import", default=None, indirect=False)
+        if not is_entity_id(import_entity):
+            return None
+        tariff_code = self.get_state_wrapper(import_entity, attribute="tariff")
+        if not tariff_code:
+            tariff_code = self.get_state_wrapper(import_entity, attribute="tariff_code")
+        return tariff_code if isinstance(tariff_code, str) and tariff_code else None
 
     def get_octopus_cap_minutes(self):
         """
@@ -3772,11 +4281,209 @@ class Octopus:
 
         The cap is on minutes of charging, so minutes are what is counted against it: the start and
         end Octopus sends for a completed dispatch and the planned start and end of one still to
-        come, as they are, with no rounding to half hours (#5510). How long the car really drew power
-        inside a dispatch is left to Octopus and not worked out here. octopus_slot_max stays in
-        30-minute slots, as it is set in apps.yaml.
+        come, as they are, with no rounding to half hours (#5510). Octopus counts "the actual amount
+        of time the car is charged for", but reports completed dispatches in whole half hours, so the
+        past minutes Predbat saw no car charging in use none of the cap (#6252, see octopus_cap_record()
+        and take_cap_dispatch_minutes()). octopus_slot_max stays in 30-minute
+        slots, as it is set in apps.yaml.
         """
         return self.get_octopus_slot_max() * OCTOPUS_SLOT_MAX_MINUTES
+
+    def octopus_cap_counts(self):
+        """
+        Whether the minutes no car charged in can matter: the daily cap is shorter than a day, and not under the window
+        billing rule (dispatch_billing_window()), where the whole planned window is billed whether the car charges or not.
+        """
+        return self.get_octopus_cap_minutes() < 24 * 60 and not self.dispatch_billing_window()
+
+    def octopus_cap_cars(self):
+        """
+        The cars with Octopus Intelligent dispatches, whose charging uses the daily cap.
+        """
+        return [car_n for car_n in range(min(self.num_cars, len(self.octopus_slots))) if self.octopus_slots[car_n]]
+
+    def octopus_cap_reading(self):
+        """
+        Whether, right now, no car is charging for the daily cap: True (no car charging), False (a car charging) or None (no
+        evidence either way).
+
+        The same reading the dispatch check takes (dynamic_load_car_evidence()): any car's car_charging_now reading charging
+        counts, whichever car has the dispatches, as Predbat cannot tell which charger the dispatched car is on. Otherwise
+        every car with dispatches must read not charging on its own sensor. The low-load test the dispatch check falls back on
+        for a car without a sensor is not used: it averages the five minutes before the last cycle rather than reading now,
+        so it cannot say which minutes were idle.
+        """
+        cars = self.octopus_cap_cars()
+        if not cars:
+            return None
+        if self.dynamic_load_any_car_charging_now():
+            return False
+        for car_n in cars:
+            if car_n not in self.dynamic_load_car_sensors or self.car_charging_now_reading(car_n) is None:
+                return None
+        return True
+
+    def octopus_cap_record(self, now, save=True):
+        """
+        Add a reading taken at now (see octopus_cap_reading()) to octopus_cap_runs, the stretches of time no car was charging
+        in, as [start, end] in seconds since the epoch on the real clock. Called every cycle and from the 15 second poll.
+
+        The record counts the cap the safe way round: a minute uses the cap unless the record shows no car charging through
+        it. Two "not charging" readings at most OCTOPUS_CAP_BRIDGE_MINUTES apart are one stretch, which bridges the poll
+        being skipped while the plan is calculated. Anything longer - Predbat restarting or stopped, a charging reading, or no
+        evidence - ends the stretch, so a minute nothing was known about counts. A reading that is not "not charging" also
+        takes OCTOPUS_CAP_LAG_MINUTES off the end of the stretch before it, as a charger's sensor can report a charge late,
+        and so does a gap: a charge that started just before it and was reported late could no longer cut it, as after a
+        restart (octopus_cap_load()).
+
+        With save True the record is written to storage when a stretch is cut, and on each cycle (save "cycle") when it has
+        changed, so a restart keeps it (see octopus_cap_load()). A new or longer stretch can wait for the cycle, as losing
+        it only loses some of the saving; a cut cannot, or a restart would bring back the minutes it took off.
+        """
+        if not self.octopus_cap_counts() or not self.octopus_cap_cars():
+            return
+        now_ts = now.timestamp()
+        reading = self.octopus_cap_reading()
+        runs = self.octopus_cap_runs
+        last = self.octopus_cap_last
+        bridged = last is not None and now_ts - last[0] <= OCTOPUS_CAP_BRIDGE_MINUTES * 60
+        cut = False
+        trim_from = None
+        if not reading:
+            trim_from = now_ts - OCTOPUS_CAP_LAG_MINUTES * 60
+        if last is not None and not bridged:
+            # The lag comes off the stretch the gap ended, measured from the last reading before it (#6252 review)
+            trim_from = last[0] - OCTOPUS_CAP_LAG_MINUTES * 60 if trim_from is None else min(trim_from, last[0] - OCTOPUS_CAP_LAG_MINUTES * 60)
+        if trim_from is not None:
+            kept = []
+            for start, end in runs:
+                if end <= trim_from:
+                    kept.append([start, end])
+                elif start < trim_from:
+                    kept.append([start, trim_from])
+            if kept != runs:
+                cut = True
+            runs = kept
+        if reading:
+            if bridged and last[1] and runs and runs[-1][1] == last[0]:
+                runs[-1][1] = now_ts
+            else:
+                runs.append([now_ts, now_ts])
+        oldest = now_ts - OCTOPUS_CAP_KEEP_DAYS * 24 * 60 * 60
+        self.octopus_cap_runs = [run for run in runs if run[1] >= oldest]
+        self.octopus_cap_last = (now_ts, reading)
+        if save and (cut or save == "cycle"):
+            self.octopus_cap_save()
+
+    def octopus_cap_save(self):
+        """
+        Write octopus_cap_runs to storage when it differs from what was last written.
+        """
+        if self.octopus_cap_runs == self.octopus_cap_saved:
+            return
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        runs = [list(run) for run in self.octopus_cap_runs]
+        try:
+            expiry = datetime.now(timezone.utc) + timedelta(days=OCTOPUS_CAP_KEEP_DAYS)
+            if run_async(storage.save("predbat", "octopus_cap", {"runs": runs}, format="json", expiry=expiry)):
+                # Only once written: a cut that failed to save must be tried again, or a restart would bring back the
+                # minutes it took off
+                self.octopus_cap_saved = runs
+            else:
+                self.log("Warn: Octopus Intelligent: failed to save the record of the time no car charged in")
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to save the record of the time no car charged in: {}".format(e))
+
+    def octopus_cap_load(self):
+        """
+        Restore octopus_cap_runs, saved by octopus_cap_save(), at start up. The latest reading is not restored, so the first
+        reading after a restart starts a new stretch: the time Predbat was not running is not known. The last
+        OCTOPUS_CAP_LAG_MINUTES of the latest stretch are taken off too, as a charge reported late can no longer cut them.
+        """
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+        try:
+            data = run_async(storage.load("predbat", "octopus_cap"))
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to load the record of the time no car charged in: {}".format(e))
+            return
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list):
+            return
+        restored = []
+        for run in runs:
+            try:
+                start, end = float(run[0]), float(run[1])
+            except (ValueError, TypeError, IndexError, KeyError):
+                continue
+            if start <= end:
+                restored.append([start, end])
+        restored.sort()
+        if restored:
+            # Only the latest stretch can still need its end cutting: each earlier one was ended by a reading that cut it
+            restored[-1][1] -= OCTOPUS_CAP_LAG_MINUTES * 60
+            if restored[-1][1] < restored[-1][0]:
+                restored.pop()
+        self.octopus_cap_runs = restored
+
+    def octopus_cap_poll(self, now=None):
+        """
+        Called from the 15 second loop between plan cycles: add a reading to the record of the time no car charged in (see
+        octopus_cap_record()).
+        """
+        if not self.num_cars or self.midnight_utc is None:
+            return
+        self.octopus_cap_record(now if now is not None else datetime.now(timezone.utc))
+
+    def octopus_cap_idle_load(self):
+        """
+        The past minutes, as minutes past midnight_utc, in which no car charged, from octopus_cap_runs, or None when there
+        are none. Read once a cycle by fetch_sensor_data_cars() into self.octopus_cap_idle, once the dispatches are in and
+        before the car plans and the rates count the cap.
+
+        Octopus counts the time the car actually charged towards the daily cap, but reports its completed dispatches in
+        whole half hours, so a half hour the car charged for two minutes of would otherwise use thirty (#6252). A minute
+        is only idle when it lies wholly inside a stretch of the record, and not within OCTOPUS_CAP_LAG_MINUTES of now, as
+        a late charging reading may still cut the stretch. Nothing before midday yesterday (the earliest start of the
+        current midday-to-midday period) is needed.
+        """
+        cars = self.octopus_cap_cars() if self.num_cars and self.octopus_cap_counts() else []
+        if not cars:
+            return None
+        # Logged only when the cause changes
+        reason = None
+        missing = [car_n for car_n in cars if car_n not in self.dynamic_load_car_sensors]
+        if missing:
+            reason = "car(s) {} have no car_charging_now sensor".format(missing)
+        if reason != self.octopus_cap_idle_reason:
+            if reason:
+                self.log("Octopus Intelligent: counting the daily cap in whole dispatch minutes, as {}".format(reason))
+            self.octopus_cap_idle_reason = reason
+        if reason:
+            # The record was taken without that car, which could have charged in any of it
+            return None
+
+        midnight_ts = self.midnight_utc.timestamp()
+        cutoff = midnight_ts - 12 * 60 * 60
+        settled = self.now_utc_real.timestamp() - OCTOPUS_CAP_LAG_MINUTES * 60
+        idle = set()
+        for start, end in self.octopus_cap_runs:
+            start, end = max(start, cutoff), min(end, settled)
+            if end > start:
+                idle.update(range(math.ceil((start - midnight_ts) / 60.0), math.floor((end - midnight_ts) / 60.0)))
+        return idle or None
+
+    def octopus_cap_idle_minutes(self):
+        """
+        The past minutes no car charged in, which use none of the daily cap (see take_cap_dispatch_minutes()), or None.
+        """
+        if not self.octopus_cap_idle or self.octopus_cap_idle_midnight != self.midnight_utc or not self.octopus_cap_counts():
+            # Built for another day's midnight_utc: calculate_yesterday() re-runs the car plan with the clock a day back
+            return None
+        return self.octopus_cap_idle
 
     @staticmethod
     def minute_runs(start_minutes, end_minutes, minutes):
@@ -3793,17 +4500,24 @@ class Octopus:
                 runs.append([minute, minute + 1, inside])
         return runs
 
-    @staticmethod
-    def take_cap_minutes(minutes_per_day, day_offset, wanted_minutes, cap_minutes):
+    def take_cap_dispatch_minutes(self, minutes_per_day, day_offset, wanted_minutes, cap_minutes, idle_minutes):
         """
-        Charge dispatch minutes to a midday-to-midday period's budget, returning how many of them fitted.
+        Charge a dispatch's minutes, in time order, to a midday-to-midday period's budget, returning the ones that fitted.
 
-        Shared by load_octopus_slots() and rate_add_io_slots() so the two count the cap the same way.
+        Shared by octopus_cap_segments() and rate_add_io_slots() so the two count the cap the same way. A past minute
+        no car charged in (idle_minutes, from octopus_cap_idle_minutes()) fits while any of the budget is left but uses
+        none of it: Octopus counts the time the car actually charged for, not the half hours it bills in (#6252).
         """
+        granted = []
         used_minutes = minutes_per_day.get(day_offset, 0)
-        granted_minutes = max(0, min(wanted_minutes, cap_minutes - used_minutes))
-        minutes_per_day[day_offset] = used_minutes + granted_minutes
-        return granted_minutes
+        for minute in wanted_minutes:
+            if used_minutes >= cap_minutes:
+                break
+            if not (idle_minutes and minute < self.minutes_now and minute in idle_minutes):
+                used_minutes += 1
+            granted.append(minute)
+        minutes_per_day[day_offset] = used_minutes
+        return granted
 
     def build_dispatch_timeline(self, car_n, completed, started, planned, window_before_hours=4, window_after_hours=24, step=30):
         """
@@ -4033,7 +4747,8 @@ class Octopus:
         Split a car slot wherever the import rate changes, as (start, end, kwh, rate) chunks.
 
         For a slot billed at the normal tariff rate rather than a dispatch rate - a charger's own
-        schedule (see DISPATCH_SOURCE_CHARGER_SCHEDULE). Such a session commonly runs for hours and
+        schedule (see DISPATCH_SOURCE_CHARGER_SCHEDULE), or a BOOST / bump-charge dispatch
+        (dispatch_billed_off_peak() returns False for both, #6048). Such a session commonly runs for hours and
         crosses rate bands, so pricing all of it at the rate it starts on would give the car a rate
         of its own that differs from the house rate for the rest of the slot (car_charge_slot_rate()).
         kWh is apportioned to each chunk by its share of the slot's duration.
@@ -4061,7 +4776,7 @@ class Octopus:
         what the rates are built from - so it can only price a slot on the previous cycle's rate_import:
         empty on the first cycle after a restart, a day out on the first after midnight, and behind
         whenever new rates arrive. An Intelligent slot does not care, it is priced at the dispatch
-        rate. A charger schedule is priced at the tariff, so each of its slots is split and priced
+        rate. A charger schedule, BOOST or bump-charge slot is priced at the tariff, so each of its slots is split and priced
         again here, once the rates are known.
 
         Done in place rather than by building the slots again, so that what dynamic_load_car_check()
@@ -4114,7 +4829,6 @@ class Octopus:
         (start, end, kwh, source, location, dispatch_start, dispatch_end, held).
         """
         slots_decoded = []
-
         # Decode the slots
         for slot in octopus_slots:
             start_minutes, end_minutes, kwh, source, location = self.decode_octopus_slot(car_n, slot)
@@ -4150,7 +4864,13 @@ class Octopus:
                 original_span = end_minutes - start_minutes
                 segments = [(start_minutes, end_minutes)]
                 for current_slot in slots_decoded:
-                    current_start, current_end = current_slot[0], current_slot[1]
+                    current_start, current_end, _, _, _, _, _, current_held = current_slot
+                    if current_held and source == DISPATCH_SOURCE_CHARGER_SCHEDULE:
+                        # A held half hour has already run and only keeps its rate: it does not trim a charger's own
+                        # schedule (#5339), so a running one is still counted from now rather than keeping all of its
+                        # energy for what is left of it. Anything else is trimmed as before, so should an Octopus
+                        # dispatch ever overlap a held half hour it is neither counted twice nor charged twice to the cap
+                        continue
                     remaining = []
                     for seg_start, seg_end in segments:
                         if seg_start < current_end and seg_end > current_start:
@@ -4174,20 +4894,20 @@ class Octopus:
 
         return sorted(slots_decoded, key=lambda x: x[0])
 
-    def load_octopus_slots(self, car_n, octopus_slots, octopus_intelligent_consider_full):
+    def octopus_cap_segments(self, car_n, octopus_slots, period_minutes=None):
         """
-        Turn octopus slots into charging plan
+        Count every car's dispatches on the account against the midday-to-midday cap, earliest first.
+
+        Returns car_n's own slots from octopus_slot_segments() as (slot, capped) pairs, capped when the slot is
+        eligible for the off-peak rate and so counted against the cap, and the set of minutes, of any car's
+        dispatch, that fitted the budget. Shared by load_octopus_slots() and octopus_over_cap_minutes(). With
+        period_minutes, a dict, the minutes that fitted are also listed in it by period (see octopus_cap_usage()).
         """
-        new_slots = []
-        if car_n >= self.num_cars:
-            # Car not configured, just return the slots as they are (for export or other non-car use)
-            return new_slots
         octopus_slot_low_rate = self.get_arg("octopus_slot_low_rate", True)
         cap_minutes = self.get_octopus_cap_minutes()
+        idle_minutes = self.octopus_cap_idle_minutes()
         minutes_per_day = {}  # Track dispatch minutes used per midday-to-midday period
         budget_minutes = set()  # The minutes, of any car's dispatch, that fitted the budget
-        car_soc = self.car_charging_soc[car_n]
-        limit = self.car_charging_limit[car_n]
 
         # Earliest first across the cars, the lower car first on a tie
         account_segments = sorted(
@@ -4203,7 +4923,9 @@ class Octopus:
         # octopus_slot_segments() has cut each car's slots clear of that car's other slots, and budget_minutes
         # counts a minute two cars' dispatches share once, as the allowance is in clock time. Every car's slots take
         # their share first, so a minute of this car's that a later dispatch of another car is granted is
-        # cheap here too, and a slot can come out as any number of cheap and over-the-cap runs.
+        # cheap here too, and a slot can come out as any number of cheap and over-the-cap runs. A held half hour is
+        # left overlapping only a charger's own schedule (#5339), which never takes cap minutes; octopus_slot_segments()
+        # still trims anything else clear of it.
         own_segments = []
         for slot, slot_car in account_segments:
             start_minutes, end_minutes, kwh, source, location, dispatch_start, dispatch_end, held = slot
@@ -4214,10 +4936,106 @@ class Octopus:
             if capped:
                 day_offset = (dispatch_start - 720) // (24 * 60)
                 wanted_minutes = [minute for minute in range(start_minutes, end_minutes) if minute not in budget_minutes]
-                granted_minutes = self.take_cap_minutes(minutes_per_day, day_offset, len(wanted_minutes), cap_minutes)
-                budget_minutes.update(wanted_minutes[:granted_minutes])
+                granted = self.take_cap_dispatch_minutes(minutes_per_day, day_offset, wanted_minutes, cap_minutes, idle_minutes)
+                budget_minutes.update(granted)
+                if period_minutes is not None:
+                    period_minutes.setdefault(day_offset, []).extend(granted)
             if slot_car == car_n:
                 own_segments.append((slot, capped))
+        return own_segments, budget_minutes
+
+    def octopus_cap_usage(self):
+        """
+        How much of the current midday-to-midday period's daily cap the account's dispatches use, as a dict of minutes:
+        used (the dispatch minutes up to now that used it, leaving out those no car charged in, see octopus_cap_record()),
+        planned (the dispatch minutes from now that fit what is left) and cap. None when there is no cap to count, which
+        includes octopus_slot_low_rate off: no dispatch is priced cheap then, so octopus_cap_segments() counts none of them.
+        """
+        if not self.get_arg("octopus_slot_low_rate", True):
+            return None
+        cars = self.octopus_cap_cars() if self.num_cars and self.octopus_cap_counts() else []
+        if not cars:
+            return None
+        period_minutes = {}
+        self.octopus_cap_segments(cars[0], self.octopus_slots[cars[0]], period_minutes)
+        day_offset = (self.minutes_now - 720) // (24 * 60)
+        idle_minutes = self.octopus_cap_idle_minutes() or set()
+        minutes = period_minutes.get(day_offset, [])
+        used = len([minute for minute in minutes if minute < self.minutes_now and minute not in idle_minutes])
+        planned = len([minute for minute in minutes if minute >= self.minutes_now])
+        return {"used": used, "planned": planned, "cap": self.get_octopus_cap_minutes(), "period_start": 720 + day_offset * 24 * 60}
+
+    def publish_octopus_cap(self):
+        """
+        Publish how much of the Octopus Intelligent daily cap is used (see octopus_cap_usage()), when there is one, and 0
+        once there is not.
+        """
+        usage = self.octopus_cap_usage()
+        if usage is None:
+            if self.octopus_cap_published:
+                # Cleared rather than left showing the last period's figures
+                self.dashboard_item(self.prefix + ".octopus_cap_used", state=0, attributes={"friendly_name": "Predbat Octopus Intelligent daily cap used", "state_class": "measurement", "unit_of_measurement": "min", "icon": "mdi:timer-sand"})
+                self.octopus_cap_published = False
+            return
+        self.octopus_cap_published = True
+        self.dashboard_item(
+            self.prefix + ".octopus_cap_used",
+            state=usage["used"],
+            attributes={
+                "friendly_name": "Predbat Octopus Intelligent daily cap used",
+                "planned_minutes": usage["planned"],
+                "cap_minutes": usage["cap"],
+                "remaining_minutes": max(0, usage["cap"] - usage["used"] - usage["planned"]),
+                "period_start": (self.midnight_utc + timedelta(minutes=usage["period_start"])).strftime(TIME_FORMAT),
+                "state_class": "measurement",
+                "unit_of_measurement": "min",
+                "icon": "mdi:timer-sand",
+            },
+        )
+
+    def octopus_over_cap_minutes(self, car_n, octopus_slots):
+        """
+        The minutes of car_n's dispatches beyond the midday-to-midday cap, past ones included, each with the
+        dispatch's own energy for that minute.
+
+        Octopus bills the car's charging in these at the peak rate while the house keeps its own rate.
+        load_octopus_slots() only plans from now on, and the running dispatch's start is moved up to now each
+        cycle, so its slots cannot say what has already been charged beyond the cap - today_cost() reads that from here.
+        """
+        over_cap = {}
+        if car_n >= self.num_cars:
+            return over_cap
+        own_segments, budget_minutes = self.octopus_cap_segments(car_n, octopus_slots)
+        idle_minutes = self.octopus_cap_idle_minutes()
+        for slot, capped in own_segments:
+            start_minutes, end_minutes, kwh = slot[0], slot[1], slot[2]
+            if not capped or end_minutes <= start_minutes:
+                continue
+            # A past minute no car charged in (octopus_cap_idle_minutes()) has none of the segment's energy, over the cap or
+            # not: it goes to the minutes the car charged in, at no more than the car's charging rate (the energy of a
+            # dispatch still running is Octopus's plan for all of it)
+            charging_minutes = [minute for minute in range(start_minutes, end_minutes) if not (idle_minutes and minute in idle_minutes)]
+            if not charging_minutes:
+                continue
+            kwh_per_minute = kwh / len(charging_minutes)
+            if len(charging_minutes) < end_minutes - start_minutes:
+                kwh_per_minute = min(kwh_per_minute, max(kwh / (end_minutes - start_minutes), self.car_charging_rate[car_n] / 60.0))
+            for minute in charging_minutes:
+                if minute not in budget_minutes:
+                    over_cap[minute] = over_cap.get(minute, 0.0) + kwh_per_minute
+        return over_cap
+
+    def load_octopus_slots(self, car_n, octopus_slots, octopus_intelligent_consider_full):
+        """
+        Turn octopus slots into charging plan
+        """
+        new_slots = []
+        if car_n >= self.num_cars:
+            # Car not configured, just return the slots as they are (for export or other non-car use)
+            return new_slots
+        car_soc = self.car_charging_soc[car_n]
+        limit = self.car_charging_limit[car_n]
+        own_segments, budget_minutes = self.octopus_cap_segments(car_n, octopus_slots)
 
         # Add in the current charging slot
         for slot, capped in own_segments:
@@ -4225,11 +5043,16 @@ class Octopus:
             # kWh is apportioned to each chunk by its share of the slot's duration - an
             # approximation (real draw isn't perfectly uniform across the slot).
             # Marked so reprice_charger_schedule_slots() can find them again once this cycle's rates are built
-            charger_schedule = source == DISPATCH_SOURCE_CHARGER_SCHEDULE
+            # A BOOST or bump-charge dispatch is billed at the tariff, not the off-peak rate
+            # (dispatch_billed_off_peak() returns False for both), so like a charger schedule it
+            # is priced on the tariff split wherever the rate changes (#6048): such a session
+            # commonly runs for hours across rate bands, and pricing all of it at the rate its
+            # start minute lands on would freeze a cheap start rate for the whole slot.
+            tariff_rate_slot = source == DISPATCH_SOURCE_CHARGER_SCHEDULE or source in ("BOOST", "bump-charge")
             slot_minutes = end_minutes - start_minutes
 
             chunks = [(start_minutes, end_minutes, kwh, self.rate_import.get(start_minutes, self.rate_min_base))]
-            if charger_schedule:
+            if tariff_rate_slot:
                 chunks = self.split_slot_by_rate(start_minutes, end_minutes, kwh)
             elif capped:
                 low_runs = self.minute_runs(start_minutes, end_minutes, budget_minutes)
@@ -4280,7 +5103,7 @@ class Octopus:
                         new_slot["cost"] = dp2(new_slot["average"] * kwh)
                         new_slot["soc"] = dp2(car_soc)
                         new_slot["octopus"] = True
-                        if charger_schedule:
+                        if tariff_rate_slot:
                             new_slot["tariff_rate"] = True
                         new_slots.append(new_slot)
 
@@ -4293,7 +5116,7 @@ class Octopus:
                             new_slot["cost"] = 0.0
                             new_slot["soc"] = dp2(car_soc)
                             new_slot["octopus"] = True
-                            if charger_schedule:
+                            if tariff_rate_slot:
                                 new_slot["tariff_rate"] = True
                             new_slots.append(new_slot)
 
@@ -4307,7 +5130,7 @@ class Octopus:
                         new_slot["cost"] = dp2(new_slot["average"] * kwh)
                         new_slot["soc"] = dp2(car_soc)
                         new_slot["octopus"] = True
-                        if charger_schedule:
+                        if tariff_rate_slot:
                             new_slot["tariff_rate"] = True
                         new_slots.append(new_slot)
         return new_slots
@@ -4317,8 +5140,8 @@ class Octopus:
         Add in any planned octopus slots
 
         Octopus limits cheap dispatches to 6 hours per midday-to-midday period on some tariffs. That
-        budget is counted in the minutes of each dispatch as Octopus sends them, see
-        get_octopus_cap_minutes(). The budget is per account, so every car's dispatches use it up
+        budget is counted in the minutes of each dispatch as Octopus sends them, less any past minute
+        the car did not charge in, see get_octopus_cap_minutes(). The budget is per account, so every car's dispatches use it up
         (see octopus_account_slots()), earliest first and in clock time - a minute two cars' dispatches
         share is counted once - and only car_n's are priced here. The cheap rate is still stamped by
         whole plan periods: a period with any dispatch minute inside the budget is cheap throughout,
@@ -4326,6 +5149,7 @@ class Octopus:
         """
         octopus_slot_low_rate = self.get_arg("octopus_slot_low_rate", True)
         cap_minutes = self.get_octopus_cap_minutes()
+        idle_minutes = self.octopus_cap_idle_minutes()
 
         # Dispatch minutes charged to each 24-hour period (keyed by day offset from midday)
         # Period 0 = noon today to 11:59 tomorrow, Period -1 = noon yesterday to 11:59 today, etc.
@@ -4389,8 +5213,7 @@ class Octopus:
                     slot_strip_from = strip_from if slot_car == car_n else self.dynamic_load_car_strip_from(slot_car)
                     dispatch_minutes = [minute for minute in range(max(dispatch_start, start_minutes), min(dispatch_end, end_minutes)) if not self.io_slot_minute_withheld(minute, slot_strip_from)]
                     wanted_minutes = [minute for minute in dispatch_minutes if minute not in budget_minutes]
-                    granted_minutes = self.take_cap_minutes(minutes_per_day, day_offset, len(wanted_minutes), cap_minutes)
-                    budget_minutes.update(wanted_minutes[:granted_minutes])
+                    budget_minutes.update(self.take_cap_dispatch_minutes(minutes_per_day, day_offset, wanted_minutes, cap_minutes, idle_minutes))
                     if slot_car != car_n:
                         continue  # Another car's dispatch only uses up the budget, its own call prices it
                     budget_periods.update((minute // plan_interval_minutes) * plan_interval_minutes for minute in dispatch_minutes if minute in budget_minutes)
@@ -4432,7 +5255,9 @@ class Octopus:
                                     self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), dp2(assumed_price), dp2(kwh), location, source, octopus_slot_low_rate
                                 )
                             )
-                elif slot_car == car_n and not held and dispatch_start > -24 * 60 and self.dispatch_too_short(car_n, dispatch_start, dispatch_end):
+                elif slot_car == car_n and source not in OCTOPUS_MANUAL_DISPATCH_SOURCES and source != DISPATCH_SOURCE_CHARGER_SCHEDULE and not held and dispatch_start > -24 * 60 and self.dispatch_too_short(car_n, dispatch_start, dispatch_end):
+                    # Only a dispatch Octopus bills off-peak can be turned down for being short; a charger's own
+                    # schedule or a bump charge never was low rate, so this reason would mislead
                     slot_lines.append(
                         "Octopus: Intelligent slot at {}-{} is under {} minutes and car {} has not been seen charging in it, not treated as low rate".format(
                             self.time_abs_str(dispatch_start), self.time_abs_str(dispatch_end), OCTOPUS_SLOT_MIN_MINUTES, car_n
@@ -4461,8 +5286,8 @@ class Octopus:
 
     def octopus_planned_running(self, car_n, planned, minute_exact=None):
         """
-        The source of the planned dispatch that is pricing the current half hour off-peak for car_n, or None
-        when none is.
+        The planned dispatch that is pricing the current half hour off-peak for car_n, as (source, end) with
+        end in minutes since midnight_utc, or None when none is.
 
         The dispatch must be running on the exact clock: started - the Octopus API component advances the
         start of a running dispatch to the time of its last poll, which is after minutes_now - and not yet
@@ -4479,7 +5304,7 @@ class Octopus:
             if start_minutes == end_minutes or not self.dispatch_billed_off_peak(car_n, source, location, start_minutes, end_minutes):
                 continue
             if start_minutes <= minute_exact < end_minutes:
-                return source
+                return source, end_minutes
         return None
 
     def dispatch_billing_window(self):
@@ -4527,27 +5352,146 @@ class Octopus:
         shorter than the 5 minute cycle is never running at one (see dispatch_too_short()).
 
         A half hour the car is charging in during a smart charge, with no planned dispatch listed for it,
-        is kept as well (see octopus_charging_unlisted()).
+        is kept as well (see octopus_charging_unlisted()) - but not in the tail of the half hour before it
+        (see octopus_dispatch_tail()).
+
+        One whose dispatch Octopus withdrew before the car charged in it is let go (see
+        octopus_held_withdrawn()). Returns True when one was, so a replan is asked for.
         """
         hold_minutes = self.octopus_hold_minutes()
         minute_exact = self.dynamic_load_car_minute(now) if now is not None else None
         period_minute = int(minute_exact // 30) * 30 if now is not None else (self.minutes_now // 30) * 30
         period_start = self.midnight_utc + timedelta(minutes=period_minute)
+        released = False
         for car_n in range(self.num_cars):
             held = self.octopus_slots_held.setdefault(car_n, {})
+            held_until = self.octopus_slots_held_until.setdefault(car_n, {})
+            held_charged = self.octopus_slots_held_charged.setdefault(car_n, set())
             for start in list(held):
                 if start + timedelta(minutes=30 + hold_minutes) <= self.now_utc:
                     del held[start]
+            for start in list(held_until):
+                if start not in held:
+                    del held_until[start]
+            held_charged.intersection_update(held)
             strip_from = self.dynamic_load_car_strip_from(car_n)
             if strip_from is not None and strip_from < period_minute + 30:
                 held.pop(period_start, None)
                 continue
-            source = self.octopus_planned_running(car_n, self.octopus_slots_planned.get(car_n, []), minute_exact)
-            if source is None and self.octopus_charging_unlisted(car_n):
+            planned = self.octopus_slots_planned.get(car_n, [])
+            running = self.octopus_planned_running(car_n, planned, minute_exact)
+            source = None
+            if running is not None:
+                source, end_minutes = running
+                held_until[period_start] = self.midnight_utc + timedelta(minutes=end_minutes)
+            if (running is not None or period_start in held) and self.octopus_car_charging_reading(car_n, period_minute, load=now is None) is True:
+                held_charged.add(period_start)
+            if running is None and self.octopus_held_withdrawn(car_n, period_start, planned, minute_exact):
+                self.log("Octopus Intelligent: car {} dispatch was withdrawn before the car charged in it, no longer keeping the dispatch rate for the half hour from {}".format(car_n, self.time_abs_str(period_minute)))
+                held.pop(period_start, None)
+                held_until.pop(period_start, None)
+                held_charged.discard(period_start)
+                released = True
+                continue
+            if source is None and not self.octopus_dispatch_tail(held, period_minute, minute_exact) and self.octopus_charging_unlisted(car_n):
                 source = DISPATCH_SOURCE_CHARGING_UNLISTED
             if source is not None:
                 held[period_start] = source
         self.octopus_held_save()
+        return released
+
+    def octopus_held_withdrawn(self, car_n, period_start, planned, minute_exact=None):
+        """
+        Whether the half hour from period_start that car_n holds for a planned dispatch is one Octopus withdrew
+        before the car charged in it, so it is not billed off-peak and must not keep the dispatch rate (GH#5957).
+
+        A half hour is held at the first check that sees its dispatch running, which can be the boundary itself,
+        before there is any evidence the car is charging. Octopus often re-plans a dispatch just as it starts:
+        it leaves the planned list with no completed dispatch to follow, and nothing else lets the hold go - the
+        dispatch check only judges a car that is inside a dispatch (see dynamic_load_car_target()).
+
+        All of these must hold:
+        - octopus_intelligent_dynamic is on, and not the window rule, which bills the half hour off-peak whether
+          the car charges or not (see dispatch_billing_window());
+        - it is the half hour in progress: an earlier one was judged by the dispatch check while it ran;
+        - the dispatch it was held for was last seen due to run past now (octopus_slots_held_until), so it was
+          withdrawn rather than ran to its end - restored after a restart only from a store saved in the same
+          half hour (see octopus_held_load()), and without one the hold is kept as before;
+        - no planned dispatch reaches the half hour any more - one moved within it still prices it;
+        - the car was never confirmed charging in it (dynamic_load_car_confirmed_periods), nor seen charging at
+          any check while it was held (octopus_slots_held_charged): confirmation waits a few minutes into the
+          half hour, and a car that filled up in them, with Octopus ending its dispatch, was billed off-peak;
+        - the car is seen not charging now (octopus_car_charging_reading()), from DYNAMIC_LOAD_CAR_START_MINUTES into
+          the half hour, as the dispatch check only takes it once the car and charger have had time to wake up.
+
+        The planned list is the one the last cycle fetched, so a withdrawal is seen at the cycle after it; the 15
+        second poll only lets go a half hour that cycle kept for want of a reading.
+
+        minute_exact is the minute to judge it at on the exact clock, from the 15 second poll; None for this cycle's.
+        Reads state only, so octopus_held_dispatches() can leave the half hour out in the same cycle.
+        """
+        poll = minute_exact is not None
+        until = self.octopus_slots_held_until.get(car_n, {}).get(period_start)
+        if until is None or period_start not in self.octopus_slots_held.get(car_n, {}):
+            return False
+        if not self.octopus_intelligent_dynamic or self.dispatch_billing_window():
+            return False
+        if minute_exact is None:
+            minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
+        period_minute = minutes_to_time(period_start, self.midnight_utc)
+        if not period_minute + DYNAMIC_LOAD_CAR_START_MINUTES <= minute_exact < period_minute + 30 or minutes_to_time(until, self.midnight_utc) <= minute_exact:
+            return False
+        for slot in planned:
+            start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+            if start_minutes != end_minutes and start_minutes < period_minute + 30 and end_minutes > period_minute:
+                return False
+        if period_start in self.octopus_slots_held_charged.get(car_n, set()):
+            return False
+        period_end = period_start + timedelta(minutes=30)
+        if period_end in self.dynamic_load_car_confirmed_periods.get(car_n, set()):
+            return False
+        confirmed = self.dynamic_load_car_confirmed.get(car_n)
+        if confirmed is not None and confirmed >= period_end:
+            return False
+        return self.octopus_car_charging_reading(car_n, period_minute, load=not poll) is False
+
+    def octopus_car_charging_reading(self, car_n, period_minute, load=True):
+        """
+        Whether car_n is charging now in the half hour from period_minute: True (charging, or may be), False
+        (not charging) or None (no evidence), from the evidence the dispatch check uses (see
+        dynamic_load_car_evidence()):
+        - any car's car_charging_now sensor reading charging is charging;
+        - otherwise the car's own car_charging_now sensor, read live;
+        - without one, for a car inside the CT clamp, the load over the last PREDICT_STEP minutes once that
+          window lies inside the half hour (see dynamic_load_car_load_low()) - load that is not low may be the car.
+          Only with load True: the 15 second poll passes False, as the window is the last cycle's and judging it
+          again only repeats the sensor reads and the log.
+        """
+        if self.dynamic_load_any_car_charging_now():
+            return True
+        if car_n in self.dynamic_load_car_sensors:
+            return self.car_charging_now_reading(car_n)
+        if load and self.car_energy_reported_load and self.load_minutes and self.minutes_now > 5 and self.minutes_now - PREDICT_STEP >= period_minute:
+            low = self.dynamic_load_car_load_low(car_n, log=False)
+            return None if low is None else not low
+        return None
+
+    def octopus_dispatch_tail(self, held, period_minute, minute_exact=None):
+        """
+        Whether it is still the tail of the half hour before period_minute, which held keeps for a dispatch:
+        the first OCTOPUS_DISPATCH_TAIL_MINUTES of the half hour, on the exact clock (minute_exact from the
+        15 second poll; None for this cycle's).
+
+        A dispatch ending at the boundary leaves car_charging_now showing charging for a car that has stopped
+        - seen for 10 seconds - while Octopus still reports the smart charge in progress, and the half hour
+        after it was held as an unlisted smart charge it never had (GH#5884). A car plugged in at the boundary,
+        with nothing held before it, is not in a tail, so its half hour is held straight away.
+        """
+        if self.midnight_utc + timedelta(minutes=period_minute - 30) not in held:
+            return False
+        if minute_exact is None:
+            minute_exact = self.dynamic_load_car_minute(self.now_utc_real)
+        return minute_exact - period_minute < OCTOPUS_DISPATCH_TAIL_MINUTES
 
     def octopus_charging_unlisted(self, car_n):
         """
@@ -4591,10 +5535,31 @@ class Octopus:
 
     def octopus_held_state(self):
         """
-        The held half hours in a form storage can hold: per car, the absolute start of each half hour and the
-        source of the dispatch that ran in it.
+        The held half hours in a form storage can hold, keyed by car and the absolute start of each half hour:
+        - cars: the source of the dispatch that ran in it;
+        - until: when the dispatch it was held for was last seen due to end (octopus_slots_held_until);
+        - charged: the half hours the car was seen charging in while held (octopus_slots_held_charged).
+
+        until and charged are what octopus_held_withdrawn() needs to judge the half hour in progress, so a
+        restart in it neither keeps the rate of a dispatch Octopus withdraws after it nor lets go one the car
+        charged in before it. Empty when nothing is held, so an install with no dispatches never writes.
         """
-        return {str(car_n): {start.isoformat(): source for start, source in sorted(held.items())} for car_n, held in sorted(self.octopus_slots_held.items()) if held}
+        cars = {}
+        until = {}
+        charged = {}
+        for car_n, held in sorted(self.octopus_slots_held.items()):
+            if not held:
+                continue
+            cars[str(car_n)] = {start.isoformat(): source for start, source in sorted(held.items())}
+            held_until = {start.isoformat(): end.isoformat() for start, end in sorted(self.octopus_slots_held_until.get(car_n, {}).items()) if start in held}
+            if held_until:
+                until[str(car_n)] = held_until
+            held_charged = [start.isoformat() for start in sorted(self.octopus_slots_held_charged.get(car_n, set())) if start in held]
+            if held_charged:
+                charged[str(car_n)] = held_charged
+        if not cars:
+            return {}
+        return {"cars": cars, "until": until, "charged": charged}
 
     def octopus_held_save(self):
         """
@@ -4604,8 +5569,8 @@ class Octopus:
 
         Recorded as saved only once a write works: under the window rule the half hours can stay unchanged
         for hours after the last dispatch, so a failed write is retried each cycle rather than left unsaved
-        until they expire. It runs once a cycle, so it needs none of the throttle dynamic_load_car_save() has
-        against its 15 second poll.
+        until they expire. The state changes at most a few times a half hour, even from the 15 second poll,
+        so it needs none of the throttle dynamic_load_car_save() has against it.
         """
         state = self.octopus_held_state()
         if state == self.octopus_slots_held_saved:
@@ -4618,7 +5583,7 @@ class Octopus:
             # Expiry is on the real clock, as storage.load() checks it (see save_plan()). It only tidies up:
             # octopus_held_load() decides what is still current
             expiry = datetime.now(timezone.utc) + timedelta(minutes=30 + OCTOPUS_DISPATCH_WINDOW_HOLD_MINUTES)
-            if run_async(storage.save("predbat", "octopus_held", {"cars": state}, format="json", expiry=expiry)):
+            if run_async(storage.save("predbat", "octopus_held", state, format="json", expiry=expiry)):
                 self.octopus_slots_held_saved = state
             else:
                 self.log("Warn: Octopus Intelligent: failed to save the held dispatch half hours")
@@ -4629,6 +5594,11 @@ class Octopus:
         """
         Restore the held half hours saved by octopus_held_save(), at start up, taking only those still inside
         the hold of the billing rule in use.
+
+        A dispatch's end and whether the car charged are taken only for the half hour still in progress, the only
+        one octopus_held_withdrawn() judges: the store can be hours old, and under the window rule a day, and
+        an older record says nothing about the half hour now. A store saved before they were kept has neither,
+        so the half hour in progress keeps its hold as before.
         """
         storage = self.components.get_component("storage") if self.components else None
         if not storage or self.now_utc is None:
@@ -4661,9 +5631,43 @@ class Octopus:
                 if current:
                     held[start] = source
                     restored += 1
+        self.octopus_held_load_in_progress(data)
         self.octopus_slots_held_saved = self.octopus_held_state()
         if restored:
             self.log("Octopus Intelligent: restored {} held dispatch half hour(s) from storage".format(restored))
+
+    def octopus_held_load_in_progress(self, data):
+        """
+        Restore, from the store octopus_held_load() read, the dispatch end (octopus_slots_held_until) and the
+        car seen charging (octopus_slots_held_charged) of each restored half hour that is still in progress.
+        An entry that does not parse, or a dispatch end not after the start of its half hour, is skipped.
+        """
+        until_cars = data.get("until")
+        charged_cars = data.get("charged")
+        for car_n, held in self.octopus_slots_held.items():
+            in_progress = {start for start in held if start <= self.now_utc < start + timedelta(minutes=30)}
+            if not in_progress:
+                continue
+            periods = until_cars.get(str(car_n)) if isinstance(until_cars, dict) else None
+            if isinstance(periods, dict):
+                for start, end in periods.items():
+                    try:
+                        start = datetime.fromisoformat(start)
+                        end = datetime.fromisoformat(end)
+                        valid = start in in_progress and end > start
+                    except (ValueError, TypeError):
+                        continue
+                    if valid:
+                        self.octopus_slots_held_until.setdefault(car_n, {})[start] = end
+            starts = charged_cars.get(str(car_n)) if isinstance(charged_cars, dict) else None
+            if isinstance(starts, list):
+                for start in starts:
+                    try:
+                        start = datetime.fromisoformat(start)
+                    except (ValueError, TypeError):
+                        continue
+                    if start in in_progress:
+                        self.octopus_slots_held_charged.setdefault(car_n, set()).add(start)
 
     def octopus_held_dispatches(self, car_n, completed, planned):
         """
@@ -4679,12 +5683,17 @@ class Octopus:
         A half hour is covered from when it was seen running (octopus_held_update()) until a completed
         dispatch overlaps it - which is then the record, including one of no energy, which is treated as
         never having happened - or the hold runs out. It is left out while a planned dispatch still reaches
-        it, so it is not counted twice against the daily slot cap. The one in progress ends at now: it has
-        finished, so load_octopus_slots() plans no car charging in it, and rate_add_io_slots() prices the
+        it, so it is not counted twice against the daily slot cap. A slot of a charger's own schedule does
+        not end a hold: it is not Octopus's record of a dispatch, and is never priced off-peak or counted
+        against the cap. While Smart Control is off a charger's own slots are re-tagged as one (#5339),
+        though Octopus did dispatch the half hour they ran in before then. The one in progress ends at now: it
+        has finished, so load_octopus_slots() plans no car charging in it, and rate_add_io_slots() prices the
         rest of the half hour as Octopus bills it once a dispatch has started in it (GH#5316).
 
         Under the window rule (dispatch_billing_window()) the half hour was billed off-peak whether the car
         charged or not, so a completed dispatch of no energy does not take it back.
+
+        One whose dispatch Octopus withdrew before the car charged in it is left out (octopus_held_withdrawn()).
         """
         held = self.octopus_slots_held.get(car_n, {})
         if not held:
@@ -4695,10 +5704,15 @@ class Octopus:
         # as never having happened
         covering = [slot for slot in completed if not window or self.decode_octopus_slot(car_n, slot, raw=True)[2] > 0]
         covered = []
-        for slot in covering + list(planned):
-            start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
-            if start_minutes != end_minutes:
+        for slot in covering:
+            start_minutes, end_minutes, _, source, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+            if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
                 covered.append(round_out_to_period(start_minutes, end_minutes))
+        planned_spans = []
+        for slot in planned:
+            start_minutes, end_minutes, _, source, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+            if start_minutes != end_minutes and source != DISPATCH_SOURCE_CHARGER_SCHEDULE:
+                planned_spans.append((start_minutes, end_minutes))
 
         dispatches = []
         for period_start in sorted(held):
@@ -4709,6 +5723,18 @@ class Octopus:
             period_minute = minutes_to_time(period_start, self.midnight_utc)
             if any(start_minutes < period_minute + 30 and end_minutes > period_minute for start_minutes, end_minutes in covered):
                 continue
+            # Let go by octopus_held_update() after the rates are built, so left out here too, for this cycle
+            if self.octopus_held_withdrawn(car_n, period_start, planned):
+                continue
+            # A planned dispatch still reaching the half hour covers it from its own start: the running one's start is
+            # advanced to now, so the part of the half hour it has already run in is held up to there, or the cap would
+            # not count those minutes and the car's charging in them would be priced as if it never happened
+            reached_from = [start_minutes for start_minutes, end_minutes in planned_spans if start_minutes < period_minute + 30 and end_minutes > period_minute]
+            if reached_from:
+                planned_start = min(reached_from)
+                if planned_start <= period_minute:
+                    continue
+                end = min(end, self.midnight_utc + timedelta(minutes=planned_start))
             dispatches.append({"start": period_start.strftime(TIME_FORMAT), "end": end.strftime(TIME_FORMAT), "source": held[period_start], "location": "AT_HOME", "held": True})
         return dispatches
 
@@ -4780,6 +5806,143 @@ class Octopus:
                     start_minutes, end_minutes = round_out_to_period(slot["start"], slot["end"])
                     usable_minutes.update(range(start_minutes, min(end_minutes, usable_until)))
         return {minute for minute in dispatch_minutes - usable_minutes if not self.in_iog_fixed_window(minute)}
+
+    def octopus_strip_withdrawn_feed_rates(self, rates, save=True):
+        """
+        Remove an Octopus Intelligent discount the rate feed still carries for a dispatch Octopus has withdrawn
+        (GH#5663).
+
+        The Octopus Energy integration's rate sensor lowers the price of dispatch minutes and marks them
+        is_intelligent_adjusted (self.io_adjusted), and has been seen to keep doing so for half an hour after the
+        dispatch left the dispatching sensor. Every other check keys on the dispatch list, so once the dispatch
+        has gone the discount is unchecked and the plan charges the battery through it at what is really the day
+        rate. Octopus only bills a dispatch off-peak where the car charged in it.
+
+        A minute is set back to rate_max_base, and loses its io_adjusted marker, when it is from now onwards,
+        outside the fixed 23:30-05:30 window, and its half hour is not covered by any car's dispatch now -
+        planned, completed or held (see octopus_held_dispatches()) - but was at an earlier cycle. A discount no
+        dispatch has ever covered is left alone: the feed may be ahead of the dispatching sensor, or no sensor
+        may be set up at all. The half hours seen covered are saved to storage (octopus_feed_save()), so a restart
+        while the feed is still stale does not bring the discount back. Not under the window rule (dispatch_billing_window()),
+        where the supplier bills a planned dispatch's half hours off-peak whether or not it ran.
+
+        Nothing is stripped while any car reads charging: Octopus answers an empty planned list for a few minutes
+        while it re-plans a running session, which looks just like a withdrawal, and the Octopus Energy integration
+        has no hold over it (see OCTOPUS_PLANNED_EMPTY_HOLD_MINUTES). The half hour in progress is left alone with
+        octopus_intelligent_dynamic Off too: a dispatch the car charged in is billed off-peak for the whole half
+        hour (GH#5316), and only the dispatch check's 15 second poll holds that half hour (octopus_held_update())
+        when the dispatch starts and is withdrawn between two cycles.
+
+        With save False (compare.py) the minutes are stripped but nothing is recorded or logged.
+        """
+        if self.dispatch_billing_window() or self.midnight_utc is None:
+            if save:
+                self.octopus_feed_covered = set()
+                self.octopus_feed_stripped = set()
+                self.octopus_feed_save()
+            return rates
+        covered = set()
+        for car_n in range(min(self.num_cars, len(self.octopus_slots))):
+            for slot in self.octopus_slots[car_n]:
+                start_minutes, end_minutes, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
+                if start_minutes == end_minutes:
+                    continue
+                start_minutes, end_minutes = round_out_to_period(start_minutes, end_minutes)
+                for period_minute in range(start_minutes, end_minutes, 30):
+                    covered.add(self.midnight_utc + timedelta(minutes=period_minute))
+
+        current_minute = (self.minutes_now // 30) * 30
+        keep_current = not self.octopus_intelligent_dynamic
+        candidates = [] if any(self.car_charging_now) else sorted(self.io_adjusted)
+        stripped = 0
+        stripped_periods = set()
+        for minute in candidates:
+            if minute < self.minutes_now or not self.io_adjusted.get(minute, False) or self.in_iog_fixed_window(minute):
+                continue
+            if keep_current and minute < current_minute + 30:
+                continue
+            period_start = self.midnight_utc + timedelta(minutes=(minute // 30) * 30)
+            if period_start in covered or period_start not in self.octopus_feed_covered:
+                continue
+            rates[minute] = self.rate_max_base
+            del self.io_adjusted[minute]
+            stripped += 1
+            stripped_periods.add(period_start)
+
+        if not save:
+            return rates
+        current = self.midnight_utc + timedelta(minutes=current_minute)
+        self.octopus_feed_covered = {period for period in self.octopus_feed_covered | covered if period >= current}
+        self.octopus_feed_save()
+        # The feed is re-read every cycle, so the same half hours are stripped again each time, and fewer of their
+        # minutes as time passes - log only when a half hour is newly stripped
+        if stripped_periods - self.octopus_feed_stripped:
+            self.log("Octopus Intelligent: removed the dispatch rate the rate feed still carries from {} minutes, as their dispatch has been withdrawn".format(stripped))
+        self.octopus_feed_stripped = stripped_periods
+        return rates
+
+    def octopus_feed_state(self):
+        """
+        The half hours seen covered by a dispatch (octopus_strip_withdrawn_feed_rates()) in a form storage can hold:
+        the absolute start of each, oldest first.
+        """
+        return [period.isoformat() for period in sorted(self.octopus_feed_covered)]
+
+    def octopus_feed_save(self):
+        """
+        Save the half hours seen covered by a dispatch to storage when they have changed since the last save, so a
+        restart while the rate feed still carries a withdrawn dispatch's discount does not keep it (GH#5663).
+        Recorded as saved only once a write works, so a failed write is retried next cycle, as octopus_held_save()
+        does. An install that never sees a dispatch never writes.
+        """
+        state = self.octopus_feed_state()
+        if state == self.octopus_feed_covered_saved:
+            return
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage:
+            return
+
+        try:
+            # Expiry is on the real clock, as storage.load() checks it. It only tidies up: octopus_feed_load()
+            # drops the half hours that have passed, and no dispatch is listed further ahead than the plan's 48 hours
+            expiry = datetime.now(timezone.utc) + timedelta(hours=48)
+            if run_async(storage.save("predbat", "octopus_feed_covered", {"periods": state}, format="json", expiry=expiry)):
+                self.octopus_feed_covered_saved = state
+            else:
+                self.log("Warn: Octopus Intelligent: failed to save the half hours seen covered by a dispatch")
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to save the half hours seen covered by a dispatch: {}".format(e))
+
+    def octopus_feed_load(self):
+        """
+        Restore the half hours saved by octopus_feed_save(), at start up, taking only those not yet over.
+        """
+        storage = self.components.get_component("storage") if self.components else None
+        if not storage or self.now_utc is None:
+            return
+
+        try:
+            data = run_async(storage.load("predbat", "octopus_feed_covered"))
+        except Exception as e:
+            self.log("Warn: Octopus Intelligent: failed to load the half hours seen covered by a dispatch: {}".format(e))
+            return
+        periods = data.get("periods") if isinstance(data, dict) else None
+        if not isinstance(periods, list):
+            return
+
+        restored = 0
+        for period in periods:
+            try:
+                period = datetime.fromisoformat(period)
+                current = period + timedelta(minutes=30) > self.now_utc
+            except (ValueError, TypeError):
+                continue
+            if current:
+                self.octopus_feed_covered.add(period)
+                restored += 1
+        self.octopus_feed_covered_saved = self.octopus_feed_state()
+        if restored:
+            self.log("Octopus Intelligent: restored {} half hour(s) seen covered by a dispatch from storage".format(restored))
 
     def dynamic_load_car_strip_feed_rates(self, rates):
         """
@@ -4996,6 +6159,8 @@ class Octopus:
 
         # Octopus saving session
         octopus_saving_slots = []
+        if "octopus_saving_session" not in self.args:
+            self.octopus_saving_joined_events = []
         if "octopus_saving_session" in self.args:
             saving_rate = 200  # Default rate if not reported
             octopoints_per_penny = self.get_arg("octopus_saving_session_octopoints_per_penny", 8)  # Default 8 octopoints per penny
@@ -5023,6 +6188,10 @@ class Octopus:
                         entity_id = fallback_entity_id
                         joined_events = fallback_joined_events
                         available_events = fallback_available_events
+                # Every joined session the sensor lists, past ones included, for the History view's billing comparison: published in one
+                # assignment, and kept while the entity has no attributes (unavailable after a restart) rather than emptied
+                if joined_events is not _ATTRIBUTE_UNSET:
+                    self.octopus_saving_joined_events = list(joined_events or [])
                 joined_events = [] if joined_events is _ATTRIBUTE_UNSET else joined_events
                 available_events = [] if available_events is _ATTRIBUTE_UNSET else available_events
 
@@ -5120,11 +6289,11 @@ class Octopus:
                 for event in joined_events:
                     start = event.get("start", None)
                     end = event.get("end", None)
-                    octopoints_kwh = event.get("octopoints_per_kwh", None)
-                    if octopoints_kwh is not None:
-                        saving_rate = octopoints_kwh / octopoints_per_penny  # Octopoints per pence
-                    elif default_rate_pence > 0:
-                        saving_rate = default_rate_pence  # Use configured default rate
+                    # The session's Octopoints per kWh over octopoints_per_penny, or the configured default rate when it reports none;
+                    # shared with the History view's billing comparison, so both price a session the same way
+                    event_rate = saving_session_rate(event.get("octopoints_per_kwh", None), octopoints_per_penny, default_rate_pence)
+                    if event_rate is not None:
+                        saving_rate = event_rate
 
                     # Octopus publishes Power Up and Power Down events through the same savingSessions
                     # feed and distinguishes them with eventType (#4548 point 5/7):
@@ -5155,7 +6324,7 @@ class Octopus:
                         continue
 
                     # Skip events with no rate info unless default is configured
-                    if start and end and (octopoints_kwh is not None or default_rate_pence > 0) and saving_rate > 0:
+                    if start and end and event_rate is not None:
                         # Save the saving slot?
                         try:
                             start_time = str2time(start)

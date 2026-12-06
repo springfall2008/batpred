@@ -19,14 +19,17 @@ service calls) to the appropriate handlers.
 
 import os
 from datetime import timedelta
-from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate
+from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
+import array
 import functools
 import io
 import itertools
 import json
+import math
 import yaml
 import re
 import copy
+import sys
 from const import (
     TIME_FORMAT,
     PREDBAT_MODE_OPTIONS,
@@ -36,18 +39,112 @@ from const import (
     MANUAL_TIME_MAX_MINUTES,
     REPEAT_FULL_LOG_SECONDS,
 )
-from config import APPS_SCHEMA, CONFIG_API_OVERRIDE
+from config import APPS_SCHEMA, CONFIG_API_OVERRIDE, CURRENCY_UNITS, PREDBAT_RELEASE_URL
+from control_ledger import ControlLedger
+from control_monitor import ControlMonitor
 from predbat import THIS_VERSION, THIS_VERSION_DISPLAY
 
 
 # A debug dump is several megabytes of deeply nested YAML and PyYAML's pure-Python parser spends
-# most of a replay's wall-clock on it - about 6s for a 5MB dump. CLoader pairs libyaml's C parser
-# with the very same (unsafe) Constructor that yaml.unsafe_load uses, so the Python-object tags
-# these dumps carry still load, roughly 6x faster. PyYAML is not always built with libyaml, so
-# fall back to the pure-Python loader when the C one is absent. The one difference from
-# yaml.unsafe_load is the RepeatLogGate constructor added below.
-class DebugYamlLoader(getattr(yaml, "CLoader", yaml.UnsafeLoader)):
-    """The loader read_debug_yaml() replays a debug dump with; see construct_empty_log_gate()."""
+# most of a replay's wall-clock on it - about 5s for a 5MB dump. CSafeLoader pairs libyaml's C parser
+# with PyYAML's safe Constructor and parses the same dump in under a second, exactly as fast as the
+# unsafe CLoader (0.91s each, measured on a 5MB dump). PyYAML is not always built with libyaml, so
+# fall back to the pure-Python SafeLoader when the C one is absent.
+#
+# The loader must be safe because the dumps it reads are untrusted: users attach them to public bug
+# reports, and maintainers and the triage bot replay them. An unsafe loader runs any Python a
+# !!python/object/apply or !!python/name tag names, so a crafted dump was code execution on whoever
+# replayed it. The safe Constructor builds no Python object from a tag unless one is registered
+# below, and each one registered here builds only the type it names:
+# - the Predbat classes a dump really carries (DEBUG_YAML_OBJECT_CLASSES), with no __init__ or
+#   __setstate__ run, as yaml.unsafe_load built them;
+# - numeric array.array values, which MinuteArray keeps its data in;
+# - an empty RepeatLogGate, numpy dtypes and scalars of numeric kinds only, and tuples, for older dumps;
+# - any other !!python/object: as a plain dict of its attributes, named in a warning when replaying.
+# Every other Python tag (apply, new, name, module) is refused with "could not determine a constructor".
+class DebugYamlLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """The safe loader read_debug_yaml() replays a debug dump with; see the constructors registered below."""
+
+    def __init__(self, stream):
+        """Start with no unknown object tags seen; construct_unknown_object() records each one it flattens."""
+        super().__init__(stream)
+        self.unknown_object_tags = set()
+
+
+# The Predbat-owned classes a debug dump can carry as !!python/object: tags. A replay restores them as
+# real instances, as the unsafe loader did. MinuteArray is in every dump taken after a plan cycle;
+# ControlLedger and ControlMonitor only in dumps written before they joined DEBUG_EXCLUDE_LIST. Add a
+# class here when a new one starts appearing in dumps; until then it loads as a plain dict and
+# read_debug_yaml() names it in a warning.
+DEBUG_YAML_OBJECT_CLASSES = {
+    "control_ledger.ControlLedger": ControlLedger,
+    "control_monitor.ControlMonitor": ControlMonitor,
+    "utils.MinuteArray": MinuteArray,
+}
+
+# array.array typecodes a dump may carry: the integer and floating-point ones, not the wide-character ones
+DEBUG_YAML_ARRAY_TYPECODES = ("b", "B", "h", "H", "i", "I", "l", "L", "q", "Q", "f", "d")
+
+# numpy kinds a dumped scalar may have: booleans, signed and unsigned integers, floats and complex numbers.
+# An object ("O") or void dtype is refused, as it could stand for something other than a number.
+DEBUG_YAML_NUMPY_KINDS = ("b", "i", "u", "f", "c")
+
+
+def construct_known_object(loader, tag_suffix, node):
+    """
+    Build one of DEBUG_YAML_OBJECT_CLASSES from its dumped attributes, without running __init__ or __setstate__.
+
+    This is how yaml.unsafe_load built them (cls.__new__, then the attribute dict). The instance is yielded
+    before its attributes are filled in so a dump that refers back to it through an alias still loads.
+    """
+    instance = DEBUG_YAML_OBJECT_CLASSES[tag_suffix].__new__(DEBUG_YAML_OBJECT_CLASSES[tag_suffix])
+    yield instance
+    if isinstance(node, yaml.MappingNode):
+        instance.__dict__.update(loader.construct_mapping(node, deep=True))
+
+
+def construct_unknown_object(loader, tag_suffix, node):
+    """
+    Load any other !!python/object: tag as a plain dict of its attributes, recording the tag on the loader.
+
+    Nothing is imported or constructed, so this is safe whatever the dump names. A replay still gets the
+    values, and read_debug_yaml() warns that the object came back as a dict, which is the cue to add its
+    class to DEBUG_YAML_OBJECT_CLASSES.
+    """
+    if tag_suffix in DEBUG_YAML_OBJECT_CLASSES:
+        return (yield from construct_known_object(loader, tag_suffix, node))
+    loader.unknown_object_tags.add(tag_suffix)
+    data = {}
+    yield data
+    if isinstance(node, yaml.MappingNode):
+        data.update(loader.construct_mapping(node, deep=True))
+
+
+DebugYamlLoader.add_multi_constructor("tag:yaml.org,2002:python/object:", construct_unknown_object)
+
+
+def construct_tuple(loader, node):
+    """Load a !!python/tuple, which a plain yaml.Dumper writes for every tuple, as a tuple."""
+    return tuple(loader.construct_sequence(node, deep=True))
+
+
+DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/tuple", construct_tuple)
+
+
+def construct_array(loader, node):
+    """
+    Build an array.array from a debug dump: a numeric typecode and a list of numbers.
+
+    A dump taken after a plan cycle holds MinuteArray series, whose _data yaml.dump() writes as
+    array.array(typecode, values). The array is built here rather than by calling what the tag names.
+    """
+    args = loader.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode) else loader.construct_mapping(node, deep=True).get("args") or []
+    if len(args) != 2 or args[0] not in DEBUG_YAML_ARRAY_TYPECODES or not isinstance(args[1], list) or not all(isinstance(value, (int, float)) for value in args[1]):
+        raise yaml.constructor.ConstructorError(None, None, "an array in a debug dump must be a numeric typecode and a list of numbers", node.start_mark)
+    return array.array(args[0], args[1])
+
+
+DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/object/apply:array.array", construct_array)
 
 
 def construct_empty_log_gate(loader, node):
@@ -64,7 +161,91 @@ def construct_empty_log_gate(loader, node):
 
 
 DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/object:utils.RepeatLogGate", construct_empty_log_gate)
+
+
+def construct_numpy_dtype(loader, node):
+    """
+    Build a numpy dtype from a debug dump, handing it its state as the tuple it was dumped from.
+
+    Until numpy values were written as plain numbers, the Load ML forecast put numpy scalars into every
+    dump, and DebugYamlDumper writes a tuple as a list, so each scalar's dtype state was written as one.
+    A fresh dtype refuses a list ("SystemError: bad argument to internal function"), which stopped those
+    dumps loading anywhere.
+
+    Only a numeric dtype is accepted (DEBUG_YAML_NUMPY_KINDS), named by a string such as "f8".
+    """
+    import numpy
+
+    value = loader.construct_mapping(node, deep=True)
+    args = value.get("args") or []
+    if not args or not isinstance(args[0], str):
+        raise yaml.constructor.ConstructorError(None, None, "a numpy dtype in a debug dump must be named by a string, got {!r}".format(args[:1]), node.start_mark)
+    instance = numpy.dtype(*args)
+    if instance.kind not in DEBUG_YAML_NUMPY_KINDS:
+        raise yaml.constructor.ConstructorError(None, None, "a numpy dtype in a debug dump must be numeric, got {}".format(instance), node.start_mark)
+    state = value.get("state")
+    if state is not None:
+        instance.__setstate__(tuple(state))
+    return instance
+
+
+def construct_numpy_scalar(loader, node):
+    """
+    Build a numpy scalar from a debug dump: a numeric dtype (construct_numpy_dtype) and its raw bytes.
+
+    Older dumps wrote each Load ML value as numpy._core.multiarray.scalar(dtype, bytes) - numpy.core before
+    numpy 2. The bytes are read with numpy.frombuffer rather than by calling the function the tag names, and
+    must be exactly one value of that dtype.
+    """
+    import numpy
+
+    args = loader.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode) else loader.construct_mapping(node, deep=True).get("args") or []
+    if len(args) != 2 or not isinstance(args[0], numpy.dtype) or args[0].kind not in DEBUG_YAML_NUMPY_KINDS or not isinstance(args[1], bytes) or len(args[1]) != args[0].itemsize:
+        raise yaml.constructor.ConstructorError(None, None, "a numpy scalar in a debug dump must be a numeric dtype and one value's bytes", node.start_mark)
+    return numpy.frombuffer(args[1], dtype=args[0])[0]
+
+
+DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/object/apply:numpy.dtype", construct_numpy_dtype)
+DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/object/apply:numpy._core.multiarray.scalar", construct_numpy_scalar)
+DebugYamlLoader.add_constructor("tag:yaml.org,2002:python/object/apply:numpy.core.multiarray.scalar", construct_numpy_scalar)
 DEBUG_YAML_LOADER = DebugYamlLoader
+
+# Parsed debug dumps keyed by (path, mtime, size). None, the default, turns the cache off: Predbat replays
+# a dump once, so only the unit tests - which replay the same few dumps dozens of times, at about a second a
+# parse - switch it on. read_debug_yaml() copies everything it takes from the parsed dict, so a cached
+# parse is never changed by a replay.
+DEBUG_YAML_PARSE_CACHE = None
+
+
+def parse_debug_yaml_file(filename):
+    """Parse a debug dump with DEBUG_YAML_LOADER, returning (data, the !!python/object: tags it loaded as plain dicts)."""
+    with open(filename, "r") as file:
+        loader = DEBUG_YAML_LOADER(file)
+        try:
+            return loader.get_single_data(), frozenset(loader.unknown_object_tags)
+        finally:
+            loader.dispose()
+
+
+def load_debug_yaml_file(filename, unknown_object_tags=None):
+    """
+    Parse a debug dump with DEBUG_YAML_LOADER, through DEBUG_YAML_PARSE_CACHE when that is switched on.
+
+    If unknown_object_tags is a set, the !!python/object: tags the dump carried that are not in
+    DEBUG_YAML_OBJECT_CLASSES, and so loaded as plain dicts, are added to it.
+    """
+    cache = DEBUG_YAML_PARSE_CACHE
+    if cache is None:
+        data, unknown = parse_debug_yaml_file(filename)
+    else:
+        stat = os.stat(filename)
+        key = (os.path.abspath(filename), stat.st_mtime_ns, stat.st_size)
+        if key not in cache:
+            cache[key] = parse_debug_yaml_file(filename)
+        data, unknown = cache[key]
+    if unknown_object_tags is not None:
+        unknown_object_tags.update(unknown)
+    return data
 
 
 class DebugYamlDumper(yaml.Dumper):
@@ -97,21 +278,268 @@ class DebugYamlDumper(yaml.Dumper):
 # dump - io_slot_log_gate was one (#5569) and is in DEBUG_EXCLUDE_LIST for that reason.
 DebugYamlDumper.add_representer(tuple, lambda dumper, value: dumper.represent_list(list(value)))
 
+# A packed rate series is written as the minute -> rate dict it stands for, so a dump reads exactly as it did
+# when these series were dicts, and loads with plain YAML tooling and on an older Predbat
+DebugYamlDumper.add_representer(PackedRates, lambda dumper, value: dumper.represent_dict(value.to_dict()))
+
+
+def represent_numpy_as_plain(dumper, value):
+    """
+    Write a numpy scalar or array as the plain number or list it holds, and any other object as PyYAML would.
+
+    PyYAML pickles a numpy scalar through its dtype, whose state is a tuple that the representer above
+    turns into a list, and a fresh dtype refuses a list, so the dump would not load. numpy is looked up
+    rather than imported, as it is only loaded once a component that uses it is, and until then no numpy
+    value can exist.
+    """
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(value, (numpy.generic, numpy.ndarray)):
+        return dumper.represent_data(value.tolist())
+    return dumper.represent_object(value)
+
+
+# A numpy float64 subclasses float, but PyYAML only matches an exact type in its plain representers, so
+# every numpy value reaches the object fallback, which this replaces
+DebugYamlDumper.add_multi_representer(object, represent_numpy_as_plain)
+
+
+# A mapping key the debug writer may leave unquoted: an identifier YAML reads back as that same string
+# (not 'on', 'yes', 'null' and the like, which YAML 1.1 reads as booleans or null)
+DEBUG_PLAIN_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DEBUG_PLAIN_RESOLVER = yaml.resolver.Resolver()
+# A run of numbers longer than this is written compactly as {...} or [...], this many to a line, so a
+# 31,680-minute history is ~2,000 lines rather than 31,680; a shorter one is laid out one per line as yaml.dump does
+DEBUG_SERIES_PER_LINE = 16
+# Characters a double-quoted string escapes: the quote and backslash, and everything outside printable ASCII, as
+# yaml.dump does. That covers what must be escaped (control characters, the characters PyYAML's reader refuses and
+# U+0085/U+2028/U+2029, which YAML would fold into spaces) and keeps the dump ASCII, so, as with yaml.dump, no open()
+# that writes or reads it depends on the platform's default encoding
+DEBUG_STRING_ESCAPE_RE = re.compile("[^\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]")
+DEBUG_SURROGATE_RE = re.compile("[\\ud800-\\udfff]")
+DEBUG_STRING_ESCAPES = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
+
+
+class DebugValueNotPlain(Exception):
+    """A value the debug writer does not write itself (an object, numpy, a cycle, an unusual key), so yaml.dump writes it."""
+
+
+def debug_yaml_number(number):
+    """
+    The text yaml.dump writes for an int or float, so yaml.safe_load reads back the same value
+
+    The float rules are PyYAML's own (SafeRepresenter.represent_float): .nan and +/-.inf, and a decimal point added
+    to an exponent-only repr such as 1e-05, which PyYAML would otherwise read as a string.
+    """
+    if type(number) is int:
+        return str(number)
+    if number != number:
+        return ".nan"
+    if number == math.inf:
+        return ".inf"
+    if number == -math.inf:
+        return "-.inf"
+    text = repr(number).lower()
+    if "." not in text and "e" in text:
+        text = text.replace("e", ".0e", 1)
+    return text
+
+
+def debug_yaml_escape(match):
+    """The YAML escape for one character matched by DEBUG_STRING_ESCAPE_RE, in the form yaml.dump writes: \\x with 2 hex digits, \\u with 4 or \\U with 8"""
+    char = match.group(0)
+    escape = DEBUG_STRING_ESCAPES.get(char)
+    if escape:
+        return escape
+    code = ord(char)
+    if code < 0x100:
+        return "\\x{:02X}".format(code)
+    if code < 0x10000:
+        return "\\u{:04X}".format(code)
+    return "\\U{:08X}".format(code)
+
+
+def debug_yaml_string(text):
+    """
+    A YAML double-quoted scalar that reads back as exactly text
+
+    A lone surrogate is left to yaml.dump: its escape loads with PyYAML but libyaml (the replay loader) refuses it,
+    as it refuses yaml.dump's own text for one, so the direct writer leaves such a string exactly as it was.
+    """
+    if not DEBUG_STRING_ESCAPE_RE.search(text):
+        return '"' + text + '"'
+    if DEBUG_SURROGATE_RE.search(text):
+        raise DebugValueNotPlain("a lone surrogate")
+    return '"' + DEBUG_STRING_ESCAPE_RE.sub(debug_yaml_escape, text) + '"'
+
+
+def debug_yaml_scalar(value):
+    """The YAML text for None, a bool, an int, a float or a string, or None when value is none of those exactly"""
+    kind = type(value)
+    if kind is str:
+        return debug_yaml_string(value)
+    if kind is int or kind is float:
+        return debug_yaml_number(value)
+    if kind is bool:
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    return None
+
+
+def debug_yaml_key(key):
+    """The YAML text for a mapping key: an int, a string (bare when YAML reads it back as itself), else not plain"""
+    if type(key) is int:
+        return str(key)
+    if type(key) is str:
+        if DEBUG_PLAIN_KEY_RE.match(key) and DEBUG_PLAIN_RESOLVER.resolve(yaml.ScalarNode, key, (True, False)) == "tag:yaml.org,2002:str":
+            return key
+        return debug_yaml_string(key)
+    raise DebugValueNotPlain("key {!r}".format(key))
+
+
+def debug_flow_lines(entries, open_text, close_text):
+    """A run of entries written compactly, DEBUG_SERIES_PER_LINE to a line, as lines to be indented by the caller"""
+    lines = []
+    for start in range(0, len(entries), DEBUG_SERIES_PER_LINE):
+        lines.append("  " + ", ".join(entries[start : start + DEBUG_SERIES_PER_LINE]) + ",")
+    lines[0] = open_text + lines[0][2:]
+    lines[-1] = lines[-1][:-1] + close_text
+    return lines
+
+
+def debug_number_run(value):
+    """value's entries as YAML text if it is a run of numbers worth writing compactly (a long minute dict or list), else None"""
+    if len(value) <= DEBUG_SERIES_PER_LINE:
+        return None
+    if type(value) is dict:
+        entries = []
+        for minute in debug_sorted_keys(value):
+            number = value[minute]
+            if type(minute) is not int or (type(number) is not float and type(number) is not int):
+                return None
+            entries.append("{}: {}".format(minute, debug_yaml_number(number)))
+        return debug_flow_lines(entries, "{", "}")
+    for number in value:
+        if type(number) is not float and type(number) is not int:
+            return None
+    return debug_flow_lines([debug_yaml_number(number) for number in value], "[", "]")
+
+
+def debug_sorted_keys(mapping):
+    """The mapping's keys in the order yaml.dump writes them: sorted, or as they are when they cannot be sorted"""
+    try:
+        return sorted(mapping)
+    except TypeError:
+        return list(mapping)
+
+
+def debug_value_lines(value, path_ids):
+    """
+    value as YAML lines laid out the way yaml.dump lays them out, as (inline text, lines below) for the parent to place
+
+    inline is the text that follows the parent's "key:" or "-" on the same line ("" when the value starts below it);
+    the lines below are indented relative to the parent. Raises DebugValueNotPlain for anything it does not write.
+    """
+    scalar = debug_yaml_scalar(value)
+    if scalar is not None:
+        return scalar, []
+    kind = type(value)
+    if kind is PackedRates:
+        # Written as the plain minute -> rate dict it stands for, as DebugYamlDumper's representer writes it
+        return debug_value_lines(value.to_dict(), path_ids)
+    if kind is MinuteArray and set(value.__dict__) == {"_data"}:
+        # Written as yaml.dump writes it, so the replay loader rebuilds the same MinuteArray
+        inline, below = debug_value_lines(value._data, path_ids)
+        return "!!python/object:utils.MinuteArray", ["_data: " + inline] + below
+    if kind is array.array:
+        # Written as yaml.dump writes it: the apply tag with the typecode and the list of numbers
+        if value.typecode == "u":
+            raise DebugValueNotPlain("a unicode array")
+        numbers = value.tolist()
+        run = debug_number_run(numbers)
+        if run is not None:
+            data = ["- " + run[0]] + ["  " + line for line in run[1:]]
+        elif numbers:
+            data = ["- - " + debug_yaml_number(numbers[0])] + ["  - " + debug_yaml_number(number) for number in numbers[1:]]
+        else:
+            data = ["- []"]
+        return "!!python/object/apply:array.array", ["- " + debug_yaml_string(value.typecode)] + data
+    if kind is not dict and kind is not list and kind is not tuple:
+        raise DebugValueNotPlain(kind.__name__)
+    if not value:
+        return ("{}" if kind is dict else "[]"), []
+    if id(value) in path_ids:
+        raise DebugValueNotPlain("a cycle")
+    path_ids.add(id(value))
+    try:
+        run = debug_number_run(value)
+        if run is not None:
+            return run[0], ["  " + line for line in run[1:]]
+        lines = []
+        if kind is dict:
+            for key in debug_sorted_keys(value):
+                inline, below = debug_value_lines(value[key], path_ids)
+                child_is_list = type(value[key]) in (list, tuple) and not inline
+                lines.append("{}:{}".format(debug_yaml_key(key), " " + inline if inline else ""))
+                # A list under a key is not indented further, as yaml.dump writes it; anything else is indented by two
+                lines.extend(below if child_is_list else ["  " + line for line in below])
+        else:
+            for item in value:
+                inline, below = debug_value_lines(item, path_ids)
+                if inline:
+                    lines.append("- " + inline)
+                    lines.extend("  " + line for line in below)
+                else:
+                    lines.append("- " + below[0])
+                    lines.extend("  " + line for line in below[1:])
+        return "", lines
+    finally:
+        path_ids.discard(id(value))
+
+
+def write_debug_value(key, value, stream):
+    """
+    Write one top-level key of the debug dump directly, or return False (writing nothing) when yaml.dump must write it
+
+    The text is built for the whole key before any of it is written, so a value found part way through not to be plain
+    leaves the stream untouched.
+    """
+    try:
+        inline, below = debug_value_lines(value, set())
+        text = "{}:{}\n".format(debug_yaml_key(key), " " + inline if inline else "")
+    except DebugValueNotPlain:
+        return False
+    child_is_list = type(value) in (list, tuple) and not inline
+    stream.write(text)
+    for line in below:
+        stream.write(line + "\n" if child_is_list else "  " + line + "\n")
+    return True
+
 
 def dump_debug_yaml(debug, stream):
     """
     Write the debug dict to stream as one YAML document, one top-level key at a time.
 
-    yaml.dump() builds a Node object for every scalar in the data before it emits a byte, so dumping
-    the whole dict at once costs around thirty times the size of the output - ~150MB for a typical
-    5MB debug file, which set Predbat's peak memory and left ~30MB of heap fragmentation behind
-    at idle. Dumping per key bounds the node tree by the largest key instead (~20MB here). The
-    output is the same sorted single document; the only difference is that an object shared between
-    two top-level keys is written out twice rather than aliased.
+    yaml.dump() builds a Node object for every scalar in the data before it emits a byte, about thirty times
+    the size of its output (31MB and 1.9s for dashboard_values alone, ~10MB for each 22-day MinuteArray
+    history), and that set the memory peak of every debug-history snapshot. So each key whose value is
+    plain data - dicts, lists, tuples, strings, numbers, bools, None, MinuteArray and array.array - is
+    written directly by write_debug_value(), in the same layout, and reads back exactly as yaml.dump's
+    text would. Strings are always double-quoted, and a run of more than DEBUG_SERIES_PER_LINE numbers is
+    written compactly ({minute: value, ...} or [...]) so a long history stays a few thousand lines.
+
+    Anything else in a key (another object, numpy values, a cycle, an unusual dict key) sends the whole key
+    through yaml.dump as before. Neither shares anchors between top-level keys, so an object that two keys
+    hold is written out twice rather than aliased; within a key the direct writer writes it out each time.
+
+    A packed rate series (PackedRates) is written as the minute -> rate dict it stands for, by either path, so the
+    dump reads exactly as it did when those series were dicts.
     """
     dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1))
     for key in sorted(debug):
-        yaml.dump({key: debug[key]}, stream, Dumper=dumper)
+        value = debug[key]
+        if not write_debug_value(key, value, stream):
+            yaml.dump({key: value}, stream, Dumper=dumper)
 
 
 class UserInterface:
@@ -125,6 +553,10 @@ class UserInterface:
     # Optional host hook consulted by load_previous_value_from_ha before Home Assistant:
     # callable(entity, attribute) returning the value, or None to fall back to the HA read.
     previous_value_provider = None
+
+    # Optional host hook consulted by OAuth token refresh instead of the oauth-refresh edge function:
+    # async callable(instance_id, provider, token_hash) returning the edge function's JSON reply, or None for a failed refresh.
+    oauth_refresh_provider = None
 
     def call_notify(self, message):
         """
@@ -161,7 +593,8 @@ class UserInterface:
                 value = None
             index = None
 
-        if index and value is not None:
+        if index and value is not None and not APPS_SCHEMA.get(arg, {}).get("single_value_ok", False):
+            # A single_value_ok item (#5369) may be one value for every entry, so reading it by index is not a mistake
             self.log("Warn: item {} is incorrectly setup, element {} has value {}".format(arg, index, value))
 
         # If we have a list of items get each and add them up or return them as a list
@@ -304,10 +737,16 @@ class UserInterface:
                         self.log("Warn: Out of range index {} within item {} value {}".format(index, arg, value))
                         value = None
             elif overrides:
+                # An override with no index of a single_value_ok item (#5369) is one value for every entry, as
+                # the item itself can be, so it applies whichever index is read
+                broadcast = APPS_SCHEMA.get(arg, {}).get("single_value_ok", False)
                 for override in overrides:
                     override_index = override.get("index", 0)
                     if override_index is None:
-                        override_index = 0
+                        if broadcast:
+                            override_index = index
+                        else:
+                            override_index = 0
                     if override_index == index:
                         value = override.get("value", value)
                         self.log("Note: API Overridden arg {} value {}".format(arg, value))
@@ -556,6 +995,43 @@ class UserInterface:
             return value, default
         return None, default
 
+    def apply_currency_scale(self):
+        """
+        Multiply the min/max of every money input_number in CONFIG_ITEMS by apps.yaml currency_scale.
+
+        Every money setting is in the minor currency unit and its range was chosen in pence, so for a
+        currency whose minor unit is worth far less (CZK haléř is ~1/29p) the top of the range is too
+        small to be a meaningful threshold (#6155). Only the range moves: defaults and stored values are
+        left alone, so turning this on never changes a setting by itself. A scale below 1 would narrow the
+        ranges and clamp settings already made, so it is refused. Runs once from reset(), before the
+        entities are created, so the HA input_number and the web /config slider both get the scaled range.
+        """
+        scale = self.args.get("currency_scale", 1)
+        try:
+            scale = float(scale)
+        except (ValueError, TypeError):
+            self.log("Warn: currency_scale {} in apps.yaml is not a number - ignoring it".format(scale))
+            scale = 1.0
+        if not math.isfinite(scale):
+            self.log("Warn: currency_scale {} in apps.yaml is not a finite number - ignoring it".format(scale))
+            scale = 1.0
+        elif scale < 1:
+            self.log("Warn: currency_scale {} in apps.yaml is below 1, which would narrow the ranges of money settings - ignoring it".format(scale))
+            scale = 1.0
+        self.currency_scale = scale
+        if scale == 1:
+            return
+
+        for item in self.CONFIG_ITEMS:
+            if item.get("type") != "input_number" or item.get("unit") not in CURRENCY_UNITS:
+                continue
+            for bound in ("min", "max"):
+                value = round(item[bound] * scale, 4)
+                if value == int(value):
+                    value = int(value)
+                item[bound] = value
+        self.log("Scaled the range of money settings by currency_scale {}".format(scale))
+
     def convert_currency_unit(self, unit):
         """
         Convert a config item unit string (using the default £/p symbols) into the
@@ -570,6 +1046,17 @@ class UserInterface:
 
     async def async_expose_config(self, name, value, quiet=True, event=False, force=False, in_progress=False):
         return await self.run_in_executor(self.expose_config, name, value, quiet, event, force, in_progress)
+
+    def predbat_release_url(self, item):
+        """
+        Return the release notes link for the update entity's latest_version, which is what HA's 'Read release announcement' opens (GH#6450).
+
+        Falls back to the installed version's notes from the config item until the release check has found a latest release.
+        """
+        latest = self.releases.get("latest")
+        if latest and latest != "Unknown":
+            return PREDBAT_RELEASE_URL.format(latest)
+        return item["release_url"]
 
     def expose_config(self, name, value, quiet=True, event=False, force=False, in_progress=False, force_ha=False):
         """
@@ -630,8 +1117,12 @@ class UserInterface:
                         """UPDATE"""
                         summary = self.releases.get("latest_body", "")
                         latest = self.releases.get("latest", "check HACS")
+                        # HA refuses Skip while auto_update is true, so publish the real switch rather than a constant (GH#5489).
+                        # A skip only applies with auto update off, and clears itself once a newer release than the skipped one appears.
+                        auto_update = bool(self.get_arg("auto_update", False))
+                        skipped_version = None if auto_update else self.get_skipped_predbat_version()
                         state = "off"
-                        if item["installed_version"] != latest:
+                        if item["installed_version"] != latest and latest != skipped_version:
                             state = "on"
                         self.set_state_wrapper(
                             entity_id=entity,
@@ -640,16 +1131,37 @@ class UserInterface:
                                 "friendly_name": item["friendly_name"],
                                 "title": item["title"],
                                 "in_progress": in_progress,
-                                "auto_update": True,
+                                "auto_update": auto_update,
                                 "installed_version": item["installed_version"],
                                 "latest_version": latest,
                                 "entity_picture": item["entity_picture"],
-                                "release_url": item["release_url"],
+                                "release_url": self.predbat_release_url(item),
                                 "release_summary": summary,
-                                "skipped_version": None,
+                                "skipped_version": skipped_version,
                                 "supported_features": 1,
                             },
                         )
+
+    def expose_config_min(self, name, floor):
+        """
+        Raise the min an input_number config item publishes to a runtime floor, or put back its declared min once the floor drops below it.
+
+        The min goes onto the item itself, so the HA entity's attributes and the web /config slider both
+        follow it, and load_user_config() clamps to it. The value is left alone: raising it is the caller's
+        decision. Republished only when the min actually changes (GH#5995).
+        """
+        item = self.config_index.get(name, None)
+        if not item or item.get("type") != "input_number":
+            return
+        declared_min = item.setdefault("declared_min", item["min"])
+        new_min = min(max(declared_min, floor or 0), item["max"])
+        if isinstance(new_min, float) and new_min == int(new_min):
+            new_min = int(new_min)
+        if new_min == item["min"]:
+            return
+        item["min"] = new_min
+        if item.get("value", None) is not None:
+            self.expose_config(name, item["value"], force_ha=True)
 
     def user_config_item_enabled(self, item):
         """
@@ -682,20 +1194,20 @@ class UserInterface:
         """
         Update list of current Predbat settings
         """
-        global PREDBAT_SAVE_RESTORE
         self.save_restore_dir = self.config_root + "/predbat_save"
 
         if not os.path.exists(self.save_restore_dir):
             os.mkdir(self.save_restore_dir)
 
-        PREDBAT_SAVE_RESTORE = ["save current", "restore default"]
+        # Build a list local to this engine, so several engines in one process do not share it
+        save_restore_options = ["save current", "restore default"]
         for root, _dirs, files in os.walk(self.save_restore_dir):
             for name in files:
                 filepath = os.path.join(root, name)
                 if filepath.endswith(".yaml") and not name.startswith("."):
-                    PREDBAT_SAVE_RESTORE.append(name)
+                    save_restore_options.append(name)
         item = self.config_index.get("saverestore", None)
-        item["options"] = PREDBAT_SAVE_RESTORE
+        item["options"] = save_restore_options
         self.expose_config("saverestore", None)
 
     async def async_restore_settings_yaml(self, filename):
@@ -814,8 +1326,10 @@ class UserInterface:
         """
         debug = {}
         if os.path.exists(filename):
-            with open(filename, "r") as file:
-                debug = yaml.load(file, Loader=DEBUG_YAML_LOADER)
+            unknown_object_tags = set()
+            debug = load_debug_yaml_file(filename, unknown_object_tags)
+            if unknown_object_tags:
+                self.log("Warn: Debug file {} holds objects this replay does not rebuild, so they load as plain dicts: {}".format(filename, ", ".join(sorted(unknown_object_tags))))
         else:
             self.log("Warn: Debug file {} not found".format(filename))
             return
@@ -824,8 +1338,15 @@ class UserInterface:
         if schema_version > DEBUG_SCHEMA_VERSION:
             self.log("Warn: Debug file {} was written by a newer Predbat (schema {} > {}) - replaying it may misread fields that have changed shape".format(filename, schema_version, DEBUG_SCHEMA_VERSION))
 
+        derived_saved = {}
         for key in debug:
             if key == "debug_schema_version":
+                continue
+            # A value now derived by a property (manual_all_times) is not restored: the instance copy would be
+            # ignored on reads but still walked by anything iterating __dict__, such as the next debug dump. Its
+            # saved value is checked against the derived one once everything it is derived from has loaded
+            if isinstance(getattr(type(self), key, None), property):
+                derived_saved[key] = debug[key]
                 continue
             if key not in ["CONFIG_ITEMS", "inverters"]:
                 self.__dict__[key] = copy.deepcopy(debug[key])
@@ -858,12 +1379,19 @@ class UserInterface:
             self.plan_preclip[3] = export_limits_from_stored(self.plan_preclip[3])
             self.plan_preclip = tuple(self.plan_preclip)
 
+        # A saved value that disagrees with what is derived means the dump's state was out of step when it was
+        # written, or that the dump has been edited since - either way, what replays is not what was planned live
+        for key, saved in derived_saved.items():
+            derived = getattr(self, key)
+            if sorted(saved or []) != sorted(derived or []):
+                self.log("Warn: Debug file {} saved {} as {} but it derives as {} from the rest of the file - the replay uses the derived value".format(filename, key, saved, derived))
+
         for item in debug["CONFIG_ITEMS"]:
             current = self.config_index.get(item["name"], None)
             if current:
                 # print("Restore setting: {} = {} (was {})".format(item["name"], item["value"], current["value"]))
                 if current.get("value", None) != item.get("value", None):
-                    current["value"] = item.get("value", None)
+                    current["value"] = copy.deepcopy(item.get("value", None))
         self.log("Restored debug settings - minutes now {}".format(self.minutes_now))
 
     def create_debug_yaml(self, write_file=True):
@@ -889,6 +1417,9 @@ class UserInterface:
                         debug[key] = mask_secret_args(self.__dict__[key])
                     else:
                         debug[key] = self.__dict__[key]
+        # Derived from the per-type manual time lists rather than stored, so not in __dict__, but still written for
+        # an older Predbat replaying this dump, which reads it rather than deriving it
+        debug["manual_all_times"] = self.manual_all_times
         inverters_debug = []
         for inverter in self.inverters:
             inverter_debug = {}
@@ -1080,6 +1611,7 @@ class UserInterface:
             {"domain": "select", "service": "select_previous", "callback": self.select_event},
             {"domain": "update", "service": "install", "callback": self.update_event},
             {"domain": "update", "service": "skip", "callback": self.update_event},
+            {"domain": "update", "service": "clear_skipped", "callback": self.update_event},
         ]
 
     def is_new_install(self):
@@ -1848,18 +2380,38 @@ class UserInterface:
         None
         """
         self.log("Update event {} {} {}".format(event, data, kwargs))
-        if data and data.get("service", "") == "install":
-            service_data = data.get("service_data", {})
-            entities = service_data.get("entity_id", [])
+        if not data:
+            return
+        service = data.get("service", "")
+        service_data = data.get("service_data", {})
+        entities = service_data.get("entity_id", [])
 
-            # Can be a string or an array, the HA update card sends an array
-            if isinstance(entities, str):
-                entities = [entities]
+        # Can be a string or an array, the HA update card sends an array
+        if isinstance(entities, str):
+            entities = [entities]
 
-            if "update.predbat_version" in entities:
-                latest = self.releases.get("latest", None)
-                if latest:
-                    self.log("Requested install of latest Predbat version {}".format(latest))
-                    await self.async_download_predbat_version(latest)
-        elif data and data.get("service", "") == "skip":
-            self.log("Requested to skip the update, this is not yet supported...")
+        # The entity id carries the configured prefix (update.<prefix>_version), so match the config item's own entity
+        version_entity = self.config_index.get("version", {}).get("entity")
+        if not version_entity or version_entity not in entities:
+            return
+
+        if service == "install":
+            latest = self.releases.get("latest", None)
+            if latest:
+                self.log("Requested install of latest Predbat version {}".format(latest))
+                await self.async_download_predbat_version(latest)
+        elif service == "skip":
+            # Same rule as HA: no skipping while auto update is on, as the update would be installed anyway (GH#5489)
+            latest = self.releases.get("latest", None)
+            if self.get_arg("auto_update", False):
+                self.log("Requested to skip Predbat version {}, but auto update is on, so it can't be skipped".format(latest))
+            elif not latest or latest == "Unknown" or latest == THIS_VERSION:
+                self.log("Requested to skip the Predbat update, but there is no newer version to skip")
+            else:
+                self.log("Skipping Predbat version {}, it will be offered again once a newer version is released".format(latest))
+                await self.async_set_skipped_predbat_version(latest)
+                self.expose_config("version", False, force=True)
+        elif service == "clear_skipped":
+            self.log("Cleared the skipped Predbat version")
+            await self.async_set_skipped_predbat_version(None)
+            self.expose_config("version", False, force=True)

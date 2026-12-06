@@ -9,7 +9,7 @@
 
 """Tests for the annual prediction three-scenario day runner."""
 
-from annual import DAY_MINUTES, PLAN_MINUTES, SCENARIO_FIELDS, SCENARIO_KEYS, _blend_results, add_car_to_load, car_charging_schedule, timer_charge_window
+from annual import DAY_MINUTES, PLAN_MINUTES, SCENARIO_FIELDS, SCENARIO_KEYS, _apply_rates, _baseline_charge_window, _blend_results, add_car_to_load, car_charging_overflow_warning, car_charging_schedule, timer_charge_window
 
 
 def flat_rates(cheap_start, cheap_end, cheap_rate, peak_rate):
@@ -205,5 +205,43 @@ def test_annual_scenarios(my_predbat):
         if blended[key]["pv_generated_kwh"] != 5.0:
             print("  ERROR: blending identical legs should be a no-op, got {} for {}".format(blended[key]["pv_generated_kwh"], key))
             failed = True
+
+    print("Test: car_charging_overflow_warning fires only when the sessions cannot fit the six-hour cap")
+    warning = car_charging_overflow_warning(8000, 3.0)
+    if warning is None or "car charging needs" not in warning:
+        print("  ERROR: 8000 kWh/year at 3.0 kW cannot fit the cap and must warn, got {}".format(warning))
+        failed = True
+    if car_charging_overflow_warning(1500, 7.4) is not None:
+        print("  ERROR: a modest annual figure that fits the cap must not warn")
+        failed = True
+    if car_charging_overflow_warning(0, 7.4) is not None:
+        print("  ERROR: no car at all must not warn")
+        failed = True
+
+    print("Test: a car energy so small it rounds to zero minutes produces no window")
+    if timer_charge_window(rates, car_kwh=0.01, car_rate_kw=7.4) != []:
+        print("  ERROR: 0.01 kWh at 7.4 kW is under a minute of charging and must produce no window")
+        failed = True
+
+    print("Test: _apply_rates installs empty rate tables without crashing the scans")
+    _apply_rates(my_predbat, {}, {})
+    if my_predbat.high_export_rates != [] or my_predbat.low_rates != []:
+        print("  ERROR: empty rate tables should leave the scan outputs empty, got {} / {}".format(my_predbat.high_export_rates, my_predbat.low_rates))
+        failed = True
+
+    print("Test: _baseline_charge_window returns nothing for an empty or flat rate table, or a dead soc_max")
+    my_predbat.rate_import = {}
+    if _baseline_charge_window(my_predbat) != ([], []):
+        print("  ERROR: an empty import table should produce no baseline windows, got {}".format(_baseline_charge_window(my_predbat)))
+        failed = True
+    my_predbat.rate_import = {minute: 25.0 for minute in range(DAY_MINUTES)}
+    if _baseline_charge_window(my_predbat) != ([], []):
+        print("  ERROR: a flat import table should produce no baseline windows, got {}".format(_baseline_charge_window(my_predbat)))
+        failed = True
+    my_predbat.rate_import = flat_rates(cheap_start=30, cheap_end=330, cheap_rate=7.0, peak_rate=30.0)
+    my_predbat.soc_max = 0
+    if _baseline_charge_window(my_predbat) != ([], []):
+        print("  ERROR: a soc_max of zero should produce no baseline windows, got {}".format(_baseline_charge_window(my_predbat)))
+        failed = True
 
     return failed

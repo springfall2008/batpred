@@ -28,12 +28,19 @@ import platform
 import sys
 import weakref
 
+from car_cancel import CAR_CANCEL_MAX_SLOTS
 from const import PREDICT_STEP, PREDBAT_MAX_CARS, EXPORT_MODE_TARGET, FULL_EXPORT_POWER
-from utils import get_curve_value, find_battery_temperature_cap, in_car_slot, in_iboost_slot, export_limit_from_stored
+from utils import in_car_slot, in_iboost_slot
 
 # Expected ABI/parity revisions of the shared library (see prediction_kernel.cpp)
-KERNEL_ABI_VERSION = 10
-KERNEL_PARITY_REVISION = 18
+# ABI 11: scalar results come back already rounded to 4dp. ABI 13 (car cancel branch) adds the car slot cancel table and cancel_floor_kw to
+# PkContext; ABI 12 (main) the rate grid curve rows; ABI 14 is both.
+# ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
+KERNEL_ABI_VERSION = 15
+# Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
+# merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
+# Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
+KERNEL_PARITY_REVISION = 25
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -61,17 +68,28 @@ class PkContext(ctypes.Structure):
         ("load10", ctypes.POINTER(ctypes.c_double)),
         ("pv90", ctypes.POINTER(ctypes.c_double)),
         ("load90", ctypes.POINTER(ctypes.c_double)),
-        ("temp_charge_cap", ctypes.POINTER(ctypes.c_double)),
-        ("temp_discharge_cap", ctypes.POINTER(ctypes.c_double)),
+        ("charge_curve_row", ctypes.POINTER(ctypes.c_int32)),
+        ("discharge_curve_row", ctypes.POINTER(ctypes.c_int32)),
         ("io_flag", ctypes.POINTER(ctypes.c_int32)),
         ("io_credit", ctypes.POINTER(ctypes.c_double)),
-        ("charge_curve", ctypes.POINTER(ctypes.c_double)),
-        ("discharge_curve", ctypes.POINTER(ctypes.c_double)),
+        ("charge_curves", ctypes.POINTER(ctypes.c_double)),
+        ("discharge_curves", ctypes.POINTER(ctypes.c_double)),
         ("carbon", ctypes.POINTER(ctypes.c_double)),
         ("gas_rate", ctypes.POINTER(ctypes.c_double)),
         ("iboost_plan_load", ctypes.POINTER(ctypes.c_double)),
         ("car_load_flat", ctypes.POINTER(ctypes.c_double)),
         ("car_rate_flat", ctypes.POINTER(ctypes.c_double)),
+        # The car slot cancel table (car_cancel.CarCancelTable); cancel_count 0 and null pointers without one
+        ("cancel_count", ctypes.c_int32),
+        ("cancel_start", ctypes.c_int32 * CAR_CANCEL_MAX_SLOTS),
+        ("cancel_end", ctypes.c_int32 * CAR_CANCEL_MAX_SLOTS),
+        ("cancel_forced_mask", ctypes.c_uint64),
+        ("cancel_slot_flat", ctypes.POINTER(ctypes.c_int32)),
+        ("cancel_need_mask", ctypes.POINTER(ctypes.c_uint64)),
+        ("cancel_trusted", ctypes.POINTER(ctypes.c_int32)),
+        ("cancel_revert_rate", ctypes.POINTER(ctypes.c_double)),
+        ("cancel_penalty_rate", ctypes.c_double),
+        ("cancel_floor_kw", ctypes.c_double * CAR_CANCEL_MAX_SLOTS),
         ("soc_kw", ctypes.c_double),
         ("soc_max", ctypes.c_double),
         ("reserve", ctypes.c_double),
@@ -124,6 +142,7 @@ class PkContext(ctypes.Structure):
         ("calculate_export_on_pv", ctypes.c_int32),
         ("inverter_can_charge_during_export", ctypes.c_int32),
         ("inverter_support_feedin_first", ctypes.c_int32),
+        ("inverter_reserve_full_only_above_80", ctypes.c_int32),
         ("num_cars", ctypes.c_int32),
         ("car_energy_reported_load", ctypes.c_int32),
         ("car_charging_from_battery", ctypes.c_int32),
@@ -459,6 +478,39 @@ _EXPORT_LIMIT_STRUCT_USABLE = _EXPORT_LIMIT_STRUCT.size == ctypes.sizeof(PkExpor
     struct.calcsize("@ii0d"),
 )
 
+
+# One PkBatchJob, packed the same way: a batch fills tens of thousands of jobs per plan, and setting
+# its seventeen fields one at a time through ctypes cost about four times as much as packing the
+# record with struct and copying the whole batch into the job array at once. The format is derived
+# from PkBatchJob._fields_ rather than written out, so a field added to the struct changes it too -
+# and the positional pack in run_prediction_kernel_batch then fails loudly on the argument count
+# instead of packing the wrong fields.
+#
+# A pointer field is packed as the buffer's address (ctypes.addressof, 0 for None), which is exactly
+# what assigning the buffer to the field stores. What assigning also does is keep the buffer alive
+# through the job array's _objects; a packed job does not, so run_prediction_kernel_batch holds every
+# buffer it points at in its own locals until pk_run_batch returns.
+#
+# The layout is checked rather than trusted, on the same terms as the export limits above: the size
+# and every field offset are compared with what struct computes from the same format, and a mismatch
+# falls back to filling the fields one by one.
+def _batch_job_format_code(ctype):
+    """Return the struct format code for one PkBatchJob field type (P for a pointer, i for an int32)"""
+    if ctype is ctypes.c_int32:
+        return "i"
+    if issubclass(ctype, ctypes._Pointer):
+        return "P"
+    raise TypeError("PkBatchJob field type {} has no struct packing code".format(ctype))
+
+
+_BATCH_JOB_CODES = [_batch_job_format_code(ctype) for _, ctype in PkBatchJob._fields_]
+_BATCH_JOB_STRUCT = struct.Struct("@" + "".join(_BATCH_JOB_CODES))
+_BATCH_JOB_STRUCT_USABLE = (
+    struct.calcsize("@i") == ctypes.sizeof(ctypes.c_int32)
+    and _BATCH_JOB_STRUCT.size == ctypes.sizeof(PkBatchJob)
+    and [getattr(PkBatchJob, name).offset for name, _ in PkBatchJob._fields_] == [struct.calcsize("@" + "".join(_BATCH_JOB_CODES[:index]) + "0" + code) for index, code in enumerate(_BATCH_JOB_CODES)]
+)
+
 # Contents-keyed cache of marshalled export-limit buffers for the single-run path
 # (run_prediction_kernel). The batch path caches by list identity, which never hits here because
 # every prediction is handed a fresh list; a search fans out thousands of simulations over the same
@@ -469,13 +521,19 @@ _EXPORT_LIMIT_BUFFER_CACHE = {}
 _EXPORT_LIMIT_BUFFER_CACHE_MAX = 512
 
 
-def _build_export_limit_array(export_limits):
-    """Pack one export-limit list into a PkExportLimit array (see export_limit_array).
+def release_export_limit_buffers():
+    """Drop the contents-keyed export-limit buffers once the plan search that filled them is over.
 
-    export_limits is documented as already-tuple-shaped by the time it reaches this function - the
-    normalisation, if any is needed, happens in export_limit_array before the cache key is built
-    below, not here, because an unnormalised legacy element (a list or a dict) is unhashable and
-    would break tuple(export_limits) itself, not just this packing loop.
+    The buffers only save re-marshalling the same few plans during a search; the next search simply builds
+    them again, so holding them between cycles costs memory for no gain.
+    """
+    _EXPORT_LIMIT_BUFFER_CACHE.clear()
+
+
+def _build_export_limit_array(export_limits):
+    """Pack one export-limit list of (mode, target, power) tuples into a PkExportLimit array.
+
+    The entries must already be tuples - see export_limit_array for where stored forms are converted.
     """
     buffer = PkExportLimit * len(export_limits)
     if not _EXPORT_LIMIT_STRUCT_USABLE:
@@ -504,19 +562,14 @@ def export_limit_array(export_limits):
     The result is cached on the tuple contents: the kernel only ever reads the buffer, and a
     fan-out re-marshals the same few plans thousands of times.
 
-    export_limits is documented as already-tuple-shaped, and both the packing loop in
-    _build_export_limit_array and the cache key below trust that - but an unnormalised legacy
-    element (a bare packed float, a malformed short sequence, or a stored mapping) would otherwise
-    either unpack wrong in the packer or, if it is a list or dict, make tuple(export_limits) itself
-    unhashable and raise before the packer is even reached, rather than falling back to idle as
-    every other entry point into this encoding does (GitHub Copilot review, PR #5047).
-    export_limit_from_stored is the general decoder - it also validates a 3-element sequence's
-    fields rather than trusting it, unlike the narrower unpack_export_limit. The isinstance check is
-    one pass per call, not per element normalised, so a plan already in tuple form - every plan once
-    it has been through a real cycle - pays nothing beyond the check itself.
+    export_limits must already be (mode, target, power) tuples. Stored and legacy forms (a bare
+    packed float, a list from a YAML or JSON round trip, or a mapping) are converted where a plan
+    enters Predbat - restoring a saved plan or loading a debug dump (export_limits_from_stored) -
+    and the planner only builds tuples (pack_export_limit). Checking every entry again here cost a
+    full pass over the plan on every call, thousands of times per optimisation, so it is not
+    repeated. Anything else fails loudly rather than being packed wrong: a list or mapping entry
+    makes the cache key unhashable, and a bare float cannot be unpacked into three fields.
     """
-    if not all(isinstance(limit, tuple) for limit in export_limits):
-        export_limits = [export_limit_from_stored(limit) for limit in export_limits]
     key = tuple(export_limits)
     buffer = _EXPORT_LIMIT_BUFFER_CACHE.get(key)
     if buffer is None:
@@ -678,18 +731,22 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
     pv = []
     pv10 = []
     pv90 = []
-    temp_charge_cap = []
-    temp_discharge_cap = []
+    charge_curve_row = []
+    discharge_curve_row = []
+    charge_curves = []
+    discharge_curves = []
+    charge_rows = {}
+    discharge_rows = {}
+    step_temperature = None
+    step_rows = None
     carbon = []
     gas_rate = []
     iboost_plan_load = []
     car_load_flat = [0.0] * (num_cars * n_steps)
     car_rate_flat = [0.0] * (num_cars * n_steps)
-    # The temperature rate caps are a pure function of the temperature at that step, and a forecast
-    # normally holds one value for hours at a time, so the two curve walks are memoised per distinct
-    # temperature instead of repeated for every step. On the benchmark that is 17,856 calls per plan
-    # for a handful of answers.
-    temp_cap_memo = {}
+    # The battery ceiling curves are a pure function of the temperature at that step (Prediction.rate_curves, memoised
+    # there per temperature), and a forecast normally holds one value for hours at a time, so each distinct curve
+    # becomes one row of a small table and each step carries its row index.
     for k in range(n_steps):
         minute = k * PREDICT_STEP
         minute_absolute = minute + minutes_now
@@ -703,18 +760,20 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
         pv.append(pred.pv_forecast_minute_step[minute])
         pv10.append(pred.pv_forecast_minute10_step[minute])
         pv90.append(pred.pv_forecast_minute90_step[minute])
-        # Pre-compute the temperature rate cap base (before the min against the max rate,
-        # which the kernel applies per lookup) - mirrors utils.py find_battery_temperature_cap
+        # The step's battery ceiling curves - mirrors prediction.py run_prediction()'s rate_curves(battery_temperature)
         battery_temperature = pred.battery_temperature_prediction.get(minute, pred.battery_temperature)
-        caps = temp_cap_memo.get(battery_temperature)
-        if caps is None:
-            caps = (
-                find_battery_temperature_cap(battery_temperature, pred.battery_temperature_charge_curve, pred.soc_max, float("inf")),
-                find_battery_temperature_cap(battery_temperature, pred.battery_temperature_discharge_curve, pred.soc_max, float("inf")),
-            )
-            temp_cap_memo[battery_temperature] = caps
-        temp_charge_cap.append(caps[0])
-        temp_discharge_cap.append(caps[1])
+        if battery_temperature != step_temperature:
+            step_temperature = battery_temperature
+            step_rows = []
+            for curve, rows, table in zip(pred.rate_curves(battery_temperature), (charge_rows, discharge_rows), (charge_curves, discharge_curves)):
+                row = rows.get(curve)
+                if row is None:
+                    row = len(rows)
+                    rows[curve] = row
+                    table.extend(curve)
+                step_rows.append(row)
+        charge_curve_row.append(step_rows[0])
+        discharge_curve_row.append(step_rows[1])
         carbon.append(pred.carbon_intensity.get(minute, 0) if pred.carbon_intensity else 0)
         # Gas rate pre-scaled by iboost_gas_scale - mirrors prediction.py:719/725
         gas_rate.append((pred.rate_gas.get(minute_absolute, 99) * pred.iboost_gas_scale) if pred.rate_gas else 0)
@@ -725,11 +784,7 @@ def build_static_context_arrays(pred, n_steps, minutes_now, num_cars):
                 car_load_flat[car_n * n_steps + k] = car_load[car_n]
                 car_rate_flat[car_n * n_steps + k] = car_rate_slot[car_n]
 
-    # Raw power curve multipliers by SoC percent - mirrors utils.py get_curve_value
-    charge_curve = [get_curve_value(pred.battery_charge_power_curve, percent, 1.0) for percent in range(101)]
-    discharge_curve = [get_curve_value(pred.battery_discharge_power_curve, percent, 1.0) for percent in range(101)]
-
-    return (rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, temp_charge_cap, temp_discharge_cap, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curve, discharge_curve)
+    return (rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, charge_curve_row, discharge_curve_row, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curves, discharge_curves)
 
 
 def create_kernel_context(pred, static_cache=None):
@@ -778,7 +833,7 @@ def create_kernel_context(pred, static_cache=None):
             static = (shape, build_static_context_arrays(pred, n_steps, minutes_now, num_cars))
             if static_cache is not None:
                 static_cache["arrays"] = static
-        (rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, temp_charge_cap, temp_discharge_cap, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curve, discharge_curve) = static[1]
+        rate_import, rate_export, alert_keep, alert_keep_max, io_flag, io_credit, pv, pv10, pv90, charge_curve_row, discharge_curve_row, carbon, gas_rate, iboost_plan_load, car_load_flat, car_rate_flat, charge_curves, discharge_curves = static[1]
 
         ctx = PkContext()
         ctx.rate_import = double_array(rate_import)
@@ -791,17 +846,19 @@ def create_kernel_context(pred, static_cache=None):
         ctx.load10 = double_array(load10)
         ctx.pv90 = double_array(pv90)
         ctx.load90 = double_array(load90)
-        ctx.temp_charge_cap = double_array(temp_charge_cap)
-        ctx.temp_discharge_cap = double_array(temp_discharge_cap)
+        ctx.charge_curve_row = int32_array(charge_curve_row)
+        ctx.discharge_curve_row = int32_array(discharge_curve_row)
         ctx.io_flag = int32_array(io_flag)
         ctx.io_credit = double_array(io_credit)
-        ctx.charge_curve = double_array(charge_curve)
-        ctx.discharge_curve = double_array(discharge_curve)
+        ctx.charge_curves = double_array(charge_curves)
+        ctx.discharge_curves = double_array(discharge_curves)
         ctx.carbon = double_array(carbon)
         ctx.gas_rate = double_array(gas_rate)
         ctx.iboost_plan_load = double_array(iboost_plan_load)
         ctx.car_load_flat = double_array(car_load_flat)
         ctx.car_rate_flat = double_array(car_rate_flat)
+        if not set_cancel_context(ctx, getattr(pred, "car_cancel", None), n_steps, num_cars, log=pred.log):
+            return 0
 
         ctx.soc_kw = pred.soc_kw
         ctx.soc_max = pred.soc_max
@@ -857,6 +914,7 @@ def create_kernel_context(pred, static_cache=None):
         ctx.calculate_export_on_pv = 1 if pred.calculate_export_on_pv else 0
         ctx.inverter_can_charge_during_export = 1 if pred.inverter_can_charge_during_export else 0
         ctx.inverter_support_feedin_first = 1 if pred.inverter_support_feedin_first else 0
+        ctx.inverter_reserve_full_only_above_80 = 1 if pred.inverter_reserve_full_only_above_80 else 0
         ctx.num_cars = num_cars
         ctx.car_energy_reported_load = 1 if pred.car_energy_reported_load else 0
         ctx.car_charging_from_battery = 1 if pred.car_charging_from_battery else 0
@@ -882,6 +940,40 @@ def create_kernel_context(pred, static_cache=None):
         return 0
 
 
+def set_cancel_context(ctx, car_cancel, n_steps, num_cars, log=None):
+    """Copy a car_cancel.CarCancelTable into the kernel context, or leave cancel_count 0 and the pointers null without one.
+
+    Returns False for a table built for another horizon or car count, whose arrays the kernel would read past
+    their end: the caller then builds no context, so every prediction runs in the Python engine, which applies
+    the table, rather than in a kernel handed arrays it cannot index. That is logged as a warning through log,
+    as the slowdown would otherwise be silent.
+    """
+    if car_cancel is None or not car_cancel.slots:
+        ctx.cancel_count = 0
+        return True
+    if car_cancel.n_steps != n_steps or len(car_cancel.slot_flat) != num_cars * n_steps or len(car_cancel.slots) > CAR_CANCEL_MAX_SLOTS:
+        if log:
+            log(
+                "Warn: Prediction kernel: car slot cancel table does not fit ({} steps, {} slot lookups, {} slots for {} steps and {} cars) - using Python engine".format(
+                    car_cancel.n_steps, len(car_cancel.slot_flat), len(car_cancel.slots), n_steps, num_cars
+                )
+            )
+        return False
+    slots = car_cancel.slots
+    ctx.cancel_count = len(slots)
+    for j, slot in enumerate(slots):
+        ctx.cancel_start[j] = slot.start
+        ctx.cancel_end[j] = slot.end
+        ctx.cancel_floor_kw[j] = car_cancel.floor_kw[j]
+    ctx.cancel_forced_mask = car_cancel.forced_mask
+    ctx.cancel_slot_flat = int32_array(car_cancel.slot_flat) if num_cars > 0 else None
+    ctx.cancel_need_mask = (ctypes.c_uint64 * n_steps)(*car_cancel.need_mask)
+    ctx.cancel_trusted = int32_array(car_cancel.trusted)
+    ctx.cancel_revert_rate = double_array(car_cancel.revert_rate)
+    ctx.cancel_penalty_rate = car_cancel.penalty_rate
+    return True
+
+
 def kernel_supported(pred, save, step):
     """Check whether the kernel supports this prediction run (unsupported means Python fallback, never approximation)
 
@@ -897,26 +989,34 @@ def kernel_result_tuple(pred, result, predict_soc):
     """Assemble the 17-field Prediction.run_prediction() result tuple from a PkResult.
 
     Shared by the single-scenario and batch paths - mirrors prediction.py:626-628, 1266-1284.
+
+    The ten scalar fields arrive already rounded to 4dp (the kernel's round4_fast, ABI 11), so they
+    are copied as they are. round(x, 4) on each was most of what converting a result cost - about
+    1.5us of the 1.7us per simulation, paid on the calling thread for every job in a batch. The kernel
+    rounds the scaled value rather than the exact binary one, so a field can sit one unit in the 4th
+    decimal place away from what round(x, 4) gives; test_kernel_parity allows for exactly that.
     """
     car_charging_soc_next = pred.car_charging_soc_next[:]
     if result.car_soc_next_valid:
+        # One read of the array field: each result.car_soc_next builds a fresh ctypes view
+        car_soc_next = result.car_soc_next
         for car_n in range(pred.num_cars):
-            car_charging_soc_next[car_n] = result.car_soc_next[car_n]
+            car_charging_soc_next[car_n] = car_soc_next[car_n]
 
     iboost_next = result.iboost_next if pred.iboost_enable else pred.iboost_next
 
     return (
-        round(result.final_metric, 4),
-        round(result.import_kwh_battery, 4),
-        round(result.import_kwh_house, 4),
-        round(result.export_kwh, 4),
-        round(result.soc_min, 4),
-        round(result.final_soc, 4),
+        result.final_metric,
+        result.import_kwh_battery,
+        result.import_kwh_house,
+        result.export_kwh,
+        result.soc_min,
+        result.final_soc,
         result.soc_min_minute,
-        round(result.battery_cycle, 4),
-        round(result.metric_keep, 4),
-        round(result.final_iboost, 4),
-        round(result.final_carbon_g, 4),
+        result.battery_cycle,
+        result.metric_keep,
+        result.final_iboost,
+        result.final_carbon_g,
         predict_soc,
         car_charging_soc_next,
         iboost_next,
@@ -971,25 +1071,37 @@ def run_prediction_kernel_batch(pred, jobs, n_threads=1):
     caller_jobs = jobs
     jobs = [caller_jobs[index] for index in order]
     n_jobs = len(jobs)
-    job_array = (PkBatchJob * n_jobs)()
+    # Packed jobs are copied into the job array after the loop; the per-field fallback fills it in place
+    pack_jobs = _BATCH_JOB_STRUCT_USABLE
+    job_array = None if pack_jobs else (PkBatchJob * n_jobs)()
+    packed_jobs = []
+    pack_job = _BATCH_JOB_STRUCT.pack
+    addressof = ctypes.addressof
     result_array = (PkBatchResult * n_jobs)()
-    # Every ctypes buffer behind a pointer field has to outlive the call. ctypes' own keepalive already
-    # covers this (b_base walks up to job_array._objects), so this list is belt-and-braces: the limit
-    # arrays are held explicitly here rather than relying on ctypes' container keepalive.
+    # Every ctypes buffer behind a pointer field has to outlive the call. A packed job holds only the
+    # buffer's address, so ctypes' container keepalive (job_array._objects) does not cover it: the
+    # locals of this function do. The window arrays live in window_cache, the charge and export limit
+    # buffers in their caches and this list, the window-end SoC buffers in export_end_buffers, and a
+    # floor either here or on its job (a twin's floor is that twin's export_end_buffers entry).
     buffers = []
     # The charge fan-outs reuse the same window lists across every job, so their start/end arrays are
     # marshalled once per distinct list instead of once per job - which is most of what those batches
-    # save. Export windows share this memo only when all_n is truthy; otherwise _prepare_export builds
-    # a fresh one per job. Keyed on identity, with the list retained so an id() cannot be recycled
-    # mid-batch. This relies on no caller mutating a window list between enqueue and flush (see
-    # prediction_batch.py).
+    # save. An export trial that moves a window's start builds its own list, which the trial's PV
+    # scenarios share (PredictionBatch.shared_trial), so it is marshalled once per trial. Keyed on
+    # identity, with the list retained so an id() cannot be recycled mid-batch. This relies on no
+    # caller mutating a window list between enqueue and flush (see prediction_batch.py).
     window_cache = {}
 
     def window_arrays(windows):
         """Marshal a window list's start/end arrays, reusing an earlier job's arrays where possible"""
         entry = window_cache.get(id(windows))
         if entry is None:
-            entry = (int32_array([window["start"] for window in windows]), int32_array([window["end"] for window in windows]), windows)
+            # From the identity-keyed bounds cache, which outlives the batch: the charge windows and a plan's
+            # base export windows are the same lists batch after batch, so their arrays are built once, not once
+            # per batch. That cache is kept honest by set_window_start/set_window_end (see its notes) and the
+            # arrays are read-only to the kernel, as the single-run path already relies on.
+            starts, ends = window_bound_arrays(windows)
+            entry = (starts, ends, windows)
             window_cache[id(windows)] = entry
         return entry
 
@@ -1002,6 +1114,18 @@ def run_prediction_kernel_batch(pred, jobs, n_threads=1):
     export_end_buffers = []
     export_end_by_job = {}
 
+    # The scenarios of one trial share its charge limit list (PredictionBatch.shared_trial), and an export
+    # fan-out shares one across every trial, so the buffer is memoised on the same terms as the two above
+    charge_limit_cache = {}
+
+    def charge_limit_array(charge_limit):
+        """Marshal a charge limit list into a double buffer, reusing an earlier job's where possible"""
+        entry = charge_limit_cache.get(id(charge_limit))
+        if entry is None:
+            entry = (double_array(charge_limit), charge_limit)
+            charge_limit_cache[id(charge_limit)] = entry
+        return entry[0]
+
     def limit_arrays(export_limits):
         """Marshal an export limit list into its PkExportLimit buffer, reusing an earlier job's where possible"""
         entry = limits_cache.get(id(export_limits))
@@ -1013,39 +1137,69 @@ def run_prediction_kernel_batch(pred, jobs, n_threads=1):
     for index, job in enumerate(jobs):
         charge_start, charge_end, _ = window_arrays(job.charge_window)
         export_start, export_end, _ = window_arrays(job.export_window)
-        charge_limit = double_array(job.charge_limit)
+        charge_limit = charge_limit_array(job.charge_limit)
         export_limits_buffer, _ = limit_arrays(job.export_limits)
         buffers.append((charge_limit, export_limits_buffer))
 
-        pk_job = job_array[index]
-        pk_job.charge_limit = charge_limit
-        pk_job.charge_start = charge_start
-        pk_job.charge_end = charge_end
-        pk_job.export_limits = export_limits_buffer
-        pk_job.export_start = export_start
-        pk_job.export_end = export_end
-        pk_job.soc_out = None
         export_end_buffer = (ctypes.c_double * len(job.export_window))() if (job.want_export_end_soc or job.need_export_end_soc) and job.export_window else None
-        pk_job.export_end_soc_out = export_end_buffer
         export_end_buffers.append(export_end_buffer)
         export_end_by_job[id(job)] = export_end_buffer
         floor_buffer = None
-        pk_job.phase = 0
+        phase = 0
         if job.floor_twin is not None:
             floor_buffer = export_end_by_job.get(id(job.floor_twin))
-            pk_job.phase = 1
+            phase = 1
         elif job.export_floor_soc is not None and len(job.export_floor_soc) == len(job.export_window):
             # A memo entry is either a ctypes buffer kept from an earlier twin or a list from the direct path
             floor_buffer = job.export_floor_soc if isinstance(job.export_floor_soc, ctypes.Array) else double_array(job.export_floor_soc)
             buffers.append(floor_buffer)
-        pk_job.export_floor_soc = floor_buffer
-        pk_job.n_charge = len(job.charge_window)
-        pk_job.n_export = len(job.export_window)
-        pk_job.pv_scenario = int(job.pv_scenario)
-        pk_job.end_record = job.end_record
-        pk_job.step = PREDICT_STEP  # the caller's step is ignored - see run_prediction_kernel
-        pk_job.soc_range_start_step = job.soc_range_start_step
-        pk_job.soc_range_end_step = job.soc_range_end_step
+
+        # The caller's step is ignored - see run_prediction_kernel. Field order is PkBatchJob._fields_;
+        # soc_out is always NULL because batched jobs never materialise the SoC series.
+        if pack_jobs:
+            packed_jobs.append(
+                pack_job(
+                    addressof(charge_limit),
+                    addressof(charge_start),
+                    addressof(charge_end),
+                    addressof(export_limits_buffer),
+                    addressof(export_start),
+                    addressof(export_end),
+                    0,
+                    addressof(export_end_buffer) if export_end_buffer is not None else 0,
+                    addressof(floor_buffer) if floor_buffer is not None else 0,
+                    len(job.charge_window),
+                    len(job.export_window),
+                    int(job.pv_scenario),
+                    job.end_record,
+                    PREDICT_STEP,
+                    job.soc_range_start_step,
+                    job.soc_range_end_step,
+                    phase,
+                )
+            )
+        else:
+            pk_job = job_array[index]
+            pk_job.charge_limit = charge_limit
+            pk_job.charge_start = charge_start
+            pk_job.charge_end = charge_end
+            pk_job.export_limits = export_limits_buffer
+            pk_job.export_start = export_start
+            pk_job.export_end = export_end
+            pk_job.soc_out = None
+            pk_job.export_end_soc_out = export_end_buffer
+            pk_job.export_floor_soc = floor_buffer
+            pk_job.n_charge = len(job.charge_window)
+            pk_job.n_export = len(job.export_window)
+            pk_job.pv_scenario = int(job.pv_scenario)
+            pk_job.end_record = job.end_record
+            pk_job.step = PREDICT_STEP
+            pk_job.soc_range_start_step = job.soc_range_start_step
+            pk_job.soc_range_end_step = job.soc_range_end_step
+            pk_job.phase = phase
+
+    if pack_jobs:
+        job_array = (PkBatchJob * n_jobs).from_buffer_copy(b"".join(packed_jobs))
 
     return_code = lib.pk_run_batch(pred.kernel_handle, job_array, n_jobs, result_array, max(int(n_threads), 1))
     if return_code != 0:
@@ -1077,12 +1231,15 @@ def run_prediction_kernel_batch(pred, jobs, n_threads=1):
     return results
 
 
-def run_prediction_kernel(pred, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step, cache, export_floor_soc=None):
+def run_prediction_kernel(pred, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, step, cache, export_floor_soc=None, series=True):
     """Run one prediction scenario through the C++ kernel.
 
     The caller's requested step is intentionally ignored - the kernel always simulates at
     PREDICT_STEP (5 minutes), see kernel_supported() - so a coarse "fast mode" step never
     reaches the kernel or the shared library ABI.
+
+    With series=False, or for a cached run, the per-step SoC series is not produced and the
+    series field of the result is an empty dict.
 
     Returns the same 17-tuple as Prediction.run_prediction() or None when the
     kernel could not run the scenario (caller falls back to the Python engine).
@@ -1105,11 +1262,13 @@ def run_prediction_kernel(pred, charge_limit, charge_window, export_window, expo
     scenario.charge_start, scenario.charge_end = window_bound_arrays(charge_window)
     scenario.export_limits = export_limit_array(export_limits)
     scenario.export_start, scenario.export_end = window_bound_arrays(export_window)
-    # A cached run discards the per-minute SoC series (see the `if not cache` block below), so the
-    # buffer is not allocated and the kernel is told to skip filling it. That skips a round_py per
-    # step, which is snprintf+strtod and the single most expensive thing in the kernel's hot loop -
-    # measured 52.8us -> 28.5us per scenario, for a value that was being thrown away.
-    soc_out = (ctypes.c_double * n_steps)() if not cache else None
+    # A cached run discards the per-minute SoC series, and a caller that passes series=False does not
+    # want it (see the `if want_series` block below), so the buffer is not allocated and the kernel
+    # is told to skip filling it. That skips a round_py per step, which is snprintf+strtod and the
+    # single most expensive thing in the kernel's hot loop - measured 52.8us -> 28.5us per scenario,
+    # for a value that was being thrown away. Building the dict from the buffer costs more again.
+    want_series = series and not cache
+    soc_out = (ctypes.c_double * n_steps)() if want_series else None
     scenario.soc_out = soc_out
     floor_buffer = None
     if export_floor_soc is not None and len(export_floor_soc) == len(export_window):
@@ -1130,7 +1289,7 @@ def run_prediction_kernel(pred, charge_limit, charge_window, export_window, expo
 
     # Assemble the same return value as the Python engine
     predict_soc = {}
-    if not cache:
+    if want_series:
         # Indexed loop, not dict(zip(range(...), soc_out)): iterating a ctypes array boxes each double
         # through the sequence protocol and measured 34% slower than subscripting it.
         for k in range(n_steps):

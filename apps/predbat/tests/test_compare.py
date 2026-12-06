@@ -21,6 +21,12 @@ Covers:
   - every attribute calculate_plan() and its optimise passes assign is either restored by run_all() or rebuilt
     on every run
   - a re-plan requested during the comparison survives it, and the state is restored even if the config restore raises
+  - fetch_rates(): the rate-source branches install the tariff's rates from Octopus URL/entity, Energi Data
+    Service and Strømligning, warning for each unresolvable entity id; an export session override re-bases the
+    live cycle's saving state through override_session_rates()
+  - the containment paths: a nameless tariff is skipped, a failing rate fetch is contained to an empty result,
+    a corrupt comparisons.yaml is logged and survived, an empty compare_list ends run_all() and publish_only(),
+    car re-planning stops at the first exclusive car, and a prior result carries its SoC baseline into the run
 """
 
 import copy
@@ -31,10 +37,14 @@ from unittest.mock import MagicMock, patch
 
 from compare import Compare, check_compare_list, valid_compare_list, COMPARE_HARDWARE_STATE, COMPARE_PLAN_STATE, COMPARE_RESTORED_STATE, COMPARE_RESTORED_COPIES
 from const import MINUTE_WATT
+from fetch import Fetch
 
 
 class _FakePredbat:
     """Minimal predbat stub sufficient for Compare tests that don't run a full plan."""
+
+    # The real helper, so fetch_rates() trims a pre-saving snapshot exactly as the live path does
+    pre_saving_for_session_minutes = Fetch.pre_saving_for_session_minutes
 
     def __init__(self):
         """Initialise stub with representative hardware defaults."""
@@ -52,10 +62,20 @@ class _FakePredbat:
         self.prefix = "predbat"
         self.currency_symbols = ["£", "p"]
         self.comparisons = {}
+        # As PredBat.__init__ sets it - fetch_rates() reads it for the Axle sessions (#4042)
+        self.axle_sessions = []
+        # As PredBat.__init__ sets them - fetch_rates() puts the live values back for a side left on the live rates
+        self.rate_min_base = 0
+        self.rate_max_base = 0
 
     def log(self, msg):
         """Discard log messages."""
         pass
+
+    def rate_base_min_max(self, rates):
+        """Stub of Fetch.rate_base_min_max(): the rates unchanged, with their lowest and highest value."""
+        values = list(rates.values())
+        return dict(rates), (min(values) if values else 0), (max(values) if values else 0)
 
     def dashboard_item(self, *args, **kwargs):
         """Stub."""
@@ -89,6 +109,8 @@ CALCULATE_PLAN_REBUILT = (
     "metric_cloud_coverage",
     "metric_load_divergence",
     "plan_last_duration_seconds",
+    "car_cancel_keys",
+    "charge_keep_target",
 )
 
 
@@ -605,7 +627,6 @@ def test_compare(my_predbat):
     pb.manual_freeze_charge_times = None
     pb.manual_freeze_export_times = None
     pb.manual_demand_times = None
-    pb.manual_all_times = None
     pb.octopus_intelligent_charging = False
     pb.iboost_plan = ["stale_plan_from_live_tariff"]
 
@@ -654,7 +675,6 @@ def test_compare(my_predbat):
     pb.manual_freeze_charge_times = None
     pb.manual_freeze_export_times = None
     pb.manual_demand_times = None
-    pb.manual_all_times = None
     pb.octopus_intelligent_charging = False
     pb.iboost_plan = ["stale_plan_from_live_tariff"]
     pb.plan_iboost_smart = lambda: tariff_plan_calls.append(1) or []
@@ -1125,9 +1145,16 @@ def test_compare(my_predbat):
     pb.rate_export_max = 15.0
     pb.rate_scan = lambda rates, print=True: None
     pb.rate_scan_export = lambda rates, print=True: None
+    pb.rate_min_forward_calc = lambda rates: {}
+    pb.rate_min_forward = {}
+    pb.rate_export_max_forward_calc = lambda rates: {}
+    pb.rate_export_max_forward = {}
+    pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+    pb.rate_export_min_base = None
     pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
     pb.set_rate_thresholds = lambda: None
     pb.rate_scan_window = lambda rates, *args: ([], 0, 0)
+    pb.scan_export_windows = lambda alt_rates=None: (0, 0)
     pb.find_low_rate_windows = lambda: None
     pb.basic_rates = lambda info, *args, **kwargs: {minute: info[0]["rate"] for minute in range(60)}
 
@@ -1232,6 +1259,477 @@ def test_compare(my_predbat):
         failed += 1
     else:
         print("PASS T33: future rates fill only a compared tariff that is the live one")
+
+    # ------------------------------------------------------------------
+    # T34: Axle VPP sessions apply to every compared tariff, not just the live one (#4042). Axle is
+    #      independent of the energy supplier, so a side a tariff supplies its own rates for gets the
+    #      live cycle's sessions stamped on, a side left on the live rates is not stamped twice, and
+    #      the user's own tariff is still recognised as existing during an event
+    # ------------------------------------------------------------------
+    from datetime import datetime, timezone
+
+    t34_errors = []
+    cmp, pb = _make_compare()
+    pb.minutes_now = 0
+    pb.forecast_minutes = 60
+    pb.rate_export_cost_threshold = 99
+    pb.rate_export_max = 15.0
+    pb.rate_scan = lambda rates, print=True: None
+    pb.rate_scan_export = lambda rates, print=True: None
+    pb.rate_min_forward_calc = lambda rates: {}
+    pb.rate_min_forward = {}
+    pb.rate_export_max_forward_calc = lambda rates: {}
+    pb.rate_export_max_forward = {}
+    pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+    pb.rate_export_min_base = None
+    pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
+    pb.set_rate_thresholds = lambda: None
+    pb.rate_scan_window = lambda rates, *args: ([], 0, 0)
+    pb.scan_export_windows = lambda alt_rates=None: (0, 0)
+    pb.find_low_rate_windows = lambda: None
+    pb.basic_rates = lambda info, *args, **kwargs: {minute: info[0]["rate"] for minute in range(60)}
+    pb.midnight_utc = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    pb.time_abs_str = lambda minutes: "{:02d}:{:02d}".format(minutes // 60, minutes % 60)
+    pb.load_scaling_dynamic = {}
+    pb.load_scaling_saving = 1.0
+    pb.load_scaling_free = 1.0
+    axle_export_event = [{"start_time": "2024-01-01T00:30:00+00:00", "end_time": "2024-01-01T01:00:00+00:00", "import_export": "export", "pence_per_kwh": 100.0}]
+
+    # Live: 20p import / 5p export, with the Axle export event stamped +100p on both sides for the second half hour
+    import_clean = {minute: 20.0 for minute in range(60)}
+    export_clean = {minute: 5.0 for minute in range(60)}
+    import_live = {minute: (120.0 if minute >= 30 else 20.0) for minute in range(60)}
+    export_live = {minute: (105.0 if minute >= 30 else 5.0) for minute in range(60)}
+    event_minutes = set(range(30, 60))
+
+    # (label, tariff, sessions, expected existing, expected import at 10/45, expected export at 10/45,
+    #  expected import saving minutes, expected export saving minutes). An export-direction event stamps both
+    #  sides, so a supplied import side gets the event minutes too; a side left on the live rates has none here
+    #  as no live cycle state is captured
+    cases = [
+        ("the same export tariff during an event", {"id": "mine", "rates_export": [{"rate": 5.0}]}, axle_export_event, True, (20.0, 120.0), (5.0, 105.0), set(), event_minutes),
+        ("a different export tariff", {"id": "flat15", "rates_export": [{"rate": 15.0}]}, axle_export_event, False, (20.0, 120.0), (15.0, 115.0), set(), event_minutes),
+        ("the same import tariff during an event", {"id": "imp", "rates_import": [{"rate": 20.0}]}, axle_export_event, True, (20.0, 120.0), (5.0, 105.0), event_minutes, set()),
+        ("a different import tariff", {"id": "imp25", "rates_import": [{"rate": 25.0}]}, axle_export_event, False, (25.0, 125.0), (5.0, 105.0), event_minutes, set()),
+        ("a tariff reusing the live rates", {"id": "live"}, axle_export_event, True, (20.0, 120.0), (5.0, 105.0), set(), set()),
+        ("a different export tariff with no Axle sessions", {"id": "flat15", "rates_export": [{"rate": 15.0}]}, [], False, (20.0, 20.0), (15.0, 15.0), set(), set()),
+    ]
+    for label, tariff, sessions, expected_existing, expected_import, expected_export, expected_import_saving, expected_export_saving in cases:
+        pb.axle_sessions = sessions
+        live_import = import_live if sessions else import_clean
+        live_export = export_live if sessions else export_clean
+        try:
+            got = cmp.fetch_rates(tariff, dict(live_import), dict(live_export), {}, rate_import_match=dict(import_clean), rate_export_match=dict(export_clean))
+        except Exception as exc:  # noqa: BLE001 - reported as a test failure
+            t34_errors.append("{}: raised {!r}".format(label, exc))
+            continue
+        if got is not expected_existing:
+            t34_errors.append("{}: existing should be {}, got {}".format(label, expected_existing, got))
+        got_import = (pb.rate_import.get(10), pb.rate_import.get(45))
+        got_export = (pb.rate_export.get(10), pb.rate_export.get(45))
+        if got_import != expected_import:
+            t34_errors.append("{}: import at 00:10/00:45 should be {}, got {}".format(label, expected_import, got_import))
+        if got_export != expected_export:
+            t34_errors.append("{}: export at 00:10/00:45 should be {}, got {}".format(label, expected_export, got_export))
+        # Each side's "saving" tags and saving minutes, and its pre-saving snapshot reduced to just those minutes at
+        # the tariff's own price - per side, so a branch reading or writing the other side's tables is caught
+        for side, expected_saving, own_rate, got_saving, got_pre_saving, got_replicated in [
+            ("import", expected_import_saving, expected_import[0], pb.rate_import_saving_minutes, pb.rate_import_pre_saving, pb.rate_import_replicated),
+            ("export", expected_export_saving, expected_export[0], pb.rate_export_saving_minutes, pb.rate_export_pre_saving, pb.rate_export_replicated),
+        ]:
+            got_tagged = {minute for minute, tag in got_replicated.items() if tag == "saving"}
+            if got_tagged != expected_saving:
+                t34_errors.append("{}: {} rates should have {} minutes tagged saving, got {}".format(label, side, len(expected_saving), len(got_tagged)))
+            if got_saving != expected_saving:
+                t34_errors.append("{}: {} saving minutes should be {} minutes, got {}".format(label, side, len(expected_saving), len(got_saving)))
+            expected_pre_saving = {minute: own_rate for minute in expected_saving}
+            if got_pre_saving != expected_pre_saving:
+                t34_errors.append("{}: {} pre-saving snapshot should hold {} session minutes at {}, got {} minutes".format(label, side, len(expected_pre_saving), own_rate, len(got_pre_saving)))
+
+    if t34_errors:
+        for error in t34_errors:
+            print("ERROR T34: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T34: Axle sessions apply to every compared tariff and the existing tariff is still recognised during an event")
+
+    # ------------------------------------------------------------------
+    # T35: rate_min_base / rate_max_base follow the compared tariff. A side the tariff supplies its own
+    #      import rates for gets its own cheapest and dearest base rate (the car cancel buy-back and the
+    #      peak a cancelled dispatch reverts to read them); a tariff left on the live rates gets the live
+    #      cycle's values back, as an earlier tariff in the run may have replaced them
+    # ------------------------------------------------------------------
+    t35_errors = []
+    cmp, pb = _make_compare()
+    pb.minutes_now = 0
+    pb.forecast_minutes = 60
+    pb.rate_export_cost_threshold = 99
+    pb.rate_export_max = 15.0
+    pb.rate_scan = lambda rates, print=True: None
+    pb.rate_scan_export = lambda rates, print=True: None
+    pb.rate_min_forward_calc = lambda rates: {}
+    pb.rate_min_forward = {}
+    pb.rate_export_max_forward_calc = lambda rates: {}
+    pb.rate_export_max_forward = {}
+    pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+    pb.rate_export_min_base = None
+    pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
+    pb.set_rate_thresholds = lambda: None
+    pb.scan_export_windows = lambda alt_rates=None: (0, 0)
+    pb.find_low_rate_windows = lambda: None
+    pb.basic_rates = lambda info, *args, **kwargs: {minute: (info[0]["rate"] if minute < 30 else info[1]["rate"]) for minute in range(60)}
+    pb.rate_min_base = 7.0
+    pb.rate_max_base = 30.0
+    cmp.live_saving_state = {"import_min_base": 7.0, "import_max_base": 30.0}
+    live_import = {minute: (7.0 if minute < 30 else 30.0) for minute in range(60)}
+    live_export = {minute: 5.0 for minute in range(60)}
+    cmp.fetch_rates({"id": "agile", "name": "Agile", "rates_import": [{"rate": 12.0}, {"rate": 40.0}]}, dict(live_import), dict(live_export), {})
+    if (pb.rate_min_base, pb.rate_max_base) != (12.0, 40.0):
+        t35_errors.append("a tariff with its own import rates should have min/max base 12/40, got {}/{}".format(pb.rate_min_base, pb.rate_max_base))
+    cmp.fetch_rates({"id": "live", "name": "Live"}, dict(live_import), dict(live_export), {})
+    if (pb.rate_min_base, pb.rate_max_base) != (7.0, 30.0):
+        t35_errors.append("a tariff on the live rates should get the live min/max base 7/30 back, got {}/{}".format(pb.rate_min_base, pb.rate_max_base))
+    if t35_errors:
+        for error in t35_errors:
+            print("ERROR T35: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T35: the cheapest and dearest base import rates follow the compared tariff")
+
+    # ------------------------------------------------------------------
+    # T36: fetch_rates() installs the rates from whichever source the tariff names - Octopus URL,
+    #      Octopus entity, Energi Data Service, Strømligning - on each side independently, and warns
+    #      for each source when the entity id can't be resolved
+    # ------------------------------------------------------------------
+    def _make_source_harness():
+        """A _FakePredbat wired for fetch_rates(): the rate-source stubs record their calls and return a
+        distinct rate table per source, so the test can prove which source was installed on which side."""
+        cmp, pb = _make_compare()
+        source_calls = []
+        logged = []
+        pb.log = logged.append
+        cmp.log = logged.append
+        pb.minutes_now = 0
+        pb.forecast_minutes = 0
+        pb.io_adjusted = {}
+        pb.rate_min_forward = {}
+        pb.rate_export_max_forward = {}
+        pb.rate_export_min_base = None
+        pb.rate_scan = lambda rates, print=True: None
+        pb.rate_scan_export = lambda rates, print=True: None
+        pb.rate_min_forward_calc = lambda rates: {}
+        pb.rate_export_max_forward_calc = lambda rates: {}
+        pb.rate_minmax = lambda rates: (0, 0, 0, 0, 0)
+        pb.rate_replicate = lambda rates, io_adjusted=None, is_import=True, **kwargs: (dict(rates), {})
+        pb.set_rate_thresholds = lambda: None
+        pb.rate_scan_window = lambda rates, *args: ([], 0, 0)
+        pb.scan_export_windows = lambda alt_rates=None: (0, 0)
+        pb.find_low_rate_windows = lambda: None
+        pb.basic_rates = lambda info, *args, **kwargs: {}
+        pb.resolve_arg = lambda key, value, indirect=True: value if value else None
+        pb.download_octopus_rates = lambda url: source_calls.append(("download_octopus_rates", url)) or ({0: 20.0} if "import" in url else {0: 21.0})
+        pb.fetch_octopus_rates = lambda entity_id, adjust_key=None: source_calls.append(("fetch_octopus_rates", entity_id, adjust_key)) or {0: 25.0}
+        pb.fetch_energidataservice_rates = lambda entity_id, adjust_key=None: source_calls.append(("fetch_energidataservice_rates", entity_id, adjust_key)) or {0: 30.0}
+        pb.fetch_stromligning_rates = lambda today, tomorrow, adjust_key=None: source_calls.append(("fetch_stromligning_rates", today, tomorrow, adjust_key)) or {0: 15.0}
+        pb.octopus_strip_withdrawn_feed_rates = lambda rates, save=True: source_calls.append(("strip_withdrawn", save)) or rates
+        return cmp, pb, source_calls, logged
+
+    t36_cases = [
+        # (label, tariff, expected source calls, expected installed import rates, expected installed export rates, expected warnings)
+        ("octopus urls", {"id": "url", "rates_import_octopus_url": "https://octopus.example/import", "rates_export_octopus_url": "https://octopus.example/export"},
+         [("download_octopus_rates", "https://octopus.example/import"), ("download_octopus_rates", "https://octopus.example/export")], {0: 20.0}, {0: 21.0}, []),
+        ("octopus entities", {"id": "oct", "metric_octopus_import": "sensor.imp", "metric_octopus_export": "sensor.exp"},
+         [("fetch_octopus_rates", "sensor.imp", "is_intelligent_adjusted"), ("strip_withdrawn", False), ("fetch_octopus_rates", "sensor.exp", None)], {0: 25.0}, {0: 25.0}, []),
+        ("bad octopus export entity", {"id": "bade", "metric_octopus_export": ""}, [], {}, {}, [("bad Octopus entity id", 1)]),
+        ("energidataservice entities", {"id": "eds", "metric_energidataservice_import": "sensor.eds_imp", "metric_energidataservice_export": "sensor.eds_exp"},
+         [("fetch_energidataservice_rates", "sensor.eds_imp", "is_intelligent_adjusted"), ("fetch_energidataservice_rates", "sensor.eds_exp", "is_intelligent_adjusted")], {0: 30.0}, {0: 30.0}, []),
+        ("bad energidataservice entities", {"id": "eds_bad", "metric_energidataservice_import": "", "metric_energidataservice_export": ""}, [], {}, {}, [("bad Energidata entity id", 2)]),
+        ("stromligning import", {"id": "strom_in", "metric_stromligning_import_today": "sensor.today"},
+         [("fetch_stromligning_rates", "sensor.today", None, "is_intelligent_adjusted")], {0: 15.0}, {}, []),
+        ("bad stromligning import entities", {"id": "strom_bad_in", "metric_stromligning_import_today": "", "metric_stromligning_import_tomorrow": ""}, [], {}, {}, [("bad Strømligning entity ids", 1)]),
+        ("stromligning export", {"id": "strom_out", "metric_stromligning_export_today": "sensor.e_today"},
+         [("fetch_stromligning_rates", "sensor.e_today", None, None)], {}, {0: 15.0}, []),
+        ("bad stromligning export entities", {"id": "strom_bad_out", "metric_stromligning_export_today": ""}, [], {}, {}, [("bad Strømligning entity ids", 1)]),
+    ]
+    t36_errors = []
+    for label, tariff, expected_calls, expected_import, expected_export, expected_warnings in t36_cases:
+        cmp, pb, source_calls, logged = _make_source_harness()
+        try:
+            got = cmp.fetch_rates(tariff, {}, {}, {})
+        except Exception as exc:  # noqa: BLE001 - reported as a test failure
+            t36_errors.append("{}: raised {!r}".format(label, exc))
+            continue
+        if got is not True:
+            t36_errors.append("{}: fetch_rates() should report the rates match over the empty comparison window, got {}".format(label, got))
+        if source_calls != expected_calls:
+            t36_errors.append("{}: source calls {} != expected {}".format(label, source_calls, expected_calls))
+        if pb.rate_import != expected_import:
+            t36_errors.append("{}: installed import rates {} != expected {}".format(label, pb.rate_import, expected_import))
+        if pb.rate_export != expected_export:
+            t36_errors.append("{}: installed export rates {} != expected {}".format(label, pb.rate_export, expected_export))
+        for warning, expected_count in expected_warnings:
+            actual_count = sum(1 for message in logged if warning in message)
+            if actual_count != expected_count:
+                t36_errors.append("{}: expected {} warning(s) containing {!r}, got {}: {}".format(label, expected_count, warning, actual_count, logged))
+    if t36_errors:
+        for error in t36_errors:
+            print("ERROR T36: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T36: fetch_rates() installs rates from every named source and warns for each bad entity id")
+
+    # ------------------------------------------------------------------
+    # T37: fetch_config() warns about a config key that doesn't exist instead of failing
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    logged = []
+    pb.log = logged.append
+    cmp.log = logged.append
+    pb.config_index = {}
+    pb.fetch_config_options = lambda: None
+    cmp.fetch_config({"config": {"nonexistent_item": 1}})
+    if not any("config item nonexistent_item not found" in message for message in logged):
+        print("ERROR T37: expected a warning about the unknown config item, got {}".format(logged))
+        failed += 1
+    else:
+        print("PASS T37: fetch_config() warns about a config key that doesn't exist")
+
+    # ------------------------------------------------------------------
+    # T38: fetch_rates() applies a rates_export_override over the live cycle's saving state: the
+    #      session minutes and pre-saving snapshot are re-based through override_session_rates()
+    #      and the override table replaces the export rates
+    # ------------------------------------------------------------------
+    cmp, pb, _source_calls, _logged = _make_source_harness()
+    override_calls = []
+    basic_calls = []
+    pb.override_session_rates = lambda rates, pre_saving, saving_minutes, override, name, io, is_import, include_manual_api=None: override_calls.append((name, is_import, sorted(saving_minutes), dict(pre_saving))) or {}
+    pb.basic_rates = lambda info, *args, **kwargs: basic_calls.append((info, args)) or {minute: 15.0 for minute in range(60)}
+    cmp.live_saving_state = {"export_minutes": {30}, "export_pre_saving": {30: 5.0}, "import_min_forward": {}, "export_max_forward": {}, "export_min_base": 0.0}
+    got = cmp.fetch_rates({"id": "ovr", "rates_export_override": [{"rate": 15.0}]}, {minute: 20.0 for minute in range(60)}, {minute: 5.0 for minute in range(60)}, {})
+    t38_errors = []
+    if got is not True:
+        t38_errors.append("fetch_rates() should report the override table matches, got {}".format(got))
+    if override_calls != [("rates_export_override", False, [30], {30: 5.0})]:
+        t38_errors.append("override_session_rates() should re-base the live export session, got {}".format(override_calls))
+    if len(basic_calls) != 1 or basic_calls[0][0] != [{"rate": 15.0}]:
+        t38_errors.append("basic_rates() should be called once with the override table, got {}".format(basic_calls))
+    if pb.rate_export != {minute: 15.0 for minute in range(60)}:
+        t38_errors.append("rate_export should be the override table, got {}".format(pb.rate_export))
+    if pb.rate_export_pre_saving != {}:
+        t38_errors.append("rate_export_pre_saving should be reset by the override, got {}".format(pb.rate_export_pre_saving))
+    if t38_errors:
+        for error in t38_errors:
+            print("ERROR T38: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T38: fetch_rates() re-bases the export saving state and installs a rates_export_override table")
+
+    # ------------------------------------------------------------------
+    # T39: apply_hardware_overrides() rejects non-finite values for the remaining override keys -
+    #      T23 covers discharge and export, this covers soc_max, charge and inverter limit -
+    #      leaving the live hardware values untouched and warning for each
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    logged = []
+    pb.log = logged.append
+    cmp.log = logged.append
+    original = (pb.soc_max, pb.battery_rate_max_charge, pb.battery_rate_max_charge_dc, pb.inverter_limit)
+    cmp.apply_hardware_overrides({"id": "nonfinite", "override_soc_max_kwh": "nan", "override_battery_rate_max_charge_kw": "inf", "override_inverter_limit_kw": "nan"}, pb)
+    t39_errors = []
+    if (pb.soc_max, pb.battery_rate_max_charge, pb.battery_rate_max_charge_dc, pb.inverter_limit) != original:
+        t39_errors.append("hardware values changed by non-finite overrides: {} != {}".format((pb.soc_max, pb.battery_rate_max_charge, pb.battery_rate_max_charge_dc, pb.inverter_limit), original))
+    warnings = [message for message in logged if "is not numeric, skipping" in message]
+    if len(warnings) != 3:
+        t39_errors.append("expected 3 'is not numeric' warnings, got {}: {}".format(len(warnings), warnings))
+    if t39_errors:
+        for error in t39_errors:
+            print("ERROR T39: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T39: apply_hardware_overrides() rejects non-finite soc_max, charge and inverter limit values")
+
+    # ------------------------------------------------------------------
+    # T40: run_single()'s containment paths: a tariff with no name is skipped with a warning,
+    #      fetch_sensor=True refreshes the live sensors once per tariff, and a ValueError from
+    #      fetch_rates() ends that tariff's comparison with an empty result instead of the run
+    # ------------------------------------------------------------------
+    t40_errors = []
+    # A nameless tariff: warned about and skipped before anything is fetched
+    cmp, pb = _make_compare()
+    logged = []
+    pb.log = logged.append
+    cmp.log = logged.append
+    result = cmp.run_single({"id": "no_name"}, {}, {}, 48 * 60, fetch_sensor=False)
+    if result is not None or not any("Compare tariff name not found" in message for message in logged):
+        t40_errors.append("a nameless tariff should warn and return None, got {} / {}".format(result, logged))
+    # fetch_sensor=True: the live sensor fetch runs once for the tariff and the result carries the tariff's name
+    cmp, pb = _make_compare()
+    sensor_calls = []
+    pb.iboost_enable = False
+    pb.fetch_sensor_data = lambda save=True: sensor_calls.append(save)
+    pb.fetch_config_options = lambda: None
+    cmp.fetch_config = lambda tariff: None
+    cmp.apply_hardware_overrides = lambda tariff, pb: None
+    cmp.fetch_rates = lambda tariff, base_import, base_export, *args: True
+    cmp.recompute_car_charging = lambda slots: None
+    cmp.run_scenario = lambda end_record: {"cost": 0, "metric": 0}
+    result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=True)
+    if sensor_calls != [False] or result.get("existing_tariff") is not True or result.get("name") != "T":
+        t40_errors.append("fetch_sensor=True should fetch sensors once and report the tariff, got {} / {}".format(sensor_calls, result))
+    # A ValueError from fetch_rates() is contained: the tariff gets an empty result, the run continues
+    cmp, pb = _make_compare()
+    logged = []
+    pb.log = logged.append
+    cmp.log = logged.append
+    cmp.fetch_config = lambda tariff: None
+
+    def raising_fetch_rates(*args, **kwargs):
+        """Stand-in for fetch_rates() that fails the way a bad rate source does."""
+        raise ValueError("bad rates")
+
+    cmp.fetch_rates = raising_fetch_rates
+    result = cmp.run_single({"name": "T", "id": "t"}, {}, {}, 48 * 60, fetch_sensor=False)
+    if result != {} or not any("Warn fetching rates during comparison" in message for message in logged):
+        t40_errors.append("a ValueError should be contained to an empty result, got {} / {}".format(result, logged))
+    if t40_errors:
+        for error in t40_errors:
+            print("ERROR T40: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T40: run_single() skips a nameless tariff, fetches sensors when asked and contains a rate fetch failure")
+
+    # ------------------------------------------------------------------
+    # T41: load_yaml() contains a corrupt comparisons.yaml: the error is logged, the in-memory
+    #      comparisons survive (empty) and nothing is published
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    logged = []
+    pb.log = logged.append
+    cmp.log = logged.append
+    published = []
+    cmp.dashboard_item = lambda entity_id, **kwargs: published.append(entity_id)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with open(os.path.join(temp_dir, "comparisons.yaml"), "w") as f:
+            f.write("comparisons: [unclosed")
+        cmp.config_root = temp_dir
+        cmp.load_yaml()
+    t41_errors = []
+    if cmp.comparisons != {}:
+        t41_errors.append("comparisons should stay empty after a corrupt file, got {}".format(cmp.comparisons))
+    if not any("Error loading comparisons" in message for message in logged):
+        t41_errors.append("expected an 'Error loading comparisons' warning, got {}".format(logged))
+    if published:
+        t41_errors.append("nothing should be published for a corrupt file, got {}".format(published))
+    if t41_errors:
+        for error in t41_errors:
+            print("ERROR T41: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T41: load_yaml() contains a corrupt comparisons.yaml")
+
+    # ------------------------------------------------------------------
+    # T42: publish_only() republishes the saved comparisons: an empty compare_list publishes
+    #      nothing, a populated one selects the best tariff and updates its entity
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    published = []
+    cmp.dashboard_item = lambda entity_id, **kwargs: published.append(entity_id)
+    pb.get_arg = lambda key, default=None: [] if key == "compare_list" else default
+    cmp.publish_only()
+    t42_errors = []
+    if published:
+        t42_errors.append("an empty compare_list should publish nothing, got {}".format(published))
+    pb.get_arg = lambda key, default=None: [{"id": "t", "name": "T"}] if key == "compare_list" else default
+    cmp.comparisons = {"t": {"name": "T", "cost": 1.0, "metric": 0.5}}
+    cmp.publish_only()
+    if published != ["predbat.compare_tariff_t"]:
+        t42_errors.append("expected the compare entity to be updated, got {}".format(published))
+    if cmp.comparisons["t"].get("best") is not True:
+        t42_errors.append("the best tariff should be flagged, got {}".format(cmp.comparisons["t"]))
+    if t42_errors:
+        for error in t42_errors:
+            print("ERROR T42: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T42: publish_only() publishes nothing for an empty compare_list and updates the entity otherwise")
+
+    # ------------------------------------------------------------------
+    # T43: recompute_car_charging() rebuilds each car's plan from the live cycle's planned/now
+    #      state: the totalled kWh becomes the fill limit, a planned car is re-planned, and the
+    #      first exclusive car ends the loop leaving the others untouched
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    pb.num_cars = 2
+    pb.car_charging_slots = [[]]
+    pb.car_charging_now_slots = [[{"start": 0}]]
+    pb.car_charging_planned = [True, True]
+    pb.car_charging_now = [False, False]
+    pb.car_charging_soc = [0.0, 50.0]
+    pb.car_charging_limit = [50.0, 50.0]
+    pb.car_charging_battery_size = [100.0, 100.0]
+    pb.car_charging_exclusive = [True, False]
+    pb.car_charging_plan_smart = [False, False]
+    pb.low_rates_tariff = {}
+    plan_calls = []
+    pb.plan_car_charging = lambda car_n, rates: plan_calls.append((car_n, rates)) or [{"start": 0, "end": 30, "kwh": 5.0}]
+    cmp.recompute_car_charging([[{"kwh": 5.0}], []])
+    t43_errors = []
+    if pb.car_charging_limit != [5.0, 50.0]:
+        t43_errors.append("car limits should be [5.0, 50.0] (the second car untouched by the exclusive break), got {}".format(pb.car_charging_limit))
+    if pb.car_charging_plan_smart != [True, False]:
+        t43_errors.append("car 0 should be re-planned and car 1 left alone, got {}".format(pb.car_charging_plan_smart))
+    if plan_calls != [(0, {})]:
+        t43_errors.append("plan_car_charging() should be called once for car 0 with the low rate tariff, got {}".format(plan_calls))
+    if pb.car_charging_slots[0] != [{"start": 0, "end": 30, "kwh": 5.0}] or pb.car_charging_slots[1] != []:
+        t43_errors.append("car slots should be the new plan for car 0 and empty for car 1, got {}".format(pb.car_charging_slots))
+    if t43_errors:
+        for error in t43_errors:
+            print("ERROR T43: {}".format(error))
+        failed += 1
+    else:
+        print("PASS T43: recompute_car_charging() totals the kWh, re-plans a planned car and stops at the first exclusive one")
+
+    # ------------------------------------------------------------------
+    # T44: run_all() with an empty compare_list returns without touching the live instance
+    # ------------------------------------------------------------------
+    cmp, pb = _make_compare()
+    select_best_calls = []
+    cmp.select_best = lambda *args, **kwargs: select_best_calls.append(1)
+    pb.get_arg = lambda key, default=None: default
+    cmp.run_all(fetch_sensor=False)
+    if select_best_calls:
+        print("ERROR T44: an empty compare_list should end run_all() before any comparison, got {} select_best calls".format(len(select_best_calls)))
+        failed += 1
+    else:
+        print("PASS T44: run_all() ends immediately for an empty compare_list")
+
+    # ------------------------------------------------------------------
+    # T45: run_all() carries the prior result's starting SoC into today's re-run and the prior
+    #      ending SoC into a new day's run - the comparison's own SoC baseline, not the live one
+    # ------------------------------------------------------------------
+    start_socs = []
+    saved_plan_valid, saved_pending = my_predbat.plan_valid, my_predbat.update_pending
+    comparison = Compare.__new__(Compare)
+    comparison.pb = my_predbat
+    comparison.log = my_predbat.log
+    comparison.live_saving_state = None
+    comparison.run_single = lambda tariff, *args, **kwargs: start_socs.append(kwargs.get("start_soc")) or {"date": "2026-01-01", "soc": 1.0, "soc_start": 1.0, "best": False}
+    comparison.select_best = lambda *args, **kwargs: None
+    comparison.save_yaml = lambda: None
+    comparison.publish_data = lambda: None
+    with patch.object(my_predbat, "get_arg", side_effect=lambda key, default=None, *args, **kwargs: [{"id": "t", "name": "T"}] if key == "compare_list" else default):
+        try:
+            comparison.comparisons = {"t": {"date": datetime.now().strftime("%Y-%m-%d"), "soc_start": 7.5, "soc": 3.0}}
+            comparison.run_all(fetch_sensor=False)
+            comparison.comparisons = {"t": {"date": "2020-01-01", "soc": 3.0, "soc_start": 9.9}}
+            comparison.run_all(fetch_sensor=False)
+        finally:
+            my_predbat.plan_valid, my_predbat.update_pending = saved_plan_valid, saved_pending
+    if start_socs != [7.5, 3.0]:
+        print("ERROR T45: expected the today-prior soc_start then the yesterday-prior soc, got {}".format(start_socs))
+        failed += 1
+    else:
+        print("PASS T45: run_all() reuses today's prior starting SoC and carries a new day's prior ending SoC")
 
     if failed:
         print("**** compare tests FAILED: {} errors ****\n".format(failed))

@@ -57,6 +57,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 
 ```yaml
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'
+  octopus_intelligent_smart_control: 're:(switch.octopus_energy([0-9a-z_]+|)_intelligent_smart_charge)'
   octopus_ready_time: 're:((select|time).octopus_energy_([0-9a-z_]+|)_intelligent_target_time)'
   octopus_charge_limit: 're:(number.octopus_energy([0-9a-z_]+|)_intelligent_charge_target)'
 ```
@@ -144,6 +145,8 @@ then selecting your Device from the drop down menu. Then click on 'Go to YAML mo
 
 Note: You should turn on **switch.predbat_octopus_intelligent_ignore_unplugged** as the Ohme charger does not clear its schedule when unplugged.
 
+Also comment out **octopus_intelligent_smart_control** in `apps.yaml`, otherwise the Ohme slots are ignored whenever Octopus Smart Control is off.
+
 **Using Ohme car charging plans on other tariff e.g. Agile**
 
 ```yaml
@@ -177,6 +180,8 @@ If you are on the Octopus Intelligent GO tariff the integration can be used to m
 ```
 
 Note: You should turn on **switch.predbat_octopus_intelligent_ignore_unplugged** as the Ohme charger does not clear its schedule when unplugged.
+
+Also comment out **octopus_intelligent_smart_control** in `apps.yaml`, otherwise the Ohme slots are ignored whenever Octopus Smart Control is off.
 
 **Using Ohme car charging plans on other tariff e.g. Agile**
 
@@ -336,7 +341,7 @@ Can be used both for the Car Charging Hold feature (to filter out previous car c
     - 're:sensor.wallbox_portal_charging_power'
 ```
 
-Wallbox has no "charging" sensor, so **car_charging_now** uses its charging power instead: 200W or more counts as charging, and Predbat holds the house battery for the car while it does.
+Wallbox has no "charging" sensor, so **car_charging_now** uses its charging power instead: 500W or more counts as charging, and Predbat holds the house battery for the car while it does.
 
 Wallbox works with Octopus Intelligent GO and can be triggered via Octopus themselves or an HA automation linked to the Predbat slot sensor
 
@@ -354,7 +359,7 @@ Can be used both for the Car Charging Hold feature (to filter out previous car c
     - 're:(sensor.myenergi_zappi_[0-9a-z]+_plug_status)'
 ```
 
-The plug status reads `Charging` while the car draws power, which the default **car_charging_now_response** accepts. (Predbat's own myenergi integration uses the Zappi's charging power instead, where 200W or more counts as charging.)
+The plug status reads `Charging` while the car draws power, which the default **car_charging_now_response** accepts. (Predbat's own myenergi integration uses the Zappi's charging power instead, where 500W or more counts as charging.)
 Make sure your **car_charging_planned_response** list includes `ev ready to charge` (plugged in but paused): most inverter templates list it, but the default `apps.yaml` does not.
 A `re:` expression resolves to a single matching entity, and which one is not predictable, so with more than one Zappi give each car the full entity name of its own Zappi's sensor instead, and list every Zappi's session sensor under **car_charging_energy** (their energy is added together).
 If you use Predbat's own [myenergi integration](components.md#myenergi-myenergi) with `myenergi_automatic` on (the default), it sets these for you, so remove these lines - a **car_charging_now** you leave set is used in place of the integration's own power sensor.

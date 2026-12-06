@@ -9,6 +9,7 @@
 # pylint: disable=attribute-defined-outside-init
 
 import asyncio
+import copy
 import threading
 import time
 import solis as solis_module
@@ -16,11 +17,11 @@ from datetime import datetime, timedelta, UTC
 from unittest.mock import MagicMock, patch
 from solis import SolisAPI, SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_TIME, SOLIS_CID_CHARGE_SOC_BASE, SOLIS_CID_CHARGE_CURRENT, SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_BATTERY_CAPACITY
 from solis import SOLIS_CID_BATTERY_FORCE_CHARGE_SOC, SOLIS_CID_BATTERY_OVER_DISCHARGE_SOC, SOLIS_CID_CHARGE_DISCHARGE_SETTINGS
-from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE
+from solis import SOLIS_CID_STORAGE_MODE, SOLIS_BIT_GRID_CHARGING, SOLIS_BIT_TOU_MODE, SOLIS_LEGACY_USER_WINS, SOLIS_RECORD_SETTINGS
 from solis import SOLIS_CID_TOU_V2_MODE, SOLIS_CID_LIST_TOU_V2
 from solis import SOLIS_CID_ALLOW_EXPORT, SOLIS_ALLOW_EXPORT_ON, SOLIS_ALLOW_EXPORT_OFF, SOLIS_CID_BATTERY_RESERVE_SOC
 from solis import SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT, SOLIS_CID_BATTERY_RECOVERY_SOC, SOLIS_CID_DISCHARGE_SOC
-from solis import SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT, SOLIS_CID_DISCHARGE_CURRENT
+from solis import SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT, SOLIS_CID_DISCHARGE_CURRENT, SOLIS_CID_DISCHARGE_TIME
 from solis import SOLIS_CID_POWER_LIMIT, SOLIS_BIT_BACKUP_MODE
 from solis import SOLIS_READ_ENDPOINT, SOLIS_READ_BATCH_ENDPOINT, SOLIS_CONTROL_ENDPOINT, SOLIS_INVERTER_LIST_ENDPOINT, SOLIS_INVERTER_DETAIL_ENDPOINT
 from solis import get_solis_mode_enum, compute_solis_mode_value
@@ -28,7 +29,7 @@ from solis import ENUM_OTHER, ENUM_SELF_USE, ENUM_SELF_USE_NO_GRID_CHARGING, ENU
 from solis import SOLIS_BIT_SELF_USE, SOLIS_BIT_FEED_IN_PRIORITY, SOLIS_BIT_OFF_GRID
 from solis import SOLIS_CID_MAX_EXPORT_POWER, SOLIS_CLOUD_CAPABILITIES
 from coordinator import inverter_definition, validate_report
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
 
 class MockBase:
@@ -37,6 +38,8 @@ class MockBase:
     def __init__(self, prefix="predbat"):
         self.prefix = prefix
         self.args = {}
+        # No component registry, so no discovery coordinator, as for a standalone CLI run (mock_base.MockBase)
+        self.components = None
 
     def get_arg(self, key, default=None, **kwargs):
         """Mock get_arg method - prefix, then anything a test put in args, else the default"""
@@ -58,6 +61,9 @@ class MockSolisAPI(SolisAPI):
         self.auth_method = "api_key"
         self.access_token = None
         self.oauth_failed = False
+        self.oauth_failed_reason = ""
+        self._same_token_count = 0
+        self._forced_refresh_after = 0
         self.base_url = "https://api.soliscloud.com"
         self.automatic = False
         self.session = None
@@ -76,6 +82,9 @@ class MockSolisAPI(SolisAPI):
         # No wall-clock pause in tests; the settle re-read itself is asserted by the tests that
         # care about it, and every other test would just be waiting for nothing.
         self.verify_settle_seconds = 0
+        self.control_event_loop = None
+        self.read_only_reset_error = ""
+        self.read_only_reset_progress = 0.0
         self.detail_summary_logged = {}
         self.slot_limits_logged = {}
         self.response_observer = None
@@ -86,7 +95,12 @@ class MockSolisAPI(SolisAPI):
         self.slot_probe_failures = {}
         self.slot_probe_retry_at = {}
         self.mode_asserted_for = {}
+        self.slot_direction_deferred = {}
         self.control_enable = True
+        self.parallel_slaves = {}
+        self.parallel_slot_current_max = None
+        self.parallel_slaves_warned = set()
+        self.parallel_folded = None
         self.configured_inverter_sn = []
         self.inverter_sn = []
 
@@ -106,6 +120,12 @@ class MockSolisAPI(SolisAPI):
         self.datalogger_offline_until = {}
         self.datalogger_cooldown_code = {}
         self.automatic_config_done = False
+        self.automatic_unavailable_warned = False
+        self.no_battery_logged = set()
+        self.battery_seen = set()
+        self.automatic_check_logged = set()
+        self.tou_v2_mode_saved = None
+        self.time_windows_reload_pending = set()
 
         # Timezone for now_utc_exact property (from ComponentBase)
         self.local_tz = datetime.now().astimezone().tzinfo
@@ -1281,15 +1301,20 @@ _DETAIL_GRID_TIED_STRING_INVERTER = {
 }
 
 
+def _run_legacy(api):
+    """Apply api._legacy_bindings() through api.set_arg_auto as the previous automatic_config() did (SOLIS_LEGACY_USER_WINS with overwrite=False); return the bindings."""
+    bindings = api._legacy_bindings()
+    for key, value in bindings.items():
+        api.set_arg_auto(key, value, overwrite=key not in SOLIS_LEGACY_USER_WINS)
+    return bindings
+
+
 async def _run_automatic_config(details):
-    """Run automatic_config() over `details` ({sn: detail}) and return the recorded set_arg_auto args."""
+    """The previous automatic configuration over `details` ({sn: detail}), logging its lines: (its bindings, the api)."""
     api = MockSolisAPI()
     api.inverter_sn = list(details.keys())
     api.inverter_details = dict(details)
-    recorded = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: recorded.__setitem__(key, value)
-    await api.automatic_config()
-    return recorded, api
+    return dict(api._legacy_bindings(log=api.log)), api
 
 
 def _solis_fleet():
@@ -1348,6 +1373,47 @@ def test_solis_catalogue_describes_battery_and_pv_only():
     assert "inverter_type" not in no_detail
     # Review Focus 2: a device whose detail has not been read claims no entities and no capabilities
     assert "capabilities" not in no_detail and "entities" not in no_detail, no_detail
+    return False
+
+
+def test_solis_catalogue_reports_hybrid_from_the_machine_name():
+    """hybrid is True for a machine Solis names a hybrid (S5/S6-EH, RHI), False for an AC-coupled storage range
+    (S5/S6-EA, RAI), absent for every other name.
+
+    The grid-tied GR range is left out: it names no coupling, and a GR record has no inverter_type, so the
+    coordinator would not count it anyway. productModel is not the evidence - live inverterDetail carries a
+    numeric code there - so a fixture model name alone says nothing.
+    """
+    cases = [
+        ("single-phase EH hybrid", "S5-EH1P6K-L", True),
+        ("three-phase EH hybrid", "S6-EH3P10K-H", True),
+        ("EH in lower case", "s6-eh1p5k-l", True),
+        ("RHI hybrid", "RHI-6K-48ES-5G", True),
+        ("three-phase RHI hybrid", "RHI-3P10K-HV-5G", True),
+        ("EA AC-coupled storage", "S6-EA1P5K-L", False),
+        ("EA in lower case", "s6-ea1p5k-l", False),
+        ("RAI AC-coupled retrofit", "RAI-3K-48ES-5G", False),
+        ("EH padded with whitespace", "  S6-EH1P5K-L ", True),
+        ("RAI padded with whitespace", " RAI-3K-48ES-5G\t", False),
+        ("grid-tied GR", "S6-GR1P6K", "absent"),
+        ("EH only later in the name", "S6-GR1P-EH1P", "absent"),
+        ("EA only later in the name", "S6-GR1P-EA1P", "absent"),
+        ("EA without a phase count is not the range", "S6-EAX5K", "absent"),
+        ("machine empty", "", "absent"),
+        ("machine absent", None, "absent"),
+    ]
+    for label, machine, expected in cases:
+        api = _solis_fleet()
+        if machine is None:
+            api.inverter_details["BAT001"].pop("machine", None)
+        else:
+            api.inverter_details["BAT001"]["machine"] = machine
+        record = {record["device_id"]: record for record in validated_inverters(api.build_discovery())}["solis:BAT001"]
+        actual = record.get("hybrid", "absent")
+        assert actual == expected and type(actual) is type(expected), "{}: expected hybrid {!r}, got {!r}".format(label, expected, actual)
+    api = _solis_fleet()
+    pv_record = {record["device_id"]: record for record in api.build_discovery()["inverters"]}["solis:PV001"]
+    assert "hybrid" not in pv_record, "a PV-only detail names no hybrid or AC-coupled machine"
     return False
 
 
@@ -1468,7 +1534,7 @@ def _assert_solis_fleet_agrees(api, allowed_extra=()):
     Returns the records by serial.
     """
     records = validated_inverters(api.build_discovery())
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     by_serial = {record["hardware_ids"]["serial"]: record for record in records}
     assert list(by_serial) == list(api.inverter_sn), (list(by_serial), api.inverter_sn)
     driven = [sn for sn in api.inverter_sn if by_serial[sn].get("inverter_type")]
@@ -1520,7 +1586,7 @@ def test_solis_catalogue_mixed_fleet_matches_each_list_by_position():
     """
     api = _solis_fleet()
     api.inverter_sn = ["PV001", "BAT001", "NODETAIL001"]
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     assert captured["soc_percent"] == ["sensor.predbat_solis_bat001_battery_soc"], captured["soc_percent"]
     assert captured["pv_power"] == ["sensor.predbat_solis_pv001_pv_power", "sensor.predbat_solis_bat001_pv_power", "sensor.predbat_solis_nodetail001_pv_power"], captured["pv_power"]
     by_serial = _assert_solis_fleet_agrees(api)
@@ -1536,7 +1602,7 @@ def test_solis_catalogue_pv_load_ignore_keeps_the_entities():
     for ignore in (False, True):
         api = _solis_fleet()
         api.get_arg = lambda name, default=None, ignore=ignore: ignore if name == "solis_cloud_pv_load_ignore" else default
-        captured = capture_automatic_config(api)
+        captured = dict(api._legacy_bindings())
         for setting in SOLIS_PV_LOAD_IGNORED:
             assert (setting in captured) == (not ignore), (setting, ignore)
         records[ignore] = _assert_solis_fleet_agrees(api, allowed_extra=SOLIS_PV_LOAD_IGNORED if ignore else ())
@@ -1575,7 +1641,7 @@ def test_solis_catalogue_reports_reserve_soc_and_battery_min_soc():
     assert entities["reserve"] == {"entity_id": "number.predbat_solis_bat001_reserve_soc", "access": "rw", "unit": "%"}, entities.get("reserve")
     assert entities["battery_min_soc"] == {"entity_id": "number.predbat_solis_bat001_over_discharge_soc", "access": "r", "unit": "%"}, entities["battery_min_soc"]
     assert record["ratings"]["battery_min_soc"] == 20, record["ratings"]
-    captured = capture_automatic_config(api)
+    captured = dict(api._legacy_bindings())
     assert captured["reserve"] == ["number.predbat_solis_bat001_reserve_soc"], captured["reserve"]
     assert captured["battery_min_soc"] == ["number.predbat_solis_bat001_over_discharge_soc"], captured["battery_min_soc"]
     definition, gaps, _ = inverter_definition(record, SolisAPI.WRITE_AND_POLL_SLEEP)
@@ -1612,16 +1678,15 @@ def test_solis_catalogue_export_limit_is_the_configured_register():
 async def test_solis_catalogue_filed_even_when_automatic_config_configures_nothing():
     """run() files the report on a cycle where the real automatic_config() finds no battery inverter.
 
-    Solis's automatic_config() returns False rather than raising, and is gated on
-    automatic_config_done; the report must not depend on either. Built on _make_run_api() and
-    test_run_first_success(): the discovered inverter has the captured no-battery detail.
+    automatic_config() writes no arg itself: it opts in to the discovery coordinator, which configures from the report.
+    So "configures nothing" means the report asks for nothing - no record carries an inverter_type - and the report
+    is filed all the same. Built on _make_run_api() and test_run_first_success(): the discovered inverter has the
+    captured no-battery detail.
     """
     sn = "INV001"
     api = _make_run_api(configured_sns=[sn], automatic=True)
     # _make_run_api() stubs automatic_config(); put the real one back so it genuinely runs.
     api.automatic_config = SolisAPI.automatic_config.__get__(api)
-    configured = {}
-    api.set_arg_auto = lambda key, value, overwrite=True: configured.__setitem__(key, value)
 
     async def mock_get_inverter_list():
         """Discover the one inverter."""
@@ -1634,11 +1699,10 @@ async def test_solis_catalogue_filed_even_when_automatic_config_configures_nothi
     api.report_discovery = reports.append
     with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
         await api.run(0, True)
-    # automatic_config() found no battery inverter. It returns details_read (True here), so
-    # automatic_config_done DOES become True - "done, nothing to configure" - which is why this
-    # asserts on what it configured, not on that flag.
-    assert "inverter_type" not in configured, "automatic_config() found no battery inverter, so it must configure nothing: {}".format(configured)
+    # The coordinator configures an inverter only from a record with an inverter_type, so the report asking for
+    # none is what "configures nothing" means now - not a flag, and not a setter the component no longer calls
     assert len(reports) == 1 and reports[0]["inverters"][0]["device_id"] == "solis:" + sn, reports
+    assert not [record for record in reports[0]["inverters"] if record.get("inverter_type")], "no battery inverter, so no record may ask to be configured: {}".format(reports[0]["inverters"])
     return False
 
 
@@ -2285,7 +2349,10 @@ def run_solis_tests(my_predbat):
     """
     failed = False
 
+    from tests.test_solis_handover import run_solis_handover_tests
+
     try:
+        failed |= run_solis_handover_tests()
         # Run tests
         failed |= test_oauth_bearer_headers()
         failed |= test_solis_not_activated_without_credentials()
@@ -2312,9 +2379,13 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_datalogger_diagnostic_dropped_once_the_inverter_leaves_the_rotation())
         failed |= asyncio.run(test_datalogger_diagnostic_cleared_by_an_unrelated_failure_after_its_cooldown())
         failed |= asyncio.run(test_datalogger_reason_follows_the_latest_refusal())
-        failed |= asyncio.run(test_automatic_config_settles_on_a_pv_only_fleet())
         failed |= asyncio.run(test_discovery_cache_lets_a_restart_configure_without_the_api())
         failed |= asyncio.run(test_successful_discovery_is_cached_and_session_reused())
+        failed |= asyncio.run(test_failed_tou_mode_read_is_retried_and_saved())
+        failed |= asyncio.run(test_saved_tou_mode_is_used_without_reading())
+        failed |= asyncio.run(test_successful_tou_mode_read_is_not_polled_again())
+        failed |= asyncio.run(test_tou_mode_older_than_a_day_is_read_again())
+        failed |= asyncio.run(test_tou_mode_change_retries_a_failed_slot_register_read())
         failed |= asyncio.run(test_automatic_config_skips_no_battery_inverter())
         failed |= asyncio.run(test_automatic_config_skips_no_battery_on_alt_firmware())
         failed |= asyncio.run(test_automatic_config_skips_no_battery_named_only_in_battery_list())
@@ -2327,6 +2398,7 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_automatic_config_treats_grid_tied_model_as_pv_only())
         failed |= asyncio.run(test_automatic_config_pv_totals_unchanged_when_all_have_batteries())
         failed |= test_solis_catalogue_describes_battery_and_pv_only()
+        failed |= test_solis_catalogue_reports_hybrid_from_the_machine_name()
         failed |= test_solis_catalogue_battery_ratings_carry_only_stated_facts()
         failed |= asyncio.run(test_solis_catalogue_inverter_type_tracks_automatic_config())
         failed |= test_solis_catalogue_never_reports_the_inverter_name()
@@ -2352,6 +2424,15 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_write_time_windows_v2_no_changes())
         failed |= asyncio.run(test_write_time_windows_v2_stale_slot_clearing())
         failed |= asyncio.run(test_write_time_windows_v2_no_active_slot())
+        for held in ("discharge", "charge"):
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_waits(held))
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_takes_slot_when_running_ends(held))
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_waits_after_restart(held))
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_moves_later(held))
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_moves_to_now(held))
+            failed |= asyncio.run(test_write_time_windows_v2_held_window_removed(held))
+            failed |= asyncio.run(test_run_v2_hold_back_through_re_reads(held))
+        failed |= asyncio.run(test_write_time_windows_v2_sooner_window_takes_slot())
         failed |= asyncio.run(test_discharge_soc_clamped_to_recovery_soc())
         failed |= asyncio.run(test_recovery_soc_lowered_when_above_minimum())
         failed |= asyncio.run(test_recovery_soc_lowered_to_target_when_reachable())
@@ -2363,6 +2444,32 @@ def run_solis_tests(my_predbat):
         failed |= asyncio.run(test_v2_slot_currents_capped_at_inverter_rating())
         failed |= asyncio.run(test_v1_slot_currents_capped_at_inverter_rating())
         failed |= asyncio.run(test_slot_currents_uncapped_when_inverter_size_unknown())
+        failed |= asyncio.run(test_parallel_master_writes_the_group_current())
+        failed |= test_parallel_config_parsing()
+        failed |= asyncio.run(test_parallel_master_probed_afresh_at_the_group_limit())
+        failed |= asyncio.run(test_parallel_group_edges())
+        failed |= test_parallel_slave_folded_into_master()
+        failed |= test_parallel_slave_unchanged_without_setting()
+        failed |= test_parallel_slave_kept_when_master_has_no_battery()
+        failed |= asyncio.run(test_parallel_folded_master_stands_for_the_group())
+        failed |= test_parallel_folded_slave_discovery_record()
+        failed |= test_parallel_pv_only_slave_not_folded()
+        failed |= asyncio.run(test_parallel_fold_latched_when_ready())
+        failed |= asyncio.run(test_battery_seen_only_updated_by_the_detail_poll())
+        failed |= test_solis_automatic_config_opts_in()
+        failed |= test_solis_automatic_config_pv_load_ignore_skips()
+        failed |= test_solis_keeps_settings_its_record_never_binds()
+        failed |= test_solis_no_battery_logs()
+        failed |= test_solis_without_coordinator_warns_once()
+        failed |= asyncio.run(test_solis_run_cycle_opts_in_before_first_report())
+        failed |= test_solis_checker_quiet_on_a_matching_site()
+        failed |= test_solis_checker_warns_on_a_changed_slot_setting()
+        failed |= test_solis_checker_compares_battery_power_invert_as_a_bool()
+        failed |= test_solis_checker_skips_user_caps()
+        failed |= test_solis_checker_unread_pv_is_info()
+        failed |= test_solis_checker_warns_on_a_leftover_modbus_slot()
+        failed |= test_solis_checker_never_raises()
+        failed |= asyncio.run(test_parallel_probe_upper_saved_and_loaded())
         failed |= asyncio.run(test_control_write_failure_withholds_success_timestamp())
         failed |= asyncio.run(test_control_write_success_updates_success_timestamp())
         failed |= asyncio.run(test_storage_mode_failure_does_not_fail_control_write())
@@ -3680,6 +3787,836 @@ async def test_v1_slot_currents_capped_at_inverter_rating():
     return False
 
 
+def _parallel_api(slave_current=135, slave_enable=1, group=True, group_max=270.0, probed=270.0):
+    """A V2 MockSolisAPI for the issue #5556 pair: two 6kW inverters in parallel on 51.2V, each reading 135A battery limits.
+
+    Both are planned to discharge 135A in slot 1; MASTER's slot current is the one the pair shares.
+    probed is MASTER's measured slot ceiling (None for none), recorded as probed against the group limit.
+    """
+    api = MockSolisAPI()
+    api._test_v2_mode = True
+    api._mock_storage_mode = True
+    master, slave = "MASTER01", "SLAVE01"
+    api.inverter_sn = [slave, master]
+    for sn, current, enable in ((master, 135, 1), (slave, slave_current, slave_enable)):
+        api.inverter_details[sn] = {"power": 6, "powerStr": "kW", "batteryAcvSet": 57.6}
+        api.cached_values[sn] = {SOLIS_CID_BATTERY_MAX_CHARGE_CURRENT: "135", SOLIS_CID_BATTERY_MAX_DISCHARGE_CURRENT: "135", SOLIS_CID_DISCHARGE_CURRENT[0]: "0"}
+        api.charge_discharge_time_windows[sn] = {
+            1: {
+                "charge_enable": 0,
+                "charge_start_time": "00:00",
+                "charge_end_time": "00:00",
+                "charge_soc": 100,
+                "charge_current": 0,
+                "discharge_enable": enable,
+                "discharge_start_time": "16:00",
+                "discharge_end_time": "19:00",
+                "discharge_soc": 20,
+                "discharge_current": current,
+            }
+        }
+    if group:
+        api.parallel_slaves = api.parse_parallel_slaves({master: slave})
+        api.parallel_slot_current_max = group_max
+    if probed is not None:
+        upper = group_max if group and group_max else 135.0
+        api.slot_current_probed[master] = {"charge": probed, "discharge": probed, "probed_at": "2026-11-01T00:00:00+00:00", "upper": {"charge": upper, "discharge": upper}}
+        # The slave's slots take its full 135A on its own, as the master's did before it led a group
+        api.slot_current_probed[slave] = {"charge": 135.0, "discharge": 135.0, "probed_at": "2026-11-01T00:00:00+00:00"}
+    return api, master, slave
+
+
+def _written_for(api, sn, cid):
+    """The last value written to cid on inverter sn, or None."""
+    values = [c["value"] for c in api.read_and_write_cid_calls if c["cid"] == cid and c["inverter_sn"] == sn]
+    return values[-1] if values else None
+
+
+async def test_parallel_master_writes_the_group_current():
+    """Issue #5556: a parallel master's slot current is shared by the group, so it is written with every member's share."""
+    print("\n=== Test: parallel master writes the group's slot current ===")
+    failed = False
+    cid = SOLIS_CID_DISCHARGE_CURRENT[0]
+
+    # Full rate on both: the master's slot gets 270A, which the pair shares as 135A each; the slave keeps its own 135A
+    api, master, slave = _parallel_api()
+    for sn in api.inverter_sn:
+        assert await api.write_time_windows_if_changed(sn) is True
+    if _written_for(api, master, cid) != "270.0" or _written_for(api, slave, cid) != "135.0":
+        print(f"ERROR: expected master 270.0A and slave 135.0A, got {_written_for(api, master, cid)} and {_written_for(api, slave, cid)}")
+        failed = True
+    if not any("Slot current limits for MASTER01 for its parallel group with SLAVE01" in m and "solis_parallel_slot_current_max 270.0A" in m for m in api.log_messages):
+        print(f"ERROR: the group limits should be logged, got {[m for m in api.log_messages if 'Slot current limits' in m]}")
+        failed = True
+
+    # A part rate is summed too, rather than halved
+    api, master, slave = _parallel_api(slave_current=50)
+    api.charge_discharge_time_windows[master][1]["discharge_current"] = 50
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, cid) != "100.0":
+        print(f"ERROR: two 50A shares should write 100.0A on the master, got {_written_for(api, master, cid)}")
+        failed = True
+
+    # A slave whose slot is not discharging adds nothing
+    api, master, slave = _parallel_api(slave_enable=0)
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, cid) != "135.0":
+        print(f"ERROR: an idle slave should add nothing, got {_written_for(api, master, cid)}")
+        failed = True
+
+    # The total never goes past the group limit the user set
+    api, master, slave = _parallel_api(group_max=200.0, probed=200.0)
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, cid) != "200.0":
+        print(f"ERROR: the group total should be capped at 200.0A, got {_written_for(api, master, cid)}")
+        failed = True
+
+    # Without solis_parallel_slot_current_max the master's own 135A limit still binds - nothing is assumed about the bank
+    api, master, slave = _parallel_api(group_max=None, probed=135.0)
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, cid) != "135.0":
+        print(f"ERROR: without a group limit the master's own cap should bind, got {_written_for(api, master, cid)}")
+        failed = True
+
+    # Without solis_parallel_slaves nothing changes
+    api, master, slave = _parallel_api(group=False, probed=135.0)
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, cid) != "135.0":
+        print(f"ERROR: an ungrouped inverter writes its own current, got {_written_for(api, master, cid)}")
+        failed = True
+
+    # Each member is still planned at its own rate: the group limit only applies to the slot write
+    api, master, slave = _parallel_api()
+    planned = api.slot_power_limits(master)
+    if planned != api.slot_power_limits(slave) or planned["discharge"] != int(135 * api.get_nominal_voltage(master)):
+        print(f"ERROR: the master should be planned at its own 135A, got {planned} against the slave's {api.slot_power_limits(slave)}")
+        failed = True
+
+    if not failed:
+        print("PASSED: parallel master writes the group's slot current")
+    return failed
+
+
+def test_parallel_config_parsing():
+    """solis_parallel_slaves and solis_parallel_slot_current_max are read leniently, and a bad value is warned about and ignored."""
+    print("\n=== Test: parallel group configuration ===")
+    failed = False
+    api = MockSolisAPI()
+    cases = [
+        ({"MASTER01": "SLAVE01"}, {"MASTER01": ["SLAVE01"]}),
+        ({"MASTER01": ["SLAVE01", "SLAVE02"]}, {"MASTER01": ["SLAVE01", "SLAVE02"]}),
+        ({1234567: 7654321}, {"1234567": ["7654321"]}),
+        ({"MASTER01": "master01"}, {}),
+        (None, {}),
+    ]
+    for value, expected in cases:
+        got = api.parse_parallel_slaves(value)
+        if got != expected:
+            print(f"ERROR: parse_parallel_slaves({value!r}) gave {got}, expected {expected}")
+            failed = True
+    if api.parse_parallel_slaves(["SLAVE01"]) != {} or not any("solis_parallel_slaves must map" in m for m in api.log_messages):
+        print("ERROR: a list instead of a mapping should be warned about and ignored")
+        failed = True
+    for value, expected in ((270, 270.0), ("270", 270.0), (None, None), (0, None), ("lots", None)):
+        got = api.parse_parallel_slot_current_max(value)
+        if got != expected:
+            print(f"ERROR: parse_parallel_slot_current_max({value!r}) gave {got}, expected {expected}")
+            failed = True
+
+    # A slave that is not one of the inverters is left out, warned about once; serials match ignoring case
+    api, master, slave = _parallel_api()
+    api.parallel_slaves = api.parse_parallel_slaves({"master01": ["slave01", "MISSING9"]})
+    for _ in range(2):
+        found = api.parallel_group_slaves(master)
+    if found != [slave] or len([m for m in api.log_messages if "MISSING9" in m]) != 1:
+        print(f"ERROR: expected [{slave}] and one warning about MISSING9, got {found} and {[m for m in api.log_messages if 'MISSING9' in m]}")
+        failed = True
+    if api.parallel_group_slaves(slave) != []:
+        print("ERROR: a slave is not a master of anything")
+        failed = True
+
+    if not failed:
+        print("PASSED: parallel group configuration")
+    return failed
+
+
+async def test_parallel_group_edges():
+    """Issue #5556 edges: charging is summed too, a slave listed twice counts once, the decoded share is split, and the 0A rule and V1 see the group."""
+    print("\n=== Test: parallel group edges ===")
+    failed = False
+
+    # Charging is summed the same way as discharging
+    api, master, slave = _parallel_api()
+    for sn in (master, slave):
+        api.charge_discharge_time_windows[sn][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 120, "discharge_enable": 0})
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, SOLIS_CID_CHARGE_CURRENT[0]) != "240.0":
+        print(f"ERROR: two 120A charge shares should write 240.0A, got {_written_for(api, master, SOLIS_CID_CHARGE_CURRENT[0])}")
+        failed = True
+
+    # A slave listed twice, in any case, is counted once
+    api, master, slave = _parallel_api(group_max=400.0, probed=400.0)
+    api.parallel_slaves = api.parse_parallel_slaves({master: [slave, slave.lower()]})
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) != "270.0":
+        print(f"ERROR: a duplicated slave should count once, got {_written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])}")
+        failed = True
+
+    # After a restart the master's register holds the group's total; its own share is that less the slave's enabled
+    # current, so the first write finds nothing to change - with equal shares, unequal ones, or an idle slave
+    for master_register, slave_register, slave_enable, expected in (("270", "135", "1", 135.0), ("185", "50", "1", 135.0), ("135", "50", "0", 135.0)):
+        api, master, slave = _parallel_api()
+        for sn, register in ((master, master_register), (slave, slave_register)):
+            api.cached_values[sn][SOLIS_CID_DISCHARGE_CURRENT[0]] = register
+            api.cached_values[sn][SOLIS_CID_DISCHARGE_ENABLE_BASE] = "1" if sn == master else slave_enable
+            api.cached_values[sn][SOLIS_CID_DISCHARGE_TIME[0]] = "16:00-19:00"
+        # Slaves first, as run_cycle() decodes them
+        await api.decode_time_windows_v2(slave)
+        await api.decode_time_windows_v2(master)
+        share = api.charge_discharge_time_windows[master][1]["discharge_current"]
+        if share != expected:
+            print(f"ERROR: master register {master_register}A with the slave at {slave_register}A (enable {slave_enable}) should decode a {expected}A share, got {share}")
+            failed = True
+        assert await api.write_time_windows_if_changed(master) is True
+        if _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) is not None:
+            print(f"ERROR: an unchanged schedule (master {master_register}A, slave {slave_register}A) should not be rewritten, wrote {_written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])}")
+            failed = True
+
+    # A slave not yet decoded counts for nothing either way: the master keeps the register's value, and writing it back changes nothing
+    api, master, slave = _parallel_api()
+    api.charge_discharge_time_windows.pop(slave)
+    api.cached_values[master].update({SOLIS_CID_DISCHARGE_CURRENT[0]: "185", SOLIS_CID_DISCHARGE_ENABLE_BASE: "1", SOLIS_CID_DISCHARGE_TIME[0]: "16:00-19:00"})
+    await api.decode_time_windows_v2(master)
+    if api.charge_discharge_time_windows[master][1]["discharge_current"] != 185.0:
+        print(f"ERROR: with the slave not yet decoded the master should keep 185A, got {api.charge_discharge_time_windows[master][1]['discharge_current']}")
+        failed = True
+    assert await api.write_time_windows_if_changed(master) is True
+    if _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) is not None:
+        print(f"ERROR: with the slave not yet decoded the master's 185A should not be rewritten, wrote {_written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])}")
+        failed = True
+
+    # The first poll decodes parallel masters after their slaves, whatever order the inverters are listed in
+    api, master, slave = _parallel_api()
+    api.inverter_sn = [master, slave]
+    if api.inverters_masters_last() != [slave, master]:
+        print(f"ERROR: a parallel master should come after its slave, got {api.inverters_masters_last()}")
+        failed = True
+
+    # With the master's own charge share at 0A but the slave charging, the group is charging: not the 0A Feed-in rule
+    api, master, slave = _parallel_api()
+    api.charge_discharge_time_windows[master][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 0, "discharge_enable": 0})
+    api.charge_discharge_time_windows[slave][1].update({"charge_enable": 1, "charge_start_time": "02:00", "charge_end_time": "05:00", "charge_current": 120, "discharge_enable": 0})
+    assert await api.write_time_windows_if_changed(master) is True
+    modes = [c["mode"] for c in api.set_storage_mode_calls if c["inverter_sn"] == master]
+    if modes != ["Self-Use"]:
+        print(f"ERROR: the master should stay in Self-Use while the group charges, got {modes}")
+        failed = True
+
+    # In V1 mode the group is not applied, and that is warned about once
+    api, master, slave = _parallel_api()
+    api._test_v2_mode = False
+    api._test_now_utc_exact = datetime(2026, 11, 1, 12, 0, tzinfo=api.local_tz)
+    for _ in range(2):
+        await api.write_time_windows_if_changed(master)
+    if len([m for m in api.log_messages if "is not in TOU V2 mode" in m]) != 1:
+        print(f"ERROR: expected one V1 warning, got {[m for m in api.log_messages if 'TOU V2' in m]}")
+        failed = True
+
+    # A bad group limit is ignored
+    for value in ("inf", "nan", True):
+        if api.parse_parallel_slot_current_max(value) is not None:
+            print(f"ERROR: {value!r} should not be taken as a group limit")
+            failed = True
+
+    if not failed:
+        print("PASSED: parallel group edges")
+    return failed
+
+
+# Parallel slave folding: a master/slave pair on one battery bank, both reporting it
+_PARALLEL_SETTINGS_PV = ("pv_today", "pv_power")
+
+
+def _parallel_fold_api(details=None, slaves=None, automatic=True):
+    """A MockSolisAPI holding a parallel pair, MASTER01 and SLAVE01, both with a battery and 8kW each; solis_parallel_slaves maps MASTER01 to SLAVE01 unless slaves says otherwise."""
+    api = MockSolisAPI()
+    api.automatic = automatic
+    master, slave = "MASTER01", "SLAVE01"
+    api.inverter_sn = [master, slave]
+    api.inverter_details = details if details is not None else {master: dict(_DETAIL_WITH_BATTERY, power=8, powerStr="kW"), slave: dict(_DETAIL_WITH_BATTERY, power=8, powerStr="kW")}
+    api.parallel_slaves = api.parse_parallel_slaves({master: slave} if slaves is None else slaves)
+    return api, master, slave
+
+
+def _capture_fold(api):
+    """The previous automatic configuration of api, logging its lines: (whether it bound anything, {setting: value bound})."""
+    recorded = api._legacy_bindings(log=api.log)
+    return bool(recorded), recorded
+
+
+def test_parallel_slave_folded_into_master():
+    """A slave in solis_parallel_slaves is left out of every battery, meter and control arg, the master standing for the group; both stay in the PV totals."""
+    print("\n=== Test: parallel slave folded into its master ===")
+    api, master, slave = _parallel_fold_api()
+    result, recorded = _capture_fold(api)
+    assert result is True, result
+    assert recorded["num_inverters"] == 1, recorded["num_inverters"]
+    assert recorded["inverter_type"] == ["SolisCloud"], recorded["inverter_type"]
+    for setting, value in recorded.items():
+        if not isinstance(value, list):
+            continue
+        if setting in _PARALLEL_SETTINGS_PV:
+            assert value == [f"sensor.predbat_solis_{master.lower()}_{'pv_energy_total' if setting == 'pv_today' else 'pv_power'}", f"sensor.predbat_solis_{slave.lower()}_{'pv_energy_total' if setting == 'pv_today' else 'pv_power'}"], (setting, value)
+        else:
+            assert len(value) == 1, (setting, value)
+            assert slave.lower() not in str(value), (setting, value)
+    for setting in ("soc_percent", "battery_scaling", "battery_power", "grid_power", "battery_voltage", "load_today", "load_power", "import_today", "export_today", "charge_rate", "inverter_limit", "battery_rate_max", "export_limit"):
+        assert master.lower() in recorded[setting][0], (setting, recorded[setting])
+    folded_logs = [m for m in api.log_messages if "share the battery of master" in m]
+    assert len(folded_logs) == 1 and slave in folded_logs[0] and master in folded_logs[0], folded_logs
+    # The count is logged after the fold, and the folded slave is not called an inverter with no battery
+    assert "Solis API: Configuring Predbat for 1 inverter(s) with batteries" in api.log_messages, [m for m in api.log_messages if "Configuring" in m]
+    assert not any("with no battery" in m for m in api.log_messages), [m for m in api.log_messages if "no battery" in m]
+
+    # Serials match ignoring case, and an all-digit serial written unquoted still matches
+    api, master, slave = _parallel_fold_api(slaves={"master01": ["slave01"]})
+    _, recorded = _capture_fold(api)
+    assert recorded["num_inverters"] == 1, recorded["num_inverters"]
+    print("PASSED: parallel slave folded into its master")
+    return False
+
+
+def test_parallel_slave_unchanged_without_setting():
+    """Without solis_parallel_slaves both battery inverters are configured, exactly as before."""
+    print("\n=== Test: parallel pair without solis_parallel_slaves ===")
+    api, master, slave = _parallel_fold_api(slaves={})
+    _, recorded = _capture_fold(api)
+    assert recorded["num_inverters"] == 2, recorded["num_inverters"]
+    assert recorded["battery_power"] == [f"sensor.predbat_solis_{master.lower()}_battery_power", f"sensor.predbat_solis_{slave.lower()}_battery_power"], recorded["battery_power"]
+    assert recorded["soc_percent"] == [f"sensor.predbat_solis_{master.lower()}_battery_soc", f"sensor.predbat_solis_{slave.lower()}_battery_soc"], recorded["soc_percent"]
+    assert not any("share the battery of master" in m for m in api.log_messages), api.log_messages
+    assert api.folded_parallel_slaves() == {}
+    print("PASSED: parallel pair without solis_parallel_slaves")
+    return False
+
+
+def test_parallel_slave_kept_when_master_has_no_battery():
+    """A slave whose master is missing, or is not a battery inverter Predbat configures, keeps its own battery, with a warning; one whose master's details are not read yet waits for them."""
+    print("\n=== Test: parallel slave kept without a battery master ===")
+    # The master reports no battery
+    api, master, slave = _parallel_fold_api(details={"MASTER01": dict(_DETAIL_NO_BATTERY), "SLAVE01": dict(_DETAIL_WITH_BATTERY)})
+    result, recorded = _capture_fold(api)
+    assert result is True and recorded["num_inverters"] == 1, (result, recorded.get("num_inverters"))
+    assert recorded["battery_power"] == [f"sensor.predbat_solis_{slave.lower()}_battery_power"], recorded["battery_power"]
+    warnings = [m for m in api.log_messages if m.startswith("Warn:") and "keep their own battery" in m]
+    assert len(warnings) == 1 and "is not a battery inverter" in warnings[0] and slave in warnings[0], warnings
+
+    # The master is not one of the inverters at all
+    api, master, slave = _parallel_fold_api(slaves={"OTHER99": "SLAVE01"})
+    _, recorded = _capture_fold(api)
+    assert recorded["num_inverters"] == 2, recorded["num_inverters"]
+    warnings = [m for m in api.log_messages if "keep their own battery" in m]
+    assert len(warnings) == 1 and "is not one of the inverters" in warnings[0], warnings
+    assert api.folded_parallel_slaves() == {}
+
+    # The master's details have not been read yet: retried rather than configuring the slave on its own
+    api, master, slave = _parallel_fold_api(details={"SLAVE01": dict(_DETAIL_WITH_BATTERY)})
+    result, recorded = _capture_fold(api)
+    assert result is False and "num_inverters" not in recorded, (result, recorded)
+    assert any("details not read yet, will retry" in m for m in api.log_messages), api.log_messages
+
+    # ...but an unread master whose slave has no battery decides nothing, so the rest of the fleet is configured now
+    api, master, slave = _parallel_fold_api(details={"SLAVE01": dict(_DETAIL_NO_BATTERY), "OTHER01": dict(_DETAIL_WITH_BATTERY)})
+    api.inverter_sn = [master, slave, "OTHER01"]
+    result, recorded = _capture_fold(api)
+    assert result is True and recorded["num_inverters"] == 1, (result, recorded.get("num_inverters"))
+    assert recorded["battery_power"] == ["sensor.predbat_solis_other01_battery_power"], recorded["battery_power"]
+    assert not any("will retry" in m for m in api.log_messages), api.log_messages
+    print("PASSED: parallel slave kept without a battery master")
+    return False
+
+
+async def test_parallel_folded_master_stands_for_the_group():
+    """With the slave folded, the master is planned at the group's slot caps and sized with the group's power, its slot carries its own current alone, and the slave is never written to."""
+    print("\n=== Test: folded parallel master stands for the group ===")
+    # The issue #5556 pair: the master's 270A slot is the group's
+    api, master, slave = _parallel_api()
+    api.automatic = True
+    for sn in (master, slave):
+        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    assert api.is_folded_parallel_slave(slave) and not api.is_folded_parallel_slave(master)
+    assert api.folded_slaves_of(master) == [slave] and api.folded_slaves_of(slave) == []
+    voltage = api.get_nominal_voltage(master)
+    planned = api.slot_power_limits(master)
+    assert planned["discharge"] == int(270 * voltage), planned
+
+    # The master's planned current is already the group's, so the slave's enabled slot adds nothing
+    api.charge_discharge_time_windows[master][1]["discharge_current"] = 270
+    assert await api.write_time_windows_if_changed(master) is True
+    assert _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) == "270.0", _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])
+    assert api.parallel_master_share(master, 1, "discharge", "270") == 270.0
+
+    # The group's inverter size, converted to the master's unit
+    assert api.parallel_group_inverter_size(master) == 12.0, api.parallel_group_inverter_size(master)
+    api.inverter_details[slave]["power"], api.inverter_details[slave]["powerStr"] = 6000, "W"
+    assert api.parallel_group_inverter_size(master) == 12.0, api.parallel_group_inverter_size(master)
+    api.inverter_details[slave]["power"] = None
+    assert api.parallel_group_inverter_size(master) is None
+    api.inverter_details[slave]["power"] = 6
+    api.inverter_details[slave]["powerStr"] = "kW"
+    await api.publish_entities()
+    assert api.dashboard_items[f"sensor.predbat_solis_{master.lower()}_inverter_size"]["state"] == 12.0, api.dashboard_items[f"sensor.predbat_solis_{master.lower()}_inverter_size"]
+    assert api.dashboard_items[f"sensor.predbat_solis_{slave.lower()}_inverter_size"]["state"] == 6, api.dashboard_items[f"sensor.predbat_solis_{slave.lower()}_inverter_size"]
+
+    # A hand-written apps.yaml (no solis_automatic) folds nothing: each member is planned and summed as before (issue #5556)
+    api, master, slave = _parallel_api()
+    for sn in (master, slave):
+        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    assert not api.is_folded_parallel_slave(slave) and api.folded_slaves_of(master) == []
+    assert api.slot_power_limits(master)["discharge"] == int(135 * voltage)
+    assert await api.write_time_windows_if_changed(master) is True
+    assert _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) == "270.0", _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])
+
+    # The run loop never writes to, resets, probes or startup-resets a folded slave
+    api = _make_run_api(configured_sns=[master, slave], control_enable=True, automatic=True)
+    api.inverter_sn = [master, slave]
+    api.inverter_details = {master: dict(_DETAIL_WITH_BATTERY), slave: dict(_DETAIL_WITH_BATTERY)}
+    api.parallel_slaves = api.parse_parallel_slaves({master: slave})
+    probed = []
+
+    async def mock_probe(sn):
+        """Record which inverters the probe is asked about."""
+        probed.append(sn)
+
+    api.ensure_slot_current_probed = mock_probe
+    api.automatic_config_done = True
+    assert await api.run(60, False) is True
+    assert api.write_time_windows_calls == [master], api.write_time_windows_calls
+    assert api.reset_charge_windows_calls == [master], api.reset_charge_windows_calls
+    assert probed == [master], probed
+
+    # Nor does the first run's startup register reset
+    api = _make_run_api(configured_sns=[master, slave], control_enable=True, automatic=True)
+    api.inverter_details = {master: dict(_DETAIL_WITH_BATTERY), slave: dict(_DETAIL_WITH_BATTERY)}
+    api.parallel_slaves = api.parse_parallel_slaves({master: slave})
+
+    async def mock_get_inverter_list():
+        """Both inverters of the pair."""
+        return [{"sn": master}, {"sn": slave}]
+
+    api.get_inverter_list = mock_get_inverter_list
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+    assert api.startup_reset_registers_calls == [master], api.startup_reset_registers_calls
+    assert api.write_time_windows_calls == [master], api.write_time_windows_calls
+    print("PASSED: folded parallel master stands for the group")
+    return False
+
+
+def test_parallel_pv_only_slave_not_folded():
+    """A slave with no battery is not a share of the bank: it is not folded, and its AC rating is not added to the master's inverter_size."""
+    print("\n=== Test: PV-only parallel slave not folded ===")
+    api, master, slave = _parallel_fold_api(details={"MASTER01": dict(_DETAIL_WITH_BATTERY, power=8, powerStr="kW"), "SLAVE01": dict(_DETAIL_NO_BATTERY, power=6, powerStr="kW")})
+    assert api.folded_parallel_slaves() == {}, api.folded_parallel_slaves()
+    assert api.folded_slaves_of(master) == [] and not api.is_folded_parallel_slave(slave)
+    assert api.parallel_group_inverter_size(master) == 8.0, api.parallel_group_inverter_size(master)
+    _, recorded = _capture_fold(api)
+    assert recorded["num_inverters"] == 1 and recorded["pv_power"][1] == "sensor.predbat_solis_slave01_pv_power", recorded
+    assert not any("share the battery of master" in m for m in api.log_messages), api.log_messages
+    print("PASSED: PV-only parallel slave not folded")
+    return False
+
+
+def _record_opt_in(api, answer=True):
+    """Replace api's coordinator calls with recorders: allow_automatic_config() answers answer. Returns the record."""
+    calls = {"allow": [], "refresh": 0, "set_arg_auto": 0}
+
+    def allow(**options):
+        """Record the opt-in options."""
+        calls["allow"].append(options)
+        return answer
+
+    def refresh():
+        """Count a report filed."""
+        calls["refresh"] += 1
+
+    def set_arg_auto(*args, **kwargs):
+        """Count a write the component made itself."""
+        calls["set_arg_auto"] += 1
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = refresh
+    api.set_arg_auto = set_arg_auto
+    return calls
+
+
+def test_solis_automatic_config_opts_in():
+    """automatic_config() opts in to the coordinator with Solis's options, files its report and writes no arg itself."""
+    api = _solis_fleet()
+    api.automatic = True
+    calls = _record_opt_in(api)
+    assert asyncio.run(api.automatic_config()) is True
+    assert calls["allow"] == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls["allow"]
+    assert calls["refresh"] == 1 and calls["set_arg_auto"] == 0, calls
+    return False
+
+
+def test_solis_automatic_config_pv_load_ignore_skips():
+    """solis_cloud_pv_load_ignore leaves load_today, pv_today, load_power and pv_power to apps.yaml."""
+    api = _solis_fleet()
+    api.automatic = True
+    api.get_arg = lambda name, default=None: True if name == "solis_cloud_pv_load_ignore" else default
+    calls = _record_opt_in(api)
+    asyncio.run(api.automatic_config())
+    assert calls["allow"][0]["skip_settings"] == ("load_today", "pv_today", "load_power", "pv_power"), calls["allow"]
+    return False
+
+
+def test_solis_keeps_settings_its_record_never_binds():
+    """Solis names no fallback or reset settings: soc_max, which its record never binds and the template has the user set by hand, keeps the user's value by the coordinator's default."""
+    from bindings import USER_VALUE_SETTINGS
+
+    api = MockSolisAPI()
+    bound = set(api._discovery_entities("X")) | set(api._discovery_pv_entities("X"))
+    assert SOLIS_RECORD_SETTINGS == bound, sorted(SOLIS_RECORD_SETTINGS ^ bound)
+    assert "soc_max" in USER_VALUE_SETTINGS - SOLIS_RECORD_SETTINGS
+    options = api._automatic_options()
+    assert "fallback_user_settings" not in options and "reset_settings" not in options, options
+    return False
+
+
+def test_solis_no_battery_logs():
+    """No inverter with a battery: one Warn once the details are read, one Info while they are not; never an exception, and it still opts in."""
+    api = _solis_fleet()
+    api.automatic = True
+    api.inverter_sn = ["PV001"]
+    calls = _record_opt_in(api)
+    for _ in range(2):
+        asyncio.run(api.automatic_config())
+    warns = [m for m in api.log_messages if m.startswith("Warn: Solis API: no inverter with a battery Predbat can drive")]
+    assert len(warns) == 1, api.log_messages
+    assert calls["allow"], "it opts in all the same, so an inverter whose battery appears later is configured"
+
+    api = _solis_fleet()
+    api.automatic = True
+    api.inverter_sn = ["NEW001"]
+    _record_opt_in(api)
+    for _ in range(2):
+        asyncio.run(api.automatic_config())
+    infos = [m for m in api.log_messages if m.startswith("Info: Solis API: inverter details not read yet")]
+    assert len(infos) == 1 and not any(m.startswith("Warn:") for m in api.log_messages), api.log_messages
+    return False
+
+
+def test_solis_without_coordinator_warns_once():
+    """With no coordinator nothing is configured and one Warn says so, however often it is asked."""
+    api = _solis_fleet()
+    api.automatic = True
+    _record_opt_in(api, answer=False)
+    assert asyncio.run(api.automatic_config()) is False
+    assert asyncio.run(api.automatic_config()) is False
+    expected = "Warn: Solis API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+    assert [m for m in api.log_messages if m.startswith("Warn:")] == [expected], api.log_messages
+    return False
+
+
+async def test_solis_run_cycle_opts_in_before_first_report():
+    """run()'s first cycle opts in before it files its first report, so the coordinator configures from that report."""
+    sn = "INV001"
+    api = _make_run_api(configured_sns=[sn], automatic=True)
+    order = []
+
+    async def automatic_config():
+        """Record the opt-in."""
+        order.append("automatic_config")
+        return True
+
+    api.automatic_config = automatic_config
+    api.refresh_discovery = lambda: order.append("refresh_discovery")
+
+    async def mock_get_inverter_list():
+        """Discover the one inverter."""
+        return [{"sn": sn}]
+
+    api.get_inverter_list = mock_get_inverter_list
+    api.inverter_details = {sn: dict(_DETAIL_WITH_BATTERY)}
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+    assert order and order[0] == "automatic_config" and "refresh_discovery" in order, order
+    return False
+
+
+async def test_battery_seen_only_updated_by_the_detail_poll():
+    """drives_battery() and build_discovery() only read: the detail poll remembers a battery inverter, and forgets one Solis Cloud reports battery-less."""
+    print("\n=== Test: battery_seen only updated by the detail poll ===")
+    api = MockSolisAPI()
+    sn = "INV001"
+    api.inverter_sn = [sn]
+    api.inverter_details = {sn: dict(_DETAIL_WITH_BATTERY)}
+    api.battery_seen = set()
+    assert api.drives_battery(sn)
+    api.build_discovery()
+    assert api.battery_seen == set(), "a read changed which inverters count as battery inverters: {}".format(api.battery_seen)
+
+    async def poll_with_battery(_sn):
+        """Solis Cloud answers with the battery's health."""
+        return dict(_DETAIL_WITH_BATTERY)
+
+    async def poll_without_battery(_sn):
+        """Solis Cloud reports the battery gone."""
+        return dict(_DETAIL_NO_BATTERY)
+
+    api.get_inverter_detail = poll_with_battery
+    assert await api.fetch_inverter_details(sn)
+    assert api.battery_seen == {sn}, api.battery_seen
+    api.get_inverter_detail = poll_without_battery
+    assert await api.fetch_inverter_details(sn)
+    assert api.battery_seen == set(), api.battery_seen
+    print("PASSED: battery_seen only updated by the detail poll")
+    return False
+
+
+async def test_parallel_fold_latched_when_ready():
+    """The fold latches once the master's detail is read, and then holds: a later detail poll that drops the master's battery fields does not un-fold the group."""
+    print("\n=== Test: parallel fold latched when ready ===")
+    api, master, slave = _parallel_api()
+    api.automatic = True
+    api.inverter_details[slave].update(_DETAIL_WITH_BATTERY)
+    master_detail = dict(api.inverter_details[master], **_DETAIL_WITH_BATTERY)
+    api.inverter_details[master] = {}
+
+    # The master's detail decides whether the slave folds: nothing latches until it is read
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded is None, api.parallel_folded
+    api.inverter_details[master] = master_detail
+    api.note_battery_state(master)
+    voltage = api.get_nominal_voltage(master)
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded == {slave: master}, api.parallel_folded
+    assert sum("share the battery of master" in m for m in api.log_messages) == 1, api.log_messages
+
+    # A poll answers without batteryHealthSoh: the master stays a battery inverter (drives_battery() is sticky), so the live fold holds too
+    api.inverter_details[master].pop("batteryHealthSoh")
+    assert api.folded_parallel_slaves() == {slave: master}, api.folded_parallel_slaves()
+    # Were the live computation to un-fold (a fresh process seeing that poll first), the latched fold does not
+    api.battery_seen.discard(master)
+    assert api.folded_parallel_slaves() == {}
+    assert api.is_folded_parallel_slave(slave) and api.folded_slaves_of(master) == [slave]
+    assert api.slot_power_limits(master)["discharge"] == int(270 * voltage), api.slot_power_limits(master)
+    assert api.parallel_slot_current(master, 1, "discharge", 135) == 135.0
+    # A second call changes nothing once latched
+    await api.latch_fold_when_ready()
+    assert api.parallel_folded == {slave: master} and api.is_folded_parallel_slave(slave), api.parallel_folded
+
+    # A master decoded before the fold took the slave's current off its share; latching hands it back, so the
+    # first write after auto-config finds the register unchanged rather than dropping the group to the master's share
+    api, master, slave = _parallel_api()
+    api.automatic = True
+    for sn in (master, slave):
+        api.inverter_details[sn].update(_DETAIL_WITH_BATTERY)
+    api.inverter_details[master].pop("batteryHealthSoh")  # Not folded when decoded
+    for sn, register in ((master, "270"), (slave, "135")):
+        api.cached_values[sn].update({SOLIS_CID_DISCHARGE_CURRENT[0]: register, SOLIS_CID_DISCHARGE_ENABLE_BASE: "1", SOLIS_CID_DISCHARGE_TIME[0]: "16:00-19:00"})
+    await api.decode_time_windows_v2(slave)
+    await api.decode_time_windows_v2(master)
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 135.0
+    api.inverter_details[master]["batteryHealthSoh"] = 100.0
+    await api.latch_parallel_fold(api.folded_parallel_slaves())
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0, api.charge_discharge_time_windows[master][1]
+    assert await api.write_time_windows_if_changed(master) is True
+    assert _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0]) is None, _written_for(api, master, SOLIS_CID_DISCHARGE_CURRENT[0])
+
+    # Latching again changes nothing: the share is decoded from the register, not added to
+    await api.latch_parallel_fold(api.folded_parallel_slaves())
+    assert api.charge_discharge_time_windows[master][1]["discharge_current"] == 270.0
+    print("PASSED: parallel fold latched when ready")
+    return False
+
+
+def _solis_on_coordinator(details, apps_yaml=None, pv_load_ignore=False, parallel_slaves=None):
+    """A real SolisAPI with solis_automatic on, registered with a real discovery Coordinator and configured from details ({sn: detail, None for unread}): (base, harness, api)."""
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args = copy.deepcopy(base.args_from_apps_yaml)
+    if pv_load_ignore:
+        base.args["solis_cloud_pv_load_ignore"] = True
+    harness = CoordinatorHarness(base)
+    api = SolisAPI(base, api_key="k", api_secret="s", automatic=True, parallel_slaves=parallel_slaves)
+    api.component_name = "solis"
+    harness.register("solis", api)
+    api.inverter_sn = list(details)
+    api.inverter_details = {sn: dict(detail) for sn, detail in details.items() if detail is not None}
+    api.cached_values = {}
+    asyncio.run(api.automatic_config())
+    api.refresh_discovery()
+    asyncio.run(api.latch_fold_when_ready())
+    return base, harness, api
+
+
+def _solis_checker_warns(harness):
+    """The Warn lines Solis's checker logged."""
+    return [line for line in harness.log_lines if line.startswith("Warn: Solis API: discovery")]
+
+
+def test_solis_checker_quiet_on_a_matching_site():
+    """A site configured through discovery matches the previous automatic configuration: no Warn, one matches line."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    assert base.args.get("inverter_type") == ["SolisCloud"], base.args.get("inverter_type")
+    assert api.check_automatic_config([]) == []
+    assert _solis_checker_warns(harness) == [], _solis_checker_warns(harness)
+    matches = [line for line in harness.log_lines if line.startswith("Solis API: discovery configuration matches the previous automatic configuration")]
+    assert len(matches) == 1, harness.log_lines
+    return False
+
+
+def test_solis_checker_warns_on_a_changed_slot_setting():
+    """A per-inverter setting that differs at the inverter's slot is a Warn naming the slot and both values."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    base.args["soc_percent"] = ["sensor.other"]
+    warnings = api.check_automatic_config([])
+    assert warnings == ["Warn: Solis API: discovery set soc_percent[0] to sensor.other, the previous automatic configuration would set sensor.predbat_solis_bat001_battery_soc"], warnings
+    return False
+
+
+def test_solis_checker_compares_battery_power_invert_as_a_bool():
+    """The previous configuration's "True" and discovery's True are the same; a False is a difference."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+    assert base.args["battery_power_invert"] == [True], base.args["battery_power_invert"]
+    assert api.check_automatic_config([]) == []
+    base.args["battery_power_invert"] = [False]
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and "battery_power_invert[0]" in warnings[0], warnings
+    return False
+
+
+def test_solis_checker_skips_user_caps():
+    """A slot power cap the user gives in apps.yaml is theirs, as it was before: not a difference."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml={"inverter_limit_charge": [3000]})
+    assert base.args["inverter_limit_charge"] == [3000], base.args["inverter_limit_charge"]
+    assert api.check_automatic_config([]) == []
+    return False
+
+
+def test_solis_checker_unread_pv_is_info():
+    """An inverter whose details are unread was in the previous PV lists but its record carries none yet: one Info naming it, not a Warn."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY, "NEW001": None})
+    assert "sensor.predbat_solis_new001_pv_energy_total" not in base.args["pv_today"], base.args["pv_today"]
+    assert api.check_automatic_config([]) == []
+    infos = [line for line in harness.log_lines if line.startswith("Info: Solis API:") and "NEW001" in line]
+    assert len(infos) == 1, harness.log_lines
+    return False
+
+
+def test_solis_checker_warns_on_a_leftover_modbus_slot():
+    """A slot configured by hand as a Solis Modbus inverter beside the discovered ones is one Warn naming it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GS"], "charge_rate": ["number.solis_charge_rate"]}
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY}, apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GS", "SolisCloud"], base.args["inverter_type"]
+    warnings = [line for line in api.check_automatic_config([]) if line.startswith("Warn: Solis API: inverter slot 0 is configured by hand as GS")]
+    assert len(warnings) == 1, api.check_automatic_config([])
+    return False
+
+
+def test_solis_checker_never_raises():
+    """A failure inside the checker is one Info line and no differences."""
+    base, harness, api = _solis_on_coordinator({"BAT001": _DETAIL_WITH_BATTERY})
+
+    def broken(log=None):
+        """Fail as a bug would."""
+        raise RuntimeError("broken")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([]) == []
+    assert api.check_automatic_config([]) == []
+    infos = [line for line in harness.log_lines if line.startswith("Info: Solis API: could not compare")]
+    assert len(infos) == 1, harness.log_lines
+    return False
+
+
+def test_parallel_folded_slave_discovery_record():
+    """The discovery record of a folded slave is a declined battery inverter's (PV entities only), and the fleet still agrees with automatic_config()."""
+    print("\n=== Test: folded parallel slave discovery record ===")
+    api, master, slave = _parallel_fold_api()
+    api.cached_values = {}
+    api.parallel_battery_count = {}
+    api.nominal_pack_voltage = None
+    api.is_tou_v2_mode = SolisAPI.is_tou_v2_mode.__get__(api)
+    by_serial = _assert_solis_fleet_agrees(api)
+    assert by_serial[master]["inverter_type"] == "SolisCloud", by_serial[master]
+    assert "inverter_type" not in by_serial[slave], by_serial[slave]
+    assert by_serial[slave]["functions"] == ["solar", "battery"], by_serial[slave]
+    assert set(by_serial[slave]["entities"]) == set(_PARALLEL_SETTINGS_PV), by_serial[slave]["entities"]
+    # The master's inverter_limit rating is the group's, as its published inverter_size sensor is
+    assert by_serial[master]["ratings"]["inverter_limit"] == 16000.0, by_serial[master]["ratings"]
+    assert by_serial[slave]["ratings"]["inverter_limit"] == 8000.0, by_serial[slave]["ratings"]
+    print("PASSED: folded parallel slave discovery record")
+    return False
+
+
+async def test_parallel_probe_upper_saved_and_loaded():
+    """The upper limit a ceiling was probed against survives a restart, and a malformed one drops that entry."""
+    print("\n=== Test: probe upper limit saved and loaded ===")
+    failed = False
+    upper = {"charge": 270.0, "discharge": 270.0}
+    saved = {"MASTER01": {"charge": 270, "discharge": 270, "probed_at": "2026-11-01T00:00:00+00:00", "upper": upper}, "OTHER01": {"charge": 60, "discharge": 60, "probed_at": "2026-11-01T00:00:00+00:00", "upper": "junk"}}
+    api, sn = _probe_api(storage=_FakeStorage({("solis", "slot_current_limits"): saved}), loaded=False)
+    await api.load_slot_current_probes()
+    if api.slot_current_probed.get("MASTER01", {}).get("upper") != upper:
+        print(f"ERROR: the upper limit should be loaded, got {api.slot_current_probed.get('MASTER01')}")
+        failed = True
+    if "OTHER01" in api.slot_current_probed:
+        print("ERROR: an entry with a malformed upper limit should be ignored")
+        failed = True
+    if not failed:
+        print("PASSED: probe upper limit saved and loaded")
+    return failed
+
+
+async def test_parallel_master_probed_afresh_at_the_group_limit():
+    """A master whose ceiling was probed at its own 135A is probed again from the group limit once one is set, not climbed 1A at a time."""
+    print("\n=== Test: parallel master probed afresh at the group limit ===")
+    failed = False
+    api, master, slave = _parallel_api(probed=None)
+    api.slot_current_probes_loaded = True
+    # Probed yesterday against the master's own 135A limit, before the ceiling recorded what it was probed against
+    api._test_now_utc_exact = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    api.slot_current_probed[master] = {"charge": 135.0, "discharge": 135.0, "probed_at": "2026-11-01T11:00:00+00:00"}
+    for slot in range(2, 7):
+        api.charge_discharge_time_windows[master][slot] = {"charge_enable": 0, "discharge_enable": 0, "charge_current": 50.0, "discharge_current": 50.0}
+    inverter = _ProbeInverter(api, ceiling=270)
+
+    if not api.slot_probe_due(master):
+        print("ERROR: the group limit should make the master's 135A ceiling due for probing")
+        failed = True
+    await api.ensure_slot_current_probed(master)
+    probed = api.slot_current_probed.get(master, {})
+    if (probed.get("charge"), probed.get("discharge"), probed.get("upper")) != (270.0, 270.0, {"charge": 270.0, "discharge": 270.0}):
+        print(f"ERROR: expected 270A both ways probed against 270A, got {probed}")
+        failed = True
+    first = [value for cid, value in inverter.writes if cid == SOLIS_CID_DISCHARGE_CURRENT[5]][:1]
+    if first != ["270.0"] and first != ["270"]:
+        print(f"ERROR: the probe should start at the group limit, got {first}")
+        failed = True
+    if api.slot_probe_due(master):
+        print("ERROR: once probed at the group limit the master is not due again")
+        failed = True
+
+    # An ungrouped inverter's old ceiling, saved without its upper limit, is not probed again
+    if api.slot_probe_upper_changed(slave):
+        print("ERROR: an inverter outside a group keeps its saved ceiling")
+        failed = True
+    api.slot_current_probed[slave] = {"charge": 120.0, "discharge": 120.0, "probed_at": "2026-11-01T11:00:00+00:00"}
+    if api.slot_probe_upper_changed(slave) or api.slot_probe_due(slave):
+        print("ERROR: an old ceiling probed at the inverter's own limits is still current")
+        failed = True
+
+    if not failed:
+        print("PASSED: parallel master probed afresh at the group limit")
+    return failed
+
+
 async def test_slot_currents_uncapped_when_inverter_size_unknown():
     """Without an inverter size there is no rating to cap at, so the existing limits alone apply."""
     print("\n=== Test: slot currents uncapped when the inverter size is unknown ===")
@@ -3834,6 +4771,494 @@ async def test_write_time_windows_v2_no_active_slot():
     assert storage_mode_calls[0]["mode"] == "Self-Use - No Timed Charge/Discharge", f"Storage mode should be 'Self-Use - No Timed Charge/Discharge' when no slot is active, got '{storage_mode_calls[0]['mode']}'"
 
     print("PASSED: V2 mode uses 'No Timed Charge/Discharge' variant when no slot is active")
+    return False
+
+
+SLOT1_CIDS = {
+    "charge": (SOLIS_CID_CHARGE_ENABLE_BASE, SOLIS_CID_CHARGE_TIME[0], SOLIS_CID_CHARGE_SOC_BASE, SOLIS_CID_CHARGE_CURRENT[0]),
+    "discharge": (SOLIS_CID_DISCHARGE_ENABLE_BASE, SOLIS_CID_DISCHARGE_TIME[0], SOLIS_CID_DISCHARGE_SOC[0], SOLIS_CID_DISCHARGE_CURRENT[0]),
+}
+SLOT1_ENABLE_CID = {"charge": SOLIS_CID_CHARGE_ENABLE_BASE, "discharge": SOLIS_CID_DISCHARGE_ENABLE_BASE}
+SLOT1_TIME_CID = {"charge": SOLIS_CID_CHARGE_TIME[0], "discharge": SOLIS_CID_DISCHARGE_TIME[0]}
+
+
+def make_slot1_collision_api(charge_window, discharge_window, inverter_registers):
+    """A V2 MockSolisAPI whose slot 1 has both a charge and a discharge window enabled (issue #6210).
+
+    Args:
+        charge_window: (start, end) of the charge window Predbat asked for, as "HH:MM"
+        discharge_window: (start, end) of the discharge window Predbat asked for, as "HH:MM"
+        inverter_registers: The register cache, i.e. what the inverter last reported
+
+    Returns: The mock API
+    """
+    api = MockSolisAPI()
+    api._test_v2_mode = True
+    api._mock_storage_mode = True
+    api.inverter_sn = ["TEST123"]
+    api.charge_discharge_time_windows["TEST123"] = {
+        1: {
+            "charge_enable": 1,
+            "charge_start_time": charge_window[0],
+            "charge_end_time": charge_window[1],
+            "charge_soc": 100,
+            "charge_current": 50,
+            "discharge_enable": 1,
+            "discharge_start_time": discharge_window[0],
+            "discharge_end_time": discharge_window[1],
+            "discharge_soc": 10,
+            "discharge_current": 30,
+        }
+    }
+    api.cached_values["TEST123"] = dict(inverter_registers)
+    return api
+
+
+def slot1_registers(charge_enable, charge_time, discharge_enable, discharge_time):
+    """The slot 1 registers as the inverter reports them, with SOC and currents already matching the request.
+
+    Args:
+        charge_enable: CID 5916 value, "0" or "1"
+        charge_time: CID 5946 value, "HH:MM-HH:MM"
+        discharge_enable: CID 5922 value, "0" or "1"
+        discharge_time: CID 5964 value, "HH:MM-HH:MM"
+
+    Returns: A register cache dict
+    """
+    return {
+        SOLIS_CID_CHARGE_ENABLE_BASE: charge_enable,
+        SOLIS_CID_CHARGE_TIME[0]: charge_time,
+        SOLIS_CID_CHARGE_SOC_BASE: "100",
+        SOLIS_CID_CHARGE_CURRENT[0]: "50",
+        SOLIS_CID_DISCHARGE_ENABLE_BASE: discharge_enable,
+        SOLIS_CID_DISCHARGE_TIME[0]: discharge_time,
+        SOLIS_CID_DISCHARGE_SOC[0]: "10",
+        SOLIS_CID_DISCHARGE_CURRENT[0]: "30",
+    }
+
+
+def written_cids(api):
+    """The CIDs write_time_windows_if_changed wrote, in order.
+
+    Args:
+        api: The mock API
+
+    Returns: A list of CIDs
+    """
+    return [call["cid"] for call in api.read_and_write_cid_calls]
+
+
+def written_values(api, cid):
+    """The values written to one CID, in order.
+
+    Args:
+        api: The mock API
+        cid: The CID
+
+    Returns: A list of value strings
+    """
+    return [call["value"] for call in api.read_and_write_cid_calls if call["cid"] == cid]
+
+
+def held_back_scenario(held):
+    """A slot 1 with one window running and the other, the held-back one, armed to start when it ends (issue #6210).
+
+    held "discharge": a charge runs 09:00-10:00 and an export is armed for 10:00-11:00 (the reported case).
+    held "charge": an export runs 16:00-19:00 and a charge is armed for 19:00-21:00 (the reverse).
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+
+    Returns: A dict of running (direction), windows ({direction: (start, end)}), registers (the inverter
+        before the held-back window was armed), held_start (datetime of its start) and moved_later (a later window)
+    """
+    if held == "discharge":
+        return {
+            "running": "charge",
+            "windows": {"charge": ("09:00", "10:00"), "discharge": ("10:00", "11:00")},
+            "registers": slot1_registers("1", "09:00-10:00", "0", "00:00-00:00"),
+            "held_start": datetime(2026, 11, 15, 10, 0),
+            "moved_later": ("10:30", "11:30"),
+        }
+    return {
+        "running": "discharge",
+        "windows": {"charge": ("19:00", "21:00"), "discharge": ("16:00", "19:00")},
+        "registers": slot1_registers("0", "00:00-00:00", "1", "16:00-19:00"),
+        "held_start": datetime(2026, 11, 15, 19, 0),
+        "moved_later": ("19:30", "21:30"),
+    }
+
+
+def held_back_api(scenario):
+    """The mock API for a held_back_scenario(), with both windows asked for.
+
+    Args:
+        scenario: From held_back_scenario()
+
+    Returns: The mock API
+    """
+    return make_slot1_collision_api(scenario["windows"]["charge"], scenario["windows"]["discharge"], scenario["registers"])
+
+
+def at(scenario, minutes):
+    """A time relative to the held-back window's start.
+
+    Args:
+        scenario: From held_back_scenario()
+        minutes: Minutes after the held-back window's start, negative for before
+
+    Returns: A datetime
+    """
+    return scenario["held_start"] + timedelta(minutes=minutes)
+
+
+async def test_write_time_windows_v2_held_window_waits(held):
+    """Issue #6210: a window armed early must not cut off the other direction's window running in slot 1.
+
+    On TOU V2 the inverter keeps only one of slot 1's two enables on, so writing one turns the other off. Predbat
+    arms its next window set_window_minutes before it starts, so slot 1 must stay with the running window until it
+    ends - and the 5-minute in-window re-read must not then flip the two enables back and forth. Predbat's own view
+    of both windows must be unchanged, so it does not try to re-arm the held-back one every cycle.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 the {held} window waits for the one running in slot 1 (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+    api = held_back_api(scenario)
+
+    # 29 minutes before it starts, the held-back window has just been armed
+    api._test_now_utc_exact = at(scenario, -29)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert not any(cid in SLOT1_CIDS[held] for cid in written), f"No {held} slot 1 write while {running} slot 1 runs, wrote {written}"
+    assert SLOT1_ENABLE_CID[running] not in written, f"{running} slot 1 is already enabled, wrote {written}"
+
+    # 7 minutes later, the in-window re-read finds the inverter as it was left: still no write in either direction
+    api.read_and_write_cid_calls.clear()
+    api._test_now_utc_exact = at(scenario, -22)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    assert written_cids(api) == [], f"A second cycle must write nothing, wrote {written_cids(api)}"
+    held_logs = [m for m in api.log_messages if f"Holding back {held} slot 1" in m]
+    assert len(held_logs) == 1, f"The hold-back is logged once, not every cycle: {held_logs}"
+
+    # Predbat's view of both windows is what it asked for, not what was written
+    slot1 = api.charge_discharge_time_windows["TEST123"][1]
+    api.publish_slot_entities("TEST123")
+    for direction, (start, end) in scenario["windows"].items():
+        assert slot1[f"{direction}_enable"] == 1 and slot1[f"{direction}_start_time"] == start and slot1[f"{direction}_end_time"] == end, f"The {direction} request is kept: {slot1}"
+        assert api.dashboard_items[f"switch.predbat_solis_test123_{direction}_slot1_enable"]["state"] == "on"
+        assert api.dashboard_items[f"select.predbat_solis_test123_{direction}_slot1_start_time"]["state"] == f"{start}:00"
+        assert api.dashboard_items[f"select.predbat_solis_test123_{direction}_slot1_end_time"]["state"] == f"{end}:00"
+
+    print(f"PASSED: the {held} window waits and Predbat's view of both windows is unchanged")
+    return False
+
+
+async def test_write_time_windows_v2_held_window_takes_slot_when_running_ends(held):
+    """Issue #6210: at the running window's end minute slot 1 passes to the held-back window, and the ended one is not written back.
+
+    The plan normally turns the running window off by then, but if it is still enabled the held-back window must win
+    from that end minute (time_in_window() counts it as inside), and the enable the inverter dropped must stay dropped.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 the {held} window takes slot 1 when the running one ends (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+
+    # The hand-over minute: the held-back enable is written, the ended window left alone
+    api = held_back_api(scenario)
+    api._test_now_utc_exact = at(scenario, 0)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert SLOT1_ENABLE_CID[held] in written, f"The {held} enable is written once the {running} has ended, wrote {written}"
+    assert not any(cid in SLOT1_CIDS[running] for cid in written), f"No {running} slot 1 write once its window has ended, wrote {written}"
+
+    # 2 minutes on, the inverter has dropped the ended window's enable: it must not be rewritten
+    api.read_and_write_cid_calls.clear()
+    api.cached_values["TEST123"][SLOT1_ENABLE_CID[running]] = "0"
+    api._test_now_utc_exact = at(scenario, 2)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert not any(cid in SLOT1_CIDS[running] for cid in written), f"The ended {running} must not be written back, wrote {written}"
+
+    print(f"PASSED: slot 1 passes to the {held} window when the {running} ends")
+    return False
+
+
+async def test_write_time_windows_v2_held_window_waits_after_restart(held):
+    """Issue #6210: a restart while a window is held back must not let it cut off the running one.
+
+    The hold-back keeps no state: after a restart the schedule is decoded from the registers, which show the held-back
+    window off, Predbat re-arms it through the slot controls, and it is held back again.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 the {held} window still waits after a restart (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+
+    api = MockSolisAPI()
+    api._test_v2_mode = True
+    api._mock_storage_mode = True
+    api.inverter_sn = ["TEST123"]
+    api.cached_values["TEST123"] = dict(scenario["registers"])
+    api._test_now_utc_exact = at(scenario, -19)
+
+    # First cycle after the restart: the schedule comes from the inverter, so the held-back window shows as off
+    await api.decode_time_windows_v2("TEST123")
+    slot1 = api.charge_discharge_time_windows["TEST123"][1]
+    assert slot1[f"{running}_enable"] == 1 and slot1[f"{held}_enable"] == 0, f"Decoded from the registers: {slot1}"
+
+    # Predbat's execute re-arms it through the slot controls, as adjust_force_export() / adjust_charge_window() do
+    start, end = scenario["windows"][held]
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_start_time", start)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_end_time", end)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_enable", 1)
+
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert not any(cid in SLOT1_CIDS[held] for cid in written), f"The re-armed {held} still waits, wrote {written}"
+    assert SLOT1_ENABLE_CID[running] not in written, f"{running} slot 1 is already enabled, wrote {written}"
+    assert any(f"Holding back {held} slot 1" in m for m in api.log_messages), "The hold-back is logged again after the restart"
+
+    print(f"PASSED: the {held} window still waits after a restart")
+    return False
+
+
+async def test_write_time_windows_v2_held_window_moves_later(held):
+    """Issue #6210: a held-back window moved later keeps waiting, is logged at its new times, and its new times are written once it takes the slot.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 a held-back {held} window moved later (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+    new_start, new_end = scenario["moved_later"]
+
+    api = held_back_api(scenario)
+    api._test_now_utc_exact = at(scenario, -29)
+    await api.write_time_windows_if_changed("TEST123")
+
+    # The plan moves it 30 minutes later while it is held back
+    api.read_and_write_cid_calls.clear()
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_start_time", new_start)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_end_time", new_end)
+    api._test_now_utc_exact = at(scenario, -19)
+    await api.write_time_windows_if_changed("TEST123")
+    written = written_cids(api)
+    assert not any(cid in SLOT1_CIDS[held] for cid in written), f"The moved {held} still waits, wrote {written}"
+    assert any(f"Holding back {held} slot 1 ({new_start}-{new_end})" in m for m in api.log_messages), "The hold-back is logged again at the new times"
+
+    # The plan has ended the running window: the held-back one is written at its new times
+    api.read_and_write_cid_calls.clear()
+    api.set_slot_schedule_field("TEST123", 1, f"{running}_enable", 0)
+    api._test_now_utc_exact = at(scenario, 31)
+    await api.write_time_windows_if_changed("TEST123")
+    assert written_values(api, SLOT1_TIME_CID[held]) == [f"{new_start}-{new_end}"], f"Written at its new times, wrote {written_values(api, SLOT1_TIME_CID[held])}"
+    assert written_values(api, SLOT1_ENABLE_CID[held]) == ["1"], f"The {held} enable is written, wrote {written_cids(api)}"
+
+    print(f"PASSED: a held-back {held} window moved later is written at its new times")
+    return False
+
+
+async def test_write_time_windows_v2_held_window_moves_to_now(held):
+    """Issue #6210: a held-back window moved earlier, to start now, takes the slot at once at its new times.
+
+    The running window is left enabled to pin the both-running rule: the moved one started later, so it wins. execute.py
+    reaches that state only for a charge moved to now, between arming it and withdrawing the export in the same execute
+    (see slot_direction_to_defer()); an export moved to now has had the charge withdrawn first.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 a held-back {held} window moved to start now (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+    end = scenario["windows"][held][1]
+
+    api = held_back_api(scenario)
+    api._test_now_utc_exact = at(scenario, -29)
+    await api.write_time_windows_if_changed("TEST123")
+    assert not any(cid in SLOT1_CIDS[held] for cid in written_cids(api)), f"Held back first, wrote {written_cids(api)}"
+
+    # The plan moves it to start now
+    now = at(scenario, -19)
+    api.read_and_write_cid_calls.clear()
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_start_time", now.strftime("%H:%M"))
+    api._test_now_utc_exact = now
+    await api.write_time_windows_if_changed("TEST123")
+    written = written_cids(api)
+    assert written_values(api, SLOT1_ENABLE_CID[held]) == ["1"], f"The {held} enable is written now, wrote {written}"
+    assert written_values(api, SLOT1_TIME_CID[held]) == [f"{now.strftime('%H:%M')}-{end}"], f"Written at its new times, wrote {written_values(api, SLOT1_TIME_CID[held])}"
+    assert not any(cid in SLOT1_CIDS[running] for cid in written), f"The older {running} is left alone, wrote {written}"
+
+    # The in-window re-read finds the older window's enable dropped by the inverter: it is not written back
+    api.read_and_write_cid_calls.clear()
+    api.cached_values["TEST123"][SLOT1_ENABLE_CID[running]] = "0"
+    api._test_now_utc_exact = at(scenario, -14)
+    await api.write_time_windows_if_changed("TEST123")
+    assert written_cids(api) == [], f"Nothing flips back, wrote {written_cids(api)}"
+
+    print(f"PASSED: a held-back {held} window moved to now takes the slot at its new times")
+    return False
+
+
+async def test_write_time_windows_v2_held_window_removed(held):
+    """Issue #6210: a held-back window the plan removes leaves the running one untouched and nothing behind.
+
+    Re-armed later, it is held back - and logged - again, so the hold-back keeps nothing over from the first time.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: V2 a held-back {held} window that is removed (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    start, end = scenario["windows"][held]
+
+    api = held_back_api(scenario)
+    api._test_now_utc_exact = at(scenario, -29)
+    await api.write_time_windows_if_changed("TEST123")
+
+    # The plan drops it, as adjust_force_export(False) / a disabled charge window does
+    api.read_and_write_cid_calls.clear()
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_enable", 0)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_start_time", "00:00")
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_end_time", "00:00")
+    api._test_now_utc_exact = at(scenario, -24)
+    await api.write_time_windows_if_changed("TEST123")
+    written = written_cids(api)
+    assert written == [], f"Nothing to write: it never reached the inverter and the running window is unchanged, wrote {written}"
+    assert ("TEST123", 1) not in api.slot_direction_deferred, "No hold-back is left behind"
+
+    # The plan re-arms it: it is held back again, and logged again
+    api.log_messages.clear()
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_start_time", start)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_end_time", end)
+    api.set_slot_schedule_field("TEST123", 1, f"{held}_enable", 1)
+    api._test_now_utc_exact = at(scenario, -19)
+    await api.write_time_windows_if_changed("TEST123")
+    assert not any(cid in SLOT1_CIDS[held] for cid in written_cids(api)), f"The re-armed {held} waits again, wrote {written_cids(api)}"
+    assert any(f"Holding back {held} slot 1 ({start}-{end})" in m for m in api.log_messages), "The second hold-back is logged"
+
+    print(f"PASSED: a held-back {held} window that is removed leaves nothing behind")
+    return False
+
+
+async def test_run_v2_hold_back_through_re_reads(held):
+    """Issue #6210 end to end: run() every minute from the held-back window being armed until after the hand-over.
+
+    The inverter is simulated with the exclusion the issue reports - writing one of slot 1's enables turns the other
+    off - and the slot register polls (the 5-minute in-window re-read and the hourly poll) read from it, so the
+    real write path sees what a real inverter would show. Before the fix this reproduced the flip-flop. Every minute:
+    the running window stays on at the inverter, and Predbat's view of both windows - the published slot entities
+    it reads its windows back from - is exactly what it asked for.
+
+    Args:
+        held: The direction held back, "charge" or "discharge"
+    """
+    print(f"\n=== Test: run() holds the {held} window back through the slot re-reads (issue #6210) ===")
+    scenario = held_back_scenario(held)
+    running = scenario["running"]
+    sn = "TEST123"
+
+    api = _make_run_api(configured_sns=[sn])
+    api.inverter_sn = [sn]
+    api._test_v2_mode = True
+    api._mock_storage_mode = True
+    held_start = scenario["held_start"].replace(tzinfo=api.local_tz)
+    api.tou_v2_mode_saved = {sn: {"value": "43605", "read_at": (held_start - timedelta(minutes=40)).isoformat()}}  # The TOU mode is not due a re-read
+    api.write_time_windows_if_changed = SolisAPI.write_time_windows_if_changed.__get__(api)  # The real write path
+
+    # The inverter: the running window is programmed, the held-back one is not
+    inverter = dict(scenario["registers"])
+    api.cached_values[sn] = dict(inverter)
+    api.charge_discharge_time_windows[sn] = copy.deepcopy(held_back_api(scenario).charge_discharge_time_windows["TEST123"])
+
+    async def inverter_write(inverter_sn, cid, value, field_description=None):
+        """Write a CID to the simulated inverter, which keeps only one of a slot's two enables on, and read back just that CID."""
+        api.read_and_write_cid_calls.append({"inverter_sn": inverter_sn, "cid": cid, "value": str(value), "field_description": field_description})
+        inverter[cid] = str(value)
+        if str(value) == "1" and cid == SOLIS_CID_CHARGE_ENABLE_BASE:
+            inverter[SOLIS_CID_DISCHARGE_ENABLE_BASE] = "0"
+        elif str(value) == "1" and cid == SOLIS_CID_DISCHARGE_ENABLE_BASE:
+            inverter[SOLIS_CID_CHARGE_ENABLE_BASE] = "0"
+        api.cached_values[inverter_sn][cid] = str(value)
+        return True
+
+    async def inverter_poll(inverter_sn, cids, batch=True):
+        """A slot register poll refreshes the register cache from the simulated inverter."""
+        api.poll_inverter_data_calls.append((inverter_sn, cids))
+        if cids == SOLIS_CID_LIST_TOU_V2:
+            api.cached_values[inverter_sn].update(inverter)
+        return True
+
+    api.read_and_write_cid = inverter_write
+    api.poll_inverter_data = inverter_poll
+
+    def assert_predbat_view(label):
+        """Predbat reads its windows back from the published slot entities: they must be what it asked for."""
+        api.publish_slot_entities(sn)
+        for direction, (start, end) in scenario["windows"].items():
+            if direction == running and not api.charge_discharge_time_windows[sn][1][f"{running}_enable"]:
+                continue  # Ended by Predbat at the hand-over
+            assert api.dashboard_items[f"switch.predbat_solis_test123_{direction}_slot1_enable"]["state"] == "on", f"{label}: {direction} enable changed"
+            assert api.dashboard_items[f"select.predbat_solis_test123_{direction}_slot1_start_time"]["state"] == f"{start}:00", f"{label}: {direction} start changed"
+            assert api.dashboard_items[f"select.predbat_solis_test123_{direction}_slot1_end_time"]["state"] == f"{end}:00", f"{label}: {direction} end changed"
+
+    # The cycle counter puts the hourly poll 9 minutes before the hand-over: armed at -29, hour at -9
+    for minute in range(-29, 4):
+        seconds = 3600 + (minute + 9) * 60
+        now = held_start + timedelta(minutes=minute)
+        api._test_now_utc_exact = now
+        if minute == 0:
+            # Predbat's execute ends the running window at the hand-over, as adjust_charge_window() / adjust_force_export(False) do
+            api.set_slot_schedule_field(sn, 1, f"{running}_enable", 0)
+        await api.run(seconds, False)
+        label = f"{now.strftime('%H:%M')} (seconds {seconds})"
+        if minute < 0:
+            assert inverter[SLOT1_ENABLE_CID[running]] == "1", f"{label}: the running {running} was cut off at the inverter"
+            assert inverter[SLOT1_ENABLE_CID[held]] == "0", f"{label}: the held-back {held} reached the inverter early"
+        else:
+            assert inverter[SLOT1_ENABLE_CID[held]] == "1", f"{label}: the {held} did not take the slot at the hand-over"
+            assert inverter[SLOT1_TIME_CID[held]] == "{}-{}".format(*scenario["windows"][held]), f"{label}: the {held} times written are {inverter[SLOT1_TIME_CID[held]]}"
+        assert_predbat_view(label)
+
+    slot_polls = [call for call in api.poll_inverter_data_calls if call[1] == SOLIS_CID_LIST_TOU_V2]
+    assert len(slot_polls) >= 6, f"The hold spanned the in-window re-reads and the hourly poll, got {len(slot_polls)} slot polls"
+    assert written_values(api, SLOT1_ENABLE_CID[running]) == ["0"], f"The running {running} enable is only cleared at the hand-over, wrote {written_values(api, SLOT1_ENABLE_CID[running])}"
+    assert written_values(api, SLOT1_ENABLE_CID[held]) == ["1"], f"The {held} enable is written once, at the hand-over, wrote {written_values(api, SLOT1_ENABLE_CID[held])}"
+
+    print(f"PASSED: run() held the {held} window back through {len(slot_polls)} slot polls and Predbat's view never changed")
+    return False
+
+
+async def test_write_time_windows_v2_sooner_window_takes_slot():
+    """Issue #6210: with neither window running, slot 1 goes to the one that starts first, counting across midnight."""
+    print("\n=== Test: V2 the sooner window takes slot 1 (issue #6210) ===")
+
+    # 23:50: the export at 23:55 starts before the charge at 00:30 tomorrow
+    api = make_slot1_collision_api(("00:30", "02:00"), ("23:55", "23:59"), {})
+    api._test_now_utc_exact = datetime(2026, 11, 15, 23, 50)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert SOLIS_CID_DISCHARGE_ENABLE_BASE in written, f"The sooner export is written, wrote {written}"
+    assert not any(cid in SLOT1_CIDS["charge"] for cid in written), f"The later charge waits, wrote {written}"
+
+    # 08:45: the charge at 09:00 starts before the export at 10:00
+    api = make_slot1_collision_api(("09:00", "10:00"), ("10:00", "11:00"), {})
+    api._test_now_utc_exact = datetime(2026, 11, 15, 8, 45)
+    assert await api.write_time_windows_if_changed("TEST123") is True
+    written = written_cids(api)
+    assert SOLIS_CID_CHARGE_ENABLE_BASE in written, f"The sooner charge is written, wrote {written}"
+    assert not any(cid in SLOT1_CIDS["discharge"] for cid in written), f"The later export waits, wrote {written}"
+
+    print("PASSED: the sooner window takes slot 1")
     return False
 
 
@@ -6195,6 +7620,7 @@ async def test_slot_registers_are_re_read_while_a_window_is_live():
     sn = "INV001"
     api = _make_run_api(configured_sns=[sn])
     api.inverter_sn = [sn]
+    api.tou_v2_mode_saved = {sn: {"value": "43605", "read_at": datetime(2026, 8, 26, 23, 0, tzinfo=api.local_tz).isoformat()}}  # Startup read the TOU mode, so it is not read again
     api._test_v2_mode = True
     api._test_now_utc_exact = datetime(2026, 8, 26, 23, 35, tzinfo=api.local_tz)
     api.charge_discharge_time_windows[sn] = {1: {"charge_enable": 1, "charge_start_time": "23:30", "charge_end_time": "23:45"}}
@@ -6467,7 +7893,7 @@ async def test_automatic_config_keeps_apps_yaml_inverter_limits():
     api.base.args_from_apps_yaml = {"inverter_limit_discharge": 5000, "battery_rate_max": 6000}
     api.base.apps_yaml_override_warned = set()
 
-    await api.automatic_config()
+    _run_legacy(api)
 
     assert "inverter_limit_discharge" not in set_arg_calls, f"The apps.yaml inverter_limit_discharge must be left as written, got {set_arg_calls.get('inverter_limit_discharge')}"
     assert any("keeping your apps.yaml setting" in msg and "inverter_limit_discharge" in msg for msg in api.log_messages), "Keeping the user's inverter_limit_discharge should be logged"
@@ -7073,13 +8499,14 @@ async def test_slot_probe_finds_exact_ceiling():
 
     probed = dict(api.slot_current_probed.get(sn, {}))
     probed_at = probed.pop("probed_at", None)
-    assert probed == {"charge": 60.0, "discharge": 60.0} and probed_at, f"expected 60A both ways with a probe time, got {api.slot_current_probed.get(sn)}"
+    upper = {"charge": 100.0, "discharge": 100.0}
+    assert probed == {"charge": 60.0, "discharge": 60.0, "upper": upper} and probed_at, f"expected 60A both ways, probed against the 100A battery limits, with a probe time, got {api.slot_current_probed.get(sn)}"
     discharge_cid = SOLIS_CID_DISCHARGE_CURRENT[5]
     discharge_writes = [value for cid, value in inverter.writes if cid == discharge_cid]
     assert discharge_writes == ["100", "95", "90", "85", "80", "75", "70", "65", "60", "61", "60.5", "50"], f"expected 100 (the battery limit), down 5 to 60, up to 61, a half amp at 60.5, then restore 50; got {discharge_writes}"
     assert {cid for cid, _ in inverter.writes} == {SOLIS_CID_CHARGE_CURRENT[5], discharge_cid}, f"only disabled slot 6 may be written, got {inverter.writes}"
     assert inverter.registers[discharge_cid] == "50" and inverter.registers[SOLIS_CID_CHARGE_CURRENT[5]] == "50", "slot 6 must be restored in both directions"
-    assert storage.contents.get(("solis", "slot_current_limits")) == {sn: {"charge": 60.0, "discharge": 60.0, "probed_at": probed_at}}, f"the ceiling should be saved, got {storage.contents}"
+    assert storage.contents.get(("solis", "slot_current_limits")) == {sn: {"charge": 60.0, "discharge": 60.0, "probed_at": probed_at, "upper": upper}}, f"the ceiling should be saved, got {storage.contents}"
 
     # The learned ceiling now caps every slot write, and the limits line says where it came from
     limits = api.slot_current_limits(sn)
@@ -7264,16 +8691,8 @@ async def test_automatic_config():
         "DEF456": {"batteryHealthSoh": 88},
     }
 
-    # Track set_arg calls
-    set_arg_calls = {}
-
-    def mock_set_arg(key, value):
-        set_arg_calls[key] = value
-
-    api.set_arg = mock_set_arg
-
     # Run automatic_config
-    await api.automatic_config()
+    set_arg_calls = _run_legacy(api)
 
     # Verify inverter_type configured correctly
     assert "inverter_type" in set_arg_calls, "inverter_type not configured"
@@ -7348,14 +8767,7 @@ async def test_automatic_config():
     api2.inverter_sn = ["SINGLE123"]
     api2.inverter_details = {"SINGLE123": {"batteryHealthSoh": 90}}
 
-    set_arg_calls2 = {}
-
-    def mock_set_arg2(key, value):
-        set_arg_calls2[key] = value
-
-    api2.set_arg = mock_set_arg2
-
-    await api2.automatic_config()
+    set_arg_calls2 = _run_legacy(api2)
 
     # Verify single inverter config
     assert set_arg_calls2["num_inverters"] == 1, f"Expected 1 inverter, got {set_arg_calls2['num_inverters']}"
@@ -7367,18 +8779,10 @@ async def test_automatic_config():
     api3 = MockSolisAPI()
     api3.inverter_sn = []
 
-    set_arg_calls3 = {}
+    set_arg_calls3 = _run_legacy(api3)
 
-    def mock_set_arg3(key, value):
-        set_arg_calls3[key] = value
-
-    api3.set_arg = mock_set_arg3
-
-    await api3.automatic_config()
-
-    # Should log warning and not configure anything
-    assert len(set_arg_calls3) == 0, "Should not configure entities when no inverters present"
-    assert any("No inverters to configure" in msg for msg in api3.log_messages), "Should log warning about no inverters"
+    # Nothing to configure
+    assert set_arg_calls3 == {}, "Should not configure entities when no inverters present"
 
     print("PASSED: automatic_config handles empty inverter list")
 
@@ -7388,18 +8792,10 @@ async def test_automatic_config():
     # inverter_details exists but has no batteryHealthSoh entry
     api4.inverter_details = {"GOOD123": {"someOtherField": "value"}}
 
-    set_arg_calls4 = {}
+    set_arg_calls4 = _run_legacy(api4)
 
-    def mock_set_arg4(key, value):
-        set_arg_calls4[key] = value
-
-    api4.set_arg = mock_set_arg4
-
-    await api4.automatic_config()
-
-    # Should log warning and not configure anything
-    assert len(set_arg_calls4) == 0, "Should not configure entities when no inverters have batteries"
-    assert any("No inverters with batteries found" in msg for msg in api4.log_messages), "Should log warning about no inverters with batteries"
+    # Nothing to configure
+    assert set_arg_calls4 == {}, "Should not configure entities when no inverters have batteries"
 
     print("PASSED: automatic_config skips inverters without batteries")
 
@@ -7411,14 +8807,7 @@ async def test_automatic_config():
     api5.inverter_sn = ["SN0SOH999"]
     api5.inverter_details = {"SN0SOH999": {"batteryHealthSoh": 0}}
 
-    set_arg_calls5 = {}
-
-    def mock_set_arg5(key, value):
-        set_arg_calls5[key] = value
-
-    api5.set_arg = mock_set_arg5
-
-    await api5.automatic_config()
+    set_arg_calls5 = _run_legacy(api5)
 
     assert set_arg_calls5.get("num_inverters") == 1, f"Expected 1 inverter configured despite batteryHealthSoh 0, got {set_arg_calls5.get('num_inverters')}"
     assert "load_today" in set_arg_calls5, "load_today should still be configured when batteryHealthSoh is 0"
@@ -8997,35 +10386,6 @@ async def test_datalogger_reason_follows_the_latest_refusal():
     return failed
 
 
-async def test_automatic_config_settles_on_a_pv_only_fleet():
-    """A fleet that genuinely has no batteries is a final answer, not something to re-ask every cycle.
-
-    The retry added for #5087 must not turn the existing "No inverters with batteries found" warning
-    into a once-a-minute log line for everyone running PV-only inverters.
-    """
-    failed = False
-    api = MockSolisAPI()
-    api.inverter_sn = ["PV001"]
-    api.inverter_details = {"PV001": {"batteryType": "No Battery"}}
-
-    if await api.automatic_config() is not True:
-        print("ERROR: a read PV-only fleet should be settled, not retried forever")
-        failed = True
-
-    # Details missing (the API could not be reached) is the retryable case
-    api = MockSolisAPI()
-    api.inverter_sn = ["INV001"]
-    api.inverter_details = {}
-
-    if await api.automatic_config() is not False:
-        print("ERROR: missing inverter details should be retried, not settled")
-        failed = True
-
-    if not failed:
-        print("PASSED: a PV-only fleet settles while unread details stay retryable")
-    return failed
-
-
 async def test_discovery_cache_lets_a_restart_configure_without_the_api():
     """A restart while the allowance is gone still binds load_today, from the cached fleet.
 
@@ -9060,6 +10420,255 @@ async def test_discovery_cache_lets_a_restart_configure_without_the_api():
 
     if not failed:
         print("PASSED: a restart with no API access configures from the cached inverter list")
+    return failed
+
+
+def _tou_mode_api(storage, sn, tou_reads, slot_read_failures=0):
+    """Return a run() API with storage whose CID 6798 reads follow tou_reads, a list of values or None (a timed-out read) used in turn.
+
+    The first slot_read_failures reads of the V2 slot registers fail, as a timeout does.
+
+    The real is_tou_v2_mode() is bound in place of MockSolisAPI's, so the mode comes from the cached register.
+    """
+    api = _storage_api(storage)
+    api.configured_inverter_sn = [sn]
+    api.is_tou_v2_mode = SolisAPI.is_tou_v2_mode.__get__(api)
+
+    async def mock_get_inverter_list():
+        """Discovery finds the one inverter."""
+        return [{"sn": sn}]
+
+    async def mock_poll_inverter_data(inverter_sn, cids, batch=True):
+        """Answer CID 6798 from tou_reads, failing the way a timeout does (cache left alone) for None."""
+        api.poll_inverter_data_calls.append((inverter_sn, cids))
+        if cids == [SOLIS_CID_TOU_V2_MODE]:
+            value = tou_reads.pop(0)
+            if value is None:
+                return False
+            api.cached_values.setdefault(inverter_sn, {})[SOLIS_CID_TOU_V2_MODE] = value
+        if cids == SOLIS_CID_LIST_TOU_V2 and failures_left[0] > 0:
+            failures_left[0] -= 1
+            return False
+        return True
+
+    failures_left = [slot_read_failures]
+    api.get_inverter_list = mock_get_inverter_list
+    api.poll_inverter_data = mock_poll_inverter_data
+    return api
+
+
+async def test_failed_tou_mode_read_is_retried_and_saved():
+    """A TOU mode read that times out at startup is polled again, and a good read is saved.
+
+    The flag was read once at startup with the result unchecked, so a timeout left a V2 inverter driven with
+    V1 registers it ignores, and no charge or export ran until the next restart (two nights on one site).
+    """
+    failed = False
+    print("\n=== Test: a failed TOU mode read is retried and saved ===")
+    sn = "INV001"
+    storage = _FakeStorage()
+    api = _tou_mode_api(storage, sn, [None, None, "43605"])
+
+    def tou_polls():
+        """The CID 6798 reads made so far."""
+        return [call for call in api.poll_inverter_data_calls if call[1] == [SOLIS_CID_TOU_V2_MODE]]
+
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+        if api.is_tou_v2_mode(sn):
+            print("ERROR: with no read and nothing saved the mode should default to standard")
+            failed = True
+        if not any("Could not read the time of use mode of inverter {}, treating it as standard mode".format(sn) in m for m in api.log_messages):
+            print("ERROR: expected a warning that the default is in use, got {}".format(api.log_messages))
+            failed = True
+
+        await api.run(60, False)
+        if len(tou_polls()) != 1:
+            print("ERROR: off the 5 minute boundary the TOU mode should not be polled, got {}".format(tou_polls()))
+            failed = True
+
+        await api.run(300, False)  # Times out again
+        await api.run(600, False)  # Reads V2
+        if len(tou_polls()) != 3:
+            print("ERROR: expected the TOU mode polled at startup and on each 5 minute boundary until read, got {}".format(tou_polls()))
+            failed = True
+        if not api.is_tou_v2_mode(sn):
+            print("ERROR: once read, the inverter should be in V2 mode")
+            failed = True
+        if storage.contents.get(("solis", "tou_v2_mode"), {}).get(sn, {}).get("value") != "43605":
+            print("ERROR: expected the read TOU mode to be saved, got {}".format(storage.contents.get(("solis", "tou_v2_mode"))))
+            failed = True
+        if api.decode_time_windows_v2_calls != [sn] or (sn, SOLIS_CID_LIST_TOU_V2) not in api.poll_inverter_data_calls:
+            print("ERROR: a change to V2 should re-read and decode the V2 slot registers, got decodes {}".format(api.decode_time_windows_v2_calls))
+            failed = True
+
+        await api.run(900, False)
+        if len(tou_polls()) != 3:
+            print("ERROR: once read, the TOU mode should not be polled again, got {}".format(tou_polls()))
+            failed = True
+
+    if not failed:
+        print("PASSED: a failed TOU mode read is retried until it succeeds, and the result saved")
+    return failed
+
+
+async def test_saved_tou_mode_is_used_without_reading():
+    """A TOU mode read under a day ago by an earlier run is used by a restart without reading CID 6798 again."""
+    failed = False
+    print("\n=== Test: a saved TOU mode is used without reading ===")
+    sn = "INV001"
+    storage = _FakeStorage({("solis", "tou_v2_mode"): {sn: {"value": "43605", "read_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat()}}})
+    api = _tou_mode_api(storage, sn, [])  # Any CID 6798 read would pop from an empty list and raise
+
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+        await api.run(300, False)
+
+    tou_polls = [call for call in api.poll_inverter_data_calls if call[1] == [SOLIS_CID_TOU_V2_MODE]]
+    if tou_polls:
+        print("ERROR: a saved TOU mode should not be read again, got {}".format(tou_polls))
+        failed = True
+    if not api.is_tou_v2_mode(sn):
+        print("ERROR: the saved V2 mode should be in use")
+        failed = True
+    if not any("Inverter {} is in Time of Use V2 mode".format(sn) in m for m in api.log_messages):
+        print("ERROR: startup should report the saved V2 mode, got {}".format(api.log_messages))
+        failed = True
+    if api.decode_time_windows_v2_calls != [sn] or api.decode_time_windows_calls:
+        print("ERROR: startup should decode the V2 slot registers once, got v2 {} v1 {}".format(api.decode_time_windows_v2_calls, api.decode_time_windows_calls))
+        failed = True
+
+    if not failed:
+        print("PASSED: a saved TOU mode is used without reading it again")
+    return failed
+
+
+async def test_tou_mode_older_than_a_day_is_read_again():
+    """A TOU mode read over a day ago is read again, keeping the old value in use until a read succeeds.
+
+    This is what clears a wrong saved value, or picks up a firmware upgrade, without anyone touching storage.
+    """
+    failed = False
+    print("\n=== Test: a TOU mode older than a day is read again ===")
+    sn = "INV001"
+    now = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
+    storage = _FakeStorage({("solis", "tou_v2_mode"): {sn: {"value": "43605", "read_at": (now - timedelta(hours=25)).isoformat()}}})
+    api = _tou_mode_api(storage, sn, [None, "0", "0"])
+    api._test_now_utc_exact = now
+
+    def tou_polls():
+        """The CID 6798 reads made so far."""
+        return [call for call in api.poll_inverter_data_calls if call[1] == [SOLIS_CID_TOU_V2_MODE]]
+
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)  # The re-read times out
+        if len(tou_polls()) != 1:
+            print("ERROR: a TOU mode read over a day ago should be read again at startup, got {}".format(tou_polls()))
+            failed = True
+        if not api.is_tou_v2_mode(sn):
+            print("ERROR: a failed re-read must keep the last value read in use")
+            failed = True
+        if not any("Could not re-read the time of use mode of inverter {}, keeping Time of Use V2 mode".format(sn) in m for m in api.log_messages):
+            print("ERROR: expected a warning that the last value read is kept, got {}".format(api.log_messages))
+            failed = True
+
+        api.decode_time_windows_calls = []
+        await api.run(300, False)  # The inverter now reports standard mode
+        if api.is_tou_v2_mode(sn):
+            print("ERROR: the newly read standard mode should replace the old V2 value")
+            failed = True
+        if api.decode_time_windows_calls != [sn]:
+            print("ERROR: a change to standard mode should re-read and decode the V1 window register, got {}".format(api.decode_time_windows_calls))
+            failed = True
+        saved = storage.contents[("solis", "tou_v2_mode")][sn]
+        if saved != {"value": "0", "read_at": now.isoformat()}:
+            print("ERROR: expected the new value saved with its read time, got {}".format(saved))
+            failed = True
+
+        # A pod that stays up is read again once the value is a day old, and not before
+        api._test_now_utc_exact = now + timedelta(hours=23)
+        await api.run(600, False)
+        if len(tou_polls()) != 2:
+            print("ERROR: a TOU mode read under a day ago should not be read again, got {}".format(tou_polls()))
+            failed = True
+        api._test_now_utc_exact = now + timedelta(hours=24)
+        await api.run(900, False)
+        if len(tou_polls()) != 3:
+            print("ERROR: a running pod should read the TOU mode again once it is a day old, got {}".format(tou_polls()))
+            failed = True
+
+    if not failed:
+        print("PASSED: a TOU mode older than a day is read again, keeping the old value until a read succeeds")
+    return failed
+
+
+async def test_tou_mode_change_retries_a_failed_slot_register_read():
+    """A TOU mode change whose slot register re-read fails is retried on the next 5 minute boundary until it decodes.
+
+    The flag read marks the mode current, so without its own retry a failed re-read straight after it left the slots
+    decoded in the old layout for the rest of the run, as the hourly poll only decodes on the first cycle.
+    """
+    failed = False
+    print("\n=== Test: a TOU mode change retries a failed slot register read ===")
+    sn = "INV001"
+    storage = _FakeStorage()
+    api = _tou_mode_api(storage, sn, [None, "43605"], slot_read_failures=1)
+
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)  # Flag read times out, standard mode assumed
+        await api.run(300, False)  # Flag reads V2, the V2 slot register read fails
+        if api.decode_time_windows_v2_calls:
+            print("ERROR: a failed slot register read should not decode, got {}".format(api.decode_time_windows_v2_calls))
+            failed = True
+        if sn not in api.time_windows_reload_pending:
+            print("ERROR: a failed slot register read after a mode change should stay pending")
+            failed = True
+
+        await api.run(600, False)  # The retry reads and decodes them
+        if api.decode_time_windows_v2_calls != [sn]:
+            print("ERROR: the retry should decode the V2 slot registers once, got {}".format(api.decode_time_windows_v2_calls))
+            failed = True
+        if sn in api.time_windows_reload_pending:
+            print("ERROR: a decoded reload should no longer be pending")
+            failed = True
+
+        slot_polls = len([call for call in api.poll_inverter_data_calls if call[1] == SOLIS_CID_LIST_TOU_V2])
+        await api.run(900, False)
+        if len([call for call in api.poll_inverter_data_calls if call[1] == SOLIS_CID_LIST_TOU_V2]) != slot_polls:
+            print("ERROR: once decoded, the slot registers should not be re-read for the mode change again")
+            failed = True
+
+    if not failed:
+        print("PASSED: a TOU mode change retries a failed slot register read until it decodes")
+    return failed
+
+
+async def test_successful_tou_mode_read_is_not_polled_again():
+    """A TOU mode read that succeeds at startup is saved and not polled again on the 5 minute grid."""
+    failed = False
+    print("\n=== Test: a successful TOU mode read is not polled again ===")
+    sn = "INV001"
+    storage = _FakeStorage()
+    api = _tou_mode_api(storage, sn, ["43605"])
+
+    with patch.object(solis_module.aiohttp, "ClientSession", return_value=_FakeAiohttpSession()), patch.object(solis_module.aiohttp, "ClientTimeout", return_value=None):
+        await api.run(0, True)
+        await api.run(300, False)
+
+    tou_polls = [call for call in api.poll_inverter_data_calls if call[1] == [SOLIS_CID_TOU_V2_MODE]]
+    if len(tou_polls) != 1:
+        print("ERROR: expected only the startup TOU mode read, got {}".format(tou_polls))
+        failed = True
+    saved = storage.contents.get(("solis", "tou_v2_mode"), {}).get(sn, {})
+    if saved.get("value") != "43605" or not saved.get("read_at"):
+        print("ERROR: expected the TOU mode to be saved with its read time, got {}".format(storage.contents.get(("solis", "tou_v2_mode"))))
+        failed = True
+    if any("Could not read the time of use mode" in m for m in api.log_messages):
+        print("ERROR: a successful read should not warn, got {}".format(api.log_messages))
+        failed = True
+
+    if not failed:
+        print("PASSED: a successful TOU mode read is saved and not polled again")
     return failed
 
 

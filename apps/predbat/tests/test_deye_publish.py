@@ -20,11 +20,13 @@ class RecordingDeye(MockDeye):
         """Set up a RecordingDeye with empty published/entity_states stores."""
         super().__init__(**kw)
         self.published = {}
+        self.published_attributes = {}
         self.entity_states = {}
 
     def dashboard_item(self, entity, state=None, attributes=None, app=None):
-        """Record a published entity."""
+        """Record a published entity and its attributes."""
         self.published[entity] = state
+        self.published_attributes[entity] = attributes or {}
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
         """Serve a canned entity state."""
@@ -47,6 +49,47 @@ def test_publish_data_creates_soc_sensor():
         print("ERROR: soc value wrong")
         failed = True
     assert not failed, "test_publish_data_creates_soc_sensor"
+
+
+def test_publish_data_sets_ha_sensor_classes():
+    """publish_data gives the telemetry and daily energy sensors the classes HA's Energy dashboard and statistics need.
+
+    The daily counters reset at midnight, so they must be total_increasing (a drop starts a
+    new cycle). Plain total would record the midnight drop as negative energy, and
+    measurement is rejected by the Energy dashboard outright.
+    """
+    failed = False
+    d = RecordingDeye()
+    d.device_list = ["INV1"]
+    d.device_values = {"INV1": {"soc": 63.0, "battery_power": 100.0, "grid_power": 0.0, "pv_power": 500.0, "load_power": 400.0, "temperature": 21.0}}
+    d.device_energy = {"INV1": {"import_today": 7.0, "export_today": 0.0, "pv_today": 4.5, "load_today": 12.8}}
+    import tests.test_infra as ti
+
+    ti.run_async(d.publish_data())
+    expected = {
+        "soc": ("%", "battery", "measurement"),
+        "battery_power": ("W", "power", "measurement"),
+        "grid_power": ("W", "power", "measurement"),
+        "pv_power": ("W", "power", "measurement"),
+        "load_power": ("W", "power", "measurement"),
+        "temperature": ("°C", "temperature", "measurement"),
+        "import_today": ("kWh", "energy", "total_increasing"),
+        "export_today": ("kWh", "energy", "total_increasing"),
+        "pv_today": ("kWh", "energy", "total_increasing"),
+        "load_today": ("kWh", "energy", "total_increasing"),
+    }
+    for leaf, (unit, device_class, state_class) in expected.items():
+        entity = f"sensor.predbat_deye_inv1_{leaf}"
+        attributes = d.published_attributes.get(entity)
+        if attributes is None:
+            print(f"ERROR: {entity} not published")
+            failed = True
+            continue
+        got = (attributes.get("unit_of_measurement"), attributes.get("device_class"), attributes.get("state_class"))
+        if got != (unit, device_class, state_class):
+            print(f"ERROR: {entity} published with (unit, device_class, state_class) {got}, expected {(unit, device_class, state_class)}")
+            failed = True
+    assert not failed, "test_publish_data_sets_ha_sensor_classes"
 
 
 def test_publish_data_publishes_battery_capacity():
@@ -607,11 +650,79 @@ def test_unrelated_entity_does_not_corrupt_schedule():
     assert not failed, "test_unrelated_entity_does_not_corrupt_schedule"
 
 
+def test_automatic_config_without_inverters():
+    """automatic_config with no discovered inverters warns and binds nothing."""
+    failed = False
+    d = MockDeye()
+    d.device_list = []
+    import tests.test_infra as ti
+
+    ti.run_async(d.automatic_config())
+    if not any("found no inverters" in m for m in d.log_messages):
+        print(f"ERROR: no warning: {d.log_messages}")
+        failed = True
+    if d.base.set_arg.call_count:
+        print(f"ERROR: set_arg called with no inverters: {d.base.set_arg.call_args_list}")
+        failed = True
+    assert not failed, "test_automatic_config_without_inverters"
+
+
+def test_event_handlers_ignore_unresolvable_entities():
+    """Entity ids that cannot be resolved to a known inverter are ignored by every event handler."""
+    failed = False
+    d = MockDeye()
+    d.device_list = ["INV1"]
+    import tests.test_infra as ti
+
+    # No DEYE marker at all, and a marker whose serial is not a known inverter.
+    if d._sn_from_entity("number.predbat_other_entity") is not None:
+        print("ERROR: an entity without the marker resolved")
+        failed = True
+    if d._sn_from_entity("number.predbat_deye_unknown_battery_schedule_charge_soc") is not None:
+        print("ERROR: an entity for an unknown serial resolved")
+        failed = True
+
+    ti.run_async(d.select_event("select.predbat_other_x", "00:00:00"))
+    ti.run_async(d.number_event("number.predbat_other_x", 5))
+    ti.run_async(d.switch_event("switch.predbat_other_x", "turn_on"))
+    if d.local_schedule:
+        print(f"ERROR: unresolvable entities mutated the schedule: {d.local_schedule}")
+        failed = True
+
+    # A resolvable serial with an unrecognised leaf falls back to re-reading the HA entities.
+    ti.run_async(d.select_event("select.predbat_deye_inv1_battery_schedule_mystery", "x"))
+    if "INV1" not in d.local_schedule:
+        print("ERROR: the fallback read did not populate the schedule")
+        failed = True
+    assert not failed, "test_event_handlers_ignore_unresolvable_entities"
+
+
+def test_update_local_schedule_reserve():
+    """The reserve entity change is stored exactly as written, ready for Predbat's read-back."""
+    failed = False
+    d = MockDeye()
+    if not d.update_local_schedule("INV1", "number.predbat_deye_inv1_battery_schedule_reserve", 25):
+        print("ERROR: reserve update not applied")
+        failed = True
+    if d.local_schedule.get("INV1", {}).get("reserve") != 25:
+        print(f"ERROR: reserve not stored: {d.local_schedule}")
+        failed = True
+    # A string value from the entity is coerced the same way.
+    if not d.update_local_schedule("INV1", "number.predbat_deye_inv1_battery_schedule_reserve", "30"):
+        print("ERROR: string reserve update not applied")
+        failed = True
+    if d.local_schedule.get("INV1", {}).get("reserve") != 30:
+        print(f"ERROR: string reserve not coerced: {d.local_schedule}")
+        failed = True
+    assert not failed, "test_update_local_schedule_reserve"
+
+
 def run_deye_publish_tests(my_predbat):
     """Run all DEYE publish/config tests."""
     failed = False
     for name, fn in [
         ("publish_data_soc", test_publish_data_creates_soc_sensor),
+        ("publish_data_ha_classes", test_publish_data_sets_ha_sensor_classes),
         ("publish_data_battery_capacity", test_publish_data_publishes_battery_capacity),
         ("publish_data_battery_capacity_missing", test_publish_data_skips_battery_capacity_when_config_missing),
         ("schedule_roundtrip", test_schedule_roundtrip),
@@ -633,6 +744,9 @@ def run_deye_publish_tests(my_predbat):
         ("reserve_republished", test_reserve_write_is_republished),
         ("reserve_echoes_written", test_reserve_entity_echoes_the_written_value_even_below_the_floor),
         ("unknown_entity_ignored", test_unrelated_entity_does_not_corrupt_schedule),
+        ("automatic_config_no_inverters", test_automatic_config_without_inverters),
+        ("unresolvable_entities_ignored", test_event_handlers_ignore_unresolvable_entities),
+        ("reserve_update_stored", test_update_local_schedule_reserve),
     ]:
         try:
             if fn():

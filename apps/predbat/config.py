@@ -25,6 +25,9 @@ from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARG
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
 PREDBAT_SAVE_RESTORE = ["save current", "restore default"]
 
+# Release notes page for a Predbat release tag
+PREDBAT_RELEASE_URL = "https://github.com/springfall2008/batpred/releases/tag/{}"
+
 # Configuration options inside HA
 CONFIG_ITEMS = [
     {
@@ -33,7 +36,7 @@ CONFIG_ITEMS = [
         "type": "update",
         "title": "Predbat",
         "installed_version": THIS_VERSION,
-        "release_url": f"https://github.com/springfall2008/batpred/releases/tag/{THIS_VERSION}",
+        "release_url": PREDBAT_RELEASE_URL.format(THIS_VERSION),
         "entity_picture": "https://user-images.githubusercontent.com/48591903/249456079-e98a0720-d2cf-4b71-94ab-97fe09b3cee1.png",
         "restore": False,
         "default": False,
@@ -975,6 +978,27 @@ CONFIG_ITEMS = [
         "enable_condition": "num_cars > 0",
     },
     {
+        "name": "car_charging_cancel_for_export",
+        "friendly_name": "Allow export to cancel a car charging slot",
+        "type": "switch",
+        "default": False,
+        "enable": "num_cars",
+        "enable_condition": "num_cars > 0",
+    },
+    {
+        "name": "car_charging_cancel_export_rate",
+        "friendly_name": "Export rate that allows a car slot to be cancelled",
+        "type": "input_number",
+        "min": 0,
+        "max": 100,
+        "step": 0.5,
+        "unit": "p",
+        "icon": "mdi:currency-usd",
+        "default": 0.0,
+        "enable": "num_cars",
+        "enable_condition": "num_cars > 0",
+    },
+    {
         "name": "calculate_export_oncharge",
         "oldname": "calculate_discharge_oncharge",
         "friendly_name": "Calculate Export within charge slots",
@@ -1792,7 +1816,7 @@ CONFIG_ITEMS = [
         "friendly_name": "Volume Temperature Next",
         "type": "input_number",
         "min": -20,
-        "max": 40,
+        "max": 100,
         "step": 0.1,
         "unit": "°C",
         "default": 20,
@@ -1828,6 +1852,7 @@ CONFIG_API_OVERRIDE = {
     "inverter_limit_charge": True,
     "inverter_limit_charge_dc": True,
     "inverter_limit_discharge": True,
+    "inverter_limit_export": True,
     "rates_import_override": True,
     "rates_export_override": True,
 }
@@ -2213,6 +2238,7 @@ INVERTER_DEF = {
         "can_span_midnight": True,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": True,
+        "reserve_via_discharge_rate": True,
     },
     "FoxESS": {
         "name": "FoxESS",
@@ -2306,6 +2332,14 @@ INVERTER_DEF = {
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": True,
+        # A Powerwall charges from the grid to reach a backup reserve above its SoC, even with grid charging disallowed
+        "reserve_above_soc_charges_from_grid": True,
+        # ...and since firmware 25.18.4 honours no backup reserve between 80 and 100, so above 80% a hold that must
+        # not discharge at all (a car hold) can only ask for 100 (GH#6046)
+        "reserve_full_only_above_80": True,
+        # The export band reaches the device only once a window starts and it takes a couple of minutes to act, so
+        # a 5 minute export is mostly lost - the optimiser never plans one shorter than this (GH#6434)
+        "min_export_minutes": 10,
     },
     "EnphaseCloud": {
         "name": "EnphaseCloud",
@@ -2334,6 +2368,8 @@ INVERTER_DEF = {
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": True,
+        # Holds on the reserve like a Powerwall, so treated the same: a reserve above the SoC may be met from the grid
+        "reserve_above_soc_charges_from_grid": True,
     },
     "DeyeCloud": {
         "name": "DeyeCloud",
@@ -2411,6 +2447,46 @@ INVERTER_DEF = {
         # Wrap-around behaviour is undocumented for the TCT_/TDT_ slot pairs - as is everything
         # else about this API - so Predbat splits the window and slot 2 carries the remainder
         # rather than writing a window whose meaning is unknown.
+        "can_span_midnight": False,
+        "charge_discharge_with_rate": False,
+        "target_soc_used_for_discharge": True,
+    },
+    "GrowattCloud": {
+        "name": "GrowattCloud",
+        "has_rest_api": False,
+        "has_mqtt_api": False,
+        "output_charge_control": "power",
+        "charge_control_immediate": False,
+        "has_charge_enable_time": True,
+        "has_discharge_enable_time": True,
+        # Growatt's public dispatch API has no writable SoC fields. The charge target is
+        # nevertheless a real component control: growatt.py observes it and drops the charge
+        # slot to 0% power (a hold) when telemetry reaches the target.
+        "has_target_soc": True,
+        # No reserve is claimed. Outside a slot the inverter runs its own self-consumption down
+        # to its local minimum, which the OpenAPI does not report (dischargeCutOffSOC is the
+        # floor for forced export, not for self-consumption), so a reserve Predbat raised to hold the battery
+        # (set_reserve_enable / set_reserve_hold) would never be honoured. Without it Predbat
+        # turns those functions off and plans against the battery's real behaviour.
+        "has_reserve_soc": False,
+        "has_timed_pause": False,
+        "charge_time_format": "HH:MM:SS",
+        "charge_time_entity_is_option": True,
+        "soc_units": "%",
+        "num_load_entities": 1,
+        "has_ge_inverter_mode": False,
+        "has_ge_eco_toggle": False,
+        "time_button_press": True,
+        "clock_time_format": "%Y-%m-%d %H:%M:%S",
+        # The dispatch endpoint is limited to one request per five seconds per device; 6 leaves a
+        # second of margin (GROWATT_DISPATCH_INTERVAL).
+        "write_and_poll_sleep": 6,
+        "has_time_window": False,
+        # A zero percentage applies only inside a time slot and cannot hold the battery in
+        # ordinary self-consumption, so neither generic freeze capability is claimed.
+        "support_charge_freeze": False,
+        "support_discharge_freeze": False,
+        "has_idle_time": False,
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": True,
@@ -2497,7 +2573,7 @@ INVERTER_DEF = {
         "has_timed_pause": False,
         "charge_time_format": "HH:MM:SS",
         "charge_time_entity_is_option": True,
-        "soc_units": "%",
+        "soc_units": "kWh",
         "num_load_entities": 1,
         "has_ge_inverter_mode": False,
         "has_ge_eco_toggle": False,
@@ -2561,6 +2637,34 @@ INVERTER_DEF = {
         "has_timed_pause": False,
         "charge_time_format": "HH:MM:SS",
         "charge_time_entity_is_option": True,
+        "soc_units": "kWh",
+        "num_load_entities": 1,
+        "has_ge_inverter_mode": False,
+        "has_ge_eco_toggle": False,
+        "time_button_press": False,
+        "clock_time_format": "%Y-%m-%d %H:%M:%S",
+        "write_and_poll_sleep": 2,
+        "has_time_window": False,
+        "support_charge_freeze": True,
+        "support_discharge_freeze": True,
+        "has_idle_time": False,
+        "can_span_midnight": True,
+        "charge_discharge_with_rate": False,
+        "target_soc_used_for_discharge": False,
+    },
+    "DUMMY": {
+        "name": "Dummy (simulated)",
+        "has_rest_api": False,
+        "has_mqtt_api": False,
+        "output_charge_control": "power",
+        "charge_control_immediate": False,
+        "has_charge_enable_time": True,
+        "has_discharge_enable_time": True,
+        "has_target_soc": True,
+        "has_reserve_soc": True,
+        "has_timed_pause": False,
+        "charge_time_format": "HH:MM:SS",
+        "charge_time_entity_is_option": True,
         "soc_units": "%",
         "num_load_entities": 1,
         "has_ge_inverter_mode": False,
@@ -2571,6 +2675,7 @@ INVERTER_DEF = {
         "has_time_window": False,
         "support_charge_freeze": True,
         "support_discharge_freeze": True,
+        "support_feedin_first": False,
         "has_idle_time": False,
         "can_span_midnight": True,
         "charge_discharge_with_rate": False,
@@ -2660,9 +2765,15 @@ SOLAX_SOLIS_MODES_FB00 = {
     "Feed-in priority": 96,
 }
 
+# Units of the CONFIG_ITEMS input_numbers that hold an amount of money in the minor currency unit.
+# Their min/max are multiplied by apps.yaml currency_scale so a currency with a much smaller minor
+# unit than the penny (e.g. CZK haléř, ~29 to 1p) can still set a meaningful threshold (#6155, #3683).
+CURRENCY_UNITS = ("p", "p/kWh", "p/kg")
+
 # Apps.yaml validation schema
 APPS_SCHEMA = {
     "currency_symbols": {"type": "string|string_list"},
+    "currency_scale": {"type": "float"},
     "db_enable": {"type": "boolean"},
     "db_days": {"type": "integer"},
     "db_mirror_ha": {"type": "boolean"},
@@ -2673,7 +2784,11 @@ APPS_SCHEMA = {
     "ha_url": {"type": "string", "empty": False},
     "ha_key": {"type": "string", "empty": False},
     "load_filter_threshold": {"type": "integer"},
+    "web_enable": {"type": "boolean"},
     "web_port": {"type": "integer"},
+    # WebInterface stringifies these, so an unquoted all-digit login (an int in YAML) is valid
+    "web_username": {"type": "string|integer"},
+    "web_password": {"type": "string|integer"},
     # The chat agent's LLM endpoint. Named chat_api_* rather than openrouter_* because the
     # endpoint no longer has to be OpenRouter: any OpenAI-compatible API works, including a local
     # Ollama. The openrouter_* names are still accepted so an existing apps.yaml keeps working.
@@ -2720,6 +2835,9 @@ APPS_SCHEMA = {
     "ge_cloud_data": {"type": "boolean"},
     "ge_cloud_serial": {"type": "string", "empty": False},
     "ge_cloud_key": {"type": "string", "empty": False},
+    "ge_cloud_auth_method": {"type": "string", "empty": False},
+    "ge_cloud_token_expires_at": {"type": "string", "empty": False},
+    "ge_cloud_token_hash": {"type": "string", "empty": False},
     "ge_cloud_direct": {"type": "boolean"},
     "ge_cloud_automatic": {"type": "boolean"},
     "ge_cloud_load_today_ignore": {"type": "boolean"},
@@ -2727,6 +2845,7 @@ APPS_SCHEMA = {
     "ge_cloud_evc_control": {"type": "boolean"},
     "ge_cloud_evc_direct": {"type": "boolean"},
     "ge_cloud_inverter_control": {"type": "boolean"},
+    "ge_cloud_poll_settings": {"type": "boolean"},
     "ge_cloud_automatic_shared_ct": {"type": "boolean"},
     "ge_cloud_automatic_split_ct": {"type": "boolean"},
     "ge_cloud_automatic_split_pv": {"type": "boolean"},
@@ -2738,14 +2857,17 @@ APPS_SCHEMA = {
     "charge_rate": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters"},
     "discharge_rate": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters"},
     "battery_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
+    "battery_size_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "pv_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "load_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "soc_kw": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "soc_max": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
+    "soc_max_fallback": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "reserve": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
-    "inverter_mode": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters"},
+    "inverter_mode": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters", "blank_entries": True},
     "inverter_time": {"type": "sensor_list", "sensor_type": "string", "entries": "num_inverters"},
     "inverter_type": {"type": "string_list", "entries": "num_inverters"},
+    "inverter_hybrid_override": {"type": "boolean|boolean_list"},
     "charge_start_time": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters"},
     "charge_end_time": {"type": "sensor_list", "sensor_type": "string", "modify": True, "entries": "num_inverters"},
     "charge_limit": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters"},
@@ -2772,15 +2894,24 @@ APPS_SCHEMA = {
     "inverter_limit_override": {"type": "sensor_list", "sensor_type": "integer", "modify": False, "zero": False, "entries": "num_inverters"},
     "battery_rate_max": {"type": "sensor_list", "sensor_type": "float", "modify": False, "zero": False, "entries": "num_inverters"},
     "export_limit": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
+    "inverter_battery_rate_min": {"type": "integer", "zero": False, "entries": "num_inverters", "single_value_ok": True},
+    "inverter_reserve_max": {"type": "integer", "zero": False, "entries": "num_inverters", "single_value_ok": True},
     "battery_export_permitted": {"type": "sensor_list", "sensor_type": "boolean", "entries": "num_inverters"},
-    "inverter_battery_rate_min": {"type": "integer", "zero": False, "entries": "num_inverters"},
-    "inverter_reserve_max": {"type": "integer", "zero": False, "entries": "num_inverters"},
     "battery_charge_power_curve": {"type": "int_float_dict", "or_auto": True},
     "battery_discharge_power_curve": {"type": "int_float_dict", "or_auto": True},
     "battery_charge_power_curve_default": {"type": "int_float_dict"},
     "battery_discharge_power_curve_default": {"type": "int_float_dict"},
+    "battery_rate_grid_auto": {"type": "boolean"},
+    "battery_rate_grid_history_days": {"type": "integer", "zero": False},
+    "battery_rate_grid_scan_days": {"type": "integer", "zero": False},
+    "pv_calibration_history_days": {"type": "integer", "zero": False},
+    "pv_calibration_scan_days": {"type": "integer", "zero": False},
+    "pv_calibration_half_life": {"type": "float", "zero": False},
+    "pv_calibration_shrink": {"type": "float", "zero": False},
+    "pv_calibration_shrink_slot": {"type": "float", "zero": False},
     "clock_skew": {"type": "integer"},
     "predbat_repository": {"type": "string", "empty": True},
+    "predbat_branch": {"type": "string|string_list", "empty": False},
     "solcast_api_key": {"type": "string", "empty": False},
     "solcast_host": {"type": "string", "empty": False},
     "solcast_poll_hours": {"type": "float", "zero": False},
@@ -2805,6 +2936,11 @@ APPS_SCHEMA = {
     "car_charging_soc": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_limit": {"type": "sensor", "sensor_type": "float", "entries": "num_cars"},
     "car_charging_exclusive": {"type": "boolean_list", "entries": "num_cars"},
+    # Predbat's own car planning, per car or one value for all, default on. Off plans no car slots for that car,
+    # so nothing holds the battery for a charge that is only planned - for a charger that nothing will start from
+    # Predbat's plan. A car seen charging (car_charging_now) is still held for. Octopus Intelligent cars are planned
+    # by Octopus and are not affected.
+    "car_charging_plan_enable": {"type": "boolean|boolean_list", "entries": "num_cars", "single_value_ok": True},
     # The car's own maximum charge rate in kW, per car: Fetch caps car_charging_rate at it for every
     # charger integration (car_max_rate_cap()). A list with a number or an entity pointer per car;
     # a blank entry, 0, or a shorter list means no cap for that car. unknown/unavailable is normal
@@ -2819,6 +2955,7 @@ APPS_SCHEMA = {
     "axle_control": {"type": "boolean"},
     "sigenergy_app_key": {"type": "string", "empty": False},
     "sigenergy_app_secret": {"type": "string", "empty": False},
+    "sigenergy_auth_method": {"type": "string", "empty": False},
     "sigenergy_base_url": {"type": "string", "empty": False},
     "sigenergy_mqtt_host": {"type": "string", "empty": False},
     "sigenergy_system_id": {"type": "string|string_list", "empty": False},
@@ -2835,6 +2972,8 @@ APPS_SCHEMA = {
     "solis_control_enable": {"type": "boolean"},
     "solis_cloud_pv_load_ignore": {"type": "boolean"},
     "solis_nominal_voltage": {"type": "float"},
+    "solis_parallel_slaves": {"type": "dict"},
+    "solis_parallel_slot_current_max": {"type": "float"},
     "solis_auth_method": {"type": "string", "empty": False},
     "solis_access_token": {"type": "string", "empty": False},
     "solis_token_expires_at": {"type": "string", "empty": False},
@@ -2867,6 +3006,7 @@ APPS_SCHEMA = {
     "fox_auth_method": {"type": "string", "empty": False},
     "fox_token_expires_at": {"type": "string", "empty": False},
     "fox_token_hash": {"type": "string", "empty": False},
+    "fox_poll_seconds": {"type": "integer", "zero": False},
     "deye_key": {"type": "string", "empty": False},
     "deye_app_id": {"type": "string", "empty": False},
     "deye_app_secret": {"type": "string", "empty": False},
@@ -2904,7 +3044,20 @@ APPS_SCHEMA = {
     "hanchu_inverter_limit": {"type": "float"},
     "hanchu_api_delay": {"type": "float"},
     "hanchu_min_write_interval": {"type": "integer"},
+    "hanchu_write_debounce": {"type": "float"},
     "hanchu_api_debug": {"type": "boolean"},
+    "growatt_key": {"type": "string", "empty": False},
+    "growatt_auth_method": {"type": "string", "empty": False},
+    "growatt_token_expires_at": {"type": "string", "empty": False},
+    "growatt_token_hash": {"type": "string", "empty": False},
+    "growatt_inverter_sn": {"type": "string|string_list", "empty": False},
+    "growatt_automatic": {"type": "boolean"},
+    "growatt_automatic_ignore_pv": {"type": "boolean"},
+    "growatt_control_enable": {"type": "boolean"},
+    "growatt_base_url": {"type": "string", "empty": False},
+    "growatt_battery_rate_max": {"type": "float"},
+    "growatt_api_delay": {"type": "float"},
+    "growatt_min_write_interval": {"type": "integer"},
     "alphaess_app_id": {"type": "string", "empty": False},
     "alphaess_app_secret": {"type": "string", "empty": False},
     "alphaess_inverter_sn": {"type": "string|string_list", "empty": False},
@@ -2930,6 +3083,7 @@ APPS_SCHEMA = {
     "enphase_automatic": {"type": "boolean"},
     "enphase_automatic_ignore_pv": {"type": "boolean"},
     "octopus_intelligent_slot": {"type": "sensor|sensor_list", "sensor_type": "boolean|action", "entries": "num_cars", "optional_entries": True},
+    "octopus_intelligent_smart_control": {"type": "sensor|sensor_list", "sensor_type": "boolean", "entries": "num_cars", "optional_entries": True},
     "octopus_intelligent_planned_slot": {"type": "sensor|sensor_list", "sensor_type": "boolean", "entries": "num_cars", "optional_entries": True},
     "octopus_ready_time": {"type": "sensor|sensor_list", "sensor_type": "string", "entries": "num_cars", "optional_entries": True},
     "octopus_charge_limit": {"type": "sensor|sensor_list", "sensor_type": "float", "entries": "num_cars", "optional_entries": True},

@@ -20,7 +20,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from futurerate import FutureRate, AGILEPREDICT_DEFAULT_URL
-from tests.test_futurerate_auto import MockFutureRateBase, NORDPOOL_URL, IMPORT_ENTITY, EXPORT_ENTITY, _make_nordpool_data
+from tests.test_futurerate_auto import MockFutureRateBase, NORDPOOL_URL, IMPORT_ENTITY, EXPORT_ENTITY, _make_nordpool_data, _FakeHttpResponse
 
 
 def _make_agilepredict_data(base, start_minute, slots, price=10.0, step=0.0):
@@ -171,7 +171,7 @@ def _test_download_failure_does_not_flag_errors(my_predbat):
     statuses = []
     base.record_status = lambda message, debug=None, had_errors=False: statuses.append(had_errors)
     future = FutureRate(base)
-    with patch("futurerate.requests.get", side_effect=Exception("boom")):
+    with patch("futurerate.http_get", side_effect=Exception("boom")):
         data = future.download_agilepredict_data_func(AGILEPREDICT_DEFAULT_URL + "G/")
     if data is not None or any(statuses):
         print("ERROR: failure should give None without had_errors, got {} {}".format(data, statuses))
@@ -296,6 +296,105 @@ def _test_download_without_storage(my_predbat):
     return False
 
 
+def _test_region_invalid_override_warns(my_predbat):
+    """A futurerate_agilepredict_region that is not a valid Octopus region is rejected with a warning, not guessed at."""
+    base = _make_base()
+    base.args["futurerate_agilepredict_region"] = "ZZ"
+    future = FutureRate(base)
+
+    region = future.agilepredict_region()
+
+    if region is not None:
+        print("ERROR: expected None for an invalid region override, got {}".format(region))
+        return True
+    if not any("not a valid Octopus region" in message for message in base.log_messages):
+        print("ERROR: expected a warning about the invalid region, got {}".format(base.log_messages))
+        return True
+    return False
+
+
+def _test_agilepredict_to_minutes_malformed(my_predbat):
+    """agilepredict_to_minutes survives malformed payloads: a non-list prices field gives no minutes,
+    and a price stamp without a timezone is skipped rather than guessed at."""
+    base = _make_base()
+    future = FutureRate(base)
+
+    if future.agilepredict_to_minutes([{"prices": "not-a-list"}]):
+        print("ERROR: a non-list prices field should give no minutes")
+        return True
+
+    # The naive stamp sits at a different half-hour from the aware one, so skipping it is observable:
+    # its minutes must not appear at all, while the aware stamp's 30-minute block does.
+    naive = (base.midnight_utc + timedelta(minutes=30)).replace(tzinfo=None)
+    payload = [{"prices": [{"date_time": naive.isoformat(), "agile_pred": 1.0}, {"date_time": base.midnight_utc.isoformat(), "agile_pred": 2.0}]}]
+    mdata = future.agilepredict_to_minutes(payload)
+    expected = {minute: 2.0 for minute in range(30)}
+    if mdata != expected:
+        print("ERROR: expected only the timezone-aware stamp's minutes, got {}".format(mdata))
+        return True
+    return False
+
+
+def _test_agilepredict_download_func_http_paths(my_predbat):
+    """download_agilepredict_data_func maps HTTP outcomes to None: a non-200 status, a body that is
+    not JSON, and a body with no forecasts all give None; a good body returns the parsed list."""
+    base = _make_base()
+    future = FutureRate(base)
+    url = AGILEPREDICT_DEFAULT_URL + "G/"
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=503)):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: 503 should give None")
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, text="not json", json_raises=True)):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: invalid JSON should give None")
+            return True
+
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, json_result={"error": "no forecasts"})):
+        if future.download_agilepredict_data_func(url) is not None:
+            print("ERROR: a non-list body should give None")
+            return True
+
+    payload = [{"name": "G", "prices": []}]
+    with patch("futurerate.http_get", lambda requested_url, timeout=None: _FakeHttpResponse(status_code=200, json_result=payload)):
+        if future.download_agilepredict_data_func(url) != payload:
+            print("ERROR: a valid list body should be returned")
+            return True
+    return False
+
+
+def _test_agilepredict_cache_error_returns_none(my_predbat):
+    """A storage cache that raises is contained: download_agilepredict_data logs the cache error and
+    returns None rather than propagating, and the direct download does not run behind its back."""
+    base = _make_base()
+
+    class _BrokenFetchCache:
+        async def load(self, module, filename, format="yaml"):
+            return None
+
+        async def fetch_cached(self, module, filename, fetch_fn, fresh_minutes=30, stale_minutes=35, format="yaml"):
+            raise RuntimeError("cache exploded")
+
+    base.components = _Components(_BrokenFetchCache())
+    future = FutureRate(base)
+
+    with patch.object(future, "download_agilepredict_data_func", return_value=[{"prices": []}]) as mock_fn:
+        data = future.download_agilepredict_data(AGILEPREDICT_DEFAULT_URL + "G/")
+
+    if data is not None:
+        print("ERROR: expected None when the cache raises, got {}".format(data))
+        return True
+    if mock_fn.called:
+        print("ERROR: the direct download should not have run when the cache raised")
+        return True
+    if not any("AgilePredict cache error" in message for message in base.log_messages):
+        print("ERROR: expected a cache-error warning, got {}".format(base.log_messages))
+        return True
+    return False
+
+
 _SUBTESTS = [
     ("region_from_tariff_code", _test_region_from_tariff_code),
     ("region_from_export_tariff", _test_region_from_export_tariff),
@@ -312,6 +411,10 @@ _SUBTESTS = [
     ("malformed_payload_is_empty", _test_malformed_payload_is_empty),
     ("download_uses_shared_cache", _test_download_uses_shared_cache),
     ("download_without_storage", _test_download_without_storage),
+    ("region_invalid_override_warns", _test_region_invalid_override_warns),
+    ("agilepredict_to_minutes_malformed", _test_agilepredict_to_minutes_malformed),
+    ("download_func_http_paths", _test_agilepredict_download_func_http_paths),
+    ("cache_error_returns_none", _test_agilepredict_cache_error_returns_none),
 ]
 
 

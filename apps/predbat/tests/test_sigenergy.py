@@ -11,6 +11,10 @@
 """Unit tests for the Sigenergy Cloud API integration component."""
 
 import asyncio
+import contextlib
+import json
+import os
+import ssl
 import time
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
@@ -23,8 +27,16 @@ from sigenergy import (
     SIGENERGY_ACTIVE_MODE_SELF,
     SIGENERGY_ACTIVE_MODE_SELF_GRID,
     SIGENERGY_CODE_IN_OTHER_VPP,
+    SIGENERGY_CODE_NO_PERMISSION_STATION,
+    SIGENERGY_CODE_SOFTWARE_NO_VPP,
+    SIGENERGY_CODE_STATION_INFO_NOT_FOUND,
+    SIGENERGY_CODE_STATION_INFO_NOT_FOUND_TOP,
+    SIGENERGY_CODE_STATION_NOT_FOUND,
+    SIGENERGY_CODE_STATION_NOT_PERMITTED,
     SIGENERGY_CODE_SYSTEM_PENDING_REVIEW,
+    SIGENERGY_TOKEN_EXPIRY_BUFFER,
     SIGENERGY_LOG_REDACT_KEYS,
+    SIGENERGY_MAX_RETRIES,
     SIGENERGY_MODE_MSC,
     SIGENERGY_MODE_NBI,
     SIGENERGY_MODE_VPP,
@@ -33,23 +45,143 @@ from sigenergy import (
     SIGENERGY_VPP_RECLAIM_INTERVAL,
     SIGENERGY_OPTIONS_TIME,
     _SIGENERGY_OK,
+    _mqtt_properties_text,
     _safe_float,
     _safe_int,
 )
-from tests.test_infra import run_async as _base_run_async
+from tests.test_infra import run_async as _infra_run_async
+
+
+class _MqttTripwire(BaseException):
+    """Raised by the aiomqtt.Client tripwire. A BaseException so no `except Exception` in the component swallows it."""
+
+
+class _SleepBudgetExceeded(BaseException):
+    """Raised when a test clock is asked to sleep too many times, so a reconnect loop that never ends fails."""
+
+
+SLEEP_BUDGET = 1000
+WATCHDOG_SECONDS = 5
+
+
+def _base_run_async(coro):
+    """Run a coroutine with a tripwire on aiomqtt.Client, so a site that skips mqtt_client() fails fast.
+
+    Each instance's MQTT client comes from its own base.mqtt_client_factory. Building the default
+    aiomqtt.Client means some site bypassed self.mqtt_client() and would try a real connection, so
+    the tripwire turns that into an AssertionError (and a runaway sleep loop into one too).
+    """
+    with patch("aiomqtt.Client", side_effect=_MqttTripwire()):
+        try:
+            return _infra_run_async(asyncio.wait_for(coro, timeout=WATCHDOG_SECONDS))
+        except asyncio.TimeoutError:
+            raise AssertionError("still running after {}s: a sleep bypassed the base clock and is really waiting".format(WATCHDOG_SECONDS)) from None
+        except _MqttTripwire:
+            raise AssertionError("aiomqtt.Client built: a site bypasses mqtt_client()") from None
+        except _SleepBudgetExceeded:
+            raise AssertionError("the test clock was asked to sleep more than {} times: a loop never ended".format(SLEEP_BUDGET)) from None
 
 
 def run_async(coro):
     """Like test_infra.run_async but makes all sleeps in sigenergy instant.
 
-    Patches the retry/rate-limit delay constants to 0 so that asyncio.sleep(0)
-    completes in a single event loop tick.  Also patches asyncio.sleep itself
-    with AsyncMock as a belt-and-suspenders measure.
+    Patches the retry/rate-limit delay constants to 0 so that the component's sleeps
+    complete in a single event loop tick.  MockSigenergyAPI also carries an instant
+    clock on its base, so no sleep reaches asyncio.sleep.
     """
     with patch("sigenergy.SIGENERGY_COMMAND_RETRY_DELAY", 0):
         with patch("sigenergy.SIGENERGY_MIN_REQUEST_INTERVAL", 0):
-            with patch("sigenergy.asyncio.sleep", new_callable=AsyncMock):
-                return _base_run_async(coro)
+            return _base_run_async(coro)
+
+
+class InstantClock:
+    """Clock for base.component_clock whose sleep returns at once, so a test never waits."""
+
+    def __init__(self):
+        """Start with no recorded sleeps."""
+        self.sleeps = []
+
+    def monotonic(self):
+        """Real monotonic time."""
+        return time.monotonic()
+
+    def time(self):
+        """Real wall-clock time."""
+        return time.time()
+
+    async def sleep(self, seconds):
+        """Record the request and return without waiting, after yielding once so the sleeper can be cancelled."""
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > SLEEP_BUDGET:
+            raise _SleepBudgetExceeded()
+        await asyncio.sleep(0)
+
+
+class VirtualClock:
+    """Clock for base.component_clock with a monotonic and a wall-clock reading of its own.
+
+    sleep() advances both readings by the requested seconds and returns at once; jump_wall()
+    moves only the wall clock, as an NTP step or a manual change would.
+    """
+
+    def __init__(self, monotonic=1000.0, wall=1_700_000_000.0):
+        """Start at the given readings with no recorded sleeps."""
+        self.mono = monotonic
+        self.wall = wall
+        self.sleeps = []
+
+    def monotonic(self):
+        """Virtual monotonic reading."""
+        return self.mono
+
+    def time(self):
+        """Virtual wall-clock reading."""
+        return self.wall
+
+    async def sleep(self, seconds):
+        """Record the request and advance both readings, after yielding once so the sleeper can be cancelled."""
+        self.sleeps.append(seconds)
+        if len(self.sleeps) > SLEEP_BUDGET:
+            raise _SleepBudgetExceeded()
+        await asyncio.sleep(0)
+        self.mono += seconds
+        self.wall += seconds
+
+    def jump_wall(self, seconds):
+        """Move the wall clock alone, forwards or backwards."""
+        self.wall += seconds
+
+
+@contextlib.contextmanager
+def _base_attr(api, name, value):
+    """Set an attribute on api.base for the duration of the block, then put it back.
+
+    Restores the previous value, or removes the attribute if there was none, so a base shared
+    between tests (my_predbat) is left as it was found.
+    """
+    missing = object()
+    previous = getattr(api.base, name, missing)
+    setattr(api.base, name, value)
+    try:
+        yield
+    finally:
+        if previous is missing:
+            delattr(api.base, name)
+        else:
+            setattr(api.base, name, previous)
+
+
+def _api_mqtt_factory(api, factory):
+    """Make api build its MQTT clients with factory(**kwargs) instead of aiomqtt.Client."""
+    return _base_attr(api, "mqtt_client_factory", factory)
+
+
+def _api_clock(api, clock):
+    """Make api use clock for monotonic(), wall_time() and sleep()."""
+    return _base_attr(api, "component_clock", clock)
+
+
+run_async_real = _base_run_async
 
 
 def _make_mock_response(status=200, json_data=None):
@@ -142,7 +274,7 @@ class MockSigenergyAPI(SigenergyAPI):
         self.set_args = {}
         self.args = {}
         # The parts of PredBat that ComponentBase.set_arg_auto() reads: the apps.yaml snapshot and its one-time warning set
-        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set())
+        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set(), component_clock=InstantClock())
 
         # Now call the SigenergyAPI initialize directly
         self.initialize(
@@ -151,6 +283,7 @@ class MockSigenergyAPI(SigenergyAPI):
             system_id=None,
             automatic=False,
             enable_controls=True,
+            mqtt_host="mqtt.invalid",  # never resolves, so a connection that bypasses the fake can never reach a real broker
         )
         # ComponentBase attributes not set by initialize() — wire them manually
         self.api_started = False
@@ -324,6 +457,187 @@ def test_sigenergy_battery_max_power(my_predbat):
         {"deviceType": "Inverter", "attrMap": {"ratedActivePower": 10.0}},
     ]
     assert api._get_battery_max_power_kw("sys5") == 10.0, "Sum of two batteries (12kW) capped at inverter (10kW)"
+
+    return failed
+
+
+def test_sigenergy_battery_charge_discharge_split(my_predbat):
+    """Charge and discharge ceilings come from each module's own rating, so a battery rated to discharge
+    faster than it charges is not held to the charge figure on export (2 x 4.2 kW charge,
+    2 x 4.8 kW discharge, 10 kW inverter)."""
+    failed = False
+    api = MockSigenergyAPI()
+
+    api.devices["sys1"] = [
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 4.8}},
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 4.8}},
+        {"deviceType": "Inverter", "attrMap": {"ratedActivePower": 10.0}},
+    ]
+    assert abs(api._get_battery_max_power_kw("sys1", "charge") - 8.4) < 1e-9, "Charge ceiling = sum of ratedChargePower"
+    assert abs(api._get_battery_max_power_kw("sys1", "discharge") - 9.6) < 1e-9, "Discharge ceiling = sum of ratedDischargePower"
+    assert abs(api._get_battery_max_power_kw("sys1") - 9.6) < 1e-9, "Overall ceiling = the larger of the two"
+
+    # Discharge rating above the inverter is capped at the inverter, as charge is
+    api.devices["sys2"] = [
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 6.0}},
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 6.0}},
+        {"deviceType": "Inverter", "attrMap": {"ratedActivePower": 10.0}},
+    ]
+    assert api._get_battery_max_power_kw("sys2", "discharge") == 10.0, "Discharge ceiling capped at inverter"
+
+    # A module that reports no discharge rating keeps today's behaviour: its charge rating stands in
+    api.devices["sys3"] = [
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2}},
+        {"deviceType": "Inverter", "attrMap": {"ratedActivePower": 10.0}},
+    ]
+    assert abs(api._get_battery_max_power_kw("sys3", "discharge") - 4.2) < 1e-9, "No ratedDischargePower: charge rating used"
+
+    # The per-direction rate controls are bounded by their own direction's ceiling, so a 9.6 kW export
+    # rate written by Predbat is not clamped to the 8.4 kW charge figure
+    api.systems["sys1"] = {"systemName": "Home"}
+    charge_max = api._control_info("sys1", "charge", "rate")[7]
+    export_max = api._control_info("sys1", "export", "rate")[7]
+    assert charge_max == 8400, "Charge rate max = charge ceiling, got {}".format(charge_max)
+    assert export_max == 9600, "Export rate max = discharge ceiling, got {}".format(export_max)
+
+    # Published sensors: one per direction, plus battery_rate_max as the larger
+    api.systems["sys1"]["batteryCapacity"] = 16.0
+    api.energy_flow["sys1"] = {"batterySoc": 50.0}
+    run_async(api.publish_system_entities("sys1"))
+    slug = api._system_slug("sys1")
+    for leaf, expected in (("battery_rate_max", 9600), ("battery_charge_rate_max", 8400), ("battery_discharge_rate_max", 9600)):
+        key = "sensor.predbat_sigenergy_{}_{}".format(slug, leaf)
+        assert key in api.dashboard_items, "{} published".format(key)
+        assert api.dashboard_items[key]["state"] == expected, "{} = {}, got {}".format(leaf, expected, api.dashboard_items[key]["state"])
+
+    return failed
+
+
+def test_sigenergy_inverter_reported_ceiling(my_predbat):
+    """The plant's MQTT-reported feed-in/absorption ceilings raise the inverter cap above the device list's
+    nameplate (#5784: an EC 6.0 SP rated 6.0 kW reports and delivers 6.6 kW), per direction, and never lower it."""
+    failed = False
+
+    def make_api(devices):
+        """An API with one system whose device list is devices."""
+        api = MockSigenergyAPI()
+        api.systems["sys1"] = {"systemName": "Home", "batteryCapacity": 16.0}
+        api.devices["sys1"] = devices
+        api.energy_flow["sys1"] = {"batterySoc": 50.0}
+        return api
+
+    plant = [
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 4.8}},
+        {"deviceType": "Battery", "attrMap": {"ratedChargePower": 4.2, "ratedDischargePower": 4.8}},
+        {"deviceType": "Inverter", "attrMap": {"ratedActivePower": 6.0}},
+    ]
+
+    # Before any period message the nameplate caps everything
+    api = make_api(plant)
+    if api._get_inverter_max_power_kw("sys1") != 6.0 or api._get_battery_max_power_kw("sys1", "discharge") != 6.0:
+        print("ERROR: before MQTT the 6.0 kW nameplate should cap, got inverter {} battery {}".format(api._get_inverter_max_power_kw("sys1"), api._get_battery_max_power_kw("sys1", "discharge")))
+        failed = True
+
+    # The period message reports 6.6 kW both ways: every cap derived from the inverter follows it
+    api._handle_mqtt_period("sys1", {"inverterMaxFeedInActivePowerW": "6600.0", "inverterMaxAbsorptionActivePowerW": "6600.0"})
+    for direction in (None, "charge", "discharge"):
+        got = api._get_inverter_max_power_kw("sys1", direction)
+        if abs(got - 6.6) > 1e-9:
+            print("ERROR: inverter ceiling {} should be the reported 6.6 kW, got {}".format(direction, got))
+            failed = True
+        got = api._get_battery_max_power_kw("sys1", direction)
+        if abs(got - 6.6) > 1e-9:
+            print("ERROR: battery ceiling {} should be capped at the reported 6.6 kW, got {}".format(direction, got))
+            failed = True
+    run_async(api.publish_system_entities("sys1"))
+    slug = api._system_slug("sys1")
+    for leaf in ("inverter_limit", "battery_rate_max", "battery_charge_rate_max", "battery_discharge_rate_max"):
+        state = api.dashboard_items.get("sensor.predbat_sigenergy_{}_{}".format(slug, leaf), {}).get("state")
+        if state != 6600:
+            print("ERROR: sensor {} should be 6600, got {}".format(leaf, state))
+            failed = True
+    if api._control_info("sys1", "export", "rate")[7] != 6600:
+        print("ERROR: export rate control max should be 6600, got {}".format(api._control_info("sys1", "export", "rate")[7]))
+        failed = True
+    if api._discovery_ratings("sys1").get("inverter_limit") != 6600.0:
+        print("ERROR: discovery inverter_limit should be 6600, got {}".format(api._discovery_ratings("sys1").get("inverter_limit")))
+        failed = True
+
+    # Each direction has its own ceiling; inverter_limit (no direction) bounds AC output, so it takes feed-in
+    api = make_api(plant)
+    api._handle_mqtt_period("sys1", {"inverterMaxFeedInActivePowerW": "6300.0", "inverterMaxAbsorptionActivePowerW": "6600.0"})
+    for direction, expected in ((None, 6.3), ("charge", 6.6), ("discharge", 6.3)):
+        got = api._get_inverter_max_power_kw("sys1", direction)
+        if abs(got - expected) > 1e-9:
+            print("ERROR: inverter ceiling {} should be {}, got {}".format(direction, expected, got))
+            failed = True
+
+    # A later period message without the ceilings (the broker sends only changed fields) keeps them
+    api._handle_mqtt_period("sys1", {"PV power": "1.2"})
+    if abs(api._get_inverter_max_power_kw("sys1", "discharge") - 6.3) > 1e-9:
+        print("ERROR: a period message without the ceilings should keep them, got {}".format(api._get_inverter_max_power_kw("sys1", "discharge")))
+        failed = True
+
+    # A ceiling merged from a message too stale to process is picked up by the next one processed
+    api = make_api(plant)
+    api.mqtt_period_raw["sys1"] = {"inverterMaxFeedInActivePowerW": "6600.0", "inverterMaxAbsorptionActivePowerW": "6600.0"}
+    api._handle_mqtt_period("sys1", {"PV power": "1.2"})
+    if abs(api._get_inverter_max_power_kw("sys1") - 6.6) > 1e-9:
+        print("ERROR: a ceiling already in the merged period state should be used, got {}".format(api._get_inverter_max_power_kw("sys1")))
+        failed = True
+
+    # A malformed cached entry leaves the nameplate rather than raising
+    api = make_api(plant)
+    api.inverter_ceilings = {"sys1": 6600.0}
+    if api._get_inverter_max_power_kw("sys1") != 6.0:
+        print("ERROR: a malformed cached ceiling should leave the nameplate, got {}".format(api._get_inverter_max_power_kw("sys1")))
+        failed = True
+
+    # A reported figure below the nameplate, implausibly far above it, or one that doesn't parse or isn't
+    # finite, leaves the nameplate
+    for value in ("5000.0", "9100.0", "65535.0", "", "unknown", "inf", "nan", "-6600.0"):
+        api = make_api(plant)
+        api._handle_mqtt_period("sys1", {"inverterMaxFeedInActivePowerW": value, "inverterMaxAbsorptionActivePowerW": value})
+        got = api._get_inverter_max_power_kw("sys1")
+        if got != 6.0:
+            print("ERROR: reported {!r} should leave the 6.0 kW nameplate, got {}".format(value, got))
+            failed = True
+
+    # A system whose device list has no Inverter device has no rating to check a report against, so the
+    # reports are ignored: the inverter limit stays 0 and the battery rate stays uncapped, as before
+    for value in ("5000.0", "65535.0"):
+        api = make_api([{"deviceType": "Battery", "attrMap": {"ratedChargePower": 8.0}}])
+        api._handle_mqtt_period("sys1", {"inverterMaxFeedInActivePowerW": value, "inverterMaxAbsorptionActivePowerW": value})
+        if api._get_inverter_max_power_kw("sys1") != 0.0 or api._get_battery_max_power_kw("sys1", "charge") != 8.0:
+            print("ERROR: with no Inverter device a report of {} should be ignored, got inverter {} battery {}".format(value, api._get_inverter_max_power_kw("sys1"), api._get_battery_max_power_kw("sys1", "charge")))
+            failed = True
+
+    return failed
+
+
+def test_sigenergy_automatic_config_charge_discharge_limits(my_predbat):
+    """automatic_config wires inverter_limit_charge/_discharge to the per-direction sensors, and an
+    apps.yaml value for either still wins."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+
+    run_async(api.automatic_config())
+
+    assert api.set_args.get("inverter_limit_charge") == ["sensor.predbat_sigenergy_sig001_battery_charge_rate_max"], api.set_args.get("inverter_limit_charge")
+    assert api.set_args.get("inverter_limit_discharge") == ["sensor.predbat_sigenergy_sig001_battery_discharge_rate_max"], api.set_args.get("inverter_limit_discharge")
+
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.base.args_from_apps_yaml = {"inverter_limit_discharge": 5000}
+    api.args["inverter_limit_discharge"] = 5000
+
+    run_async(api.automatic_config())
+
+    assert "inverter_limit_discharge" not in api.set_args, "apps.yaml inverter_limit_discharge kept, got {}".format(api.set_args.get("inverter_limit_discharge"))
+    assert api.args["inverter_limit_discharge"] == 5000
 
     return failed
 
@@ -714,6 +1028,43 @@ def test_sigenergy_export_limit_survives_restart(my_predbat):
     return failed
 
 
+def test_sigenergy_inverter_ceiling_survives_restart(my_predbat):
+    """run() persists the inverter's reported power ceilings and load_cached_data() restores them, so a
+    restart doesn't fall back to the nameplate when the broker sends only changed fields (#5784)."""
+    failed = False
+    sid = "SIG12345"
+    storage = FakeStorage()
+
+    api = _make_export_limit_api(sid)
+    api._mock_storage = storage
+    api.current_mode = {sid: SIGENERGY_MODE_VPP}
+    api.system_id_filter = {sid}
+    task = MagicMock()
+    task.done = MagicMock(return_value=False)
+    api._mqtt_task = task
+    api._manage_vpp_registration = AsyncMock(return_value=True)
+    api.fetch_inverter_realtime = AsyncMock(return_value=True)
+    api.fetch_energy_flow = AsyncMock(return_value=True)
+    api.fetch_daily_summary = AsyncMock(return_value=True)
+    api.fetch_history_totals = AsyncMock(return_value=True)
+    api.apply_controls = AsyncMock()
+    api._handle_mqtt_period(sid, {"inverterMaxFeedInActivePowerW": "13200.0", "inverterMaxAbsorptionActivePowerW": "12600.0"})
+
+    run_async(api.run(seconds=300, first=False))
+
+    restarted = _make_export_limit_api(sid)
+    restarted._mock_storage = storage
+    run_async(restarted.load_cached_data())
+
+    for direction, expected in (("discharge", 13.2), ("charge", 12.6), (None, 13.2)):
+        got = restarted._get_inverter_max_power_kw(sid, direction)
+        if abs(got - expected) > 1e-9:
+            print("ERROR: restored inverter ceiling {} should be {} kW, got {}".format(direction, expected, got))
+            failed = True
+
+    return failed
+
+
 def _published_battery_reserve_min(api, system_id):
     """Publish a system's entities and return its battery reserve min sensor, or None when it was not published."""
     run_async(api.publish_system_entities(system_id))
@@ -750,6 +1101,170 @@ def test_sigenergy_automatic_config_keeps_user_battery_min_soc(my_predbat):
 
     assert "battery_min_soc" not in api.set_args, "automatic_config must not set battery_min_soc over the user's own, got {}".format(api.set_args.get("battery_min_soc"))
     assert api.args["battery_min_soc"] == 5, "The user's 5% battery_min_soc is kept, got {}".format(api.args["battery_min_soc"])
+
+    return failed
+
+
+def test_sigenergy_load_lifetime_includes_ac_charger(my_predbat):
+    """load_lifetime is TO_LOAD plus the AC EV charger (TO_EVAC), which is also published on its own.
+
+    Figures from a live lifetime sankey: TO_LOAD 3899.57 and TO_EVAC 1291.47 kWh, the two kept apart by
+    the API although grid import and the MQTT-derived live load both include the charger.
+    """
+    failed = False
+    api = MockSigenergyAPI()
+    api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47, "FROM_GRID": 4292.8}, "SIG002": {"TO_LOAD": 987.6}}
+
+    for system_id in api.systems:
+        run_async(api.publish_system_entities(system_id))
+
+    load_with_charger = api.dashboard_items["sensor.predbat_sigenergy_sig001_load_lifetime"]["state"]
+    assert abs(load_with_charger - 5191.04) < 0.001, "load_lifetime should be TO_LOAD + TO_EVAC = 5191.04, got {}".format(load_with_charger)
+    charger = api.dashboard_items["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"]
+    assert abs(charger["state"] - 1291.47) < 0.001, "ac_ev_charge_lifetime should be TO_EVAC, got {}".format(charger["state"])
+    assert charger["attributes"]["unit_of_measurement"] == "kWh" and charger["attributes"]["state_class"] == "total_increasing", charger["attributes"]
+
+    # A system with no AC charger keeps load_lifetime as TO_LOAD alone, and its charger total reads 0
+    load_only = api.dashboard_items["sensor.predbat_sigenergy_sig002_load_lifetime"]["state"]
+    assert abs(load_only - 987.6) < 0.001, "load_lifetime without TO_EVAC should be TO_LOAD, got {}".format(load_only)
+    assert api.dashboard_items["sensor.predbat_sigenergy_sig002_ac_ev_charge_lifetime"]["state"] == 0, "No TO_EVAC node publishes 0"
+
+    return failed
+
+
+def test_sigenergy_automatic_config_maps_ac_charger_energy(my_predbat):
+    """car_charging_energy is bound to the AC charger lifetime of only the systems whose history lists TO_EVAC."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 987.6}, "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+
+    run_async(api.automatic_config())
+
+    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig002_ac_ev_charge_lifetime"], "car_charging_energy should name SIG002's charger only, got {}".format(api.set_args.get("car_charging_energy"))
+    # load_today is unchanged: the same load_lifetime sensors, which now carry the charger themselves
+    assert api.set_args.get("load_today") == ["sensor.predbat_sigenergy_sig001_load_lifetime", "sensor.predbat_sigenergy_sig002_load_lifetime"], api.set_args.get("load_today")
+
+    return failed
+
+
+def test_sigenergy_automatic_config_no_ac_charger(my_predbat):
+    """With no TO_EVAC in any system's history, car_charging_energy is left unset so the threshold heuristic still applies."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0}}
+
+    run_async(api.automatic_config())
+
+    assert "car_charging_energy" not in api.set_args, "car_charging_energy must not be set without an AC charger, got {}".format(api.set_args.get("car_charging_energy"))
+
+    return failed
+
+
+def test_sigenergy_automatic_config_keeps_user_car_charging_energy(my_predbat):
+    """A car_charging_energy the user set in apps.yaml survives automatic_config() rather than being replaced."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
+    api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
+    api.args["car_charging_energy"] = "sensor.my_charger_energy"
+
+    run_async(api.automatic_config())
+
+    assert "car_charging_energy" not in api.set_args, "automatic_config must not set car_charging_energy over the user's own, got {}".format(api.set_args.get("car_charging_energy"))
+    assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
+    # The log must not claim the charger was mapped, and must say how to add it to the user's own list
+    assert not any("mapped to its lifetime energy" in message for message in api.log_messages), api.log_messages
+    assert any("apps.yaml" in message and "sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime" in message for message in api.log_messages), api.log_messages
+
+    return failed
+
+
+def test_sigenergy_automatic_config_zero_ac_charger(my_predbat):
+    """A TO_EVAC node reading 0 does not bind car_charging_energy, so the threshold heuristic still covers any other charger.
+
+    Whether the API omits TO_EVAC on a system with no AC charger or returns it at 0 is not known, so the
+    binding must not depend on the node merely being present. The log must not claim the user's own
+    car_charging_energy was left unset either.
+    """
+    failed = False
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0, "TO_EVAC": 0.0}}
+
+    run_async(api.automatic_config())
+
+    assert "car_charging_energy" not in api.set_args, "a zero TO_EVAC must not bind car_charging_energy, got {}".format(api.set_args.get("car_charging_energy"))
+
+    # No charger, but the user set their own car_charging_energy: the log must not say it is unset
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {"SIG001": {"systemName": "Home"}}
+    api.history_totals = {"SIG001": {"TO_LOAD": 987.6}}
+    api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
+    api.args["car_charging_energy"] = "sensor.my_charger_energy"
+
+    run_async(api.automatic_config())
+
+    assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
+    assert not any("left unset" in message for message in api.log_messages), api.log_messages
+
+    return failed
+
+
+def test_sigenergy_run_binds_ac_charger_after_history_refresh(my_predbat):
+    """car_charging_energy is bound when a later history refresh first shows the AC charger, not only at startup.
+
+    automatic_config() runs once, on the first run, and can see a history_totals cache restored from
+    before the charger was read (or a failed first fetch). The binding is re-checked whenever a history
+    refresh lands, and logged only when it changes.
+    """
+    failed = False
+    sid = "SIG001"
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {sid: {"systemName": "Home", "deviceList": []}}
+    api.current_mode = {sid: SIGENERGY_MODE_VPP}
+    api.system_id_filter = {sid}
+    task = MagicMock()
+    task.done = MagicMock(return_value=False)
+    api._mqtt_task = task
+    api._manage_vpp_registration = AsyncMock(return_value=True)
+    api.fetch_inverter_realtime = AsyncMock(return_value=True)
+    api.fetch_energy_flow = AsyncMock(return_value=True)
+    api.fetch_daily_summary = AsyncMock(return_value=True)
+    api.publish_system_entities = AsyncMock()
+    api.apply_controls = AsyncMock()
+
+    # First run: the restored cache predates TO_EVAC, so nothing is bound
+    api.history_totals = {sid: {"TO_LOAD": 3899.57}}
+    run_async(api.automatic_config())
+    assert "car_charging_energy" not in api.set_args, api.set_args.get("car_charging_energy")
+
+    async def _fetch_history(system_id):
+        """Stand in for a history fetch that now reports the AC charger."""
+        api.history_totals[system_id] = {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}
+        return True
+
+    api.fetch_history_totals = AsyncMock(side_effect=_fetch_history)
+    run_async(api.run(seconds=300, first=False))
+
+    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig001_ac_ev_charge_lifetime"], api.set_args.get("car_charging_energy")
+    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
+    assert len(mapped_logs) == 1, mapped_logs
+
+    # A further refresh with the same chargers neither rebinds nor logs again
+    api.data_age = {}
+    run_async(api.run(seconds=600, first=False))
+    mapped_logs = [message for message in api.log_messages if "mapped to its lifetime energy" in message]
+    assert len(mapped_logs) == 1, mapped_logs
 
     return failed
 
@@ -1050,6 +1565,367 @@ def test_sigenergy_get_access_token_no_retry_on_api_error(my_predbat):
     return failed
 
 
+class _ScriptedAuthSession:
+    """aiohttp.ClientSession stand-in that answers each login POST with the next scripted body and counts them."""
+
+    def __init__(self, bodies):
+        self.bodies = list(bodies)
+        self.posts = 0
+
+    def __call__(self, *args, **kwargs):
+        body = self.bodies[min(self.posts, len(self.bodies) - 1)]
+        self.posts += 1
+        return _make_mock_session(_make_mock_response(status=200, json_data=body))
+
+
+def test_sigenergy_auth_rejection_cools_down(my_predbat):
+    """After the login endpoint rejects the key, further calls skip the login until the cooldown has passed."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    session = _ScriptedAuthSession([{"code": 1201, "msg": "Access restriction"}, {"code": 0, "data": {"accessToken": "tok_after", "expiresIn": 43200}}])
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", session):
+        assert run_async_real(api.get_access_token()) is None, "rejected login gives no token"
+        assert session.posts == 1, "one login attempt for a rejection, got {}".format(session.posts)
+        clock.mono += backoff[0] - 1
+        for _ in range(5):
+            assert run_async_real(api.get_access_token()) is None, "no token while cooling down"
+        assert session.posts == 1, "no login attempts inside the cooldown, got {}".format(session.posts)
+        clock.mono += 1
+        assert run_async_real(api.get_access_token()) == "tok_after", "login retried once the cooldown passed"
+        assert session.posts == 2, "exactly one more login attempt, got {}".format(session.posts)
+    return failed
+
+
+def test_sigenergy_auth_rejection_backoff_escalates_and_resets(my_predbat):
+    """Repeated rejections lengthen the cooldown up to its cap; a successful login resets it."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    reject = {"code": 2036, "msg": "client token requested too frequently"}
+    ok = {"code": 0, "data": {"accessToken": "tok", "expiresIn": 43200}}
+    session = _ScriptedAuthSession([reject] * (len(backoff) + 2) + [ok, reject])
+    waits = []
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", session):
+        for _ in range(len(backoff) + 2):
+            before = session.posts
+            assert run_async_real(api.get_access_token()) is None
+            assert session.posts == before + 1, "each call after a cooldown makes one login attempt"
+            waits.append(api._auth_retry_at - clock.mono)
+            clock.mono = api._auth_retry_at
+        assert waits == backoff + [backoff[-1]] * 2, "cooldown escalates then caps, got {}".format(waits)
+        assert run_async_real(api.get_access_token()) == "tok", "login succeeds once allowed"
+        api.access_token = None  # force a fresh login, as a 401 would
+        assert run_async_real(api.get_access_token()) is None
+        assert api._auth_retry_at - clock.mono == backoff[0], "a success resets the backoff to its first step"
+    return failed
+
+
+def test_sigenergy_auth_concurrent_callers_single_login(my_predbat):
+    """Two tasks needing a token at once make one login and count one rejection."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    posts = {"n": 0}
+
+    def make_session(*args, **kwargs):
+        posts["n"] += 1
+        response = _make_mock_response(status=200)
+
+        async def slow_json(*a, **k):
+            await asyncio.sleep(0)  # yield so the other caller reaches the login while this one is in flight
+            await asyncio.sleep(0)
+            return {"code": 1201, "msg": "Access restriction"}
+
+        response.json = slow_json
+        return _make_mock_session(response)
+
+    async def both():
+        return await asyncio.gather(api.get_access_token(), api.get_access_token())
+
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", make_session):
+        results = run_async_real(both())
+    assert results == [None, None], "both callers get no token"
+    assert posts["n"] == 1, "one login for two concurrent callers, got {}".format(posts["n"])
+    assert api._auth_failures == 1, "one rejection counted, got {}".format(api._auth_failures)
+    assert api._auth_retry_at - clock.mono == backoff[0], "first-step cooldown, got {}".format(api._auth_retry_at - clock.mono)
+    return failed
+
+
+def _oauth_sigenergy_api(answers):
+    """A SigenergyAPI in oauth mode whose refresh service answers from the list in turn; records each call."""
+    api = MockSigenergyAPI()
+    api.initialize(app_key="test_app_key", auth_method="oauth", mqtt_host="mqtt.invalid")
+    api._command_delay = 0
+    calls = []
+
+    async def refresh_provider(instance_id, provider, token_hash, **kwargs):
+        calls.append({"provider": provider, "token_hash": token_hash, **kwargs})
+        return answers[min(len(calls), len(answers)) - 1]
+
+    api.base.oauth_refresh_provider = refresh_provider
+    return api, calls
+
+
+OAUTH_CLOCK_WALL = VirtualClock().wall
+
+
+def _oauth_answer(token, token_hash, hours=6):
+    """A successful oauth-refresh reply for token, expiring hours after VirtualClock's starting wall time."""
+    expires = datetime.fromtimestamp(OAUTH_CLOCK_WALL, timezone.utc) + timedelta(hours=hours)
+    return {"success": True, "access_token": token, "expires_at": expires.isoformat(), "token_hash": token_hash}
+
+
+def _no_login_session(*args, **kwargs):
+    """ClientSession stand-in for oauth mode: any HTTP use at all is a failure."""
+    raise AssertionError("oauth mode must not call the Sigenergy login endpoint")
+
+
+def test_sigenergy_oauth_token_from_refresh_service(my_predbat):
+    """In oauth mode the token comes from the refresh service, is cached until near expiry, and no login is posted."""
+    failed = False
+    api, calls = _oauth_sigenergy_api([_oauth_answer("shared", "h1")])
+    clock = VirtualClock()
+    assert api.app_secret is None, "no app secret is needed"
+    with _api_clock(api, clock), patch("sigenergy.aiohttp.ClientSession", _no_login_session):
+        assert run_async_real(api.get_access_token()) == "shared"
+        assert run_async_real(api.get_access_token()) == "shared"
+    assert len(calls) == 1, "one refresh for two token reads, got {}".format(len(calls))
+    assert calls[0]["provider"] == "sigenergy" and "force" not in calls[0], "a routine refresh is not forced: {}".format(calls[0])
+    assert api.token_hash == "h1", "the service's token hash is kept to echo back"
+    return failed
+
+
+def test_sigenergy_oauth_no_token_holds_off(my_predbat):
+    """A refresh that gives no token (rate_limited) is not asked again until the cooldown has passed."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api, calls = _oauth_sigenergy_api([{"success": False, "error": "rate_limited", "retry_after": 60}, _oauth_answer("shared", "h1")])
+    clock = VirtualClock()
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", _no_login_session):
+        assert run_async_real(api.get_access_token()) is None
+        for _ in range(5):
+            assert run_async_real(api.get_access_token()) is None, "no token inside the cooldown"
+        assert len(calls) == 1, "the service is not polled inside the cooldown, got {} calls".format(len(calls))
+        clock.mono += backoff[0]
+        assert run_async_real(api.get_access_token()) == "shared", "asked again once the cooldown passed"
+    assert len(calls) == 2
+    assert not api.oauth_failed, "rate_limited must never latch oauth_failed"
+    return failed
+
+
+def _sequenced_get_session(statuses_and_bodies, seen_auth):
+    """ClientSession factory whose GETs answer in turn, recording each Authorization header."""
+    state = {"n": 0}
+
+    def factory(*args, **kwargs):
+        status, body = statuses_and_bodies[min(state["n"], len(statuses_and_bodies) - 1)]
+        state["n"] += 1
+        session = _make_mock_session(_make_mock_response(status=status, json_data=body))
+        inner_get = session.get
+
+        def get(url, headers=None, params=None):
+            seen_auth.append(headers.get("Authorization"))
+            return inner_get(url, headers=headers, params=params)
+
+        session.get = get
+        return session
+
+    return factory
+
+
+def test_sigenergy_oauth_401_forces_refresh_and_retries(my_predbat):
+    """A 401 in oauth mode forces one refresh naming the rejected token, then retries with the new token."""
+    failed = False
+    api, calls = _oauth_sigenergy_api([_oauth_answer("old", "h-old"), _oauth_answer("new", "h-new")])
+    clock = VirtualClock()
+    seen = []
+    factory = _sequenced_get_session([(401, {}), (200, {"code": 0, "data": {"ok": 1}})], seen)
+    with _api_clock(api, clock), patch("sigenergy.aiohttp.ClientSession", factory):
+        result = run_async_real(api._request("GET", "/openapi/test"))
+    assert result == {"ok": 1}, "request retried after the refresh, got {}".format(result)
+    assert seen == ["Bearer old", "Bearer new"], "retried with the new token: {}".format(seen)
+    assert len(calls) == 2 and calls[1].get("force") is True and calls[1].get("reason") == "401", "second refresh forced: {}".format(calls)
+    assert calls[1]["token_hash"] == "h-old", "the forced refresh names the rejected token"
+    return failed
+
+
+def test_sigenergy_oauth_401_after_another_task_refreshed(my_predbat):
+    """A 401 on a token another task has already replaced retries with the replacement, without forcing again."""
+    failed = False
+    api, calls = _oauth_sigenergy_api([_oauth_answer("new", "h-new")])
+    api.access_token = "new"
+    api.token_hash = "h-new"
+    api.token_expires_at = OAUTH_CLOCK_WALL + 6 * 3600
+    clock = VirtualClock()
+    with _api_clock(api, clock):
+        token = run_async_real(api._oauth_after_401("old"))
+    assert token == "new", "the replacement token is used"
+    assert calls == [], "no forced refresh for a token that is no longer held, got {}".format(calls)
+    api._oauth_rejected_token = "new"
+    with _api_clock(api, clock):
+        assert run_async_real(api._oauth_after_401("old")) is None, "a replacement that was itself refused is not handed out"
+    assert calls == []
+    return failed
+
+
+def test_sigenergy_oauth_failed_forced_refresh_holds_off(my_predbat):
+    """A 401 whose forced refresh fails drops the rejected token and sends nothing until the cooldown has passed."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    limited = {"success": False, "error": "rate_limited", "retry_after": 60}
+    api, calls = _oauth_sigenergy_api([_oauth_answer("old", "h-old"), limited, limited, _oauth_answer("new", "h-new")])
+    clock = VirtualClock()
+    seen = []
+    factory = _sequenced_get_session([(401, {}), (200, {"code": 0, "data": {"ok": 1}})], seen)
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", factory):
+        assert run_async_real(api._request("GET", "/openapi/test")) is None, "no retry without a new token"
+        for _ in range(3):
+            assert run_async_real(api._request("GET", "/openapi/test")) is None
+        assert seen == ["Bearer old"], "the rejected token is not sent again, got {}".format(seen)
+        assert len(calls) == 2, "no refresh inside the cooldown, got {}".format(calls)
+        clock.mono += backoff[0]
+        assert run_async_real(api._request("GET", "/openapi/test")) is None, "still throttled"
+        assert len(calls) == 3 and calls[2].get("force") is True and calls[2]["token_hash"] == "h-old", "one forced refresh after the cooldown, still naming the refused token: {}".format(calls)
+        clock.mono += backoff[0]
+        assert run_async_real(api._request("GET", "/openapi/test")) == {"ok": 1}
+    assert seen == ["Bearer old", "Bearer new"], "recovered with the new token: {}".format(seen)
+    return failed
+
+
+def test_sigenergy_oauth_forced_refresh_same_token_keeps_asking(my_predbat):
+    """A forced refresh that hands back the refused token is not used, and is asked again once per cooldown until a new token comes."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    old = _oauth_answer("old", "h-old")
+    api, calls = _oauth_sigenergy_api([old, old, old, _oauth_answer("new", "h-new")])
+    clock = VirtualClock()
+    seen = []
+    factory = _sequenced_get_session([(401, {}), (200, {"code": 0, "data": {"ok": 1}})], seen)
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", factory):
+        assert run_async_real(api._request("GET", "/openapi/test")) is None
+        assert run_async_real(api.get_access_token()) is None, "the refused token is never handed out"
+        assert len(calls) == 2
+        clock.mono += backoff[0]
+        clock.wall += backoff[0]
+        assert run_async_real(api.get_access_token()) is None, "same token again: still refused"
+        assert len(calls) == 3 and calls[2].get("force") is True
+        clock.mono += backoff[0]
+        clock.wall += backoff[0]
+        assert run_async_real(api.get_access_token()) == "new", "recovers once the service has a new token"
+        assert run_async_real(api._request("GET", "/openapi/test")) == {"ok": 1}
+    assert len(calls) == 4, "one refresh per cooldown, got {}".format(len(calls))
+    assert seen == ["Bearer old", "Bearer new"], "the refused token is never sent again: {}".format(seen)
+    return failed
+
+
+def test_sigenergy_oauth_throttled_renewal_keeps_held_token(my_predbat):
+    """A held token inside the refresh window is still used while renewal is throttled, and the service is asked once per cooldown."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api, calls = _oauth_sigenergy_api([{"success": False, "error": "rate_limited", "retry_after": 60}])
+    api.access_token = "held"
+    api.token_expires_at = OAUTH_CLOCK_WALL + 10 * 60
+    clock = VirtualClock()
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", _no_login_session):
+        for _ in range(6):
+            assert run_async_real(api.get_access_token()) == "held"
+        assert len(calls) == 1, "one refresh per cooldown, got {}".format(len(calls))
+        clock.mono += backoff[0]
+        assert run_async_real(api.get_access_token()) == "held"
+        assert len(calls) == 2
+        clock.wall += 10 * 60
+        assert run_async_real(api.get_access_token()) is None, "the held token expires on the component clock inside the cooldown"
+    assert len(calls) == 2, "no extra refresh inside the cooldown, got {}".format(len(calls))
+    return failed
+
+
+def test_sigenergy_oauth_needs_reauth_stops_refreshing(my_predbat):
+    """A needs_reauth answer is terminal: no further refreshes, after a cooldown or a 401, and no token handed out."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff
+
+    api, calls = _oauth_sigenergy_api([{"success": False, "error": "needs_reauth"}, _oauth_answer("late", "h-late")])
+    clock = VirtualClock()
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", _no_login_session):
+        assert run_async_real(api.get_access_token()) is None
+        assert api.oauth_failed and api.oauth_failed_reason == "needs_reauth"
+        for _ in range(3):
+            clock.mono += backoff[0]
+            assert run_async_real(api.get_access_token()) is None
+            assert run_async_real(api._oauth_after_401("anything")) is None
+    assert len(calls) == 1, "needs_reauth is not retried, got {} calls".format(len(calls))
+    return failed
+
+
+def test_sigenergy_oauth_near_expiry_answer_holds_off(my_predbat):
+    """A refresh answered with a token already inside the refresh window is used, and not asked again until the cooldown has passed."""
+    failed = False
+    api, calls = _oauth_sigenergy_api([_oauth_answer("short", "h-short", hours=0.2)])
+    clock = VirtualClock()
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0), patch("sigenergy.aiohttp.ClientSession", _no_login_session):
+        for _ in range(5):
+            assert run_async_real(api.get_access_token()) == "short"
+    assert len(calls) == 1, "one refresh per cooldown, got {}".format(len(calls))
+    return failed
+
+
+def test_sigenergy_oauth_expired_held_token_not_used(my_predbat):
+    """A held token past its expiry is never handed out while the renewal is throttled."""
+    failed = False
+    api, calls = _oauth_sigenergy_api([{"success": False, "error": "rate_limited", "retry_after": 60}])
+    api.access_token = "expired"
+    api.token_expires_at = OAUTH_CLOCK_WALL - 1
+    clock = VirtualClock()
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.0):
+        assert run_async_real(api.get_access_token()) is None
+        assert run_async_real(api.get_access_token()) is None
+    assert len(calls) == 1
+    return failed
+
+
+def test_sigenergy_app_secret_optional_in_component_args(my_predbat):
+    """The component registry must start Sigenergy without an app secret, which oauth mode does not use."""
+    failed = False
+    from components import COMPONENT_LIST
+
+    args = COMPONENT_LIST["sigenergy"]["args"]
+    assert args["app_secret"]["required"] is False
+    assert args["auth_method"]["config"] == "sigenergy_auth_method" and args["auth_method"]["default"] == "api_key"
+    from config import APPS_SCHEMA
+
+    for spec in args.values():
+        assert spec["config"] in APPS_SCHEMA, "{} missing from APPS_SCHEMA".format(spec["config"])
+    api = MockSigenergyAPI()
+    assert api.auth_method == "api_key" and api.token_expires_at == 0.0, "api_key mode keeps the monotonic expiry"
+    return failed
+
+
+def test_sigenergy_auth_rejection_cooldown_is_jittered(my_predbat):
+    """The cooldown carries up to SIGENERGY_AUTH_REJECT_JITTER extra so many clients do not retry in lockstep."""
+    failed = False
+    from sigenergy import SIGENERGY_AUTH_REJECT_BACKOFF as backoff, SIGENERGY_AUTH_REJECT_JITTER as jitter
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    session = _ScriptedAuthSession([{"code": 1201, "msg": "Access restriction"}])
+    with _api_clock(api, clock), patch("sigenergy.random.random", return_value=0.999), patch("sigenergy.aiohttp.ClientSession", session):
+        run_async_real(api.get_access_token())
+    wait = api._auth_retry_at - clock.mono
+    assert backoff[0] < wait <= backoff[0] * (1 + jitter), "jittered cooldown within bounds, got {}".format(wait)
+    return failed
+
+
 def test_sigenergy_fetch_system_list(my_predbat):
     """Test fetch_system_list populates self.systems."""
     failed = False
@@ -1131,6 +2007,7 @@ def test_sigenergy_fetch_history_totals(my_predbat):
                     {"id": "FROM_GRID", "value": 500.5},
                     {"id": "TO_LOAD", "value": 987.6},
                     {"id": "TO_GRID", "value": 400.4},
+                    {"id": "TO_EVAC", "value": 1291.47},
                 ],
                 "links": [],
             },
@@ -1146,6 +2023,7 @@ def test_sigenergy_fetch_history_totals(my_predbat):
     assert ok is True, "fetch_history_totals should return True, got {}".format(ok)
     totals = api.history_totals.get("SIG001", {})
     assert totals.get("TO_LOAD") == 987.6, "TO_LOAD lifetime total captured"
+    assert totals.get("TO_EVAC") == 1291.47, "TO_EVAC (AC EV charger) lifetime total captured"
     assert totals.get("FROM_GRID") == 500.5, "FROM_GRID lifetime total captured"
     assert totals.get("TO_GRID") == 400.4, "TO_GRID lifetime total captured"
     assert totals.get("FROM_SOLAR") == 1234.5, "FROM_SOLAR lifetime total captured"
@@ -1297,7 +2175,7 @@ def test_sigenergy_save_cache_settings_expiry(my_predbat):
     storage = FakeStorage()
     api._mock_storage = storage
 
-    for key in ("energy_flow", "grid_export", "device_cutoffs"):
+    for key in ("energy_flow", "grid_export", "device_cutoffs", "inverter_ceilings"):
         run_async(api._save_cache(key, {"SIG001": {}}))
     now = datetime.now(timezone.utc)
 
@@ -1308,6 +2186,8 @@ def test_sigenergy_save_cache_settings_expiry(my_predbat):
     assert 0.99 < days_left("energy_flow") <= 1.0, "poll data expires after a day, got {:.2f}".format(days_left("energy_flow"))
     assert 27.99 < days_left("grid_export") <= 28.0, "export limit kept for 28 days, got {:.2f}".format(days_left("grid_export"))
     assert 27.99 < days_left("device_cutoffs") <= 28.0, "SoC cut-offs kept for 28 days, got {:.2f}".format(days_left("device_cutoffs"))
+    # A reported power ceiling may never be sent again after a restart, so it is kept like the plant settings (#5784)
+    assert 27.99 < days_left("inverter_ceilings") <= 28.0, "inverter ceilings kept for 28 days, got {:.2f}".format(days_left("inverter_ceilings"))
 
     return failed
 
@@ -1722,6 +2602,49 @@ def test_sigenergy_apply_controls_export_mode(my_predbat):
     return failed
 
 
+def test_sigenergy_apply_controls_duration_rounds_up(my_predbat):
+    """A command sent seconds past the minute still runs to the window's end.
+
+    The device times the end from startTime (now), so rounding the remaining time down cut every
+    window short by the seconds the run landed past the minute - a run at 16:00:01 into a 16:00-16:30
+    window asked for 29 minutes and stopped at 16:29:01.
+    """
+    failed = False
+    fixed_now = datetime(2026, 11, 5, 16, 0, 1, tzinfo=timezone.utc)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now
+
+    for window, soc, expected_mode in (("export", 80.0, SIGENERGY_ACTIVE_MODE_DISCHARGE), ("charge", 50.0, SIGENERGY_ACTIVE_MODE_CHARGE)):
+        api = MockSigenergyAPI()
+        system_id = "SIG001"
+        api.systems[system_id] = {"systemName": "Home", "batteryCapacity": 10.0}
+        api.devices[system_id] = [{"deviceType": "Battery", "attrMap": {"ratedChargePower": 3.0}}]
+        api.energy_flow[system_id] = {"batterySoc": soc}
+        api.controls[system_id] = {
+            "charge": {"enable": window == "charge", "start_time": "16:00:00", "end_time": "16:30:00", "target_soc": 90, "rate": 3000},
+            "export": {"enable": window == "export", "start_time": "16:00:00", "end_time": "16:30:00", "target_soc": 10, "rate": 3000},
+            "reserve": 10,
+        }
+
+        commands_sent = []
+
+        async def mock_send_battery_command(sid, active_mode, duration_min, charging_power_kw=None, **kwargs):
+            commands_sent.append((active_mode, duration_min))
+            return True
+
+        api.send_battery_command = mock_send_battery_command
+
+        with patch("sigenergy.datetime", _FixedDatetime):
+            ok = run_async(api.apply_controls(system_id))
+        assert ok is True, "apply_controls {} returned True".format(window)
+        assert commands_sent == [(expected_mode, 30)], "{} window 16:00-16:30 at 16:00:01 must ask for 30 minutes, got {}".format(window, commands_sent)
+
+    return failed
+
+
 def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     """Test apply_controls sends Self-Consumption Grid for a freeze export left by execute.py."""
     failed = False
@@ -1770,12 +2693,16 @@ def test_sigenergy_apply_controls_freeze_export_no_window(my_predbat):
     assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for freeze export with a discharge hold, got {}".format(bat_cmds[0][2])
     assert bat_cmds[0][4] == 0, "charging power pinned to 0 for freeze export with a discharge hold, got {}".format(bat_cmds[0][4])
 
-    # A discharge hold on its own, with charging still allowed, is not a freeze and must not be
-    # capped — the bidirectional power cannot express "charge allowed, discharge blocked"
+    # A discharge hold on its own - the state execute.py leaves for "Hold for car" or an iBoost
+    # hold in demand: export rate 0, charge rate still at maximum. Plain self-consumption would
+    # let the battery discharge into the car, which is what the hold exists to stop, so the
+    # bidirectional power is pinned to 0. That also stops surplus PV charging the battery for
+    # the length of the hold, which the power cannot avoid ("charge allowed, discharge blocked"
+    # has no expression on this API) and is the lesser cost.
     bat_cmds = run_case(3000, 0)
     assert len(bat_cmds) >= 1, "send_battery_command called for a discharge hold alone"
     assert bat_cmds[0][2] == SIGENERGY_ACTIVE_MODE_SELF, "selfConsumption sent for a discharge hold alone, got {}".format(bat_cmds[0][2])
-    assert bat_cmds[0][4] is None, "no charging power cap sent for a discharge hold alone, got {}".format(bat_cmds[0][4])
+    assert bat_cmds[0][4] == 0, "charging power pinned to 0 for a discharge hold alone, got {}".format(bat_cmds[0][4])
 
     # A normal demand period with both rates live stays in demand
     bat_cmds = run_case(3000, 3000)
@@ -1825,7 +2752,7 @@ def test_sigenergy_publish_mqtt_success(my_predbat):
     mock_client = _make_mock_aiomqtt_client()
 
     with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
-        with patch("sigenergy.aiomqtt.Client", return_value=mock_client):
+        with _api_mqtt_factory(api, lambda **kwargs: mock_client):
             ok = run_async(SigenergyAPI._publish_mqtt(api, "openapi/instruction/command", {"activeMode": "charge", "systemId": "SIG1"}))
 
     assert ok is True, "_publish_mqtt should return True on success"
@@ -1890,7 +2817,7 @@ def test_sigenergy_publish_mqtt_redacts_token(my_predbat):
     payload = {"accessToken": "live-secret-token", "commands": [{"systemId": "SIG1", "activeMode": "charge", "password": "nested-secret"}]}
 
     with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
-        with patch("sigenergy.aiomqtt.Client", return_value=mock_client):
+        with _api_mqtt_factory(api, lambda **kwargs: mock_client):
             ok = run_async(SigenergyAPI._publish_mqtt(api, "openapi/instruction/command", payload))
 
     assert ok is True, "_publish_mqtt should return True on success"
@@ -1959,7 +2886,7 @@ def test_sigenergy_publish_mqtt_failure(my_predbat):
         raise ConnectionRefusedError("broker unavailable")
 
     with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
-        with patch("sigenergy.aiomqtt.Client", side_effect=raise_error):
+        with _api_mqtt_factory(api, raise_error):
             ok = run_async(SigenergyAPI._publish_mqtt(api, "openapi/instruction/command", {}))
 
     assert ok is False, "_publish_mqtt should return False on connection error"
@@ -2331,9 +3258,9 @@ def test_sigenergy_mqtt_listener_loop(my_predbat):
         """Record each pause in line with the publishes, so their order can be checked."""
         publishes.append(("sleep", seconds))
 
-    with patch("sigenergy.aiomqtt.Client", return_value=FakeMQTTClient()):
+    with _api_mqtt_factory(api, lambda **kwargs: FakeMQTTClient()):
         with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
-            with patch("sigenergy.asyncio.sleep", side_effect=fake_sleep):
+            with _api_clock(api, SimpleNamespace(monotonic=lambda: 4321.5, time=lambda: 1_700_001_234.5, sleep=fake_sleep)):
                 _base_run_async(api._mqtt_listener_loop())
 
     # Period message: energy_flow updated
@@ -2364,7 +3291,8 @@ def test_sigenergy_mqtt_listener_loop(my_predbat):
     assert publishes[cancel_at + 1][1] > 0, "pause must be non-zero, got {}".format(publishes[cancel_at + 1])
 
     # last_mqtt_update was set per system
-    assert api.last_mqtt_update.get("TESTA1700000000", 0) > 0, "last_mqtt_update was set for system"
+    assert api.last_mqtt_update.get("TESTA1700000000") == 1_700_001_234.5, "last_mqtt_update was stamped from the component's wall clock, got {}".format(api.last_mqtt_update)
+    assert api.last_mqtt_mono.get("TESTA1700000000") == 4321.5, "last_mqtt_mono was stamped from the component's monotonic clock, got {}".format(api.last_mqtt_mono)
 
     # MQTT topic subscriptions are scoped to the managed system, not a "#" wildcard
     # across every system on the app_key.
@@ -2447,7 +3375,7 @@ def test_sigenergy_mqtt_listener_loop_ignores_other_systems(my_predbat):
         def messages(self):
             return FakeMQTTClient._Messages(messages_to_deliver, api)
 
-    with patch("sigenergy.aiomqtt.Client", return_value=FakeMQTTClient()):
+    with _api_mqtt_factory(api, lambda **kwargs: FakeMQTTClient()):
         with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
             run_async(api._mqtt_listener_loop())
 
@@ -2506,16 +3434,18 @@ def _run_listener_with_messages(api, messages):
         def messages(self):
             return _Messages([FakeMessage(topic, payload) for topic, payload in messages])
 
-    with patch("sigenergy.aiomqtt.Client", return_value=FakeMQTTClient()):
+    with _api_mqtt_factory(api, lambda **kwargs: FakeMQTTClient()):
         with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
             run_async(api._mqtt_listener_loop())
 
 
-def _period_payload(sid, soc, statistics_time=None):
-    """Build an MQTT period payload as the broker sends it, optionally with its statisticsTime envelope field."""
+def _period_payload(sid, soc, statistics_time=None, extra=None):
+    """Build an MQTT period payload as the broker sends it, optionally with its statisticsTime envelope field and extra value fields."""
     import json as _json
 
     entry = {"deviceType": "system", "systemId": sid, "snCode": sid, "value": {"storageSOC%": str(soc), "storageChargeDischargePowerW": "-8804.0", "PV power": "0.0", "gridActivePowerW": "-4861.0"}}
+    if extra:
+        entry["value"].update(extra)
     if statistics_time is not None:
         entry["statisticsTime"] = statistics_time
     return _json.dumps([entry]).encode()
@@ -2568,6 +3498,79 @@ def test_sigenergy_mqtt_listener_applies_fresh_period(my_predbat):
     return failed
 
 
+def test_sigenergy_mqtt_listener_republishes_controls_on_new_ceiling(my_predbat):
+    """A period message that changes the inverter's reported power ceiling republishes the controls, so the charge and
+    export rate numbers' max follows it (#5784). publish_controls() is otherwise only run on the first tick, a change
+    message or a control write, so on a cold cache the sliders stayed at the nameplate. A stale message's ceiling is
+    taken too, since it is a fixed figure, not a live reading, and the broker may lag for hours."""
+    failed = False
+    sid = "SIG001"
+    topic = "openapi/period/test_app_key/{}".format(sid)
+    ceiling = {"inverterMaxFeedInActivePowerW": "6600.0", "inverterMaxAbsorptionActivePowerW": "6600.0"}
+
+    def make_api():
+        """A started API for one 6.0 kW system with the publishers mocked."""
+        api = MockSigenergyAPI()
+        api.access_token = "tok"
+        api.token_expires_at = 9_999_999_999
+        api.systems[sid] = {"systemName": "Test"}
+        api.devices[sid] = [{"deviceType": "Inverter", "attrMap": {"ratedActivePower": 6.0}}]
+        api.energy_flow[sid] = {"batterySoc": 7.0, "batteryPower": 0.0, "pvPower": 0.0, "gridPower": 0.0, "loadPower": 0.0, "evPower": 0.0}
+        api.api_stop = False
+        api.api_started = True
+        api.publish_controls = AsyncMock()
+        api.publish_system_entities = AsyncMock()
+        return api
+
+    # Fresh messages: the first ceiling republishes the controls, a repeat of the same figure or a message without it does not
+    api = make_api()
+    fresh = int(time.time()) - 20
+    _run_listener_with_messages(
+        api,
+        [
+            (topic, _period_payload(sid, 50.0, statistics_time=fresh, extra=ceiling)),
+            (topic, _period_payload(sid, 51.0, statistics_time=fresh, extra=ceiling)),
+            (topic, _period_payload(sid, 52.0, statistics_time=fresh)),
+        ],
+    )
+    if [c.args for c in api.publish_controls.call_args_list] != [(sid,)]:
+        print("ERROR: a new ceiling should republish the controls once for {}, got {}".format(sid, api.publish_controls.call_args_list))
+        failed = True
+    if abs(api._get_inverter_max_power_kw(sid) - 6.6) > 1e-9:
+        print("ERROR: the reported ceiling should be used, got {}".format(api._get_inverter_max_power_kw(sid)))
+        failed = True
+
+    # A changed figure republishes again
+    api.api_stop = False
+    _run_listener_with_messages(api, [(topic, _period_payload(sid, 53.0, statistics_time=fresh, extra={"inverterMaxFeedInActivePowerW": "6500.0"}))])
+    if api.publish_controls.call_count != 2:
+        print("ERROR: a changed ceiling should republish the controls, got {} calls".format(api.publish_controls.call_count))
+        failed = True
+
+    # A stale message: its live readings are not applied, but the ceiling is stored and the controls republished
+    api = make_api()
+    _run_listener_with_messages(api, [(topic, _period_payload(sid, 61.3, statistics_time=int(time.time()) - 7020, extra=ceiling))])
+    if api.energy_flow[sid]["batterySoc"] != 7.0:
+        print("ERROR: a stale message's SOC must not be applied, got {}".format(api.energy_flow[sid]["batterySoc"]))
+        failed = True
+    if abs(api._get_inverter_max_power_kw(sid) - 6.6) > 1e-9:
+        print("ERROR: a stale message's ceiling should be stored, got {}".format(api._get_inverter_max_power_kw(sid)))
+        failed = True
+    if [c.args for c in api.publish_controls.call_args_list] != [(sid,)]:
+        print("ERROR: a stale message's new ceiling should republish the controls, got {}".format(api.publish_controls.call_args_list))
+        failed = True
+
+    # Before the component has started nothing is published; the first-tick publish_controls() picks the ceiling up
+    api = make_api()
+    api.api_started = False
+    _run_listener_with_messages(api, [(topic, _period_payload(sid, 50.0, statistics_time=fresh, extra=ceiling))])
+    if api.publish_controls.call_count != 0:
+        print("ERROR: nothing should be published before the component has started, got {}".format(api.publish_controls.call_args_list))
+        failed = True
+
+    return failed
+
+
 def test_sigenergy_run_polls_rest_when_mqtt_lagging(my_predbat):
     """MQTT arriving on time but carrying old readings is not fresh - run() polls energyFlow instead."""
     failed = False
@@ -2590,6 +3593,7 @@ def test_sigenergy_run_polls_rest_when_mqtt_lagging(my_predbat):
         api.publish_system_entities = AsyncMock()
         api.apply_controls = AsyncMock()
         api.last_mqtt_update[sid] = time.time() - 30
+        api.last_mqtt_mono[sid] = api.monotonic() - 30
         api.mqtt_data_lag[sid] = lag_seconds
         return api
 
@@ -2629,6 +3633,7 @@ def test_sigenergy_run_mqtt_fresh_window_covers_cadence_jitter(my_predbat):
         api.publish_system_entities = AsyncMock()
         api.apply_controls = AsyncMock()
         api.last_mqtt_update[sid] = time.time() - age_seconds
+        api.last_mqtt_mono[sid] = api.monotonic() - age_seconds
         api.mqtt_data_lag[sid] = 5
         run_async(api.run(seconds=300, first=False))
         return api.fetch_energy_flow.call_count
@@ -2976,43 +3981,77 @@ def test_sigenergy_fetch_energy_flow_hybrid_pv_not_derived(my_predbat):
     return failed
 
 
-def test_sigenergy_hybrid_switch_only_moves_on_ac_coupled_evidence(my_predbat):
-    """inverter_hybrid only moves off, and only when every system is AC-coupled.
+def test_sigenergy_record_reports_hybrid_from_the_ac_coupled_verdict(my_predbat):
+    """Each system's record reports hybrid as not detect_ac_coupled(), and leaves it out while undecided.
 
     Off on a real hybrid lets PV and battery charge plan past inverter_limit; on for an AC-coupled
-    site only skips the PV->battery conversion loss. So anything short of clear evidence leaves
-    Predbat's default alone.
+    site only skips the PV->battery conversion loss. So hybrid False needs clear evidence of AC
+    coupling (third-party PV with no native PV), native PV is a hybrid, and anything else says
+    nothing. The coordinator, not Sigenergy, sets inverter_hybrid from the records, so neither
+    log_undecided_hybrid() nor automatic_config() writes the switch.
     """
     failed = False
     entity = "switch.predbat_inverter_hybrid"
     cases = [
-        ("AC-coupled", {"SYS1": AC_COUPLED_TOTALS}, False),
-        ("hybrid", {"SYS1": HYBRID_TOTALS}, None),
-        ("hybrid with a third-party inverter as well", {"SYS1": {"FROM_SOLAR": 500.0, "FROM_THIRD_PARTY_INV": 300.0}}, None),
-        ("no PV yet", {"SYS1": {"FROM_SOLAR": 0.0, "FROM_THIRD_PARTY_INV": 0.0}}, None),
-        ("no totals yet", {}, None),
-        ("one AC-coupled and one hybrid system", {"SYS1": AC_COUPLED_TOTALS, "SYS2": HYBRID_TOTALS}, None),
+        ("AC-coupled", {"SYS1": AC_COUPLED_TOTALS}, {"SYS1": False}),
+        ("hybrid", {"SYS1": HYBRID_TOTALS}, {"SYS1": True}),
+        ("hybrid with a third-party inverter as well", {"SYS1": {"FROM_SOLAR": 500.0, "FROM_THIRD_PARTY_INV": 300.0}}, {"SYS1": True}),
+        ("no PV yet", {"SYS1": {"FROM_SOLAR": 0.0, "FROM_THIRD_PARTY_INV": 0.0}}, {"SYS1": "absent"}),
+        ("no totals yet", {}, {"SYS1": "absent"}),
+        ("one AC-coupled and one hybrid system", {"SYS1": AC_COUPLED_TOTALS, "SYS2": HYBRID_TOTALS}, {"SYS1": False, "SYS2": True}),
     ]
     for label, totals, expected in cases:
         api = MockSigenergyAPI()
-        api.systems = {"SYS1": {}, "SYS2": {}} if "SYS2" in totals else {"SYS1": {}}
+        api.automatic = True
+        api.systems = {sid: {"systemName": "Home"} for sid in expected}
         api.history_totals = {sid: dict(t) for sid, t in totals.items()}
-        run_async(api.apply_hybrid_verdict())
-        actual = getattr(api, "external_state", {}).get(entity)
-        if actual is not expected:
-            print("ERROR: {}: expected {} to be {}, got {}".format(label, entity, expected, actual))
+        records = api.build_discovery()["inverters"]
+        actual = {record["hardware_ids"]["system_id"]: record.get("hybrid", "absent") for record in records}
+        if actual != expected:
+            print("ERROR: {}: expected hybrid {}, got {}".format(label, expected, actual))
+            failed = True
+        # functions still encodes AC coupling as before: battery only once AC coupling is proven
+        functions = {record["hardware_ids"]["system_id"]: record["functions"] for record in records}
+        for sid, hybrid in expected.items():
+            want = ["battery"] if hybrid is False else ["solar", "battery"]
+            if functions[sid] != want:
+                print("ERROR: {}: {} functions should stay {}, got {}".format(label, sid, want, functions[sid]))
+                failed = True
+        api.log_messages = []
+        run_async(api.log_undecided_hybrid())
+        undecided_logged = any("could not yet tell hybrid from AC coupling" in message for message in api.log_messages)
+        if undecided_logged != ("absent" in expected.values()):
+            print("ERROR: {}: the undecided log should appear only while a system is undecided, got {}".format(label, api.log_messages))
+            failed = True
+        if any("current value" in message for message in api.log_messages):
+            print("ERROR: {}: the log must not claim the switch is left alone - discovery decides it: {}".format(label, api.log_messages))
+            failed = True
+        run_async(api.automatic_config())
+        if entity in getattr(api, "external_state", {}):
+            print("ERROR: {}: Sigenergy wrote {}, which is discovery's to set: {}".format(label, entity, api.external_state))
             failed = True
     return failed
 
 
-def test_sigenergy_automatic_config_sets_hybrid_off_for_ac_coupled(my_predbat):
-    """automatic_config applies the hybrid verdict, so an AC-coupled install is set up without help."""
+def test_sigenergy_automatic_config_leaves_hybrid_to_discovery(my_predbat):
+    """An AC-coupled install is still set up without help: its record says hybrid False, which discovery applies.
+
+    automatic_config() itself no longer writes inverter_hybrid; the real Coordinator's rule decides off from the
+    report, so the same evidence gives the same switch value as before.
+    """
+    from coordinator import Coordinator
+    from mock_base import MockBase
+
     api = MockSigenergyAPI()
     api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}}
     api.history_totals = {"SIG001": dict(AC_COUPLED_TOTALS)}
     run_async(api.automatic_config())
-    assert getattr(api, "external_state", {}).get("switch.predbat_inverter_hybrid") is False, "inverter_hybrid set off"
+    assert "switch.predbat_inverter_hybrid" not in getattr(api, "external_state", {}), "automatic_config no longer writes inverter_hybrid"
+    coordinator = Coordinator(MockBase())
+    coordinator.log = lambda *_args, **_kwargs: None
+    coordinator.report("sigenergy", api.build_discovery())
+    assert coordinator.hybrid_decision()[0] is False, "discovery sets inverter_hybrid off from the record"
     return False
 
 
@@ -3651,10 +4690,19 @@ def test_sigenergy_offboard_switch_survives_restart(my_predbat):
     _reject_device_list(api)
     api.fetch_system_list = AsyncMock(return_value=False)
 
+    # The restored cache records the completed offboard
+    async def _restore_offboarded():
+        api.onboard_status = {sid: "offboarded"}
+
+    api.load_cached_data = _restore_offboarded
+
     run_async(api.run(seconds=0, first=True))
     assert api._not_onboarded == {sid}, "403 marks it not onboarded, got {}".format(api._not_onboarded)
     api.fetch_system_list.assert_not_awaited()
     assert not onboarded, "A restart must not re-onboard a system whose offboard switch is on"
+    assert api.onboard_status.get(sid) == "offboarded", "restored offboarded status is kept, got {}".format(api.onboard_status)
+    sensor_key = "sensor.predbat_sigenergy_{}_onboard_status".format(slug)
+    assert api.dashboard_items[sensor_key]["state"] == "offboarded", "sensor still reads offboarded, got {}".format(api.dashboard_items[sensor_key]["state"])
 
     return failed
 
@@ -3739,6 +4787,26 @@ def test_sigenergy_onboard_status(my_predbat):
     result2 = run_async(api2.onboard_systems("sys-2"))
     assert result2 is False, "in-other-vpp returns False"
     assert api2.onboard_status["sys-2"] == "in_other_vpp", "in_other_vpp status set"
+
+    # A mistyped system ID (top-level 13001, or the documented 1106/1108) → invalid_system_id, returns False (#5691)
+    for code in (SIGENERGY_CODE_STATION_INFO_NOT_FOUND_TOP, SIGENERGY_CODE_STATION_NOT_FOUND, SIGENERGY_CODE_STATION_INFO_NOT_FOUND):
+        api3 = MockSigenergyAPI()
+        api3._request = _api_error(api3, code)
+        result3 = run_async(api3.onboard_systems("sys-3"))
+        assert result3 is False, "station not found ({}) returns False".format(code)
+        assert api3.onboard_status["sys-3"] == "invalid_system_id", "invalid_system_id status set for code {}".format(code)
+
+    # The same code can come per system in data[].codeList rather than at the top level
+    api4 = MockSigenergyAPI()
+
+    async def _per_item(*args, **kwargs):
+        """A _request stand-in returning a per-system failure, as the real onboard endpoint does."""
+        return [{"systemId": "sys-4", "result": False, "codeList": [SIGENERGY_CODE_STATION_NOT_FOUND]}]
+
+    api4._request = _per_item
+    result4 = run_async(api4.onboard_systems("sys-4"))
+    assert result4 is False, "per-item station not found returns False"
+    assert api4.onboard_status["sys-4"] == "invalid_system_id", "invalid_system_id status set for a per-item code"
 
     return failed
 
@@ -4035,12 +5103,15 @@ def test_sigenergy_axle_event_skips_controls(my_predbat):
     failed = False
     sid = "SIG001"
 
+    # automatic on, so the controls are bound and only the Axle event can be what skips them
     api = _make_contended_api(sid, SIGENERGY_MODE_VPP, axle_control=True, axle_event="on")
+    api.automatic = True
     api._manage_vpp_registration = AsyncMock(return_value=False)
     run_async(api.run(seconds=60, first=False))
     api.apply_controls.assert_not_awaited()
 
     api_off = _make_contended_api(sid, SIGENERGY_MODE_VPP, axle_control=True, axle_event="off")
+    api_off.automatic = True
     api_off._manage_vpp_registration = AsyncMock(return_value=True)
     run_async(api_off.run(seconds=60, first=False))
     api_off.apply_controls.assert_awaited_once_with(sid)
@@ -4185,7 +5256,7 @@ def _run_probe(api, system_ids, factory, **kwargs):
     def _client(*args, **client_kwargs):
         return factory(client_kwargs["protocol"])
 
-    with patch("sigenergy.aiomqtt.Client", side_effect=_client):
+    with _api_mqtt_factory(api, _client):
         with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
             return run_async(api.mqtt_command_probe(system_ids, **kwargs))
 
@@ -4229,7 +5300,9 @@ def test_sigenergy_mqtt_command_probe_success(my_predbat):
     api = _probe_api()
     messages = [("openapi/period/test_app_key/SIG001", b'[{"systemId": "SIG001", "value": {}}]')]
 
-    report = _run_probe(api, ["SIG001", "SIG002"], lambda protocol: FakeProbeClient(protocol, messages=messages), active_mode="idle", duration_minutes=3, charging_power_kw=0.0, listen_seconds=5)
+    clock = VirtualClock(wall=1_700_000_123.0)
+    with _api_clock(api, clock):
+        report = _run_probe(api, ["SIG001", "SIG002"], lambda protocol: FakeProbeClient(protocol, messages=messages), active_mode="idle", duration_minutes=3, charging_power_kw=0.0, listen_seconds=5)
 
     assert report["connected"] is True and report["error"] is None, "connected cleanly, got {}".format(report)
     assert report["protocol"] == "V5", "MQTT 5 is tried first, got {}".format(report["protocol"])
@@ -4248,6 +5321,7 @@ def test_sigenergy_mqtt_command_probe_success(my_predbat):
     assert cmd["accessToken"] == "probe_token", "command carries the token"
     assert cmd["commands"][0]["systemId"] == "SIG001" and cmd["commands"][0]["activeMode"] == "idle", "command for the first system, got {}".format(cmd)
     assert cmd["commands"][0]["duration"] == 3 and cmd["commands"][0]["chargingPower"] == 0.0, "duration and power passed through, got {}".format(cmd)
+    assert cmd["commands"][0]["startTime"] == 1_700_000_123, "startTime is the component's wall-clock time in epoch seconds, got {}".format(cmd)
     assert json.loads(client.published[4][1])["commands"][0]["systemId"] == "SIG002", "second command for the second system"
 
     assert len(report["publish"]) == 5 and all(pub["ok"] for pub in report["publish"]), "all publishes acknowledged, got {}".format(report["publish"])
@@ -4544,6 +5618,111 @@ def test_sigenergy_discover_systems_403_onboards_directly(my_predbat):
         result = run_async(api.run(seconds=0, first=True))
         assert result is False, "run fails while onboarding is {}".format(outcome)
         assert calls == ["SIG001"], "no device-list re-read when onboarding did not succeed, got {}".format(calls)
+    return failed
+
+
+def test_sigenergy_onboard_403_replaces_stale_cached_status(my_predbat):
+    """A 403 device list overrides an "active" onboard_status restored from the cache.
+
+    After an offboard (e.g. the owner pressed Disconnect and reconnected) the restored cache
+    still says "active", but the device list now refuses with 403. An accepted onboard then
+    raises a fresh approval request in the mySigen app, so the sensor must say
+    "pending_approval" - leaving "active" hides the approval prompt from the user.
+    """
+    failed = False
+    sensor_key = "sensor.predbat_sigenergy_sig001_onboard_status"
+
+    # Onboard accepted, device list still refused: the request is awaiting the owner
+    api = _make_discovery_api()
+    _reject_device_list(api)
+
+    async def _restore_stale_cache():
+        api.onboard_status = {"SIG001": "active"}
+
+    api.load_cached_data = _restore_stale_cache
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run retries discovery"
+    assert api.onboard_status.get("SIG001") == "pending_approval", "accepted onboard awaits approval, got {}".format(api.onboard_status)
+    assert api.dashboard_items[sensor_key]["state"] == "pending_approval", "sensor shows pending_approval, got {}".format(api.dashboard_items[sensor_key]["state"])
+
+    # Onboard refused with an unmapped failure: no longer authorised, so not "active"
+    api = _make_discovery_api()
+    _reject_device_list(api)
+    api.load_cached_data = _restore_stale_cache
+    api.onboard_systems = AsyncMock(return_value=False)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run fails while onboarding is refused"
+    assert api.onboard_status.get("SIG001") == "not_onboarded", "stale active replaced, got {}".format(api.onboard_status)
+    return failed
+
+
+def test_sigenergy_onboard_403_corrected_when_another_system_unconfirmed(my_predbat):
+    """A 403 system's stale "active" is replaced even when another system's lookup is throttled.
+
+    run() returns early while any system is unconfirmed, before the onboarding loop, so the
+    correction must not depend on reaching that loop.
+    """
+    failed = False
+    api = _make_discovery_api()
+    api.system_id_filter = {"SIG001", "SIG002"}
+
+    async def _device_list(system_id):
+        if system_id == "SIG001":
+            api._last_http_status = 403
+        else:
+            api._last_http_status = None
+            api._last_api_code = 1201
+        return False
+
+    api.fetch_device_list = _device_list
+
+    async def _restore_stale_cache():
+        api.onboard_status = {"SIG001": "active", "SIG002": "active"}
+
+    api.load_cached_data = _restore_stale_cache
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "run retries discovery"
+    api.onboard_systems.assert_not_awaited()
+    assert api.onboard_status.get("SIG001") == "not_onboarded", "403 system corrected, got {}".format(api.onboard_status)
+    assert api.onboard_status.get("SIG002") == "active", "unconfirmed system keeps its restored status, got {}".format(api.onboard_status)
+    assert api.dashboard_items["sensor.predbat_sigenergy_sig001_onboard_status"]["state"] == "not_onboarded", "sensor corrected"
+    return failed
+
+
+def test_sigenergy_onboard_pending_approval_survives_retry(my_predbat):
+    """pending_approval is persisted, so a throttled startup retry does not restore the stale "active"."""
+    failed = False
+
+    class CopyingStorage(FakeStorage):
+        """Stores a copy, as the real JSON-backed storage does, so in-memory changes are not persisted by aliasing."""
+
+        async def save(self, module, filename, data, format="yaml", expiry=None):
+            """Store a copy of data."""
+            return await super().save(module, filename, json.loads(json.dumps(data)), format=format, expiry=expiry)
+
+        async def load(self, module, filename):
+            """Return a copy of the stored data."""
+            data = await super().load(module, filename)
+            return json.loads(json.dumps(data)) if data is not None else None
+
+    storage = CopyingStorage()
+
+    # Before the restart the system was authorised and its status cached
+    api = _make_discovery_api()
+    api._mock_storage = storage
+    run_async(api._save_cache("onboard_status", {"SIG001": "active"}))
+
+    # First attempt: 403, onboard accepted, device list still refused
+    _reject_device_list(api)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False and api.onboard_status.get("SIG001") == "pending_approval", "awaits approval, got {}".format(api.onboard_status)
+
+    # Startup-backoff retry: first is still True, the cache is reloaded and the lookup is throttled
+    _device_list_error(api, 1201)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "still retrying"
+    assert api.onboard_status.get("SIG001") == "pending_approval", "persisted status survives the retry, got {}".format(api.onboard_status)
+    assert api.dashboard_items["sensor.predbat_sigenergy_sig001_onboard_status"]["state"] == "pending_approval", "sensor still pending_approval"
     return failed
 
 
@@ -4850,7 +6029,7 @@ def _run_scan(api, system_ids, factory, **kwargs):
     def _client(*args, **client_kwargs):
         return factory(client_kwargs["protocol"])
 
-    with patch("sigenergy.aiomqtt.Client", side_effect=_client):
+    with _api_mqtt_factory(api, _client):
         with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
             return run_async(api.mqtt_topic_scan(system_ids, **kwargs))
 
@@ -5024,6 +6203,1833 @@ def test_sigenergy_realtime_fallback_unknown_grid_load(my_predbat):
     return failed
 
 
+# Discovery catalogue reporter
+
+# The component's own documented example id: its 12-character slug "ta1700000000" holds a 10-digit run,
+# which the identifier shape guard the catalogue no longer has used to mistake for a misfiled identifier
+DISCOVERY_SYSTEM = "TESTA1700000000"
+
+
+def _discovery_sigenergy(systems=1):
+    """A SigenergyAPI holding `systems` discovered systems, each with one inverter, one battery and MQTT-reported limits."""
+    api = MockSigenergyAPI()
+    api.automatic = True
+    for index in range(systems):
+        sid = DISCOVERY_SYSTEM[:-1] + str(index)
+        api.systems[sid] = {"systemName": "Jane's Cottage", "batteryCapacity": 9.04, "pvCapacity": 6.0}
+        api.devices[sid] = [
+            {"deviceType": "Inverter", "serialNumber": "110A0001{}".format(index), "status": "Normal", "attrMap": {"ratedActivePower": 5.0}},
+            {"deviceType": "Battery", "serialNumber": "BAT0001{}".format(index), "status": "Normal", "attrMap": {"ratedEnergy": 9.04, "ratedChargePower": 4.4}},
+        ]
+        api.device_cutoffs[sid] = {"backup": 16.0, "discharge": 20.0}
+        api.grid_export[sid] = {"antiReflux": "on", "gridMaxBackfeedPowerW": 3680.0}
+    return api
+
+
+def test_sigenergy_catalogue_none_before_discovery(my_predbat):
+    """Nothing is reported before a system has been discovered."""
+    assert MockSigenergyAPI().build_discovery() is None
+    return False
+
+
+def test_sigenergy_record_shape(my_predbat):
+    """One record per system: inverter serial, readable system id, read-only reserve, third-party PV flag, reported ratings."""
+    report = _discovery_sigenergy().build_discovery()
+    record = report["inverters"][0]
+    sid = DISCOVERY_SYSTEM[:-1] + "0"
+    assert report["automatic"] is True
+    assert record["device_id"] == "sigenergy:110A00010", record
+    assert record["inverter_type"] == "SIGCLOUD" and record["composition"] == "direct"
+    assert record["hardware_ids"] == {"serial": "110A00010", "system_id": sid}, record["hardware_ids"]
+    assert "account_ids" not in record
+    assert record["flags"] == ["third_party_gen"]
+    assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
+    assert record["entities"]["soc_kw"]["unit"] == "kWh"
+    assert record["ratings"] == {"inverter_limit": 5000.0, "soc_max": 9.04, "export_limit": 3680, "battery_min_soc": 16.0}, record["ratings"]
+    assert "Jane" not in str(report), "the system name is never reported"
+    return False
+
+
+def test_sigenergy_export_limit_only_when_reported(my_predbat):
+    """The 99999 'no limit known' sentinel is not a rating."""
+    api = _discovery_sigenergy()
+    api.grid_export = {}
+    assert "export_limit" not in api.build_discovery()["inverters"][0]["ratings"]
+    return False
+
+
+def test_sigenergy_record_rebuilds_its_inverter_def_row(my_predbat):
+    """The record alone rebuilds the SIGCLOUD row; the clock is described as the ISO format the sensor really publishes."""
+    import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
+    from tests.discovery_contract import assert_definition_complete, validated_inverters
+
+    record = validated_inverters(_discovery_sigenergy().build_discovery())[0]
+    assert_definition_complete(record, SigenergyAPI.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format",))
+    return False
+
+
+def test_sigenergy_record_agrees_with_automatic_config(my_predbat):
+    """Each system's record binds exactly what automatic_config() binds at its index, for one and for two systems."""
+    import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
+    from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+
+    for systems in (1, 2):
+        api = _discovery_sigenergy(systems)
+        records = validated_inverters(api.build_discovery())
+        assert len(records) == systems
+        captured = capture_automatic_config(api)
+        for index, record in enumerate(records):
+            assert_record_agrees(record, captured, index=index)
+            assert_record_binds_nothing_extra(record, captured, index=index)
+    return False
+
+
+def test_sigenergy_round_trip_keeps_system_id(my_predbat):
+    """Through the real Coordinator: the system id and the entity ids stay readable, with nothing pseudonymised."""
+    from coordinator import Coordinator
+    from mock_base import MockBase
+
+    logs = []
+    coordinator = Coordinator(MockBase())
+    coordinator.log = logs.append
+    coordinator.report("sigenergy", _discovery_sigenergy().build_discovery())
+    catalogue = coordinator.catalogue()
+    sid = DISCOVERY_SYSTEM[:-1] + "0"
+    assert sid in str(catalogue), "the system id is not secret"
+    entity = catalogue["inverters"][0]["entities"]["soc_kw"]["entity_id"]
+    assert entity == "sensor.predbat_sigenergy_{}_battery_soc".format(sid[-12:].lower()), entity
+    assert not [line for line in logs if line.startswith("Warn")], logs
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Per-instance MQTT client factory and clock (base.mqtt_client_factory, base.component_clock)
+# ---------------------------------------------------------------------------
+
+
+class RecordingMQTTClient:
+    """Fake MQTT client that records what an instance does with it.
+
+    Args:
+        kwargs: The keyword arguments the component built the client with.
+        record: The dict this instance's factory fills in (clients, subscribed, published).
+        stop_api: A SigenergyAPI whose api_stop is set once its message stream is read, so the
+            listener loop ends after one connection. None for a publish-only client.
+        fail_enter: An exception raised when the connection is entered, standing in for a broker error.
+    """
+
+    def __init__(self, kwargs, record, stop_api=None, fail_enter=None):
+        """Remember the arguments and add this client to the record."""
+        self.kwargs = kwargs
+        self.record = record
+        self.stop_api = stop_api
+        self.fail_enter = fail_enter
+        record["clients"].append(kwargs)
+
+    async def __aenter__(self):
+        """Connect, or fail as configured."""
+        if self.fail_enter is not None:
+            raise self.fail_enter
+        return self
+
+    async def __aexit__(self, *args):
+        """Disconnect."""
+        pass
+
+    async def subscribe(self, topic):
+        """Record the subscription."""
+        self.record["subscribed"].append(topic)
+
+    async def publish(self, topic, payload=None, qos=0, **kwargs):
+        """Record the publish."""
+        self.record["published"].append((topic, payload))
+
+    @property
+    def messages(self):
+        """A message stream that is empty and ends the listener loop."""
+        stop_api = self.stop_api
+
+        class _Empty:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if stop_api is not None:
+                    stop_api.api_stop = True
+                raise StopAsyncIteration
+
+        return _Empty()
+
+
+def _recording_factory(record, stop_api=None, fail_enters=()):
+    """Build a factory(**kwargs) for base.mqtt_client_factory that records into record.
+
+    fail_enters lists exceptions to fail the first connections with, one per call, in order.
+    """
+    pending = list(fail_enters)
+
+    def factory(**kwargs):
+        return RecordingMQTTClient(kwargs, record, stop_api=stop_api, fail_enter=pending.pop(0) if pending else None)
+
+    return factory
+
+
+def _new_record():
+    """An empty record for a RecordingMQTTClient factory."""
+    return {"clients": [], "subscribed": [], "published": []}
+
+
+def _listener_api(app_key, token, host, system_id):
+    """A MockSigenergyAPI with its own credentials, broker and system, ready for the MQTT paths."""
+    api = MockSigenergyAPI()
+    api.app_key = app_key
+    api.access_token = token
+    api.token_expires_at = 9_999_999_999
+    api.mqtt_host = host
+    api.mqtt_port = 8883
+    api.systems[system_id] = {"systemName": system_id}
+    api.api_stop = False
+    return api
+
+
+def test_sigenergy_instances_use_their_own_mqtt_factory(my_predbat):
+    """Two instances on separate bases publish and listen at once, each only through its own MQTT factory."""
+    failed = False
+    api_a = _listener_api("keyA", "tokA", "broker-a.example", "SITE_A")
+    api_b = _listener_api("keyB", "tokB", "broker-b.example", "SITE_B")
+    record_a, record_b = _new_record(), _new_record()
+    assert api_a.base is not api_b.base, "each instance has its own base"
+
+    async def both():
+        # A fresh publish and the real listener connect on each instance, all four running together
+        return await asyncio.gather(
+            SigenergyAPI._publish_mqtt(api_a, "topic/a", {"cmd": "a"}),
+            SigenergyAPI._publish_mqtt(api_b, "topic/b", {"cmd": "b"}),
+            api_a._mqtt_listener_loop(),
+            api_b._mqtt_listener_loop(),
+        )
+
+    with _api_mqtt_factory(api_a, _recording_factory(record_a, stop_api=api_a)):
+        with _api_mqtt_factory(api_b, _recording_factory(record_b, stop_api=api_b)):
+            with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+                # aiomqtt.Client must never be reached: it would try to connect for real
+                with patch("aiomqtt.Client", side_effect=AssertionError("the default aiomqtt.Client must not be built")):
+                    results = run_async(both())
+
+    assert results[0] is True and results[1] is True, "both publishes succeed, got {}".format(results)
+    for label, record, key, token, host, system_id, topic in (
+        ("A", record_a, "keyA", "tokA", "broker-a.example", "SITE_A", "topic/a"),
+        ("B", record_b, "keyB", "tokB", "broker-b.example", "SITE_B", "topic/b"),
+    ):
+        assert len(record["clients"]) == 2, "{}: one publish client and one listener client, got {}".format(label, len(record["clients"]))
+        for kwargs in record["clients"]:
+            assert kwargs["username"] == key and kwargs["password"] == token, "{}: only its own credentials, got {}".format(label, kwargs)
+            assert kwargs["hostname"] == host, "{}: only its own broker, got {}".format(label, kwargs["hostname"])
+        assert any(t == topic for t, _ in record["published"]), "{}: its publish arrived through its own factory".format(label)
+        assert record["subscribed"] and all(key in t and system_id in t for t in record["subscribed"]), "{}: listener subscribed only to its own system, got {}".format(label, record["subscribed"])
+        assert not any(("keyB" if key == "keyA" else "keyA") in str(item) for item in record["subscribed"] + record["published"]), "{}: nothing from the other instance".format(label)
+    assert api_a.api_stop and api_b.api_stop, "both listeners ran and ended"
+    return failed
+
+
+def test_sigenergy_virtual_clock_drives_rate_limit_and_retry(my_predbat):
+    """A virtual clock on the base drives the request interval and the command retry delay with no real waiting."""
+    failed = False
+    from sigenergy import SIGENERGY_COMMAND_RETRY_DELAY as retry_delay, SIGENERGY_MIN_REQUEST_INTERVAL as interval
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    api.access_token = "fake_token"
+    api.token_expires_at = clock.mono + 10_000
+
+    started = time.monotonic()
+    with _api_clock(api, clock):
+        # Two requests back to back: the second has to wait out the whole interval
+        api._last_request_time = 0
+        run_async_real(api._enforce_rate_limit())
+        assert clock.sleeps == [], "no wait when the last request was long ago, got {}".format(clock.sleeps)
+        run_async_real(api._enforce_rate_limit())
+        assert clock.sleeps == [interval], "an immediate second request waits the full interval, got {}".format(clock.sleeps)
+        # A request part way through the interval waits only for the remainder
+        clock.mono += 2.5
+        run_async_real(api._enforce_rate_limit())
+        assert abs(clock.sleeps[-1] - (interval - 2.5)) < 1e-9, "only the remainder is waited, got {}".format(clock.sleeps)
+
+        # A failing request retries after the command retry delay, each attempt also waiting out the interval
+        clock.sleeps.clear()
+        api._last_request_time = 0
+        response = _make_mock_response(status=500, json_data={})
+        with patch("sigenergy.aiohttp.ClientSession", return_value=_make_mock_session(response)):
+            result = run_async_real(api._request("GET", "/openapi/system", retries=3))
+    elapsed = time.monotonic() - started
+
+    assert result is None, "a request that keeps failing returns None"
+    expected = [retry_delay, interval - retry_delay, retry_delay, interval - retry_delay]
+    assert len(clock.sleeps) == len(expected) and all(abs(a - b) < 1e-9 for a, b in zip(clock.sleeps, expected)), "retry delay then the rest of the interval, twice: expected {}, got {}".format(expected, clock.sleeps)
+    assert elapsed < 1.0, "the virtual clock means no real waiting, but {:.2f}s passed".format(elapsed)
+    assert sum(clock.sleeps) > 2 * interval - 1e-9 and elapsed < sum(clock.sleeps), "more virtual time passed than real time"
+    return failed
+
+
+def test_sigenergy_wall_clock_jump_does_not_change_rate_limit(my_predbat):
+    """The rate-limit wait follows the monotonic clock, so a wall-clock step either way leaves it unchanged."""
+    failed = False
+    from sigenergy import SIGENERGY_MIN_REQUEST_INTERVAL as interval
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    with _api_clock(api, clock):
+        api._last_request_time = clock.monotonic()
+        wall_before = api.wall_time()
+        clock.jump_wall(-86_400)
+        assert api.wall_time() == wall_before - 86_400, "the wall clock really did step back"
+        run_async_real(api._enforce_rate_limit())
+        assert clock.sleeps == [interval], "a backwards wall step leaves the wait at the full interval, got {}".format(clock.sleeps)
+
+        clock.jump_wall(+7 * 86_400)
+        run_async_real(api._enforce_rate_limit())
+        assert clock.sleeps == [interval, interval], "a forwards wall step does not skip the wait, got {}".format(clock.sleeps)
+
+        # And a wall step during the wait does not shorten the remainder of a part-elapsed interval
+        clock.mono += 4.0
+        clock.jump_wall(-3_600)
+        run_async_real(api._enforce_rate_limit())
+        assert abs(clock.sleeps[-1] - (interval - 4.0)) < 1e-9, "remainder measured on the monotonic clock, got {}".format(clock.sleeps)
+    return failed
+
+
+def test_sigenergy_listener_reconnect_reuses_own_factory(my_predbat):
+    """After an MqttError the listener reconnects through the same instance's factory with identical TLS arguments."""
+    failed = False
+    from sigenergy import aiomqtt as sigenergy_aiomqtt
+
+    api = _listener_api("keyR", "tokR", "broker-r.example", "SITE_R")
+    other = _listener_api("keyO", "tokO", "broker-o.example", "SITE_O")
+    record, other_record = _new_record(), _new_record()
+    clock = InstantClock()
+
+    with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+        with _api_mqtt_factory(api, _recording_factory(record, stop_api=api, fail_enters=[sigenergy_aiomqtt.MqttError("broker dropped")])):
+            with _api_mqtt_factory(other, _recording_factory(other_record)):
+                with _api_clock(api, clock):
+                    with patch("aiomqtt.Client", side_effect=AssertionError("the default aiomqtt.Client must not be built")):
+                        run_async(api._mqtt_listener_loop())
+
+    assert len(record["clients"]) == 2, "connected, failed, then reconnected through the same factory: {}".format(len(record["clients"]))
+    first, second = record["clients"]
+    assert first == second, "the reconnect uses identical arguments, got {} then {}".format(first, second)
+    assert first["tls_context"] is second["tls_context"], "the same TLS context is reused"
+    assert first["username"] == "keyR" and first["password"] == "tokR" and first["hostname"] == "broker-r.example", "its own connection details"
+    assert other_record["clients"] == [], "the other instance's factory was never touched"
+    # The reconnect delay after the error, the pause between cancelling and re-requesting the change push on
+    # the second connection, then the delay after that connection ends, all on the instance's own clock
+    assert clock.sleeps == [5, SIGENERGY_MQTT_RESUBSCRIBE_DELAY, 5], "sleeps went to the instance's own clock, got {}".format(clock.sleeps)
+    assert any("MQTT error" in m and "broker dropped" in m for m in api.log_messages), "the error is logged"
+    assert record["subscribed"], "the second connection subscribed"
+    return failed
+
+
+def test_sigenergy_listener_waits_out_login_cooldown(my_predbat):
+    """With no token during a login cooldown the listener sleeps until the cooldown ends, never less than its reconnect delay."""
+    failed = False
+    for remaining, expected_wait in ((300, 300), (2, 5)):
+        api = _listener_api("keyC", None, "broker-c.example", "SITE_C")
+        api.token_expires_at = 0
+        record = _new_record()
+        clock = VirtualClock()
+        api._auth_retry_at = clock.mono + remaining
+        session = _ScriptedAuthSession([{"code": 0, "data": {"accessToken": "tok_after", "expiresIn": 43200}}])
+        with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()), patch("sigenergy.aiohttp.ClientSession", session):
+            with _api_mqtt_factory(api, _recording_factory(record, stop_api=api)), _api_clock(api, clock):
+                with patch("aiomqtt.Client", side_effect=AssertionError("the default aiomqtt.Client must not be built")):
+                    run_async(api._mqtt_listener_loop())
+
+        assert clock.sleeps and abs(clock.sleeps[0] - expected_wait) < 1e-9, "{}s of cooldown left: first sleep is {}s, got {}".format(remaining, expected_wait, clock.sleeps)
+        assert any("token refresh failed" in m and "retrying in {}s".format(expected_wait) in m for m in api.log_messages), "{}s left: the warning names the {}s wait, got {}".format(remaining, expected_wait, api.log_messages)
+        assert session.posts == 1, "{}s left: one login, made after the cooldown, got {}".format(remaining, session.posts)
+        assert len(record["clients"]) == 1 and record["clients"][0]["password"] == "tok_after", "{}s left: connected once with the new token, got {}".format(remaining, record["clients"])
+    return failed
+
+
+def test_sigenergy_duplicate_command_window_ignores_wall_clock(my_predbat):
+    """The 5 minute duplicate-command window follows the monotonic clock, not a wall clock that steps."""
+    failed = False
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    api.access_token = "tok"
+    api.token_expires_at = clock.mono + 100_000
+    api._publish_mqtt = AsyncMock(return_value=True)
+
+    def send():
+        return run_async(api.send_battery_command("SIG1", SIGENERGY_ACTIVE_MODE_CHARGE, 30, charging_power_kw=3.0))
+
+    with _api_clock(api, clock):
+        assert send() is True and api._publish_mqtt.call_count == 1, "first command sent"
+        first_start = api._publish_mqtt.call_args[0][1]["commands"][0]["startTime"]
+        assert first_start == int(clock.wall), "startTime is still a wall-clock timestamp"
+        clock.jump_wall(+3600)
+        clock.mono += 10
+        assert send() is True and api._publish_mqtt.call_count == 1, "a wall step forwards does not make the identical command look old"
+        clock.jump_wall(-7200)
+        clock.mono += 10
+        assert send() is True and api._publish_mqtt.call_count == 1, "a wall step back does not extend or reset the window"
+        clock.mono += 301
+        assert send() is True and api._publish_mqtt.call_count == 2, "301s of monotonic time later, with the wall clock an hour back, the identical command is sent again"
+    return failed
+
+
+def test_sigenergy_mqtt_freshness_ignores_wall_clock(my_predbat):
+    """MQTT freshness is aged on the monotonic clock: a wall clock stepping back cannot keep silent MQTT looking fresh."""
+    failed = False
+    from sigenergy import SIGENERGY_MQTT_FRESH_SECONDS as fresh_limit
+    sid = "SIG001"
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    api.systems = {sid: {"deviceList": []}}
+    api.current_mode = {sid: SIGENERGY_MODE_VPP}
+    api.system_id_filter = {sid}
+    task = MagicMock()
+    task.done = MagicMock(return_value=False)
+    api._mqtt_task = task
+    api._manage_vpp_registration = AsyncMock(return_value=True)
+    api.fetch_energy_flow = AsyncMock(return_value=True)
+    api.fetch_inverter_realtime = AsyncMock(return_value=True)
+    api.fetch_daily_summary = AsyncMock(return_value=True)
+    api.fetch_history_totals = AsyncMock(return_value=True)
+    api.publish_system_entities = AsyncMock()
+    api.apply_controls = AsyncMock()
+    api.mqtt_data_lag[sid] = 5
+    with _api_clock(api, clock):
+        api.last_mqtt_update[sid] = clock.wall
+        api.last_mqtt_mono[sid] = clock.mono
+        clock.mono += 60
+        clock.wall += 60
+        run_async(api.run(seconds=300, first=False))
+        assert api.fetch_energy_flow.call_count == 0, "MQTT 60s old is fresh, so no REST poll"
+
+        # The cache age (datetime based, not under test here) must not be what decides the next tick
+        api.data_age.clear()
+        # Wall clock jumps back an hour while MQTT has been silent past the limit
+        clock.mono += fresh_limit
+        clock.jump_wall(-3600)
+        run_async(api.run(seconds=300, first=False))
+        assert api.fetch_energy_flow.call_count == 1, "MQTT silent past the limit on the monotonic clock, so REST runs even though the wall clock says it is recent"
+    return failed
+
+
+def test_sigenergy_auth_retry_sleeps_on_the_clock(my_predbat):
+    """Auth retries wait SIGENERGY_COMMAND_RETRY_DELAY on the base clock, once between each pair of attempts."""
+    failed = False
+    from sigenergy import SIGENERGY_COMMAND_RETRY_DELAY as retry_delay, SIGENERGY_MAX_RETRIES as max_retries
+
+    async def bad_json(*args, **kwargs):
+        raise ValueError("not json")
+
+    def http_error_session():
+        return _make_mock_session(_make_mock_response(status=500))
+
+    def bad_json_session():
+        response = _make_mock_response(status=200)
+        response.json = bad_json
+        return _make_mock_session(response)
+
+    def raising_session(error):
+        session = _make_mock_session(_make_mock_response(status=200))
+        session.post = MagicMock(side_effect=error)
+        return session
+
+    cases = (
+        ("HTTP error", http_error_session),
+        ("undecodable body", bad_json_session),
+        ("timeout", lambda: raising_session(asyncio.TimeoutError())),
+        ("exception", lambda: raising_session(RuntimeError("boom"))),
+    )
+    started = time.monotonic()
+    for label, make_session in cases:
+        api = MockSigenergyAPI()
+        clock = VirtualClock()
+        with _api_clock(api, clock):
+            with patch("sigenergy.aiohttp.ClientSession", return_value=make_session()):
+                token = run_async_real(api.get_access_token())
+        assert token is None, "{}: authentication that keeps failing gives no token".format(label)
+        assert clock.sleeps == [retry_delay] * (max_retries - 1), "{}: a retry delay between attempts, got {}".format(label, clock.sleeps)
+    assert time.monotonic() - started < 1.0, "no real waiting"
+    return failed
+
+
+def test_sigenergy_rate_limit_backoff_sleeps_on_the_clock(my_predbat):
+    """A 1201 response backs off 15, 30, 60, 120 then 480 seconds on the base clock while retries remain."""
+    failed = False
+    from sigenergy import SIGENERGY_RATE_LIMIT_BACKOFF as backoff
+
+    api = MockSigenergyAPI()
+    clock = VirtualClock()
+    api.access_token = "fake_token"
+    api.token_expires_at = clock.mono + 100_000
+    api._last_request_time = 0
+    response = _make_mock_response(status=200, json_data={"code": 1201, "msg": "Access restriction", "data": {}})
+    started = time.monotonic()
+    with _api_clock(api, clock):
+        with patch("sigenergy.aiohttp.ClientSession", return_value=_make_mock_session(response)):
+            result = run_async_real(api._request("GET", "/openapi/system", retries=len(backoff) + 1))
+    assert result is None, "a request throttled every time gives up"
+    assert backoff == [15, 30, 60, 120, 480], "the backoff schedule this test expects"
+    assert clock.sleeps == backoff, "each backoff waited on the base clock, got {}".format(clock.sleeps)
+    assert time.monotonic() - started < 1.0, "no real waiting"
+    return failed
+
+
+def test_sigenergy_listener_cancel_while_sleeping(my_predbat):
+    """Cancelling the listener while it sleeps between reconnects stops it and leaves no task running."""
+    failed = False
+    from sigenergy import aiomqtt as sigenergy_aiomqtt
+
+    api = _listener_api("keyC", "tokC", "broker-c.example", "SITE_C")
+    record = _new_record()
+
+    class BlockingClock(InstantClock):
+        """Clock whose sleep waits until cancelled, flagging when the sleeper has arrived."""
+
+        def __init__(self):
+            super().__init__()
+            self.sleeping = asyncio.Event()
+
+        async def sleep(self, seconds):
+            self.sleeps.append(seconds)
+            self.sleeping.set()
+            await asyncio.Event().wait()
+
+    clock = BlockingClock()
+
+    async def scenario():
+        task = asyncio.ensure_future(api._mqtt_listener_loop())
+        await asyncio.wait_for(clock.sleeping.wait(), timeout=5)
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=5)
+        except asyncio.CancelledError:
+            pass
+        await asyncio.sleep(0)
+        leftover = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+        return task, leftover
+
+    with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+        with _api_mqtt_factory(api, _recording_factory(record, fail_enters=[sigenergy_aiomqtt.MqttError("down")])):
+            with _api_clock(api, clock):
+                task, leftover = run_async_real(scenario())
+    assert task.done(), "the listener stopped after being cancelled"
+    assert leftover == [], "no task left running, got {}".format(leftover)
+    assert clock.sleeps == [5], "it was cancelled during its reconnect delay, got {}".format(clock.sleeps)
+    assert len(record["clients"]) == 1, "it did not try to reconnect after the cancel"
+    return failed
+
+
+def test_sigenergy_cancel_during_subscription_reset(my_predbat):
+    """Cancellation after cancelling the change push restores it before the MQTT connection closes."""
+    api = _listener_api("keyC", "tokC", "broker-c.example", "SITE_C")
+    record = _new_record()
+    events = []
+
+    class Client(RecordingMQTTClient):
+        """Record the real listener's requests and connection close in order."""
+
+        async def publish(self, topic, payload=None, qos=0, **kwargs):
+            """Record every request while keeping the ordinary fake's payload evidence."""
+            events.append(("publish", topic))
+            await super().publish(topic, payload, qos, **kwargs)
+
+        async def __aexit__(self, *args):
+            """Record when the listener closes its connection."""
+            events.append(("disconnect", None))
+
+    class Clock(VirtualClock):
+        """Pause the first resubscribe sleep and advance virtual time during recovery."""
+
+        def __init__(self):
+            """Start the observation event on this test's loop."""
+            super().__init__()
+            self.paused = asyncio.Event()
+
+        async def sleep(self, seconds):
+            """Expose the cancellation window, then let bounded recovery make progress."""
+            if not self.sleeps:
+                self.sleeps.append(seconds)
+                self.paused.set()
+                await asyncio.Event().wait()
+            else:
+                await super().sleep(seconds)
+
+    clock = Clock()
+
+    async def scenario():
+        """Cancel the actual listener in its resubscribe pause and await all cleanup."""
+        task = asyncio.create_task(api._mqtt_listener_loop())
+        try:
+            await asyncio.wait_for(clock.paused.wait(), timeout=1)
+            assert events == [("publish", "openapi/unsubscription/change")], events
+            task.cancel()
+            await asyncio.wait_for(task, timeout=1)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()], "listener left a task running"
+
+    with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+        with _api_mqtt_factory(api, lambda **kwargs: Client(kwargs, record)):
+            with _api_clock(api, clock):
+                run_async_real(scenario())
+    assert events == [("publish", "openapi/unsubscription/change"), ("publish", "openapi/subscription/change"), ("disconnect", None)], events
+    assert record["published"][0][1] == record["published"][1][1], "restore uses this connection's token and systems"
+    assert len(record["clients"]) == 1, "shutdown never reconnects"
+    assert len(clock.sleeps) == 2 and clock.sleeps[1] <= SIGENERGY_MQTT_RESUBSCRIBE_DELAY, clock.sleeps
+    return False
+
+
+def test_sigenergy_subscription_recovery_outcomes(my_predbat):
+    """Interrupted setup restores only a pending change push; failures and timeouts finish without leaked tasks."""
+    from sigenergy import aiomqtt as sigenergy_aiomqtt
+
+    for failure in ("unsubscribe", "period", "alarm", "restore", "timeout"):
+        api = _listener_api("keyC", "tokC", "broker-c.example", "SITE_C")
+        record = _new_record()
+        events = []
+        clock = VirtualClock()
+
+        class Client(RecordingMQTTClient):
+            """Break the selected subscription step and record bounded restoration before close."""
+
+            async def publish(self, topic, payload=None, qos=0, **kwargs):
+                """Record the actual listener's request and simulate the selected broker failure."""
+                await super().publish(topic, payload, qos, **kwargs)
+                events.append(topic)
+                if topic == "openapi/unsubscription/change" and failure in ("unsubscribe", "restore", "timeout"):
+                    raise asyncio.CancelledError()
+                if topic == "openapi/subscription/period" and failure == "period":
+                    raise sigenergy_aiomqtt.MqttError("period failed")
+                if topic == "openapi/subscription/alarm" and failure == "alarm":
+                    raise sigenergy_aiomqtt.MqttError("alarm failed")
+                if topic == "openapi/subscription/change" and failure == "restore":
+                    raise sigenergy_aiomqtt.MqttError("secret-in-exception")
+                if topic == "openapi/subscription/change" and failure == "timeout":
+                    await asyncio.Event().wait()
+
+            async def __aexit__(self, *args):
+                """Close the connection and prevent any subsequent reconnect."""
+                events.append("disconnect")
+                api.api_stop = True
+
+        async def scenario():
+            """Run the provider listener and inspect cleanup before the runner can cancel stray tasks."""
+            await api._mqtt_listener_loop()
+            assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()], "cleanup leaked a task"
+
+        with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+            with _api_mqtt_factory(api, lambda **kwargs: Client(kwargs, record)):
+                with _api_clock(api, clock):
+                    with patch("sigenergy.SIGENERGY_MQTT_RESUBSCRIBE_DELAY", 0.01):
+                        with patch("sigenergy.SIGENERGY_MQTT_RESTORE_TIMEOUT", 0.01):
+                            run_async_real(scenario())
+        assert events[-1] == "disconnect", (failure, events)
+        assert events.count("openapi/subscription/change") == 1, "{}: one change request, got {}".format(failure, events)
+        assert len(record["clients"]) == 1, "{}: shutdown never creates a fresh client".format(failure)
+        assert record["published"][0][1] == next(payload for topic, payload in record["published"] if topic == "openapi/subscription/change"), "restoration keeps the original payload"
+        messages = "\n".join(api.log_messages)
+        assert "secret-in-exception" not in messages, "cleanup must not log exception payloads"
+        if failure in ("restore", "timeout"):
+            assert "Change subscription restoration failed" in messages, (failure, messages)
+        if failure == "alarm":
+            assert events.count("openapi/subscription/alarm") == 1, "already restored change push is not requested again"
+    return False
+
+
+def test_sigenergy_final_waits_for_subscription_recovery(my_predbat):
+    """Actual component shutdown waits out the remaining pause; a real timeout or second cancellation leaves no tasks."""
+    for outcome in ("partial", "timeout", "second_cancel"):
+        api = _listener_api("keyC", "tokC", "broker-c.example", "SITE_C")
+        record = _new_record()
+        delay = SIGENERGY_MQTT_RESUBSCRIBE_DELAY if outcome == "partial" else 0.01
+        restoring = asyncio.Event()
+        disconnected = []
+
+        class Client(RecordingMQTTClient):
+            """Expose a restoration that completes, hangs until timeout, or is cancelled again."""
+
+            async def publish(self, topic, payload=None, qos=0, **kwargs):
+                """Record requests and expose the restoration publish without contacting a broker."""
+                await super().publish(topic, payload, qos, **kwargs)
+                if topic == "openapi/subscription/change":
+                    restoring.set()
+                    if outcome != "partial":
+                        await asyncio.Event().wait()
+
+            async def __aexit__(self, *args):
+                """Record disconnect after cleanup finishes or is explicitly interrupted."""
+                disconnected.append(True)
+
+        class Clock(VirtualClock):
+            """Advance part of the first pause, then allow recovery to finish its remaining time."""
+
+            def __init__(self):
+                """Expose when the listener can safely be shut down."""
+                super().__init__()
+                self.paused = asyncio.Event()
+
+            async def sleep(self, seconds):
+                """Pause the initial reset after sixty per cent of its delay has elapsed."""
+                if not self.sleeps:
+                    self.sleeps.append(seconds)
+                    self.mono += delay * 0.6
+                    self.paused.set()
+                    await asyncio.Event().wait()
+                else:
+                    await super().sleep(seconds)
+
+        clock = Clock()
+
+        async def scenario():
+            """Use final() to issue the first real cancellation and await the listener's cleanup."""
+            api._mqtt_task = asyncio.create_task(api._mqtt_listener_loop())
+            closing = None
+            try:
+                await asyncio.wait_for(clock.paused.wait(), timeout=1)
+                closing = asyncio.create_task(api.final())
+                if outcome == "second_cancel":
+                    await asyncio.wait_for(restoring.wait(), timeout=1)
+                    api._mqtt_task.cancel()
+                await asyncio.wait_for(closing, timeout=1)
+            finally:
+                tasks = [task for task in (closing, api._mqtt_task) if task is not None and not task.done()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()], "shutdown leaked a task"
+
+        with patch("sigenergy.ssl.create_default_context", return_value=MagicMock()):
+            with _api_mqtt_factory(api, lambda **kwargs: Client(kwargs, record)):
+                with _api_clock(api, clock):
+                    with patch("sigenergy.SIGENERGY_MQTT_RESUBSCRIBE_DELAY", delay):
+                        with patch("sigenergy.SIGENERGY_MQTT_RESTORE_TIMEOUT", 0.01 if outcome == "timeout" else 5):
+                            run_async_real(scenario())
+        assert restoring.is_set(), "shutdown attempted the change subscription restore"
+        assert disconnected == [True], "final() awaited the listener and its connection close"
+        assert len(clock.sleeps) == 2 and abs(clock.sleeps[1] - delay * 0.4) < 0.000001, clock.sleeps
+        assert len(record["clients"]) == 1, "shutdown did not reconnect"
+        messages = "\n".join(api.log_messages)
+        if outcome == "timeout":
+            assert "restoration failed (TimeoutError)" in messages, messages
+        elif outcome == "second_cancel":
+            assert "restoration cancelled" in messages, messages
+        else:
+            assert "restoration failed" not in messages and "restoration cancelled" not in messages, messages
+    return False
+
+
+def test_sigenergy_run_unbound_controls_send_nothing(my_predbat):
+    """With automatic off and no inverter control arg naming the component's entities, run() sends no command (GH#4894).
+
+    Unbound, the controls sit at their defaults (export enable off), so apply_controls() would send
+    self-consumption every minute and override whatever else drives the plant, while Predbat's plan
+    writes land somewhere else entirely. Binding one control entity, or automatic on, sends commands again.
+    """
+    failed = False
+    sid = "SIG001"
+
+    def _make_api(automatic=False, args=None):
+        """Build an API in VPP mode with default controls, ready for a non-first run()."""
+        api = _make_api_with_system(sid)
+        api.automatic = automatic
+        api.args.update(args or {})
+        api.current_mode[sid] = SIGENERGY_MODE_VPP
+        api.system_id_filter = {sid}
+        task = MagicMock()
+        task.done = MagicMock(return_value=False)
+        api._mqtt_task = task
+        api._manage_vpp_registration = AsyncMock(return_value=True)
+        api.fetch_energy_flow = AsyncMock(return_value=True)
+        api.fetch_inverter_realtime = AsyncMock(return_value=True)
+        api.fetch_daily_summary = AsyncMock(return_value=True)
+        api.fetch_history_totals = AsyncMock(return_value=True)
+        api.publish_system_entities = AsyncMock()
+        api.get_access_token = AsyncMock(return_value="tok")
+        run_async(api.fetch_controls(sid))
+        return api
+
+    def _commands(api):
+        """MQTT battery commands published so far."""
+        return [payload for topic, payload in getattr(api, "mqtt_publishes", []) if "command" in topic]
+
+    def _warnings(api):
+        """Unbound-controls warnings logged so far."""
+        return [m for m in api.log_messages if "no inverter control in apps.yaml uses its control entities" in m]
+
+    # Unbound: Predbat's export window went to the local entities, never to the component
+    api = _make_api(args={"scheduled_discharge_enable": ["switch.sigen_plant_remote_ems"], "discharge_start_time": ["select.predbat_SIG_0_discharge_start_time"]})
+    run_async(api.run(seconds=60, first=False))
+    run_async(api.run(seconds=120, first=False))
+    if _commands(api):
+        print("ERROR: unbound controls must send no command, got {}".format(_commands(api)))
+        failed = True
+    if len(_warnings(api)) != 1:
+        print("ERROR: expected one unbound-controls warning across two runs, got {}".format(_warnings(api)))
+        failed = True
+
+    slug = api._system_slug(sid)
+
+    # The reserve is read-only on Sigenergy, so naming only it does not carry the plan
+    api = _make_api(args={"reserve": ["number.predbat_sigenergy_{}_reserve".format(slug)]})
+    run_async(api.run(seconds=60, first=False))
+    if _commands(api) or len(_warnings(api)) != 1:
+        print("ERROR: a reserve-only binding must count as unbound, got commands {} warnings {}".format(_commands(api), _warnings(api)))
+        failed = True
+
+    # Bound by hand: one control entity named in apps.yaml is enough
+    api = _make_api(args={"scheduled_discharge_enable": ["switch.predbat_sigenergy_{}_export_enable".format(slug)]})
+    run_async(api.run(seconds=60, first=False))
+    if not _commands(api):
+        print("ERROR: a bound control entity must let commands through")
+        failed = True
+    if _warnings(api):
+        print("ERROR: bound controls must not warn, got {}".format(_warnings(api)))
+        failed = True
+
+    # automatic on: automatic_config() binds them, so nothing in apps.yaml is needed
+    api = _make_api(automatic=True)
+    run_async(api.run(seconds=60, first=False))
+    if not _commands(api):
+        print("ERROR: automatic on must let commands through")
+        failed = True
+
+    return failed
+
+
+# ---------------------------------------------------------------------------
+# Coverage batch helpers
+# ---------------------------------------------------------------------------
+
+
+class _QueueClock:
+    """A monotonic clock that hands out queued readings in order, repeating the last one."""
+
+    def __init__(self, readings, wall=0.0):
+        """Queue the readings; the wall clock is fixed."""
+        self._readings = list(readings)
+        self._wall = wall
+        self.sleeps = []
+
+    def monotonic(self):
+        """Return the next queued reading, or the last one once they run out."""
+        if len(self._readings) > 1:
+            return self._readings.pop(0)
+        return self._readings[0]
+
+    def time(self):
+        """Return the fixed wall reading."""
+        return self._wall
+
+    async def sleep(self, seconds):
+        """Record the request and yield once, without waiting."""
+        self.sleeps.append(seconds)
+        await asyncio.sleep(0)
+
+
+class _FixedNow:
+    """A datetime stand-in whose now() returns a fixed instant, so window maths is deterministic."""
+
+    fixed = None
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the fixed instant, ignoring the timezone argument."""
+        return cls.fixed
+
+
+class FakeMqttMessage:
+    """A minimal MQTT message for the scripted listener tests."""
+
+    def __init__(self, topic, payload):
+        """Store the topic and payload."""
+        self.topic = topic
+        self.payload = payload
+
+
+class ScriptedMqttClient(RecordingMQTTClient):
+    """A RecordingMQTTClient whose message stream yields a fixed script, then stops the listener."""
+
+    def __init__(self, kwargs, record, api, messages, pre_stop=False):
+        """Store the script; pre_stop stops the listener before the first message is delivered."""
+        super().__init__(kwargs, record)
+        self.api = api
+        self.script = list(messages)
+        self.pre_stop = pre_stop
+
+    @property
+    def messages(self):
+        """An async iterator over the script that sets api_stop when it ends."""
+        api = self.api
+        script = self.script
+        pre_stop = self.pre_stop
+
+        class _Scripted:
+            """Yields the scripted messages in order, then stops the listener."""
+
+            def __init__(self):
+                """Start at the first scripted message."""
+                self.index = 0
+
+            def __aiter__(self):
+                """Return self."""
+                return self
+
+            async def __anext__(self):
+                """Yield the next scripted message; pre_stop stops the listener on the first call."""
+                if pre_stop and self.index == 0:
+                    api.api_stop = True
+                if self.index >= len(script):
+                    api.api_stop = True
+                    raise StopAsyncIteration
+                message = script[self.index]
+                self.index += 1
+                return message
+
+        return _Scripted()
+
+
+class _BlockingScanClient(RecordingMQTTClient):
+    """A scan client whose message stream never ends, so the listen window must time out."""
+
+    @property
+    def messages(self):
+        """An async iterator that sleeps forever; the listen window cancels it."""
+
+        class _Forever:
+            """Yields nothing."""
+
+            def __aiter__(self):
+                """Return self."""
+                return self
+
+            async def __anext__(self):
+                """Sleep forever; cancelled when the listen window closes."""
+                await asyncio.sleep(3600)
+                raise StopAsyncIteration
+
+        return _Forever()
+
+
+class _AgelessStorage:
+    """A storage fake that holds data but cannot say how old it is."""
+
+    def __init__(self):
+        """Start empty."""
+        self.data = {}
+
+    async def save(self, module, filename, data, format="yaml", expiry=None):
+        """Store data under (module, filename)."""
+        self.data[(module, filename)] = data
+        return True
+
+    async def load(self, module, filename):
+        """Return the stored data, or None."""
+        return self.data.get((module, filename))
+
+    async def age(self, module, filename):
+        """The age is always unknown."""
+        return None
+
+
+class _BrokenJson:
+    """An MQTT properties object whose json() raises, standing in for an undecodable payload."""
+
+    def json(self):
+        """Raise, as a broken decoder would."""
+        raise ValueError("no decoder")
+
+    def __str__(self):
+        """A readable fallback rendering."""
+        return "<undecodable>"
+
+
+# ---------------------------------------------------------------------------
+# Coverage batch tests
+# ---------------------------------------------------------------------------
+
+
+def test_sigenergy_request_method_and_auth_401_paths(my_predbat):
+    """_request dispatches PUT, refuses an unknown method, refuses an undecodable body and gives up after a 401 re-login loop."""
+    failed = False
+
+    # PUT dispatch reaches the session and the response body comes back
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": {"ok": True}}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api._request("PUT", "/openapi/test", json_data={"a": 1}))
+    assert result == {"ok": True}, "PUT response returned, got {}".format(result)
+    assert mock_session.put.call_count == 1, "session.put used once, got {}".format(mock_session.put.call_count)
+    assert mock_session.put.call_args[0][0].endswith("/openapi/test"), "PUT url carries the path"
+
+    # Unknown method: refused without a session call
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": None}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api._request("DELETE", "/openapi/test"))
+    assert result is None, "unknown method returns None, got {}".format(result)
+    assert any("Unknown HTTP method DELETE" in m for m in api.log_messages), "unknown method logged"
+    assert mock_session.get.call_count == 0 and mock_session.post.call_count == 0, "no request reached the session"
+
+    # Undecodable body: refused on the first attempt
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_resp = _make_mock_response(200, {})
+
+    async def _raise_json(*args, **kwargs):
+        """Raise, as an undecodable body would."""
+        raise ValueError("undecodable body")
+
+    mock_resp.json = _raise_json
+    mock_session = _make_mock_session(mock_resp)
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api._request("GET", "/openapi/test"))
+    assert result is None, "undecodable body returns None, got {}".format(result)
+    assert any("Failed to decode response from /openapi/test" in m for m in api.log_messages), "decode failure logged"
+
+    # 401 with a cached api-key token: the token is dropped, re-login retries to the limit and gives up
+    api = MockSigenergyAPI()
+    api.access_token = "stale-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(401, {"code": 0, "data": {}}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api._request("GET", "/openapi/test"))
+    assert result is None, "401 after the re-login loop returns None, got {}".format(result)
+    assert api.access_token is None, "the refused token is dropped"
+    assert any("401 Unauthorised" in m for m in api.log_messages), "401 logged"
+    assert any("Auth request returned HTTP 401 (attempt {}/{})".format(SIGENERGY_MAX_RETRIES, SIGENERGY_MAX_RETRIES) in m for m in api.log_messages), "login retried to the limit"
+    return failed
+
+
+def test_sigenergy_request_connection_failures(my_predbat):
+    """_request retries a timeout and a plain exception through the full retry count, then returns None."""
+    failed = False
+
+    class _TimeoutSession:
+        """A session whose context entry always times out, as a dead endpoint would."""
+
+        async def __aenter__(self):
+            """Fail the connection attempt."""
+            raise asyncio.TimeoutError()
+
+        async def __aexit__(self, *args):
+            """Never reached."""
+            return False
+
+    class _BoomSession:
+        """A session whose context entry raises a plain exception, as a reset connection would."""
+
+        async def __aenter__(self):
+            """Fail the connection attempt."""
+            raise ValueError("connection reset")
+
+        async def __aexit__(self, *args):
+            """Never reached."""
+            return False
+
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    with patch("sigenergy.aiohttp.ClientSession", return_value=_TimeoutSession()):
+        result = run_async(api._request("GET", "/openapi/test"))
+    assert result is None, "timeout exhausts the retries, got {}".format(result)
+    assert sum(1 for m in api.log_messages if "Timeout on GET /openapi/test" in m) == SIGENERGY_MAX_RETRIES, "one timeout warning per attempt"
+
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    with patch("sigenergy.aiohttp.ClientSession", return_value=_BoomSession()):
+        result = run_async(api._request("GET", "/openapi/test"))
+    assert result is None, "exception exhausts the retries, got {}".format(result)
+    assert sum(1 for m in api.log_messages if "Exception on GET /openapi/test: connection reset" in m) == SIGENERGY_MAX_RETRIES, "one exception warning per attempt"
+    return failed
+
+
+def test_sigenergy_fetch_system_list_malformed_shapes(my_predbat):
+    """fetch_system_list refuses malformed shapes and tolerates a data field double-encoded as JSON."""
+    failed = False
+    # No data at all: warned, None
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"SIG001"}
+    api._request = AsyncMock(return_value=None)
+    result = run_async(api.fetch_system_list())
+    assert result is None, "a failed request returns None, got {}".format(result)
+    assert any("Failed to fetch system list" in m for m in api.log_messages), "failure logged"
+
+    # data is an undecodable string: _request leaves it as a string and fetch_system_list refuses it
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"SIG001"}
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": "not-json"}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.fetch_system_list())
+    assert result is None, "an undecodable string is refused, got {}".format(result)
+    assert any("Failed to parse system list JSON string" in m for m in api.log_messages), "parse failure logged"
+
+    # data is a double-encoded JSON string: decoded, matched and stored
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"SIG001"}
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": json.dumps({"list": [{"systemId": "SIG001", "systemName": "My System"}]})}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.fetch_system_list())
+    assert result is True, "double-encoded data decoded, got {}".format(result)
+    assert "SIG001" in api.systems, "system stored"
+
+    # A non-list payload shape is refused
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"SIG001"}
+    api._request = AsyncMock(return_value={"list": 42})
+    result = run_async(api.fetch_system_list())
+    assert result is None, "a non-list shape is refused, got {}".format(result)
+    assert any("Unexpected system list format" in m for m in api.log_messages), "shape refusal logged"
+
+    # Entries without a systemId are skipped; a filter that matches nothing is refused
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"SIG001"}
+    api._request = AsyncMock(return_value=[{"systemName": "no id"}, {"systemId": "SIG001"}])
+    result = run_async(api.fetch_system_list())
+    assert result is True and list(api.systems) == ["SIG001"], "the id-less entry skipped, got {}".format(api.systems)
+    assert any("Found system SIG001" in m for m in api.log_messages), "match logged"
+
+    api = MockSigenergyAPI()
+    api.system_id_filter = {"OTHER"}
+    api._request = AsyncMock(return_value=[{"systemId": "SIG001"}])
+    result = run_async(api.fetch_system_list())
+    assert result is False, "no match returns False, got {}".format(result)
+    assert any("No matching systems found" in m for m in api.log_messages), "no-match logged"
+    return failed
+
+
+def test_sigenergy_login_token_data_string(my_predbat):
+    """_login_with_key accepts a data field double-encoded as a JSON string, and refuses an undecodable one."""
+    failed = False
+    # Double-encoded token data parses
+    api = MockSigenergyAPI()
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": json.dumps({"accessToken": "tok-from-string", "expiresIn": 43200})}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        token = run_async(api.get_access_token())
+    assert token == "tok-from-string", "string token data parsed, got {}".format(token)
+    assert api.access_token == "tok-from-string", "token cached"
+    assert api.token_expires_at > 0, "expiry recorded"
+
+    # Undecodable token data is refused
+    api = MockSigenergyAPI()
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": "not-json"}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        token = run_async(api.get_access_token())
+    assert token is None, "undecodable token data refused, got {}".format(token)
+    assert any("Failed to parse token data JSON" in m for m in api.log_messages), "parse failure logged"
+    return failed
+
+
+def test_sigenergy_initialize_import_guards_and_missing_secret(my_predbat):
+    """initialize refuses to build without aiohttp or aiomqtt, and warns when the app secret is missing."""
+    failed = False
+    with patch("sigenergy.HAS_AIOHTTP", False):
+        try:
+            MockSigenergyAPI()
+            assert False, "missing aiohttp must raise ImportError"
+        except ImportError as e:
+            assert "aiohttp" in str(e), "ImportError names aiohttp, got {}".format(e)
+    with patch("sigenergy.HAS_AIOMQTT", False):
+        try:
+            MockSigenergyAPI()
+            assert False, "missing aiomqtt must raise ImportError"
+        except ImportError as e:
+            assert "aiomqtt" in str(e), "ImportError names aiomqtt, got {}".format(e)
+
+    api = MockSigenergyAPI()
+    api.log_messages = []
+    api.initialize(app_key="k", app_secret="", system_id=None, automatic=False, enable_controls=True, mqtt_host="mqtt.invalid")
+    assert any("sigenergy_app_secret is not set" in m for m in api.log_messages), "missing secret warned"
+    return failed
+
+
+def test_sigenergy_auth_double_check_under_lock(my_predbat):
+    """get_access_token and _get_oauth_token re-check the token under the lock, so a clock that moves backwards does not trigger a second login."""
+    failed = False
+    expires = 9_999_999_999
+
+    # api-key mode: the first reading is exactly at the expiry boundary, the second inside the buffer
+    api = MockSigenergyAPI()
+    api.auth_method = "api_key"
+    api.access_token = "held-token"
+    api.token_expires_at = expires
+    clock = _QueueClock([expires - SIGENERGY_TOKEN_EXPIRY_BUFFER, expires - SIGENERGY_TOKEN_EXPIRY_BUFFER - 1])
+    with _api_clock(api, clock):
+        with patch("sigenergy.aiohttp.ClientSession", side_effect=AssertionError("no login may be attempted")):
+            token = run_async(api.get_access_token())
+    assert token == "held-token", "the held token survives the boundary, got {}".format(token)
+
+    # oauth mode: the cooldown starts exactly at the first reading, then the clock moves back inside it
+    api = MockSigenergyAPI()
+    api.auth_method = "oauth"
+    api.access_token = "oauth-token"
+    api.token_expires_at = expires
+    api._oauth_rejected_token = None
+    api._auth_retry_at = 5000.0
+    clock = _QueueClock([5000.0, 4999.0])
+    with _api_clock(api, clock):
+        with patch("sigenergy.aiohttp.ClientSession", side_effect=AssertionError("no login may be attempted")):
+            token = run_async(api.get_access_token())
+    assert token == "oauth-token", "the usable oauth token is handed out under cooldown, got {}".format(token)
+    return failed
+
+
+def test_sigenergy_fetch_device_list_shapes(my_predbat):
+    """fetch_device_list refuses a scalar and an empty payload, and decodes per-device attrMap strings."""
+    failed = False
+    # Scalar payload: refused
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=42)
+    result = run_async(api.fetch_device_list("SIG001"))
+    assert result is False, "a scalar payload is refused, got {}".format(result)
+    assert any("Unexpected device list format for SIG001" in m for m in api.log_messages), "shape refusal logged"
+
+    # Empty payload: not a confirmation
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=[])
+    result = run_async(api.fetch_device_list("SIG001"))
+    assert result is False, "an empty payload is refused, got {}".format(result)
+    assert any("Device list for SIG001 is empty" in m for m in api.log_messages), "empty logged"
+
+    # attrMap strings are decoded; an undecodable one is left alone
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=[{"deviceType": "Inverter", "serialNumber": "INV1", "attrMap": json.dumps({"soc": 50})}, {"deviceType": "Battery", "attrMap": "not-json"}])
+    result = run_async(api.fetch_device_list("SIG001"))
+    assert result is True, "the list is stored, got {}".format(result)
+    devices = api.devices["SIG001"]
+    assert devices[0]["attrMap"] == {"soc": 50}, "attrMap decoded, got {}".format(devices[0]["attrMap"])
+    assert devices[1]["attrMap"] == "not-json", "an undecodable attrMap is left as-is"
+
+    # A list whose items are themselves JSON strings: _request decodes each item, and an
+    # undecodable item is left as a string without crashing the caller
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": ["not-json", json.dumps({"deviceType": "Inverter", "serialNumber": "INV2", "attrMap": json.dumps({"soc": 42})})]}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.fetch_device_list("SIG001"))
+    assert result is True, "the string-item list is stored, got {}".format(result)
+    devices = api.devices["SIG001"]
+    assert devices[0] == "not-json", "the undecodable string item is left alone, got {}".format(devices[0])
+    assert devices[1]["attrMap"] == {"soc": 42}, "the string item decoded, got {}".format(devices[1])
+    return failed
+
+
+def test_sigenergy_fetch_inverter_realtime_failure_and_string_rt(my_predbat):
+    """fetch_inverter_realtime refuses a missing serial and a failed request, and parses a realTimeInfo double-encoded as a string."""
+    failed = False
+    # No inverter device: refused without a request
+    api = MockSigenergyAPI()
+    result = run_async(api.fetch_inverter_realtime("SIG001"))
+    assert result is False, "a missing serial is refused, got {}".format(result)
+    assert any("No inverter device found for system SIG001" in m for m in api.log_messages), "missing serial logged"
+
+    # Failed request: refused
+    api = MockSigenergyAPI()
+    api.devices["SIG001"] = [{"deviceType": "Inverter", "serialNumber": "INV1"}]
+    api._request = AsyncMock(return_value=None)
+    result = run_async(api.fetch_inverter_realtime("SIG001"))
+    assert result is False, "a failed request is refused, got {}".format(result)
+    assert any("Failed to fetch inverter realtime info for SIG001" in m for m in api.log_messages), "failure logged"
+
+    # realTimeInfo double-encoded as a string: parsed into the energy flow
+    api = MockSigenergyAPI()
+    api.devices["SIG001"] = [{"deviceType": "Inverter", "serialNumber": "INV1"}]
+    api._request = AsyncMock(return_value={"realTimeInfo": json.dumps({"batSoc": 55, "batPower": 3.0})})
+    result = run_async(api.fetch_inverter_realtime("SIG001"))
+    assert result is True, "the string realTimeInfo is parsed, got {}".format(result)
+    assert api.energy_flow["SIG001"]["batterySoc"] == 55, "SOC stored, got {}".format(api.energy_flow.get("SIG001"))
+    assert api.energy_flow["SIG001"]["batteryPower"] == 3.0, "battery power stored"
+    return failed
+
+
+def test_sigenergy_fetch_energy_flow_failure(my_predbat):
+    """fetch_energy_flow refuses a failed request."""
+    failed = False
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=None)
+    result = run_async(api.fetch_energy_flow("SIG001"))
+    assert result is False, "a failed request is refused, got {}".format(result)
+    assert any("Failed to fetch energy flow for SIG001" in m for m in api.log_messages), "failure logged"
+    return failed
+
+
+def test_sigenergy_fetch_daily_summary(my_predbat):
+    """fetch_daily_summary stores the summary and refuses a failed request."""
+    failed = False
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value={"dailyPowerGeneration": 5.5})
+    result = run_async(api.fetch_daily_summary("SIG001"))
+    assert result is True, "the summary is stored, got {}".format(result)
+    assert api.daily_summary["SIG001"] == {"dailyPowerGeneration": 5.5}, "summary stored"
+
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=None)
+    result = run_async(api.fetch_daily_summary("SIG001"))
+    assert result is False, "a failed request is refused, got {}".format(result)
+    assert any("Failed to fetch summary for SIG001" in m for m in api.log_messages), "failure logged"
+    return failed
+
+
+def test_sigenergy_fetch_current_mode(my_predbat):
+    """fetch_current_mode stores the operating mode and refuses a failed request."""
+    failed = False
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value={"energyStorageOperationMode": SIGENERGY_MODE_VPP})
+    result = run_async(api.fetch_current_mode("SIG001"))
+    assert result is True, "the mode is stored, got {}".format(result)
+    assert api.current_mode["SIG001"] == SIGENERGY_MODE_VPP, "mode stored"
+    assert any("current operating mode" in m for m in api.log_messages), "mode logged"
+
+    api = MockSigenergyAPI()
+    api._request = AsyncMock(return_value=None)
+    result = run_async(api.fetch_current_mode("SIG001"))
+    assert result is False, "a failed request is refused, got {}".format(result)
+    return failed
+
+
+def test_sigenergy_set_operating_mode_no_token(my_predbat):
+    """set_operating_mode refuses an unknown mode int and gives up when no token can be had."""
+    failed = False
+    api = MockSigenergyAPI()
+    result = run_async(api.set_operating_mode("SIG001", 999))
+    assert result is False, "an unknown mode is refused, got {}".format(result)
+    assert any("Unknown operating mode int 999" in m for m in api.log_messages), "unknown mode logged"
+
+    api = MockSigenergyAPI()
+    api._auth_retry_at = 9_999_999_999  # a login cooldown is running and no token is held
+    result = run_async(api.set_operating_mode("SIG001", SIGENERGY_MODE_VPP))
+    assert result is False, "a missing token is refused, got {}".format(result)
+    assert any("No access token for MQTT mode switch" in m for m in api.log_messages), "missing token logged"
+    return failed
+
+
+def test_sigenergy_onboard_firmware_permission_and_success(my_predbat):
+    """onboard_systems maps the firmware-no-VPP and no-permission codes, and accepts a successful onboard."""
+    failed = False
+    for code, expected_status, expected_log in (
+        (SIGENERGY_CODE_SOFTWARE_NO_VPP, "firmware_no_vpp", "firmware does not support VPP"),
+        (SIGENERGY_CODE_NO_PERMISSION_STATION, "no_permission", "no permission for system"),
+        (SIGENERGY_CODE_STATION_NOT_PERMITTED, "no_permission", "no permission for system"),
+    ):
+        api = MockSigenergyAPI()
+        api.access_token = "held-token"
+        api.token_expires_at = 9_999_999_999
+        mock_session = _make_mock_session(_make_mock_response(200, {"code": code, "msg": "rejected", "data": None}))
+        with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+            result = run_async(api.onboard_systems(["SIG001"]))
+        assert result is False, "code {} refused, got {}".format(code, result)
+        assert api.onboard_status["SIG001"] == expected_status, "code {} status {}, got {}".format(code, expected_status, api.onboard_status)
+        assert any(expected_log in m for m in api.log_messages), "code {} logged".format(code)
+
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": [{"result": True, "systemId": "SIG001"}]}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.onboard_systems(["SIG001"]))
+    assert result is True, "the accepted onboard returns True, got {}".format(result)
+    assert any("Onboard accepted" in m for m in api.log_messages), "acceptance logged"
+    return failed
+
+
+def test_sigenergy_offboard_systems(my_predbat):
+    """offboard_systems returns the per-system results and refuses a failed request."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": [{"result": True, "systemId": "SIG001"}]}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.offboard_systems(["SIG001"]))
+    assert result == [{"result": True, "systemId": "SIG001"}], "the results come back, got {}".format(result)
+    assert any("Offboard completed" in m for m in api.log_messages), "completion logged"
+
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 1502, "msg": "rejected", "data": None}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.offboard_systems(["SIG001"]))
+    assert result is None, "a failed offboard returns None, got {}".format(result)
+    assert any("Offboard request failed" in m for m in api.log_messages), "failure logged"
+
+    # A single system ID as a string is coerced to a list
+    api = MockSigenergyAPI()
+    api.access_token = "held-token"
+    api.token_expires_at = 9_999_999_999
+    mock_session = _make_mock_session(_make_mock_response(200, {"code": 0, "data": [{"result": True, "systemId": "SIG001"}]}))
+    with patch("sigenergy.aiohttp.ClientSession", return_value=mock_session):
+        result = run_async(api.offboard_systems("SIG001"))
+    assert result == [{"result": True, "systemId": "SIG001"}], "the string is coerced, got {}".format(result)
+    assert any("Offboarding systems: ['SIG001']" in m for m in api.log_messages), "the string was coerced to a list"
+    return failed
+
+
+def test_sigenergy_build_tls_context_ca_and_mtls(my_predbat):
+    """_build_tls_context loads the CA bundle, relaxes the verify flags, writes temporary files for mutual TLS and caches the context."""
+    failed = False
+    api = MockSigenergyAPI()
+    api.ca_cert = "CA-PEM"
+    api.client_cert = "CERT-PEM"
+    api.client_key = "KEY-PEM"
+    fake_context = MagicMock()
+    with patch("sigenergy.ssl.create_default_context", return_value=fake_context) as mock_factory:
+        context = api._build_tls_context()
+    assert context is fake_context, "the context is returned"
+    assert mock_factory.call_count == 1, "the default context is built once"
+    assert fake_context.load_verify_locations.call_args.kwargs["cadata"] == "CA-PEM", "the CA bundle is loaded"
+    assert fake_context.verify_flags == ssl.VERIFY_DEFAULT, "the verify flags are relaxed"
+    assert fake_context.load_cert_chain.call_count == 1, "the client chain is loaded"
+    cert_path = fake_context.load_cert_chain.call_args.kwargs["certfile"]
+    key_path = fake_context.load_cert_chain.call_args.kwargs["keyfile"]
+    assert not os.path.exists(cert_path) and not os.path.exists(key_path), "the temporary PEM files are removed"
+    assert api._tls_context is fake_context, "the context is cached"
+    with patch("sigenergy.ssl.create_default_context") as mock_factory2:
+        assert api._build_tls_context() is fake_context, "the cached context is reused"
+        assert mock_factory2.call_count == 0, "no second context is built"
+
+    # No CA configured: the system trust store is used, with no verify-locations or cert-chain calls
+    api = MockSigenergyAPI()
+    default_context = MagicMock()
+    with patch("sigenergy.ssl.create_default_context", return_value=default_context):
+        context = api._build_tls_context()
+    assert context is default_context, "the default context is used"
+    assert default_context.load_verify_locations.call_count == 0, "no CA bundle to load"
+    assert default_context.load_cert_chain.call_count == 0, "no client chain to load"
+    return failed
+
+
+def test_sigenergy_mqtt_topic_scan_no_token_and_timeout(my_predbat):
+    """mqtt_topic_scan reports a missing token without connecting, and a zero-length listen window times out cleanly."""
+    failed = False
+    # No token: refused before any client is built
+    api = MockSigenergyAPI()
+    api._auth_retry_at = 9_999_999_999  # a login cooldown is running
+    record = _new_record()
+    with _api_mqtt_factory(api, lambda **kwargs: RecordingMQTTClient(kwargs, record)):
+        report = run_async(api.mqtt_topic_scan(["SIG001"], listen_seconds=0))
+    assert report["connected"] is False, "never connected"
+    assert report["error"] == "no access token - REST authentication failed", "the error names the missing token, got {}".format(report["error"])
+    assert record["clients"] == [], "no client was built"
+
+    # A zero-length listen window: connected, subscribed and published, but the window times out at once
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    record = _new_record()
+    with _api_mqtt_factory(api, lambda **kwargs: _BlockingScanClient(kwargs, record)):
+        report = run_async(api.mqtt_topic_scan(["SIG001"], listen_seconds=0))
+    assert report["connected"] is True, "the scan connected"
+    assert report["messages"] == [], "nothing was collected"
+    assert report["topics"] == {}, "no topics"
+    assert len(record["clients"]) == 1, "one client was built"
+    assert len(record["published"]) == 3, "the three subscription requests were published, got {}".format(record["published"])
+    return failed
+
+
+def test_sigenergy_mqtt_properties_text_undecodable(my_predbat):
+    """_mqtt_properties_text falls back to str() when the properties object cannot be decoded."""
+    failed = False
+    assert _mqtt_properties_text(None) == "", "None renders empty"
+    assert _mqtt_properties_text(_BrokenJson()) == "<undecodable>", "an undecodable object falls back to str()"
+    return failed
+
+
+def test_sigenergy_handle_mqtt_change_unknown_system(my_predbat):
+    """_handle_mqtt_change creates the system record on the fly when a change arrives for a system it does not know."""
+    failed = False
+    api = MockSigenergyAPI()
+    api._handle_mqtt_change("SIG999", {"batteryRatedCapabilityWh": "27120.0", "backupCutOffSOC%": "16.0", "dischargeCutOffSOC%": "8.0"})
+    assert api.systems.get("SIG999") == {"batteryCapacity": 27.12}, "the system record is created, got {}".format(api.systems)
+    assert api.device_cutoffs.get("SIG999") == {"backup": 16.0, "discharge": 8.0}, "the cut-offs are stored"
+    assert api.controls.get("SIG999", {}).get("reserve") == 8.0, "the reserve is stored"
+    return failed
+
+
+def test_sigenergy_mqtt_listener_without_aiomqtt(my_predbat):
+    """The MQTT listener refuses to start when aiomqtt is missing."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    record = _new_record()
+    with patch("sigenergy.HAS_AIOMQTT", False):
+        with _api_mqtt_factory(api, lambda **kwargs: RecordingMQTTClient(kwargs, record)):
+            run_async(api._mqtt_listener_loop())
+    assert any("aiomqtt is not installed" in m for m in api.log_messages), "the guard logged"
+    assert record["clients"] == [], "no client was built"
+    return failed
+
+
+def test_sigenergy_mqtt_listener_message_shapes(my_predbat):
+    """The listener skips a short topic, warns on a non-JSON payload and dispatches a valid change; an empty system list is refreshed and a pre-stop message ends the loop."""
+    failed = False
+    # Run 1: a valid change message is dispatched; the short topic and the non-JSON payload are skipped
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.api_started = True
+    record = _new_record()
+    messages = [
+        FakeMqttMessage("openapi/period", b"{}"),
+        FakeMqttMessage("openapi/change/keyA/SIG001", b"not-json"),
+        FakeMqttMessage("openapi/change/keyA/SIG001", json.dumps([{"systemId": "SIG001", "value": {"batteryRatedCapabilityWh": "27120.0", "backupCutOffSOC%": "16.0", "dischargeCutOffSOC%": "8.0"}}]).encode()),
+        FakeMqttMessage("openapi/alarm/keyA/SIG001", json.dumps([{"systemId": "SIG001", "value": {"alarmCode": 7}}]).encode()),
+    ]
+    with _api_mqtt_factory(api, lambda **kwargs: ScriptedMqttClient(kwargs, record, api, messages)):
+        run_async(api._mqtt_listener_loop())
+    assert len(record["subscribed"]) == 3, "the three topics were subscribed, got {}".format(record["subscribed"])
+    assert api.systems["SIG001"]["batteryCapacity"] == 27.12, "the change was applied, got {}".format(api.systems)
+    assert "switch.predbat_sigenergy_sig001_charge_enable" in api.dashboard_items, "the controls were published"
+    assert any("MQTT non-JSON payload" in m for m in api.log_messages), "the non-JSON payload was warned about"
+    assert any("MQTT alarm for system SIG001" in m for m in api.log_messages), "the alarm was dispatched"
+    assert any("MQTT listener stopped" in m for m in api.log_messages), "the listener stopped cleanly"
+
+    # Run 2: no systems yet - the list is refreshed from the empty state and the pre-stop message ends the loop
+    api = _listener_api("keyB", "tokB", "broker-b.example", "SIG002")
+    api.systems = {}
+    record = _new_record()
+    messages = [FakeMqttMessage("openapi/change/keyB/SIG002", b"{}")]
+    with _api_mqtt_factory(api, lambda **kwargs: ScriptedMqttClient(kwargs, record, api, messages, pre_stop=True)):
+        run_async(api._mqtt_listener_loop())
+    assert record["subscribed"] == [], "nothing to subscribe to with no systems"
+    assert api.api_stop is True, "the loop stopped"
+    assert any("MQTT listener stopped" in m for m in api.log_messages), "the listener stopped cleanly"
+    return failed
+
+
+def test_sigenergy_mqtt_listener_unexpected_error_reconnects(my_predbat):
+    """A broker error on connect is logged and the listener reconnects with a fresh client."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    record = _new_record()
+    with _api_mqtt_factory(api, _recording_factory(record, stop_api=api, fail_enters=[RuntimeError("broker down")])):
+        run_async(api._mqtt_listener_loop())
+    assert len(record["clients"]) == 2, "the listener reconnected once, got {}".format(len(record["clients"]))
+    assert any("MQTT unexpected error (RuntimeError): broker down" in m for m in api.log_messages), "the broker error was logged"
+    assert any("MQTT listener stopped" in m for m in api.log_messages), "the listener stopped cleanly"
+    return failed
+
+
+def test_sigenergy_publish_system_entities_last_mqtt_update(my_predbat):
+    """The Last Update sensor renders a fixed epoch as an ISO timestamp, or 'unknown' before any MQTT message."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    entity = "sensor.predbat_sigenergy_sig001_time"
+    run_async(api.publish_system_entities("SIG001"))
+    assert api.dashboard_items[entity]["state"] == "unknown", "no MQTT message yet: unknown, got {}".format(api.dashboard_items[entity]["state"])
+    api.last_mqtt_update["SIG001"] = 1_700_000_000
+    run_async(api.publish_system_entities("SIG001"))
+    assert api.dashboard_items[entity]["state"] == "2023-11-14T22:13:20+00:00", "the fixed epoch renders as ISO, got {}".format(api.dashboard_items[entity]["state"])
+    return failed
+
+
+def test_sigenergy_automatic_config_no_systems(my_predbat):
+    """automatic_config with no systems warns and configures nothing."""
+    failed = False
+    api = MockSigenergyAPI()
+    run_async(api.automatic_config())
+    assert any("automatic_config called with no systems" in m for m in api.log_messages), "the warning was logged"
+    assert api.set_args == {}, "nothing configured, got {}".format(api.set_args)
+    return failed
+
+
+def test_sigenergy_fetch_controls_string_switch_states(my_predbat):
+    """fetch_controls reads string switch states ('ON'/'off') into booleans."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.dashboard_items["switch.predbat_sigenergy_sig001_charge_enable"] = {"state": "ON", "attributes": {}}
+    api.dashboard_items["switch.predbat_sigenergy_sig001_offboard"] = {"state": "off", "attributes": {}}
+    run_async(api.fetch_controls("SIG001"))
+    assert api.controls["SIG001"]["charge"]["enable"] is True, "the string ON reads as enabled"
+    assert api.controls["SIG001"]["offboard"] is False, "the string off reads as disabled"
+    return failed
+
+
+def test_sigenergy_publish_controls_unknown_system(my_predbat):
+    """publish_controls for a system with no controls publishes nothing."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    run_async(api.publish_controls("SIG999"))
+    assert api.dashboard_items == {}, "nothing published, got {}".format(list(api.dashboard_items))
+    return failed
+
+
+def test_sigenergy_update_control_enable_and_clamp(my_predbat):
+    """_update_control refuses an unknown system, toggles enable and clamps target_soc and rate to the entity's range."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+
+    # Unknown system: warned, nothing stored
+    run_async(api._update_control("switch.predbat_sigenergy_sig999_charge_enable", True, "charge", "enable", "SIG999"))
+    assert "SIG999" not in api.controls, "the unknown system is refused"
+    assert any("No controls for system SIG999" in m for m in api.log_messages), "the refusal was logged"
+
+    # Known system: toggle enable, then clamp the figures
+    api.controls["SIG001"] = {}
+    run_async(api._update_control("switch.predbat_sigenergy_sig001_charge_enable", "turn_on", "charge", "enable", "SIG001"))
+    assert api.controls["SIG001"]["charge"]["enable"] is True, "turn_on enables"
+    run_async(api._update_control("number.predbat_sigenergy_sig001_charge_target_soc", 500, "charge", "target_soc", "SIG001"))
+    assert api.controls["SIG001"]["charge"]["target_soc"] == 100, "target_soc clamped to 100"
+    run_async(api._update_control("number.predbat_sigenergy_sig001_charge_rate", -5, "charge", "rate", "SIG001"))
+    assert api.controls["SIG001"]["charge"]["rate"] == 0, "rate clamped to 0"
+    return failed
+
+
+def test_sigenergy_parse_entity_system_unknown_shapes(my_predbat):
+    """_parse_entity_system refuses entities without the sigenergy_ marker or a known system slug."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.controls["SIG001"] = {}
+    assert api._parse_entity_system("switch.other_prefix_sigenergy_sig001_charge_enable") == (None, None, None), "an entity without the predbat marker is refused"
+    assert api._parse_entity_system("switch.predbat_sigenergy_unknown_system_charge_enable") == (None, None, None), "an entity with no known slug is refused"
+    assert api._parse_entity_system("switch.predbat_sigenergy_sig001_charge_enable") == ("SIG001", "charge", "enable"), "a known entity parses"
+    assert api._parse_entity_system("switch.predbat_sigenergy_sig001_offboard") == ("SIG001", None, "offboard"), "a global field parses"
+    return failed
+
+
+def test_sigenergy_control_events(my_predbat):
+    """select_event, number_event and switch_event route through _parse_entity_system to _update_control."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.controls["SIG001"] = {}
+
+    async def drive():
+        """Fire the three HA event handlers."""
+        await api.select_event("select.predbat_sigenergy_sig001_charge_start_time", "08:00:00")
+        await api.number_event("number.predbat_sigenergy_sig001_reserve", 25)
+        await api.switch_event("switch.predbat_sigenergy_sig001_offboard", "turn_off")
+
+    run_async(drive())
+    assert api.controls["SIG001"]["charge"]["start_time"] == "08:00:00", "the select was stored"
+    assert api.controls["SIG001"]["reserve"] == 25, "the number was stored"
+    assert api.controls["SIG001"]["offboard"] is False, "the switch turn_off was stored"
+    return failed
+
+
+def test_sigenergy_apply_controls_midnight_span_window(my_predbat):
+    """A charge window spanning midnight is applied when now falls inside it, and falls back to eco when it does not."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.controls["SIG001"] = {
+        "charge": {"start_time": "23:00:00", "end_time": "01:00:00", "enable": True, "target_soc": 80, "rate": 3000},
+        "export": {"start_time": "00:00:00", "end_time": "23:59:59", "enable": False, "target_soc": 0, "rate": 3000},
+        "reserve": 10,
+    }
+    api.energy_flow["SIG001"] = {"batterySoc": 50}
+    commands = []
+
+    async def mock_send_battery_command(system_id, active_mode, duration_min, charging_power_kw=None, charge_priority_type=None, discharge_priority_type=None):
+        """Record the command apply_controls would send."""
+        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw})
+        return True
+
+    api.send_battery_command = mock_send_battery_command
+
+    with patch("sigenergy.datetime", _FixedNow):
+        _FixedNow.fixed = datetime(2026, 12, 6, 0, 30, 0, tzinfo=timezone.utc)  # inside the 23:00 → 01:00 window
+        run_async(api.apply_controls("SIG001"))
+    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_CHARGE, "inside the window: charge, got {}".format(commands)
+    assert commands[-1]["duration"] == 30, "the window ends 30 minutes away, got {}".format(commands[-1]["duration"])
+    assert commands[-1]["kw"] == 3.0, "the charge rate is applied, got {}".format(commands[-1]["kw"])
+
+    with patch("sigenergy.datetime", _FixedNow):
+        _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)  # outside: falls back to eco
+        run_async(api.apply_controls("SIG001"))
+    assert commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "outside the window: eco, got {}".format(commands)
+    assert commands[-1]["duration"] == 720, "the fallback duration is 720, got {}".format(commands[-1]["duration"])
+    assert commands[-1]["kw"] is None, "eco sends no power figure, got {}".format(commands[-1]["kw"])
+    return failed
+
+
+def test_sigenergy_apply_controls_freeze_and_eco(my_predbat):
+    """The charge branch freezes when the target has been reached and goes eco when the target is below the current SOC; an unknown system is refused."""
+    failed = False
+    api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+    api.controls["SIG001"] = {
+        "charge": {"start_time": "00:00:00", "end_time": "23:59:59", "enable": True, "target_soc": 10, "rate": 3000},
+        "reserve": 10,
+    }
+    api.energy_flow["SIG001"] = {"batterySoc": 50}
+    commands = []
+
+    async def mock_send_battery_command(system_id, active_mode, duration_min, charging_power_kw=None, charge_priority_type=None, discharge_priority_type=None):
+        """Record the command apply_controls would send."""
+        commands.append({"mode": active_mode, "duration": duration_min, "kw": charging_power_kw})
+        return True
+
+    api.send_battery_command = mock_send_battery_command
+
+    # Target at the reserve: freeze charge holds the SOC flat
+    with patch("sigenergy.datetime", _FixedNow):
+        _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+        run_async(api.apply_controls("SIG001"))
+    assert commands and commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "freeze charge is self-consumption, got {}".format(commands)
+    assert commands[-1]["kw"] == 0, "freeze charge pins the power to 0, got {}".format(commands[-1]["kw"])
+
+    # Target below the current SOC: eco
+    api.controls["SIG001"]["charge"]["target_soc"] = 40
+    commands.clear()
+    with patch("sigenergy.datetime", _FixedNow):
+        _FixedNow.fixed = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+        run_async(api.apply_controls("SIG001"))
+    assert commands[-1]["mode"] == SIGENERGY_ACTIVE_MODE_SELF, "eco is self-consumption, got {}".format(commands)
+    assert commands[-1]["kw"] is None, "eco sends no power figure, got {}".format(commands[-1]["kw"])
+
+    # Unknown system: refused
+    result = run_async(api.apply_controls("SIG999"))
+    assert result is False, "the unknown system is refused, got {}".format(result)
+    assert any("No controls for system SIG999" in m for m in api.log_messages), "the refusal was logged"
+    return failed
+
+
+def test_sigenergy_load_cache_age_none(my_predbat):
+    """_load_cache discards cached data when storage cannot say how old it is."""
+    failed = False
+    api = MockSigenergyAPI()
+    api._mock_storage = _AgelessStorage()
+    run_async(api._save_cache("onboard_status", {"SIG001": "not_onboarded"}))
+    result = run_async(api._load_cache("onboard_status"))
+    assert result is None, "the ageless cache is not trusted, got {}".format(result)
+    return failed
+
+
+def test_sigenergy_run_first_warn_paths(my_predbat):
+    """run() warns when no system_id is configured and gives up when authentication fails."""
+    failed = False
+    api = _make_discovery_api()
+    api.system_id_filter = set()
+    api.get_access_token = AsyncMock(return_value=None)
+    result = run_async(api.run(seconds=0, first=True))
+    assert result is False, "the auth failure fails the first run"
+    assert any("No system_id configured" in m for m in api.log_messages), "the missing filter was warned about"
+    assert any("Authentication failed — cannot proceed" in m for m in api.log_messages), "the auth failure was warned about"
+    return failed
+
+
+def test_sigenergy_run_starts_and_restarts_mqtt_task(my_predbat):
+    """run() starts the MQTT listener task when there is none, and restarts it when the old one has ended."""
+    failed = False
+
+    async def drive(api, old_task=None):
+        """Run the first cycle, then let any spawned listener task finish."""
+        if old_task is not None:
+            api._mqtt_task = old_task
+        result = await api.run(seconds=0, first=True)
+        task = api._mqtt_task
+        if task is not None and not task.done():
+            await task
+        return result
+
+    # None: a fresh listener task is started
+    api = _make_discovery_api()
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+    api._mqtt_task = None
+    with patch("sigenergy.HAS_AIOMQTT", False):
+        result = run_async(drive(api))
+    assert result is True, "the first run succeeds"
+    assert any("aiomqtt is not installed" in m for m in api.log_messages), "the spawned listener stopped at its guard"
+
+    # Ended cleanly: restarted
+    api = _make_discovery_api()
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+
+    async def with_clean_task():
+        """Seed a completed task, run, and restart."""
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        fut.set_result(None)
+        return await drive(api, fut)
+
+    with patch("sigenergy.HAS_AIOMQTT", False):
+        result = run_async(with_clean_task())
+    assert result is True, "the first run succeeds"
+    assert any("MQTT listener task ended — restarting" in m for m in api.log_messages), "the clean end was logged"
+
+    # Ended with an error: restarted, with the error named
+    api = _make_discovery_api()
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+
+    async def with_errored_task():
+        """Seed a task that failed, run, and restart."""
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        fut.set_exception(RuntimeError("boom"))
+        return await drive(api, fut)
+
+    with patch("sigenergy.HAS_AIOMQTT", False):
+        result = run_async(with_errored_task())
+    assert result is True, "the first run succeeds"
+    assert any("MQTT listener task exited with error: boom — restarting" in m for m in api.log_messages), "the error end was logged"
+    return failed
+
+
+def test_sigenergy_run_first_automatic_config(my_predbat):
+    """The first run with automatic on wires the config args through automatic_config."""
+    failed = False
+    api = _make_discovery_api()
+    api.automatic = True
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+    run_async(api.run(seconds=0, first=True))
+    assert api.set_args.get("num_inverters") == 1, "num_inverters wired, got {}".format(api.set_args)
+    assert api.set_args.get("inverter_type") == ["SIGCLOUD"], "inverter_type wired"
+    return failed
+
+
+def test_sigenergy_run_controls_disabled_and_readonly(my_predbat):
+    """run() logs why it skipped controls when they are disabled or the system is read-only."""
+    failed = False
+    # Controls disabled
+    api = _make_discovery_api()
+    api.enable_controls = False
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+    run_async(api.run(seconds=0, first=True))
+    assert any("Controls disabled" in m for m in api.log_messages), "the disabled reason was logged"
+
+    # Read-only: an Axle event owns the battery
+    api = _make_discovery_api()
+    api.dashboard_items["switch.predbat_set_read_only"] = {"state": "on", "attributes": {}}
+    _device_list_ok(api)
+    api.fetch_system_list = AsyncMock(return_value=True)
+    run_async(api.run(seconds=0, first=True))
+    assert any("Read-only mode active — controls skipped" in m for m in api.log_messages), "the read-only reason was logged"
+    return failed
+
+
+def test_sigenergy_final_cancels_listener(my_predbat):
+    """final() cancels a pending listener task and logs completion."""
+    failed = False
+
+    async def drive():
+        """Seed a pending listener task, run final(), and confirm it was cancelled."""
+        api = _listener_api("keyA", "tokA", "broker-a.example", "SIG001")
+        api._mqtt_task = asyncio.ensure_future(asyncio.sleep(3600))
+        await api.final()
+        assert api._mqtt_task.cancelled(), "the listener task was cancelled"
+        assert any("Cancelling MQTT listener task" in m for m in api.log_messages), "the cancellation was logged"
+        assert any("final() complete" in m for m in api.log_messages), "the completion was logged"
+        return True
+
+    run_async(drive())
+    return failed
+
+
 def run_sigenergy_tests(my_predbat):
     """Run all Sigenergy API unit tests.
 
@@ -5055,6 +8061,12 @@ def run_sigenergy_tests(my_predbat):
         ("apply_controls_export_stops_at_backup_cutoff", test_sigenergy_apply_controls_export_stops_at_backup_cutoff),
         ("automatic_config_battery_min_soc", test_sigenergy_automatic_config_battery_min_soc),
         ("automatic_config_keeps_user_battery_min_soc", test_sigenergy_automatic_config_keeps_user_battery_min_soc),
+        ("load_lifetime_includes_ac_charger", test_sigenergy_load_lifetime_includes_ac_charger),
+        ("automatic_config_maps_ac_charger_energy", test_sigenergy_automatic_config_maps_ac_charger_energy),
+        ("automatic_config_no_ac_charger", test_sigenergy_automatic_config_no_ac_charger),
+        ("automatic_config_keeps_user_car_charging_energy", test_sigenergy_automatic_config_keeps_user_car_charging_energy),
+        ("automatic_config_zero_ac_charger", test_sigenergy_automatic_config_zero_ac_charger),
+        ("run_binds_ac_charger_after_history_refresh", test_sigenergy_run_binds_ac_charger_after_history_refresh),
         ("battery_reserve_min_live_change_message", test_sigenergy_battery_reserve_min_live_change_message),
         ("battery_reserve_min_zero", test_sigenergy_battery_reserve_min_zero),
         ("battery_reserve_min_unknown", test_sigenergy_battery_reserve_min_unknown),
@@ -5068,6 +8080,22 @@ def run_sigenergy_tests(my_predbat):
         ("get_access_token_failure", test_sigenergy_get_access_token_failure),
         ("get_access_token_retry", test_sigenergy_get_access_token_retry),
         ("get_access_token_no_retry_on_api_error", test_sigenergy_get_access_token_no_retry_on_api_error),
+        ("auth_rejection_cools_down", test_sigenergy_auth_rejection_cools_down),
+        ("auth_rejection_backoff_escalates_and_resets", test_sigenergy_auth_rejection_backoff_escalates_and_resets),
+        ("auth_rejection_cooldown_is_jittered", test_sigenergy_auth_rejection_cooldown_is_jittered),
+        ("auth_concurrent_callers_single_login", test_sigenergy_auth_concurrent_callers_single_login),
+        ("oauth_token_from_refresh_service", test_sigenergy_oauth_token_from_refresh_service),
+        ("oauth_no_token_holds_off", test_sigenergy_oauth_no_token_holds_off),
+        ("oauth_401_forces_refresh_and_retries", test_sigenergy_oauth_401_forces_refresh_and_retries),
+        ("oauth_401_after_another_task_refreshed", test_sigenergy_oauth_401_after_another_task_refreshed),
+        ("oauth_failed_forced_refresh_holds_off", test_sigenergy_oauth_failed_forced_refresh_holds_off),
+        ("oauth_forced_refresh_same_token_keeps_asking", test_sigenergy_oauth_forced_refresh_same_token_keeps_asking),
+        ("oauth_throttled_renewal_keeps_held_token", test_sigenergy_oauth_throttled_renewal_keeps_held_token),
+        ("oauth_expired_held_token_not_used", test_sigenergy_oauth_expired_held_token_not_used),
+        ("oauth_needs_reauth_stops_refreshing", test_sigenergy_oauth_needs_reauth_stops_refreshing),
+        ("oauth_near_expiry_answer_holds_off", test_sigenergy_oauth_near_expiry_answer_holds_off),
+        ("app_secret_optional_in_component_args", test_sigenergy_app_secret_optional_in_component_args),
+        ("listener_waits_out_login_cooldown", test_sigenergy_listener_waits_out_login_cooldown),
         ("fetch_system_list", test_sigenergy_fetch_system_list),
         ("fetch_system_list_with_filter", test_sigenergy_fetch_system_list_with_filter),
         ("fetch_history_totals", test_sigenergy_fetch_history_totals),
@@ -5087,6 +8115,7 @@ def run_sigenergy_tests(my_predbat):
         ("apply_controls_eco_mode", test_sigenergy_apply_controls_eco_mode),
         ("apply_controls_deduplication", test_sigenergy_apply_controls_deduplication),
         ("apply_controls_export_mode", test_sigenergy_apply_controls_export_mode),
+        ("apply_controls_duration_rounds_up", test_sigenergy_apply_controls_duration_rounds_up),
         ("apply_controls_freeze_export_no_window", test_sigenergy_apply_controls_freeze_export_no_window),
         ("publish_mqtt_success", test_sigenergy_publish_mqtt_success),
         ("redact", test_sigenergy_redact),
@@ -5103,6 +8132,7 @@ def run_sigenergy_tests(my_predbat):
         ("mqtt_listener_loop", test_sigenergy_mqtt_listener_loop),
         ("mqtt_listener_loop_ignores_other_systems", test_sigenergy_mqtt_listener_loop_ignores_other_systems),
         ("mqtt_listener_ignores_stale_period", test_sigenergy_mqtt_listener_ignores_stale_period),
+        ("mqtt_listener_republishes_controls_on_new_ceiling", test_sigenergy_mqtt_listener_republishes_controls_on_new_ceiling),
         ("mqtt_listener_applies_fresh_period", test_sigenergy_mqtt_listener_applies_fresh_period),
         ("run_polls_rest_when_mqtt_lagging", test_sigenergy_run_polls_rest_when_mqtt_lagging),
         ("run_mqtt_fresh_window_covers_cadence_jitter", test_sigenergy_run_mqtt_fresh_window_covers_cadence_jitter),
@@ -5117,11 +8147,15 @@ def run_sigenergy_tests(my_predbat):
         ("fetch_energy_flow_load_excludes_ev", test_sigenergy_fetch_energy_flow_load_excludes_ev),
         ("fetch_energy_flow_third_party_pv_with_ev_charging", test_sigenergy_fetch_energy_flow_third_party_pv_with_ev_charging),
         ("fetch_energy_flow_hybrid_pv_not_derived", test_sigenergy_fetch_energy_flow_hybrid_pv_not_derived),
-        ("hybrid_switch_only_moves_on_ac_coupled_evidence", test_sigenergy_hybrid_switch_only_moves_on_ac_coupled_evidence),
-        ("automatic_config_sets_hybrid_off_for_ac_coupled", test_sigenergy_automatic_config_sets_hybrid_off_for_ac_coupled),
+        ("record_reports_hybrid_from_the_ac_coupled_verdict", test_sigenergy_record_reports_hybrid_from_the_ac_coupled_verdict),
+        ("automatic_config_leaves_hybrid_to_discovery", test_sigenergy_automatic_config_leaves_hybrid_to_discovery),
         ("get_inverter_serial", test_sigenergy_get_inverter_serial),
         ("build_tls_context", test_sigenergy_build_tls_context),
         ("battery_max_power", test_sigenergy_battery_max_power),
+        ("battery_charge_discharge_split", test_sigenergy_battery_charge_discharge_split),
+        ("inverter_reported_ceiling", test_sigenergy_inverter_reported_ceiling),
+        ("inverter_ceiling_survives_restart", test_sigenergy_inverter_ceiling_survives_restart),
+        ("automatic_config_charge_discharge_limits", test_sigenergy_automatic_config_charge_discharge_limits),
         ("options_time_format", test_sigenergy_options_time_format),
         ("update_control_time_validation", test_sigenergy_update_control_time_validation),
         ("set_operating_mode", test_sigenergy_set_operating_mode),
@@ -5173,15 +8207,74 @@ def run_sigenergy_tests(my_predbat):
         ("discover_systems_from_device_list", test_sigenergy_discover_systems_from_device_list),
         ("discover_systems_throttled_does_not_onboard", test_sigenergy_discover_systems_throttled_does_not_onboard),
         ("discover_systems_403_onboards_directly", test_sigenergy_discover_systems_403_onboards_directly),
+        ("onboard_403_replaces_stale_cached_status", test_sigenergy_onboard_403_replaces_stale_cached_status),
+        ("onboard_403_corrected_when_another_system_unconfirmed", test_sigenergy_onboard_403_corrected_when_another_system_unconfirmed),
+        ("onboard_pending_approval_survives_retry", test_sigenergy_onboard_pending_approval_survives_retry),
         ("fetch_device_list_empty_is_not_a_confirmation", test_sigenergy_fetch_device_list_empty_is_not_a_confirmation),
         ("discover_systems_empty_device_list_retries", test_sigenergy_discover_systems_empty_device_list_retries),
         ("request_403_is_not_retried", test_sigenergy_request_403_is_not_retried),
         ("discover_systems_403_end_to_end", test_sigenergy_discover_systems_403_end_to_end),
         ("onboard_systems_ignores_stale_api_code", test_sigenergy_onboard_systems_ignores_stale_api_code),
         ("run_first_reads_device_list_once", test_sigenergy_run_first_reads_device_list_once),
+        ("run_unbound_controls_send_nothing", test_sigenergy_run_unbound_controls_send_nothing),
         ("system_status_from_inverter_device", test_sigenergy_system_status_from_inverter_device),
         ("fetch_system_list_does_not_log_other_systems", test_sigenergy_fetch_system_list_does_not_log_other_systems),
         ("rate_limit_last_attempt_does_not_claim_to_wait", test_sigenergy_rate_limit_last_attempt_does_not_claim_to_wait),
+        ("catalogue_none_before_discovery", test_sigenergy_catalogue_none_before_discovery),
+        ("record_shape", test_sigenergy_record_shape),
+        ("export_limit_only_when_reported", test_sigenergy_export_limit_only_when_reported),
+        ("record_rebuilds_its_inverter_def_row", test_sigenergy_record_rebuilds_its_inverter_def_row),
+        ("record_agrees_with_automatic_config", test_sigenergy_record_agrees_with_automatic_config),
+        ("round_trip_keeps_system_id", test_sigenergy_round_trip_keeps_system_id),
+        ("instances_use_their_own_mqtt_factory", test_sigenergy_instances_use_their_own_mqtt_factory),
+        ("virtual_clock_drives_rate_limit_and_retry", test_sigenergy_virtual_clock_drives_rate_limit_and_retry),
+        ("wall_clock_jump_does_not_change_rate_limit", test_sigenergy_wall_clock_jump_does_not_change_rate_limit),
+        ("listener_reconnect_reuses_own_factory", test_sigenergy_listener_reconnect_reuses_own_factory),
+        ("duplicate_command_window_ignores_wall_clock", test_sigenergy_duplicate_command_window_ignores_wall_clock),
+        ("mqtt_freshness_ignores_wall_clock", test_sigenergy_mqtt_freshness_ignores_wall_clock),
+        ("auth_retry_sleeps_on_the_clock", test_sigenergy_auth_retry_sleeps_on_the_clock),
+        ("rate_limit_backoff_sleeps_on_the_clock", test_sigenergy_rate_limit_backoff_sleeps_on_the_clock),
+        ("listener_cancel_while_sleeping", test_sigenergy_listener_cancel_while_sleeping),
+        ("cancel_during_subscription_reset", test_sigenergy_cancel_during_subscription_reset),
+        ("subscription_recovery_outcomes", test_sigenergy_subscription_recovery_outcomes),
+        ("final_waits_for_subscription_recovery", test_sigenergy_final_waits_for_subscription_recovery),
+        # Coverage batch (task 4, 2026-12-06): request/auth paths, malformed payloads, controls and run lifecycle
+        ("request_method_and_auth_401_paths", test_sigenergy_request_method_and_auth_401_paths),
+        ("request_connection_failures", test_sigenergy_request_connection_failures),
+        ("fetch_system_list_malformed_shapes", test_sigenergy_fetch_system_list_malformed_shapes),
+        ("login_token_data_string", test_sigenergy_login_token_data_string),
+        ("initialize_import_guards_and_missing_secret", test_sigenergy_initialize_import_guards_and_missing_secret),
+        ("auth_double_check_under_lock", test_sigenergy_auth_double_check_under_lock),
+        ("fetch_device_list_shapes", test_sigenergy_fetch_device_list_shapes),
+        ("fetch_inverter_realtime_failure_and_string_rt", test_sigenergy_fetch_inverter_realtime_failure_and_string_rt),
+        ("fetch_energy_flow_failure", test_sigenergy_fetch_energy_flow_failure),
+        ("fetch_daily_summary", test_sigenergy_fetch_daily_summary),
+        ("fetch_current_mode", test_sigenergy_fetch_current_mode),
+        ("set_operating_mode_no_token", test_sigenergy_set_operating_mode_no_token),
+        ("onboard_firmware_permission_and_success", test_sigenergy_onboard_firmware_permission_and_success),
+        ("offboard_systems", test_sigenergy_offboard_systems),
+        ("build_tls_context_ca_and_mtls", test_sigenergy_build_tls_context_ca_and_mtls),
+        ("mqtt_topic_scan_no_token_and_timeout", test_sigenergy_mqtt_topic_scan_no_token_and_timeout),
+        ("mqtt_properties_text_undecodable", test_sigenergy_mqtt_properties_text_undecodable),
+        ("handle_mqtt_change_unknown_system", test_sigenergy_handle_mqtt_change_unknown_system),
+        ("mqtt_listener_without_aiomqtt", test_sigenergy_mqtt_listener_without_aiomqtt),
+        ("mqtt_listener_message_shapes", test_sigenergy_mqtt_listener_message_shapes),
+        ("mqtt_listener_unexpected_error_reconnects", test_sigenergy_mqtt_listener_unexpected_error_reconnects),
+        ("publish_system_entities_last_mqtt_update", test_sigenergy_publish_system_entities_last_mqtt_update),
+        ("automatic_config_no_systems", test_sigenergy_automatic_config_no_systems),
+        ("fetch_controls_string_switch_states", test_sigenergy_fetch_controls_string_switch_states),
+        ("publish_controls_unknown_system", test_sigenergy_publish_controls_unknown_system),
+        ("update_control_enable_and_clamp", test_sigenergy_update_control_enable_and_clamp),
+        ("parse_entity_system_unknown_shapes", test_sigenergy_parse_entity_system_unknown_shapes),
+        ("control_events", test_sigenergy_control_events),
+        ("apply_controls_midnight_span_window", test_sigenergy_apply_controls_midnight_span_window),
+        ("apply_controls_freeze_and_eco", test_sigenergy_apply_controls_freeze_and_eco),
+        ("load_cache_age_none", test_sigenergy_load_cache_age_none),
+        ("run_first_warn_paths", test_sigenergy_run_first_warn_paths),
+        ("run_starts_and_restarts_mqtt_task", test_sigenergy_run_starts_and_restarts_mqtt_task),
+        ("run_first_automatic_config", test_sigenergy_run_first_automatic_config),
+        ("run_controls_disabled_and_readonly", test_sigenergy_run_controls_disabled_and_readonly),
+        ("final_cancels_listener", test_sigenergy_final_cancels_listener),
     ]
 
     for name, fn in tests:

@@ -17,11 +17,13 @@ import threading
 import time
 import uuid
 import traceback
-from utils import calc_percent_limit, export_mode_of, export_target_of, export_power_of, parse_car_plan_windows, in_car_plan_window, strptime_aware
+from utils import calc_percent_limit, export_mode_of, export_target_of, export_power_of, parse_car_plan_windows, in_car_plan_window, strptime_aware, givenergy_model_is_hybrid
 from const import EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE, MINUTE_WATT, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_MONITOR
 import pytz as _pytz
 
-from component_base import ComponentBase
+from component_base import ComponentBase, writes
+from bindings import BINDING_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from coordinator import charger_with_stub_car, inverter_record
 from live_display import live_display_payload, validated_binding, visibility_payload
 
 try:
@@ -43,7 +45,7 @@ except ImportError:
     HAS_AIOHTTP = False
 
 try:
-    import aiomqtt
+    import aiomqtt  # noqa: F401 - only checks it is installed; clients are built by self.mqtt_client()
 
     HAS_AIOMQTT = True
 except ImportError:
@@ -88,10 +90,27 @@ _EV_START_BLOCKED_STATUSES = frozenset({"Unavailable", "Faulted", "Offline"})
 # after this long, so the selects show the Hub's own schedule again (seconds).
 _STAGED_EXPIRY_SECONDS = 600
 
+# oauth-refresh answers from its stored MQTT token while that token has not reached its own expiry
+# (GH#6284), so asking again straight away only gets the same token back. After a reply carrying the
+# token already held, the next refresh waits this long, doubled for each repeat up to the cap (seconds).
+# The wait ends early once the held token expires, when a real refresh can succeed.
+_SAME_TOKEN_REFRESH_BACKOFF = 5 * 60
+_SAME_TOKEN_REFRESH_BACKOFF_MAX = 30 * 60
+
 # Sends of one schedule-write command before it is given up as unanswered, one per
 # _COMMAND_ACK_WINDOW, and how often the commit looks for its ack (seconds)
 _COMMIT_ATTEMPTS = 3
 _COMMIT_POLL_SECONDS = 0.5
+
+# How long a publish made from another event loop waits for the gateway's own loop to send it
+# (seconds). An MQTT publish is handed to the client almost at once, so this only matters when that
+# loop is stuck or gone: the caller is Predbat's control thread, which must not be held there.
+_PUBLISH_HANDOVER_SECONDS = 30
+
+# How long enabling read-only on the Hub waits for reset_inverter() to write the safe state first
+# (seconds). The reset runs at the next plan execution; one that never comes (Predbat stuck, plan
+# failing) must not leave the Hub writable indefinitely, so after this the command is sent anyway.
+_READ_ONLY_HANDOVER_WAIT_SECONDS = 15 * 60
 
 
 def _split_same_day_plan_entries(entries):
@@ -114,16 +133,6 @@ def _split_same_day_plan_entries(entries):
                 split_entries.append(piece)
             start = next_midnight
     return split_entries
-
-
-def _monotonic():
-    """Clock for the ack window: immune to wall-clock corrections, and patchable in tests."""
-    return time.monotonic()
-
-
-async def _commit_pause():
-    """Wait before looking again for a schedule-write command's ack (patchable in tests)."""
-    await asyncio.sleep(_COMMIT_POLL_SECONDS)
 
 
 # Total startup wait budget, in 0.5 s ticks, shared by the connection and auto-config waits
@@ -154,6 +163,50 @@ PLAN_MODE_AUTO = 0
 PLAN_MODE_CHARGE = 1
 PLAN_MODE_DISCHARGE = 2
 
+# Display timeline slot codes published in predbat_data "timeline"
+TIMELINE_IDLE = 0
+TIMELINE_CHARGE = 1
+TIMELINE_EXPORT = 2
+TIMELINE_SOLAR = 3
+TIMELINE_IMPORT = 4
+# Per-slot modifier published in "timeline_sub", naming the plan's mode for a charge or export slot.
+# Devices that do not read it draw the plain code, exactly as before.
+# The modifier says which mode the plan puts the slot in, not whether energy flows: a freeze-charge
+# window that starts below the reserve still charges up to the reserve before it holds.
+TIMELINE_SUB_NONE = 0  # Charge/export to a target, or a slot with no modifier
+TIMELINE_SUB_HOLD = 1  # Hold mode - charge target already met, or export target out of reach, so the slot holds
+TIMELINE_SUB_FREEZE = 2  # Freeze mode - charge-freeze (limit at the reserve, hold-at-reserve) or freeze export
+
+# Plan row raw state -> (timeline code, timeline_sub modifier)
+TIMELINE_STATE_CODES = {
+    "Chrg": (TIMELINE_CHARGE, TIMELINE_SUB_NONE),
+    "HoldChrg": (TIMELINE_CHARGE, TIMELINE_SUB_HOLD),
+    "FrzChrg": (TIMELINE_CHARGE, TIMELINE_SUB_FREEZE),
+    "Exp": (TIMELINE_EXPORT, TIMELINE_SUB_NONE),
+    "HoldExp": (TIMELINE_EXPORT, TIMELINE_SUB_HOLD),
+    "FrzExp": (TIMELINE_EXPORT, TIMELINE_SUB_FREEZE),
+}
+
+
+def timeline_slot_codes(state, pv_forecast):
+    """Return the (timeline, timeline_sub) display codes for one plan row.
+
+    Args:
+        state: Plan row raw state, e.g. "Chrg" or "HoldChrg".
+        pv_forecast: Forecast PV for the slot in kW.
+
+    Returns:
+        tuple: (code for "timeline", modifier for "timeline_sub").
+    """
+    if state in TIMELINE_STATE_CODES:
+        return TIMELINE_STATE_CODES[state]
+    try:
+        pv = float(pv_forecast or 0)
+    except (TypeError, ValueError):
+        pv = 0.0
+    return (TIMELINE_SOLAR if pv > 0.1 else TIMELINE_IMPORT), TIMELINE_SUB_NONE
+
+
 # GivEnergy holds the charge and discharge rates as a whole percent of nominal battery capacity,
 # rounded down - 1300W on a 13.41kWh battery reads back 1206W (#5324)
 GIVENERGY_RATE_STEP_PERCENT_OF_CAPACITY = 1
@@ -162,7 +215,27 @@ GIVENERGY_3PH_MODEL_TOKEN = "3ph"
 GIVENERGY_INVERTER_TYPES = (pb.INVERTER_TYPE_GIVENERGY, pb.INVERTER_TYPE_GIVENERGY_EMS, pb.INVERTER_TYPE_GIVENERGY_GATEWAY)
 # Coordinators: a Plant EMS or a GivEnergy Gateway manages battery inverters and has no battery of its own
 GATEWAY_COORDINATOR_TYPES = (pb.INVERTER_TYPE_GIVENERGY_EMS, pb.INVERTER_TYPE_GIVENERGY_GATEWAY)
+# INVERTER_DEF["GWMQTT"]'s behaviour, stated in every discovery record so the record alone rebuilds the row
+# (coordinator.inverter_definition()). A Plant EMS record overrides can_span_midnight (see build_discovery()).
+GATEWAY_CAPABILITIES = {
+    "support_charge_freeze": True,
+    "support_discharge_freeze": True,
+    "support_feedin_first": False,
+    "can_span_midnight": True,
+    "charge_discharge_with_rate": False,
+    "charge_control_immediate": False,
+    "target_soc_used_for_discharge": False,
+}
 # Where the discovery record of each inverter in gateway_inverter_serial is kept (see _update_discovery)
+# The settings whose apps.yaml value wins over the hub's at every slot: every binding and site setting. On a hub site
+# the inverter settings are almost never set by hand, so a value apps.yaml gives (or a predbat.com override) is a
+# deliberate override. inverter_type and num_inverters are the coordinator's: a hub inverter only works as GWMQTT.
+GATEWAY_KEEP_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS | SITE_SETTINGS))
+
+# Where the configuration the coordinator builds from the hub's records knowingly differs from _legacy_bindings(), with the
+# reason. check_automatic_config() logs these at Info, never as a warning.
+GATEWAY_KNOWN_DIFFERENCES = {}
+
 GATEWAY_STORAGE_MODULE = "gateway"
 # How long a failed save of the discovery records waits before it is tried again
 GATEWAY_DISCOVERY_SAVE_RETRY_SECONDS = 5 * 60
@@ -290,6 +363,35 @@ def parse_display_flag(name, value):
     return value
 
 
+def parse_display_preference(name, value, default):
+    """Parse a cosmetic display preference, returning (value, error).
+
+    Unlike the role flag, a bad screen preference must never stop the component,
+    since that would take inverter control down with it. A 0/1 int (which
+    get_arg passes through unconverted) is read as false/true; anything else
+    unreadable falls back to the default and returns an error to log.
+
+    Strings from apps.yaml never reach the fallback: get_arg's bool handling
+    (resolve_arg) has already turned any string into true or false, without a
+    warning. The fallback covers values passed directly and non-string types.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1):
+        return bool(value), None
+    try:
+        return parse_display_flag(name, value), None
+    except ValueError as error:
+        return default, str(error)
+
+
+def truncate_utf8(text, max_bytes):
+    """Cut text to at most max_bytes of UTF-8 without splitting a character.
+
+    The Hub decodes these strings into fixed byte buffers, so a character count
+    under-measures anything non-ASCII (a pound sign is two bytes).
+    """
+    return str(text).encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+
+
 class GatewayMQTT(ComponentBase):
     """ESP32 Gateway MQTT component for PredBat.
 
@@ -303,6 +405,13 @@ class GatewayMQTT(ComponentBase):
     # Guards _staged: select and switch events arrive on Home Assistant's thread, commits and
     # telemetry run on the gateway's own loop
     _staged_lock = threading.Lock()
+
+    # INVERTER_DEF["GWMQTT"]'s write timing: the hub acks a write over MQTT, so inverter.py waits 10 s before
+    # reading it back and retries 3 times with backoff. Stated here so a discovery record rebuilds the row
+    # (coordinator.inverter_definition()); inverter.py itself still reads the row.
+    WRITE_AND_POLL_SLEEP = 10
+    WRITE_MAX_RETRY = 3
+    WRITE_BACKOFF = True
 
     # Defaults for an instance built without initialize()
     gateway_shared_ct = True
@@ -319,6 +428,10 @@ class GatewayMQTT(ComponentBase):
     _discovery_dirty = False
     _discovery_save_retry_at = 0
     _pv_only_serials = ()
+    _pv_only_counters = ()
+    _coordinator_seen = False
+    _automatic_unavailable_warned = False
+    _automatic_check_logged = frozenset()  # replaced, never changed in place
     _inverter_slot_serials = ()
     _slots_without_capacity = frozenset()
     _ev_last_soc = {}  # replaced, never changed in place
@@ -371,13 +484,17 @@ class GatewayMQTT(ComponentBase):
             **kwargs: Additional keyword arguments (ignored).
         """
         self.gateway_device_id = gateway_device_id
-        self.gateway_display_enabled = parse_display_flag("gateway_display_enabled", kwargs.get("gateway_display_enabled", True))
+        self.gateway_display_enabled, display_error = parse_display_preference("gateway_display_enabled", kwargs.get("gateway_display_enabled", True), True)
+        if display_error:
+            self.log(f"Warn: GatewayMQTT: {display_error}; using true")
         self.gateway_display_visibility = kwargs.get("gateway_display_visibility")
-        self.gateway_live_display = parse_display_flag("gateway_live_display", kwargs.get("gateway_live_display", False))
+        self.gateway_live_display, live_error = parse_display_preference("gateway_live_display", kwargs.get("gateway_live_display", False), False)
+        if live_error:
+            self.log(f"Warn: GatewayMQTT: {live_error}; using false")
         self.gateway_live_display_binding = kwargs.get("gateway_live_display_binding")
-        self._last_live_display_publish = 0
+        self._last_live_display_publish = 0  # monotonic time of the last live display publish, 0 for none yet
         self._last_live_binding = None
-        self._last_live_binding_publish = 0
+        self._last_live_binding_publish = 0  # monotonic time of the last display binding publish, 0 for none yet
         self.gateway_display_only = parse_display_flag("gateway_display_only", gateway_display_only)
         self.gateway_evc_automatic = bool(gateway_evc_automatic)
         self.gateway_evc_control = bool(gateway_evc_control)
@@ -426,19 +543,12 @@ class GatewayMQTT(ComponentBase):
         self._mqtt_client = None
         self._mqtt_task = None
         self._mqtt_connected = False
-        # Event loop that owns self._mqtt_client (captured in run()). Control writes
-        # arrive via ha.py::run_async(), which runs on its own throwaway loop on the
-        # calling thread — publishing directly from there would bind the aiomqtt
-        # publish-confirmation Future to the wrong loop and stall for the client's
-        # ~10s default timeout instead of completing near-instantly. _publish_raw()
-        # dispatches onto this loop when called from elsewhere.
-        self._loop = None
         self._gateway_online = False
-        self._last_telemetry_time = 0
+        self._last_telemetry_time = 0  # monotonic time (see monotonic()) of the last status with an inverter in it, 0 until one arrives
         self._last_ev_status = None  # the last /status that carried EV chargers, for EVC control
-        self._last_ev_status_time = 0  # time.time() it arrived - also refreshed when it has no inverters
+        self._last_ev_status_time = 0  # monotonic time it arrived - also refreshed when it has no inverters
         self._last_plan_data = None
-        self._last_plan_publish_time = 0
+        self._last_plan_publish_time = 0  # monotonic time of the last plan publish, 0 for none yet
         # Entries and timezone of the last built plan, kept so the periodic re-publish
         # can rebuild the protobuf with a fresh timestamp (re-sending the cached bytes
         # would keep the original timestamp and the device would think the plan is stale)
@@ -446,6 +556,8 @@ class GatewayMQTT(ComponentBase):
         self._last_plan_timezone = None
         self._plan_version = 0
         self._refresh_in_progress = False
+        self._same_token_count = 0  # refreshes in a row that handed back the MQTT token already held
+        self._token_refresh_after = 0  # wall-clock epoch before which an unexpired token is not refreshed again
         self._error_count = 0
 
         # Entity naming prefix
@@ -456,7 +568,9 @@ class GatewayMQTT(ComponentBase):
         self._auto_configured = False
         self._configured_inverter_serials = frozenset()  # serials discovered at the last auto-config
         self._inverter_slot_serials = []  # serial bound to each PredBat inverter slot at the last auto-config
-        self._pv_only_serials = ()  # listed inverters with no battery: counted for PV, never written to
+        self._pv_only_serials = ()  # inverters with no battery: counted for PV, never written to
+        self._pv_only_counters = ()  # the PV-only inverters whose pv_today counter is counted too (listed ones)
+        self._coordinator_seen = False  # a Gateway or Plant EMS has been in a status (see _has_coordinator)
         self._slots_without_capacity = frozenset()  # slots bound with no battery size sensor, re-bound once the hub reports a size
         self._last_ratings = {}  # (entity suffix, rating name) -> the last real value the hub reported
         self._assumed_ratings = frozenset()  # entity suffixes of inverters whose maximum rate has never been reported
@@ -473,14 +587,14 @@ class GatewayMQTT(ComponentBase):
         self._ev_windows: list = []  # parsed (start_dt, end_dt) charge windows from HA plan attribute
         self._ev_desired = None  # planned-window state at the last reconcile; a change resets the attempts
         self._ev_attempts = {"start": 0, "stop": 0}  # commands published per direction since that change
-        self._ev_last_attempt = 0.0  # time.time() of the last published start/stop
+        self._ev_last_attempt = 0.0  # monotonic time of the last published start/stop, 0 for none yet
         self._ev_unknown_warned = False  # warned that the charger state is unknown in this window state
         self._ev_max_current: dict = {}  # charge_point_id → last known max_current_a from telemetry
         self._suffix_to_serial = {}  # maps entity suffix (last 6 chars of serial) -> full serial string
         # Incrementing counter included in every published command, seeded from the clock so
         # ids do not restart at PBAT1 after a restart: the hub rejects ids it has recently seen
         # as replays, and a late ack for the previous process's PBAT1 must not match ours.
-        self._command_id = int(time.time() * 1000)
+        self._command_id = int(self.wall_time() * 1000)
 
         # Command acks (predbat/devices/<id>/ack/<command_id>). Control writes are
         # tracked per entity so an identical re-send can wait for the hub's ack
@@ -490,13 +604,14 @@ class GatewayMQTT(ComponentBase):
         self._acks_seen = False  # at least one ack matched a tracked command on this connection
         self._ack_subscribe_warned = False  # the denied-subscription warning is logged once
         # Slot windows written but not yet sent to the Hub: (serial suffix, "charge"|"discharge") ->
-        # {start, end (HHMM or None), enable (bool or None), at (_monotonic)}. See _stage_slot().
+        # {start, end (HHMM or None), enable (bool or None), at (self.monotonic())}. See _stage_slot().
         self._staged = {}
         self._commit_inflight = set()  # (serial suffix, side) being written to the Hub right now
         self._commit_tasks = set()  # commits started on this loop, kept until done
 
         # Predbat data publish state (price/timeline for device display)
         self._last_predbat_data = None
+        self._last_oversize_warn = None  # self.monotonic() of the last oversize warning
 
         # Track which inverter serials have received an inverter_reset command
         self._inverter_reset_done = set()
@@ -504,19 +619,22 @@ class GatewayMQTT(ComponentBase):
         self._rate_caps_sent = {}
 
         # Serials last declared to the hub with set_commanded_serials (None until the first
-        # send) and when, so the declaration is repeated periodically even when unchanged
+        # send) and when (monotonic time), so the declaration is repeated periodically even when unchanged
         self._commanded_serials_sent = None
         self._commanded_serials_sent_time = 0
 
         # Last read-only state sent to the gateway (None until the first send,
         # so the current state is always pushed once on startup)
         self._last_read_only = None
-        # Monotonic-ish timestamp of the last set_read_only send, used to force a
+        # Monotonic time of the last set_read_only send, used to force a
         # periodic re-send so the gateway re-syncs even if a command was missed
         self._last_read_only_sent_time = 0
         # Latch so a gateway whose reported read-only state disagrees with what PredBat
         # requested is logged once per transition, not on every status cycle
         self._read_only_mismatch_logged = False
+        # Monotonic time enabling read-only was first held back for a pending handover reset
+        # (None when nothing is held back), bounding the wait to _READ_ONLY_HANDOVER_WAIT_SECONDS
+        self._read_only_held_since = None
 
         # Set once the first MQTT connection attempt has completed (success or failure)
         self._first_connection_attempted = False
@@ -533,7 +651,7 @@ class GatewayMQTT(ComponentBase):
         if hasattr(self.base, "register_hook"):
             self.base.register_hook("on_plan_executed", self._on_plan_executed)
 
-    def _on_plan_executed(self, charge_windows=None, charge_limits=None, export_windows=None, export_limits=None, charge_rate_w=0, discharge_rate_w=0, soc_max=10, reserve=0, timezone="Europe/London"):
+    def _on_plan_executed(self, charge_windows=None, charge_limits=None, export_windows=None, export_limits=None, charge_rate_w=0, discharge_rate_w=0, soc_max=10, reserve=0, best_soc_min=0, timezone="Europe/London"):
         """Handle plan execution hook — convert PredBat plan to gateway protobuf format.
 
         Called by the plugin system after execute_plan() completes. Converts
@@ -546,6 +664,8 @@ class GatewayMQTT(ComponentBase):
 
         # Reserve as a percentage — used to detect freeze charge (charge limit == reserve)
         reserve_percent = calc_percent_limit(reserve, soc_max)
+        # Lowest SoC a force export may reach: the reserve or best_soc_min, whichever is higher (as execute.py)
+        export_floor_percent = calc_percent_limit(max(reserve, best_soc_min), soc_max)
 
         # Convert charge windows to plan entries
         for i, window in enumerate(charge_windows or []):
@@ -603,7 +723,11 @@ class GatewayMQTT(ComponentBase):
                 # Low-power export: the planner encodes the chosen export rate in the limit and
                 # execute applies the same scaling (see plan.py / execute.py). With low power off
                 # there is no fraction, so this is full rate.
-                target_soc = export_target_of(limit)
+                # The planner uses 0 to mean "as far as allowed" (e.g. a manual export), so clamp to
+                # max(reserve, best_soc_min): the gateway applies this target as the device's own stop
+                # SoC and would otherwise drain below the user's minimum. execute.py floors the
+                # export at the same max(target, reserve, best_soc_min) for other inverters.
+                target_soc = max(export_target_of(limit), export_floor_percent)
                 export_power_w = round(discharge_rate_w * export_power_of(limit))
             start_minutes = window.get("start", 0)
             end_minutes = window.get("end", 0)
@@ -682,7 +806,7 @@ class GatewayMQTT(ComponentBase):
         Not usable means no EV telemetry yet, EV telemetry older than ``_TELEMETRY_STALE_THRESHOLD``, or the
         charger not connected to the hub - its session fields are then stale and it cannot take a command.
         """
-        if self._last_ev_status is None or time.time() - self._last_ev_status_time >= _TELEMETRY_STALE_THRESHOLD:
+        if self._last_ev_status is None or self.monotonic() - self._last_ev_status_time >= _TELEMETRY_STALE_THRESHOLD:
             return None
         ev = next((c for c in self._last_ev_status.ev_chargers if c.charge_point_id == cp_id), None)
         if ev is None or not ev.connected:
@@ -696,6 +820,7 @@ class GatewayMQTT(ComponentBase):
             read_only = self.get_arg("set_read_only", False)
         return bool(read_only)
 
+    @writes
     async def _apply_ev_charging_state(self):
         """Reconcile the charger's reported session against the planned charge windows.
 
@@ -756,7 +881,7 @@ class GatewayMQTT(ComponentBase):
                     self.base.record_status(message, had_errors=True)
                 self._ev_attempts[direction] += 1  # warn once
             return
-        if time.time() - self._ev_last_attempt < _EV_COMMAND_RETRY_SECONDS:
+        if self._ev_last_attempt and self.monotonic() - self._ev_last_attempt < _EV_COMMAND_RETRY_SECONDS:
             return
 
         if direction == "start":
@@ -769,8 +894,9 @@ class GatewayMQTT(ComponentBase):
             sent = await self._send_ev_command(cp_id, {"action": "RemoteStopTransaction"})
         if sent:
             self._ev_attempts[direction] += 1
-            self._ev_last_attempt = time.time()
+            self._ev_last_attempt = self.monotonic()
 
+    @writes
     async def _send_ev_command(self, charge_point_id, command):
         """Publish a single EV command to the shared device command topic.
 
@@ -795,11 +921,10 @@ class GatewayMQTT(ComponentBase):
         payload = {"command": "ev", "command_id": "PBAT" + str(self._next_command_id()), "charge_point_id": charge_point_id}
         payload.update(command)
         try:
-            await self._publish_raw(self.topic_command, json.dumps(payload).encode())
+            return await self._publish_raw(self.topic_command, json.dumps(payload).encode())
         except Exception as e:
             self.log(f"Warn: GatewayMQTT: Failed to publish EV command {command.get('action')} for '{charge_point_id}': {e}")
             return False
-        return True
 
     async def _startup_wait(self, ticks, ready):
         """Poll ``ready`` at 0.5 s intervals until it is true or the startup budget is spent.
@@ -812,11 +937,22 @@ class GatewayMQTT(ComponentBase):
             int: The total ticks consumed, to pass to the next wait in the chain.
         """
         while ticks < _STARTUP_WAIT_TICKS and not self.api_stop and not ready():
-            await asyncio.sleep(0.5)
+            await self.sleep(0.5)
             ticks += 1
         return ticks
 
     async def run(self, seconds, first):
+        """Run one cycle, then file the discovery report.
+
+        Every return of _run_cycle() - the first-call path, display-only and the steady state - passes
+        through here, so the report is refreshed once per cycle whatever the cycle returned.
+        refresh_discovery() owns the compare/retry/guard loop and never raises.
+        """
+        result = await self._run_cycle(seconds, first)
+        self.refresh_discovery()
+        return result
+
+    async def _run_cycle(self, seconds, first):
         """Component run loop — called every 60 seconds by ComponentBase.start().
 
         On the first call, starts the background MQTT listener task.
@@ -839,9 +975,6 @@ class GatewayMQTT(ComponentBase):
             return False
 
         if first:
-            # Capture the loop that will own the MQTT client/listener task, so
-            # cross-loop callers (ha.py::run_async()) can dispatch onto it later.
-            self._loop = asyncio.get_running_loop()
             await self._load_discovery()
             # Start MQTT listener as a background task
             self._mqtt_task = asyncio.ensure_future(self._mqtt_loop())
@@ -951,7 +1084,7 @@ class GatewayMQTT(ComponentBase):
 
                 client_id = f"predbat-{self.gateway_device_id}-{uuid.uuid4().hex[:8]}"
 
-                async with aiomqtt.Client(
+                async with self.mqtt_client(
                     hostname=self.mqtt_host,
                     port=self.mqtt_port,
                     username=self.gateway_device_id,
@@ -1003,7 +1136,7 @@ class GatewayMQTT(ComponentBase):
                 await self._maybe_refresh_on_auth_error(e)
 
                 self.log(f"Info: GatewayMQTT: Reconnecting in {backoff}s")
-                await asyncio.sleep(backoff)
+                await self.sleep(backoff)
                 backoff = min(backoff * 2, max_backoff)
 
         self._mqtt_connected = False
@@ -1112,7 +1245,7 @@ class GatewayMQTT(ComponentBase):
             # A desk display need not discover an inverter. Do not inject the hub's
             # inverter entities or register hardware against the selected provider.
             self._last_status = status
-            self._last_telemetry_time = time.time()
+            self._last_telemetry_time = self.monotonic()
             self.update_success_timestamp()
             self.api_started = True
             return
@@ -1121,7 +1254,7 @@ class GatewayMQTT(ComponentBase):
         # and is returned from below before it can refresh _last_status
         if status.ev_chargers:
             self._last_ev_status = status
-            self._last_ev_status_time = time.time()
+            self._last_ev_status_time = self.monotonic()
 
         if len(status.inverters) == 0:
             if not (self.gateway_inverter_serial and self._discovery):
@@ -1130,7 +1263,7 @@ class GatewayMQTT(ComponentBase):
             # so a status naming none of them is every one of them unread, not nothing to do
             # (#5471). It is not fresh data though, so it does not count towards being alive.
         else:
-            self._last_telemetry_time = time.time()
+            self._last_telemetry_time = self.monotonic()
             self.update_success_timestamp()
         self._last_status = status
 
@@ -1142,10 +1275,11 @@ class GatewayMQTT(ComponentBase):
             self.automatic_config()
             if self._auto_configured:
                 # The injection above ran before this status's inverters were bound, so one that
-                # is only published once bound has no entities yet. Publish those before the API
-                # is declared started below.
+                # is only published once bound has no entities yet, and a PV-only one that is not
+                # being read went out with its frozen powers. Publish those before the API is
+                # declared started below.
                 for inv in status.inverters:
-                    if not inv.primary and self._is_published(inv):
+                    if (not inv.primary or inv.serial in self._pv_only_serials) and self._is_published(inv):
                         self._publish_inverter(inv)
                 # The integration above ran on the slots as they were before this status changed them
                 self._update_integrated_energy(status, rebase=True)
@@ -1288,6 +1422,13 @@ class GatewayMQTT(ComponentBase):
             inv: A ``predbat_InverterEntry`` from the gateway status.
         """
         suffix = _serial_suffix(inv.serial)
+        if inv.serial in self._pv_only_serials and not inv.connected and self._has_telemetry(inv):
+            # The hub repeats a disconnected unit's last readings. For a PV-only inverter, one
+            # that dropped out mid-afternoon would go on adding generation that is not happening:
+            # its entities are published as last read, with its powers zeroed.
+            self._inject_inverter_entities(inv, suffix, site_energy=self._integrated_site_energy(inv))
+            self._inject_unread_inverter(suffix)
+            return
         if not self._has_telemetry(inv):
             if self.get_state_wrapper(f"sensor.{self.prefix}_gateway_{suffix}_soc") is not None:
                 self._inject_unread_inverter(suffix)
@@ -1381,7 +1522,7 @@ class GatewayMQTT(ComponentBase):
             return
         by_serial = {inv.serial: inv for inv in status.inverters}
         inverters = [by_serial[serial] for serial in serials if serial in by_serial]
-        now = status.timestamp if status.timestamp > 0 else int(time.time())
+        now = status.timestamp if status.timestamp > 0 else int(self.wall_time())
         local_now = datetime.datetime.fromtimestamp(now, tz=self.local_tz)
         day = local_now.date()
         zeroed = {"import_wh": 0.0, "export_wh": 0.0, "charge_wh": 0.0, "discharge_wh": 0.0, "load_wh": 0.0, "load_published_wh": 0.0}
@@ -1411,7 +1552,7 @@ class GatewayMQTT(ComponentBase):
         pv_wh = {inv.serial: inv.energy.pv_today_wh for inv in inverters}
         # A PV-only inverter's generation is part of the load too. It has no slot, so it is not
         # needed for the site to be complete: one that is away simply adds nothing meanwhile.
-        pv_wh.update({serial: by_serial[serial].energy.pv_today_wh for serial in self._pv_only_serials if serial in by_serial and by_serial[serial].energy.ByteSize() > 0})
+        pv_wh.update({serial: by_serial[serial].energy.pv_today_wh for serial in self._pv_only_counters if serial in by_serial and by_serial[serial].energy.ByteSize() > 0})
 
         state = self._integrated_energy
         if state is None:
@@ -1830,6 +1971,47 @@ class GatewayMQTT(ComponentBase):
             return True
         return False
 
+    def _auto_pv_only(self, candidates, battery_units):
+        """The PV-only inverters on a site with no serial list and no coordinator.
+
+        One that is not already a battery inverter and has a discovery record which has never
+        shown a battery: so an inverter whose readings have not arrived yet is not taken for
+        one, and one that has ever reported a battery never is. The primary flag is not used:
+        it differs between hub firmware versions.
+
+        Args:
+            candidates: The non-coordinator units in the status.
+            battery_units: The battery inverters auto-config selected.
+
+        Returns:
+            list: The PV-only units.
+        """
+        chosen = set(inv.serial for inv in battery_units)
+        pv_only = []
+        for inv in candidates:
+            record = self._discovery.get(inv.serial.upper())
+            if inv.serial in chosen or record is None or record.get("battery") or inv.battery.ByteSize() > 0:
+                continue
+            pv_only.append(inv)
+        return pv_only
+
+    def _has_coordinator(self, inverters):
+        """Whether the site has a Gateway or Plant EMS: in these inverters, or ever seen.
+
+        Sticky, from this run or a stored discovery record: a status that briefly leaves the
+        coordinator out (a hub rescan) must not make its battery-less AIOs PV-only inverters
+        and move control to the AIOs behind it.
+
+        Args:
+            inverters: The ``predbat_InverterEntry`` items of a status.
+
+        Returns:
+            bool: True when the site has a coordinator.
+        """
+        if any(inv.type in GATEWAY_COORDINATOR_TYPES for inv in inverters):
+            self._coordinator_seen = True
+        return self._coordinator_seen or any(record.get("type") in GATEWAY_COORDINATOR_TYPES for record in self._discovery.values())
+
     def _usable_serials(self, status):
         """What auto-config could act on in this status, as a set of keys.
 
@@ -1840,7 +2022,10 @@ class GatewayMQTT(ComponentBase):
         With ``gateway_inverter_serial`` set, the listed inverters count by their discovery
         record instead (see ``_update_discovery``): the serial for a battery inverter and
         ``<serial>:pv`` for one with no battery, so one that turns out to have a battery
-        after all is new again.
+        after all is new again. With no serial list and no coordinator (see
+        ``_has_coordinator``), a recorded inverter
+        with no battery counts as ``<serial>:pv`` too, so a PV-only inverter the hub only
+        starts reading later (one that powers off at night) re-runs auto-config.
 
         Args:
             status: A decoded GatewayStatus protobuf message.
@@ -1858,6 +2043,13 @@ class GatewayMQTT(ComponentBase):
         if self.gateway_inverter_serial:
             for record in self._discovery.values():
                 usable.add(record["serial"] if record.get("battery") else record["serial"] + ":pv")
+        elif not self._has_coordinator(status.inverters):
+            # With no serial list and no coordinator, a PV-only inverter the hub starts
+            # reading after start-up (one that powers off at night) is new too
+            for inv in status.inverters:
+                record = self._discovery.get(inv.serial.upper())
+                if record is not None and not record.get("battery") and inv.battery.ByteSize() == 0:
+                    usable.add(inv.serial + ":pv")
         return frozenset(usable)
 
     def _discovery_filename(self):
@@ -1972,7 +2164,7 @@ class GatewayMQTT(ComponentBase):
         inverter the hub cannot read would be left out after the next restart.
         """
         storage = self.storage
-        if not self._discovery_dirty or storage is None or _monotonic() < self._discovery_save_retry_at:
+        if not self._discovery_dirty or storage is None or self.monotonic() < self._discovery_save_retry_at:
             return
         # Cleared before the save so a record that changes while it is being written is saved again
         self._discovery_dirty = False
@@ -1988,7 +2180,7 @@ class GatewayMQTT(ComponentBase):
             self._discovery_save_retry_at = 0
         else:
             self._discovery_dirty = True
-            self._discovery_save_retry_at = _monotonic() + GATEWAY_DISCOVERY_SAVE_RETRY_SECONDS
+            self._discovery_save_retry_at = self.monotonic() + GATEWAY_DISCOVERY_SAVE_RETRY_SECONDS
 
     @staticmethod
     def _stored_unit(record):
@@ -2092,18 +2284,289 @@ class GatewayMQTT(ComponentBase):
         if unread:
             self.non_fatal_error_occurred()
 
-    def automatic_config(self):
-        """Register gateway entities with PredBat's inverter model.
+    def _discovery_unit(self, serial, units):
+        """The status entry for *serial*, or one rebuilt from its discovery record when the hub is not reporting it."""
+        if serial in units:
+            return units[serial]
+        record = self._discovery.get(serial.upper())
+        return self._stored_unit(record) if record else None
 
-        Called on first telemetry and re-run when a new inverter serial appears
-        (see ``_needs_reconfigure``). Maps proto fields to PredBat args so the plan
-        engine has data to work with.
+    def _discovery_entities(self, inv, index, count):
+        """Every setting automatic_config() binds for driven unit *index* of *count*, as discovery entity descriptors.
+
+        Entity ids use the same {prefix}_gateway_{last six of the serial} stem automatic_config() uses;
+        tests/test_gateway.py checks they agree both ways. On a shared CT (gateway_shared_ct, more than
+        one unit) the later units read grid and load as a fixed 0, and with a shared CT or
+        gateway_integrate_power the site counters (import, export, load) are bound from the first unit
+        only. The rate entities carry step_percent_of_capacity on GivEnergy units, as published, and
+        inverter.py reads it from the entity at runtime. Settings automatic_config() sets to None are
+        left out.
+        """
+        stem = f"{self.prefix}_gateway_{inv.serial[-6:].lower()}"
+
+        def sensor(leaf, unit=None, **fields):
+            """A read-only binding to one of the unit's published sensors."""
+            descriptor = {"entity_id": f"sensor.{stem}_{leaf}", "access": "r", **fields}
+            if unit:
+                descriptor["unit"] = unit
+            return descriptor
+
+        def control(domain, leaf, **fields):
+            """A binding to one of the control entities Predbat writes."""
+            return {"entity_id": f"{domain}.{stem}_{leaf}", "access": "rw", "domain": domain, **fields}
+
+        rate_fields = {"unit": "W"}
+        if inv.type in GIVENERGY_INVERTER_TYPES:
+            rate_fields["step_percent_of_capacity"] = GIVENERGY_RATE_STEP_PERCENT_OF_CAPACITY
+        shared = self.gateway_shared_ct and count > 1 and index > 0
+        entities = {
+            "soc_percent": sensor("soc", "%"),
+            "battery_power": sensor("battery_power", "W"),
+            "pv_power": sensor("pv_power", "W"),
+            "grid_power": {"value": 0, "access": "r"} if shared else sensor("grid_power", "W"),
+            "load_power": {"value": 0, "access": "r"} if shared else sensor("load_power", "W"),
+            "charge_rate": control("number", "charge_rate", **rate_fields),
+            "discharge_rate": control("number", "discharge_rate", **rate_fields),
+            "reserve": control("number", "reserve_soc", unit="%"),
+            "charge_limit": control("number", "target_soc", unit="%"),
+            "battery_temperature": sensor("battery_temperature", "°C"),
+            "charge_start_time": control("select", "charge_slot1_start", format="HH:MM:SS"),
+            "charge_end_time": control("select", "charge_slot1_end", format="HH:MM:SS"),
+            "discharge_start_time": control("select", "discharge_slot1_start", format="HH:MM:SS"),
+            "discharge_end_time": control("select", "discharge_slot1_end", format="HH:MM:SS"),
+            "scheduled_charge_enable": control("switch", "charge_enabled"),
+            "scheduled_discharge_enable": control("switch", "discharge_enabled"),
+            "schedule_write_button": control("switch", "schedule_write"),
+            "export_limit": sensor("export_limit_w", "W"),
+            "inverter_limit": sensor("inverter_rate_max", "W"),
+            "battery_scaling": sensor("battery_dod"),
+            "battery_rate_max": sensor("battery_rate_max", "W"),
+            "inverter_time": sensor("inverter_time", format="%Y-%m-%dT%H:%M:%S%z"),
+            "pv_today": sensor("pv_today", "kWh"),
+        }
+        if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh"):
+            entities["soc_max"] = sensor("battery_capacity", "kWh")
+        if index == 0 or not (self.gateway_shared_ct or self.gateway_integrate_power):
+            for setting in ("import_today", "export_today", "load_today"):
+                entities[setting] = sensor(setting, "kWh")
+        if index == 0:
+            entities["battery_temperature_history"] = sensor("battery_temperature", "°C")
+        return entities
+
+    def _discovery_ratings(self, inv):
+        """The figures the unit itself reports, under Predbat's setting names (spec D14).
+
+        Each falls back to the unit's discovery record, which keeps the last non-zero figure the hub sent.
+        The 6000 W battery rate publish_data() assumes when none is reported is not a rating. An export
+        limit of 0 means never reported and 1 means a limit of zero (the proto's sentinels).
+        """
+        known = self._discovery.get(inv.serial.upper(), {})
+        ratings = {}
+        capacity_wh = int(inv.battery.capacity_wh) or int(known.get("capacity_wh", 0))
+        if capacity_wh:
+            ratings["soc_max"] = round(capacity_wh / 1000.0, 3)
+        rate_w = int(inv.battery.rate_max_w) or int(known.get("rate_max_w", 0))
+        if rate_w:
+            ratings["battery_rate_max"] = rate_w
+        inverter_w = int(inv.inverter.rate_max_w) or int(known.get("inverter_rate_max_w", 0))
+        if inverter_w:
+            ratings["inverter_limit"] = inverter_w
+        export_w = int(inv.control.export_limit_w) or int(known.get("export_limit_w", 0))
+        if export_w:
+            ratings["export_limit"] = 0 if export_w == 1 else export_w
+        return ratings
+
+    def build_discovery(self):
+        """
+        Describe the inverters this gateway drives for the discovery catalogue.
+
+        Built from automatic_config()'s own selection - the serials it bound to Predbat's inverter slots
+        and the PV-only units it counts - rather than a second copy of its topology rules, so the record
+        and the binding cannot disagree about which unit is driven. One record per driven unit, keyed
+        "gateway:{serial}" by the inverter's own serial: GivTCP and GE Cloud key the same hardware by the
+        same serial, so the coordinator's duplicate_serial observation sees two integrations claiming
+        one box. A Plant EMS or a GivEnergy Gateway driven in front of the AIOs is an "ems" or "gateway"
+        record listing the GivEnergy battery units it fronts (never another brand the hub also reads). A battery-less unit counted for PV gets a solar-only
+        record with its generation and no inverter type (spec D12).
+
+        An "ems" or "gateway" record always reports `hybrid` False: a GivEnergy Gateway fronts All-in-Ones or AC3s
+        and an EMS AC-coupled inverters, none of them hybrid (GE Cloud reports the same topology the same way). A
+        direct unit reports it from its own inv.model by GE Cloud's rule (utils.givenergy_model_is_hybrid), and
+        leaves it out when that says neither - the hub can report a network-scan name ("GivEnergy <dongle serial>")
+        rather than a model class - so the user's switch is kept. The solar-only records carry none. The discovery
+        coordinator sets inverter_hybrid from it.
+
+        Every OCPP EV charger the hub reports is a chargers record with a stub car (the charger knows
+        nothing about the vehicle), keyed "gateway:evc:{charge point id}", whether or not
+        gateway_evc_automatic wires it (_discovery_ev_records()).
+
+        Never reported: the hub's MQTT username (gateway_device_id) and token, IP addresses, the Wi-Fi
+        network, and the dongle serial.
+
+        Returns None until automatic_config() has chosen the units it drives and no charger is reported either.
+        """
+        status = self._last_status
+        if status is None:
+            return None
+        chargers, cars = self._discovery_ev_records(status)
+        units = {inv.serial: inv for inv in status.inverters}
+        driven = [unit for unit in (self._discovery_unit(serial, units) for serial in self._inverter_slot_serials) if unit is not None]
+        if not driven and not chargers:
+            return None
+        pv_only = set(self._pv_only_serials)
+        # A GivEnergy EMS or Gateway fronts every GivEnergy battery inverter on the site (one beside it that is not behind it is
+        # not supported), and never another brand the hub also reads, so only GivEnergy inverters are listed behind it
+        fronted = sorted(inv.serial for inv in status.inverters if inv.type == pb.INVERTER_TYPE_GIVENERGY and inv.serial not in pv_only and inv.battery.ByteSize() > 0)
+        inverters = []
+        for index, inv in enumerate(driven):
+            composition = "direct"
+            if inv.type == pb.INVERTER_TYPE_GIVENERGY_EMS:
+                composition = "ems"
+            elif inv.type == pb.INVERTER_TYPE_GIVENERGY_GATEWAY:
+                composition = "gateway"
+            capabilities = dict(GATEWAY_CAPABILITIES)
+            if inv.type == pb.INVERTER_TYPE_GIVENERGY_EMS:
+                # An EMS accepts same-day windows only (_slot_attributes), which inverter.py reads from the select
+                capabilities["can_span_midnight"] = False
+            info = {}
+            if inv.type in GIVENERGY_INVERTER_TYPES:
+                info["vendor"] = "GivEnergy"
+            if inv.model:
+                info["model"] = inv.model
+            # hybrid: a GivEnergy Gateway fronts All-in-Ones or AC3s and an EMS AC-coupled inverters, none of them hybrid,
+            # so a coordinator record is never hybrid (as GE Cloud reports the same topology). A direct unit is judged from
+            # its own model, and left out when that says neither - the hub can report a network-scan name, not a class.
+            if composition != "direct":
+                hybrid = False
+            else:
+                hybrid = givenergy_model_is_hybrid(inv.model)
+            inverters.append(
+                inverter_record(
+                    "gateway:{}".format(inv.serial),
+                    connection="local",
+                    inverter_type="GWMQTT",
+                    composition=composition,
+                    serials=fronted if composition != "direct" else None,
+                    functions=["solar", "battery"],
+                    capabilities=capabilities,
+                    hardware_ids={"serial": inv.serial},
+                    info=info,
+                    ratings=self._discovery_ratings(inv),
+                    entities=self._discovery_entities(inv, index, len(driven)),
+                    hybrid=hybrid,
+                )
+            )
+        for serial in sorted(pv_only):
+            inv = self._discovery_unit(serial, units)
+            if inv is None:
+                continue
+            stem = f"{self.prefix}_gateway_{_serial_suffix(serial)}"
+            entities = {"pv_power": {"entity_id": f"sensor.{stem}_pv_power", "access": "r", "unit": "W"}}
+            if serial in self._pv_only_counters:
+                entities["pv_today"] = {"entity_id": f"sensor.{stem}_pv_today", "access": "r", "unit": "kWh"}
+            info = {"vendor": "GivEnergy"} if inv.type in GIVENERGY_INVERTER_TYPES else {}
+            if inv.model:
+                info["model"] = inv.model
+            inverters.append(inverter_record("gateway:{}".format(serial), composition="direct", connection="local", functions=["solar"], hardware_ids={"serial": serial}, info=info, entities=entities))
+        return {"automatic": not self.gateway_display_only, "inverters": inverters, "chargers": chargers, "cars": cars}
+
+    def _discovery_ev_records(self, status):
+        """(chargers, cars) records for every OCPP EV charger in *status* that has reported its charge point id.
+
+        The entities are the five _register_ev_car() binds, under the same {prefix}_gateway_{_ev_suffix()}
+        stem, filtered to those Home Assistant has seen (the charger convention). car_charging_now is the
+        charger's own "charging" sensor here, not a re-binding of the power sensor, so it is kept.
+        car_charging_rate is set through expose_config() rather than bound, so it is not an entity.
+
+        The charge point id is declared as the charger's serial: most chargers use their serial as their
+        OCPP id, and the catalogue keeps a declared serial readable wherever it appears (the device_id and
+        the cross-links included) rather than taking a long digit run in it for a misfiled identifier.
+        """
+        chargers = []
+        cars = []
+        for ev in status.ev_chargers:
+            if not ev.charge_point_id:
+                continue
+            stem = f"{self.prefix}_gateway_{self._ev_suffix(ev, multi=False)}"
+            descriptors = {
+                "car_charging_planned": {"entity_id": f"binary_sensor.{stem}_connected", "domain": "binary_sensor", "access": "r"},
+                "car_charging_plugged": {"entity_id": f"binary_sensor.{stem}_plugged", "domain": "binary_sensor", "access": "r"},
+                "car_charging_now": {"entity_id": f"binary_sensor.{stem}_charging", "domain": "binary_sensor", "access": "r"},
+                "car_charging_energy": {"entity_id": f"sensor.{stem}_session_energy", "domain": "sensor", "access": "r"},
+                "car_charging_power": {"entity_id": f"sensor.{stem}_power", "domain": "sensor", "access": "r"},
+            }
+            charger, car = charger_with_stub_car(
+                "gateway:evc:{}".format(ev.charge_point_id),
+                hardware_ids={"serial": ev.charge_point_id},
+                entities=self.discovery_entities(descriptors),
+            )
+            chargers.append(charger)
+            cars.append(car)
+        return chargers, cars
+
+    def automatic_config(self):
+        """Hand the hub's inverters to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        Called on first telemetry and re-run when a new inverter serial appears (see ``_needs_reconfigure``). Chooses
+        the units it drives (``_choose_units``), writes the settings that are not bindings, opts in to the coordinator
+        with every binding and site setting kept where apps.yaml gives it a value (GATEWAY_KEEP_USER_SETTINGS), files the
+        report, and registers the EV charger as a car. The hub never writes an inverter binding itself:
+        check_automatic_config() compares the coordinator's result with ``_legacy_bindings``. With no coordinator (a
+        bare base) it logs one warning and configures no inverter.
+        """
+        if not self._choose_units():
+            return
+        status = self._last_status
+        num_inverters = len(self._inverter_slot_serials)
+
+        units = {inv.serial: inv for inv in status.inverters}
+        inv0 = self._discovery_unit(self._inverter_slot_serials[0], units)
+        if inv0.type == pb.INVERTER_TYPE_GIVENERGY_EMS and inv0.ems.num_inverters > 0:
+            self.log(f"Info: GatewayMQTT: EMS mode with {inv0.ems.num_inverters} sub-inverters")
+
+        self.set_arg("givtcp_rest", None)
+        # Gateway provides all inverter data directly — disable GE Cloud to
+        # prevent double-counting (cloud API + MQTT would sum the same energy).
+        self.set_arg("ge_cloud_data", False)
+        self.set_arg("ge_cloud_direct", False)
+
+        # AC-coupled vs hybrid is not set here either: build_discovery() reports hybrid on each record from
+        # inv.model and the discovery coordinator sets the inverter_hybrid switch from the records
+        # File this choice's report first: the coordinator does not configure a component that has not opted in, so the
+        # opt-in's pass then runs once, on the report just filed, rather than on the previous one (which may name no inverter)
+        self.refresh_discovery()
+        if not self.allow_automatic_config(keep_user_settings=GATEWAY_KEEP_USER_SETTINGS, include_pv_only=True) and not self._automatic_unavailable_warned:
+            self._automatic_unavailable_warned = True
+            self.log("Warn: GatewayMQTT: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+
+        # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
+        # inverter config so a failure here never blocks battery control.
+        self._register_ev_car(status)
+
+        self._auto_configured = True
+        self._configured_inverter_serials = self._usable_serials(status) | frozenset(self._inverter_slot_serials)
+        self._configured_ev_chargers = frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
+        self.log(f"Info: GatewayMQTT: auto-config complete: {num_inverters} inverter(s) registered")
+        return num_inverters
+
+    def _choose_units(self):
+        """Choose the units the hub drives, by the rules automatic_config() has always used.
+
+        Sets ``_inverter_slot_serials`` (sorted by serial, so a re-discovery never changes which
+        unit a slot is), ``_pv_only_serials``, ``_pv_only_counters``, ``_suffix_to_serial`` and
+        ``_slots_without_capacity``. Returns False, choosing nothing new, when there is nothing
+        to configure yet: display-only, no status, no inverters, no battery telemetry yet, or a
+        ``gateway_inverter_serial`` that matches none of them (the last two leave
+        ``_auto_configured`` False so the next status retries).
+
+        Returns:
+            bool: True when the units are chosen.
         """
         if self.gateway_display_only:
-            return
+            return False
         if not self._last_status:
             self.log("Error: GatewayMQTT: automatic_config called with no status data")
-            return
+            return False
 
         status = self._last_status
         all_inverters = list(status.inverters)
@@ -2119,8 +2582,7 @@ class GatewayMQTT(ComponentBase):
 
         if not all_inverters:
             self.log("Error: GatewayMQTT: no inverters in gateway status")
-            return
-
+            return False
         # Classify discovered units and route control per GivTCP / GE-Cloud. Neither a
         # GivEnergy Gateway (INVERTER_TYPE_GIVENERGY_GATEWAY) nor a Plant EMS
         # (INVERTER_TYPE_GIVENERGY_EMS) is itself a battery inverter — they are
@@ -2150,6 +2612,7 @@ class GatewayMQTT(ComponentBase):
             aios = [inv for inv in candidate_aios if inv.battery.ByteSize() > 0]
 
         pv_only = []
+        pv_only_counted = True
         gateway_coordinates = len(aios) > 1
         if serial_set:
             # gateway_inverter_serial wins: every listed inverter the hub has discovered is
@@ -2159,6 +2622,20 @@ class GatewayMQTT(ComponentBase):
             aios = [inv for inv in candidate_aios if self._discovery.get(inv.serial.upper(), {}).get("battery")]
             pv_only = [inv for inv in candidate_aios if inv.serial.upper() in self._discovery and not self._discovery[inv.serial.upper()].get("battery")]
             gateway_coordinates = gateway_coordinates or len(aios) > 1
+        elif aios and not self._has_coordinator(all_inverters):
+            # No serial list: a battery-less inverter the hub reads alongside the battery
+            # inverter(s), with no Gateway or Plant EMS on the site, is a PV-only inverter
+            # (an AC-coupled PV inverter, or a hybrid with no battery fitted). The hub does not
+            # elect one primary, so it used to be dropped and its generation missed.
+            # Behind a coordinator the battery-less units are AIOs whose readings the
+            # coordinator already carries, so they stay out.
+            pv_only = self._auto_pv_only(candidate_aios, aios)
+            # Only its pv_power is counted. Each inverter's pv_power is its own panels, but on
+            # some sites the battery inverter's pv_today already includes the PV inverter's
+            # generation, and adding its counter would count it twice in the day's PV and in
+            # an integrated load. So the day's PV (and the PV calibration that reads it) is
+            # unchanged; a site where it misses the PV inverter needs gateway_inverter_serial.
+            pv_only_counted = False
 
         if ems_units:
             # A Plant EMS is the single control point for the whole system.
@@ -2183,7 +2660,7 @@ class GatewayMQTT(ComponentBase):
             available = [inv.serial for inv in candidate_aios]
             self.log(f"Warn: GatewayMQTT: no battery-capable inverter telemetry yet (discovered serials: {available}); auto-config deferred")
             self._auto_configured = False
-            return
+            return False
 
         # Apply serial filter if configured. A no-match is an error — configuring the
         # wrong inverter set is worse than not configuring at all. Leave _auto_configured
@@ -2196,7 +2673,7 @@ class GatewayMQTT(ComponentBase):
                 available = [inv.serial for inv in (inverters or all_inverters)]
                 self.log(f"Error: GatewayMQTT: gateway_inverter_serial filter {self.gateway_inverter_serial} matched no inverters" f" (available serials: {available}); auto-config aborted — will retry on next telemetry")
                 self._auto_configured = False
-                return
+                return False
 
         # Bind PredBat inverter slots to a stable key (serial), not discovery order, so
         # a given physical inverter always maps to the same slot/entities across a
@@ -2208,192 +2685,197 @@ class GatewayMQTT(ComponentBase):
         num_inverters = len(inverters)
         self._inverter_slot_serials = [inv.serial for inv in inverters]
         self._pv_only_serials = tuple(inv.serial for inv in pv_only)
+        self._pv_only_counters = self._pv_only_serials if pv_only_counted else ()
         self.log(f"Info: GatewayMQTT: auto-config: {num_inverters} primary inverter(s) of {len(all_inverters)} total")
-
-        # Set inverter type
-        self.set_arg("inverter_type", ["GWMQTT"] * num_inverters)
-        self.set_arg("num_inverters", num_inverters)
-
-        # Per-inverter entity mappings
-        soc_entities = []
-        soc_max_entities = []
-        battery_power_entities = []
-        pv_power_entities = []
-        grid_power_entities = []
-        load_power_entities = []
-        charge_rate_entities = []
-        discharge_rate_entities = []
-        reserve_entities = []
-        charge_limit_entities = []
-        battery_temp_entities = []
-        charge_start_entities = []
-        charge_end_entities = []
-        discharge_start_entities = []
-        discharge_end_entities = []
-        charge_enable_entities = []
-        discharge_enable_entities = []
-        schedule_write_entities = []
-        export_limit_entities = []
-        inverter_limit_entities = []
-        battery_scaling_entities = []
-        battery_rate_max_entities = []
-        inverter_time_entities = []
 
         slots_without_capacity = []
         for inv in inverters:
-            suffix = inv.serial[-6:].lower()
-            base = f"{self.prefix}_gateway_{suffix}"
-            self._suffix_to_serial[suffix] = inv.serial
-
-            soc_entities.append(f"sensor.{base}_soc")
-            battery_power_entities.append(f"sensor.{base}_battery_power")
-            pv_power_entities.append(f"sensor.{base}_pv_power")
-            grid_power_entities.append(f"sensor.{base}_grid_power")
-            load_power_entities.append(f"sensor.{base}_load_power")
-            charge_rate_entities.append(f"number.{base}_charge_rate")
-            discharge_rate_entities.append(f"number.{base}_discharge_rate")
-            reserve_entities.append(f"number.{base}_reserve_soc")
-            charge_limit_entities.append(f"number.{base}_target_soc")
-            battery_temp_entities.append(f"sensor.{base}_battery_temperature")
-            charge_start_entities.append(f"select.{base}_charge_slot1_start")
-            charge_end_entities.append(f"select.{base}_charge_slot1_end")
-            discharge_start_entities.append(f"select.{base}_discharge_slot1_start")
-            discharge_end_entities.append(f"select.{base}_discharge_slot1_end")
-            charge_enable_entities.append(f"switch.{base}_charge_enabled")
-            discharge_enable_entities.append(f"switch.{base}_discharge_enabled")
-            schedule_write_entities.append(f"switch.{base}_schedule_write")
-            export_limit_entities.append(f"sensor.{base}_export_limit_w")
-
-            # soc_max: from battery capacity entity
-            if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh"):
-                soc_max_entities.append(f"sensor.{base}_battery_capacity")
-            else:
-                soc_max_entities.append(None)
+            self._suffix_to_serial[inv.serial[-6:].lower()] = inv.serial
+            if not (inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh")):
                 slots_without_capacity.append(inv.serial)
                 self.log(f"Warn: GatewayMQTT: inverter {inv.serial} has no battery capacity, setting to None for automatic discovery")
-
-            inverter_limit_entities.append(f"sensor.{base}_inverter_rate_max")
-            battery_scaling_entities.append(f"sensor.{base}_battery_dod")
-            battery_rate_max_entities.append(f"sensor.{base}_battery_rate_max")
-            # Clock drift detection — uses GatewayStatus.timestamp
-            inverter_time_entities.append(f"sensor.{base}_inverter_time")
-
-        # A listed inverter with no battery is a PV source and nothing else: it has no slot, so it
-        # is never written to, and its generation is counted through the entries past num_inverters
-        # in pv_power and pv_today, which Predbat sums (as solis.py does for the same case).
-        pv_only_bases = [f"{self.prefix}_gateway_{_serial_suffix(inv.serial)}" for inv in pv_only]
-        if pv_only_bases:
+        self._slots_without_capacity = frozenset(slots_without_capacity)
+        if pv_only:
             self.log(f"Info: GatewayMQTT: inverter(s) {list(self._pv_only_serials)} have no battery — configured as PV only")
-            pv_power_entities += [f"sensor.{base}_pv_power" for base in pv_only_bases]
-
-        # Map entity lists to PredBat args
-        self.set_arg("soc_percent", soc_entities)
-        self.set_arg("soc_max", soc_max_entities)
-        self.set_arg("battery_power", battery_power_entities)
-        self.set_arg("pv_power", pv_power_entities)
-        # Inverters sharing one grid CT clamp each report the same grid and load reading, so they must
-        # not be summed. Same "single source + zeros" pattern as gecloud.py's ge_cloud_automatic_shared_ct.
+        # Inverters sharing one grid CT clamp each report the same grid and load reading (see _legacy_bindings())
         if self.gateway_shared_ct and num_inverters > 1:
             self.log("Info: GatewayMQTT: Multiple inverters sharing a single CT clamp (gateway_shared_ct) — using first inverter only for grid and load measurements")
-            grid_power_entities = grid_power_entities[:1] + [0 for _ in range(num_inverters - 1)]
-            load_power_entities = load_power_entities[:1] + [0 for _ in range(num_inverters - 1)]
-        self.set_arg("grid_power", grid_power_entities)
-        self.set_arg("load_power", load_power_entities)
-        self.set_arg("charge_rate", charge_rate_entities)
-        self.set_arg("discharge_rate", discharge_rate_entities)
-        self.set_arg("reserve", reserve_entities)
-        self.set_arg("charge_limit", charge_limit_entities)
-        self.set_arg("battery_temperature", battery_temp_entities)
-        self.set_arg("charge_start_time", charge_start_entities)
-        self.set_arg("charge_end_time", charge_end_entities)
-        self.set_arg("discharge_start_time", discharge_start_entities)
-        self.set_arg("discharge_end_time", discharge_end_entities)
-        self.set_arg("scheduled_charge_enable", charge_enable_entities)
-        self.set_arg("scheduled_discharge_enable", discharge_enable_entities)
-        self.set_arg("schedule_write_button", schedule_write_entities)
-        self.set_arg("export_limit", export_limit_entities)
-        self.set_arg("inverter_limit", inverter_limit_entities)
+        return True
 
-        # Energy counters. PV is measured by each inverter itself, so every inverter's counter is
-        # bound and Predbat sums them. Import, export and load are the same when each inverter has its
-        # own clamp. Only the first inverter's are bound where they describe the whole site once: on
-        # one shared clamp (gateway_shared_ct), and when _update_integrated_energy() fills them in
-        # (gateway_integrate_power).
-        suffix0 = inverters[0].serial[-6:].lower()
-        base0 = f"{self.prefix}_gateway_{suffix0}"
+    def _legacy_bindings(self):
+        """What the previous automatic configuration bound for the chosen units: {setting: value}. Pure - writes nothing, logs nothing.
+
+        Kept so check_automatic_config() can compare the discovery configuration against it, as GE Cloud and GivTCP keep
+        theirs; to be removed once discovery is trusted. Covers inverter_type, num_inverters, every binding setting the
+        hub wrote (None for the ones it has no entity for) and battery_temperature_history. The settings that are not
+        bindings (givtcp_rest, ge_cloud_data, ge_cloud_direct, the EV charger's) are not in it. {} until _choose_units()
+        has chosen the units.
+        """
+        status = self._last_status
+        if status is None or not self._inverter_slot_serials:
+            return {}
+        units = {inv.serial: inv for inv in status.inverters}
+        inverters = [self._discovery_unit(serial, units) for serial in self._inverter_slot_serials]
+        num_inverters = len(inverters)
         bases = [f"{self.prefix}_gateway_{inv.serial[-6:].lower()}" for inv in inverters]
+
+        def per_inverter(domain, leaf):
+            """One entity per driven unit, in slot order."""
+            return [f"{domain}.{base}_{leaf}" for base in bases]
+
+        bound = {"inverter_type": ["GWMQTT"] * num_inverters, "num_inverters": num_inverters}
+        bound["soc_percent"] = per_inverter("sensor", "soc")
+        bound["soc_max"] = [f"sensor.{base}_battery_capacity" if inv.battery.capacity_wh > 0 or self._discovery.get(inv.serial.upper(), {}).get("capacity_wh") else None for inv, base in zip(inverters, bases)]
+        bound["battery_power"] = per_inverter("sensor", "battery_power")
+        # A listed inverter with no battery is a PV source and nothing else: it has no slot, so it is never written to,
+        # and its generation is counted through the entries past num_inverters in pv_power and pv_today, which Predbat sums
+        pv_only_bases = [f"{self.prefix}_gateway_{_serial_suffix(serial)}" for serial in self._pv_only_serials]
+        bound["pv_power"] = per_inverter("sensor", "pv_power") + [f"sensor.{base}_pv_power" for base in pv_only_bases]
+        grid_power = per_inverter("sensor", "grid_power")
+        load_power = per_inverter("sensor", "load_power")
+        # Inverters sharing one grid CT clamp each report the same grid and load reading, so they must not be summed.
+        # Same "single source + zeros" pattern as gecloud.py's ge_cloud_automatic_shared_ct.
+        if self.gateway_shared_ct and num_inverters > 1:
+            grid_power = grid_power[:1] + [0 for _ in range(num_inverters - 1)]
+            load_power = load_power[:1] + [0 for _ in range(num_inverters - 1)]
+        bound["grid_power"] = grid_power
+        bound["load_power"] = load_power
+        bound["charge_rate"] = per_inverter("number", "charge_rate")
+        bound["discharge_rate"] = per_inverter("number", "discharge_rate")
+        bound["reserve"] = per_inverter("number", "reserve_soc")
+        bound["charge_limit"] = per_inverter("number", "target_soc")
+        bound["battery_temperature"] = per_inverter("sensor", "battery_temperature")
+        bound["charge_start_time"] = per_inverter("select", "charge_slot1_start")
+        bound["charge_end_time"] = per_inverter("select", "charge_slot1_end")
+        bound["discharge_start_time"] = per_inverter("select", "discharge_slot1_start")
+        bound["discharge_end_time"] = per_inverter("select", "discharge_slot1_end")
+        bound["scheduled_charge_enable"] = per_inverter("switch", "charge_enabled")
+        bound["scheduled_discharge_enable"] = per_inverter("switch", "discharge_enabled")
+        bound["schedule_write_button"] = per_inverter("switch", "schedule_write")
+        bound["export_limit"] = per_inverter("sensor", "export_limit_w")
+        bound["inverter_limit"] = per_inverter("sensor", "inverter_rate_max")
+
+        # Energy counters. PV is measured by each inverter itself, so every inverter's counter is bound and Predbat sums
+        # them. Import, export and load are the same when each inverter has its own clamp. Only the first inverter's are
+        # bound where they describe the whole site once: on one shared clamp (gateway_shared_ct), and when
+        # _update_integrated_energy() fills them in (gateway_integrate_power).
+        pv_today_bases = [f"{self.prefix}_gateway_{_serial_suffix(serial)}" for serial in self._pv_only_counters]
         site_bases = bases[:1] if self.gateway_shared_ct or self.gateway_integrate_power else bases
-        self.set_arg("pv_today", [f"sensor.{base}_pv_today" for base in bases + pv_only_bases])
-        self.set_arg("import_today", [f"sensor.{base}_import_today" for base in site_bases])
-        self.set_arg("export_today", [f"sensor.{base}_export_today" for base in site_bases])
-        self.set_arg("load_today", [f"sensor.{base}_load_today" for base in site_bases])
+        bound["pv_today"] = [f"sensor.{base}_pv_today" for base in bases + pv_today_bases]
+        bound["import_today"] = [f"sensor.{base}_import_today" for base in site_bases]
+        bound["export_today"] = [f"sensor.{base}_export_today" for base in site_bases]
+        bound["load_today"] = [f"sensor.{base}_load_today" for base in site_bases]
 
         # Battery health (first inverter)
-        self.set_arg("battery_temperature_history", f"sensor.{base0}_battery_temperature")
+        bound["battery_temperature_history"] = f"sensor.{bases[0]}_battery_temperature"
 
         # Per-inverter: inverter.py reads these at index=self.id, so each needs one entry per inverter
-        self.set_arg("battery_scaling", battery_scaling_entities)
-        self.set_arg("battery_rate_max", battery_rate_max_entities)
-        self.set_arg("inverter_time", inverter_time_entities)
+        bound["battery_scaling"] = per_inverter("sensor", "battery_dod")
+        bound["battery_rate_max"] = per_inverter("sensor", "battery_rate_max")
+        # Clock drift detection — uses GatewayStatus.timestamp
+        bound["inverter_time"] = per_inverter("sensor", "inverter_time")
 
-        # EMS aggregate entities (GivEnergy EMS only)
-        inv0 = inverters[0]
-        if inv0.type == pb.INVERTER_TYPE_GIVENERGY_EMS and inv0.ems.num_inverters > 0:
-            pfx = f"{self.prefix}_gateway"
-            self.set_arg("ems_total_soc", f"sensor.{pfx}_ems_total_soc")
-            self.set_arg("ems_total_charge", f"sensor.{pfx}_ems_total_charge")
-            self.set_arg("ems_total_discharge", f"sensor.{pfx}_ems_total_discharge")
-            self.set_arg("ems_total_grid", f"sensor.{pfx}_ems_total_grid")
-            self.set_arg("ems_total_pv", f"sensor.{pfx}_ems_total_pv")
-            self.set_arg("ems_total_load", f"sensor.{pfx}_ems_total_load")
-            self.log(f"Info: GatewayMQTT: EMS mode with {inv0.ems.num_inverters} sub-inverters")
+        # Unsupported features are None. The Hub manages idle (demand) time itself. On an EMS the discharge slot selects
+        # are the export slot, so binding idle time to them overwrote the export window.
+        for setting in ("idle_start_time", "idle_end_time", "charge_rate_percent", "discharge_rate_percent", "pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"):
+            bound[setting] = None
+        return bound
 
-        # Explicitly set unsupported features to None
-        # The Hub manages idle (demand) time itself. On an EMS the discharge slot selects are
-        # the export slot, so binding idle time to them overwrote the export window.
-        self.set_arg("idle_start_time", None)
-        self.set_arg("idle_end_time", None)
-        self.set_arg("givtcp_rest", None)
-        self.set_arg("charge_rate_percent", None)
-        self.set_arg("discharge_rate_percent", None)
-        self.set_arg("pause_mode", None)
-        self.set_arg("pause_start_time", None)
-        self.set_arg("pause_end_time", None)
-        self.set_arg("discharge_target_soc", None)
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args at the slots discovery gave the hub's units; log and return one line per unexpected difference.
 
-        # Gateway provides all inverter data directly — disable GE Cloud to
-        # prevent double-counting (cloud API + MQTT would sum the same energy).
-        self.set_arg("ge_cloud_data", False)
-        self.set_arg("ge_cloud_direct", False)
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Each driven unit is
+        found by its device_id (gateway:{serial}) in discovery_slot_map(), so slot order does not matter (slots, the
+        coordinator's per-record list, is accepted for the interface and not needed). A unit on the coordinator's standby
+        list is skipped, and while any is, so are the site and summed settings: the source driving it binds those. A site
+        setting is not compared either while another source's discovered unit holds a lower slot than the hub's first unit, since
+        the coordinator takes it from that unit's record. Legacy
+        entry n is compared with args at unit n's slot (a setting the old code set to None as None at each of the hub's slots);
+        SUMMED_SETTINGS as totals (each legacy entity present, in any order); SITE_SETTINGS and other scalars directly; num_inverters not at all. A difference where apps.yaml gives the slot
+        a value (or one single value for every slot) is the user's value kept, and one on a GATEWAY_KNOWN_DIFFERENCES key
+        is known: both Info. Any other is a Warn line, returned. Each distinct line is logged once per process.
 
-        # AC-coupled vs hybrid: mirror gecloud — if any battery inverter reports an
-        # AC / AIO / All-in-One model, the system is AC-coupled, so turn the PredBat
-        # hybrid switch off; a Hybrid/HV unit turns it on. Needs the gateway firmware
-        # to report inv.model; left untouched on older firmware that omits it (empty).
-        ac_coupled = False
-        model_name = ""
-        for inv in candidate_aios:
-            model = (inv.model or "").lower()
-            if model:
-                model_name = inv.model
-                if ("ac" in model) or ("aio" in model) or ("all-in-one" in model):
-                    ac_coupled = True
-                    break
-        if model_name:
-            hybrid_entity = f"switch.{self.prefix}_inverter_hybrid"
-            self.set_state_wrapper(hybrid_entity, "off" if ac_coupled else "on")
-            self.log(f"Info: GatewayMQTT: model '{model_name}' -> ac_coupled={ac_coupled}, set {hybrid_entity} {'off' if ac_coupled else 'on'}")
+        Threading contract, as GE Cloud's and GivTCP's: synchronous, no I/O, takes no lock of its own, never calls
+        refresh_discovery() or allow_automatic_config(), changes no configuration and no health, and never raises - a
+        failure is one Info line and gives [].
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: GatewayMQTT: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
 
-        # Register the gateway's OCPP EV charger as a PredBat car (opt-in). Done after the
-        # inverter config so a failure here never blocks battery control.
-        self._register_ev_car(status)
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self._automatic_check_logged:
+            self._automatic_check_logged = self._automatic_check_logged | {line}
+            self.log(line)
 
-        self._auto_configured = True
-        self._slots_without_capacity = frozenset(slots_without_capacity)
-        self._configured_inverter_serials = self._usable_serials(status) | frozenset(self._inverter_slot_serials)
-        self._configured_ev_chargers = frozenset(ev.charge_point_id for ev in status.ev_chargers if ev.charge_point_id)
-        self.log(f"Info: GatewayMQTT: auto-config complete: {num_inverters} inverter(s) registered")
-        return num_inverters
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        slots = {}
+        for n, serial in enumerate(self._inverter_slot_serials):
+            device_id = "gateway:{}".format(serial)
+            if device_id in slot_of:
+                slots[n] = slot_of[device_id]
+        any_standby = any("gateway:{}".format(serial) in standby for serial in self._inverter_slot_serials)
+        # The coordinator takes a site setting from the lowest discovered slot whose record carries it, so the hub's own
+        # (from its first unit) is only expected when no other source's discovered unit sits in a lower slot
+        first_slot = slot_of.get("gateway:{}".format(self._inverter_slot_serials[0]))
+        site_elsewhere = first_slot is None or any(slot < first_slot for device_id, slot in slot_of.items() if not str(device_id).startswith("gateway:"))
+        args = self.base.args
+        warnings = []
+        known = []
+
+        def differs(setting, where, actual, expected, slot=None):
+            """Classify and log one difference."""
+            reason = GATEWAY_KNOWN_DIFFERENCES.get(setting)
+            user_value = self.apps_yaml_value(setting)
+            if reason is None and user_value is not None and (not isinstance(user_value, (list, tuple)) or (slot is not None and slot_value(user_value, slot) is not None)):
+                reason = "the user's apps.yaml value for the slot is kept"
+            if reason is not None:
+                known.append(setting)
+                self._log_check_once("Info: GatewayMQTT: discovery differs on {} ({}): {} is {}, the previous automatic configuration would set {}".format(setting, reason, where, actual, expected))
+            else:
+                line = "Warn: GatewayMQTT: discovery set {} to {}, the previous automatic configuration would set {}".format(where, actual, expected)
+                warnings.append(line)
+                self._log_check_once(line)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if any_standby and (setting in SITE_SETTINGS or setting in SUMMED_SETTINGS):
+                continue
+            if setting in SITE_SETTINGS and site_elsewhere:
+                continue
+            if setting in SITE_SETTINGS or (not isinstance(value, list) and value is not None):
+                if live != value:
+                    differs(setting, setting, live, value)
+            elif value is None:
+                # Set to None for every unit: only the hub's own slots are compared, so a hand-configured slot's entry is not a difference
+                for n, slot in sorted(slots.items()):
+                    if slot_value(live, slot) is not None:
+                        differs(setting, "{}[{}]".format(setting, slot), slot_value(live, slot), None, slot=slot)
+            elif setting in SUMMED_SETTINGS:
+                # Totals: each entity the old configuration summed is summed now, wherever it sits in the list
+                live_entries = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                if not all(entry in live_entries for entry in value if entry is not None):
+                    differs(setting, setting, live, value, slot=min(slots.values()) if slots else None)
+            else:
+                for n, slot in sorted(slots.items()):
+                    expected = slot_value(value, n)
+                    if slot_value(live, slot) != expected:
+                        differs(setting, "{}[{}]".format(setting, slot), slot_value(live, slot), expected, slot=slot)
+
+        if not warnings:
+            self._log_check_once("GatewayMQTT: discovery configuration matches the previous automatic configuration{}".format(" apart from {} known difference(s)".format(len(set(known))) if known else ""))
+        return warnings
 
     def _register_ev_car(self, status):
         """Register a connected OCPP EV charger as a PredBat car.
@@ -2462,7 +2944,8 @@ class GatewayMQTT(ComponentBase):
             cost_today = self.get_state_wrapper(self.prefix + ".cost_today")
             avg_price = self.get_state_wrapper(self.prefix + ".ppkwh_today")
 
-            timeline = [0] * 12  # 12 x 30-min slots, default idle
+            timeline = [TIMELINE_IDLE] * 12  # 12 x 30-min slots, default idle
+            timeline_sub = [TIMELINE_SUB_NONE] * 12  # Per-slot hold/freeze modifier for timeline
             block_soc = []  # SOC % values for current plan block only
             block_state_name = ""  # Current block state for display label
 
@@ -2471,15 +2954,6 @@ class GatewayMQTT(ComponentBase):
             if plan_raw and isinstance(plan_raw, dict) and "rows" in plan_raw:
                 rows = plan_raw["rows"]
                 now = datetime.datetime.now(self.local_tz)
-
-                state_map = {
-                    "Chrg": 1,
-                    "FrzChrg": 1,
-                    "HoldChrg": 1,
-                    "Exp": 2,
-                    "HoldExp": 2,
-                    "FrzExp": 2,
-                }
 
                 slot_idx = 0
                 for row in rows:
@@ -2492,22 +2966,21 @@ class GatewayMQTT(ComponentBase):
                         continue
 
                     state = row.get("state", "")
-                    code = state_map.get(state, 0)
-                    if code == 0:
-                        pv = float(row.get("pv_forecast", 0) or 0)
-                        if pv > 0.1:
-                            code = 3  # Solar
-                        else:
-                            code = 4  # Grid import (consuming)
+                    code, sub = timeline_slot_codes(state, row.get("pv_forecast", 0))
 
                     if slot_idx < 12:
                         timeline[slot_idx] = code
+                        timeline_sub[slot_idx] = sub
 
                     if slot_idx == 0:
                         block_state_name = state
 
                     if slot_idx < 24:
-                        block_soc.append(int(float(row.get("soc_percent", 0) or 0)))
+                        try:
+                            block_soc.append(int(float(row.get("soc_percent", 0) or 0)))
+                        except (ValueError, TypeError):
+                            # One bad row must not drop the whole publish - repeat the previous SoC so the sparkline has no false dip
+                            block_soc.append(block_soc[-1] if block_soc else 0)
 
                     slot_idx += 1
 
@@ -2597,6 +3070,7 @@ class GatewayMQTT(ComponentBase):
                 "avg_price": round(float(avg_price or 0), 1),
                 "total_cost": round(float(cost_today or 0) / 100.0, 2),  # pence → pounds
                 "timeline": timeline,
+                "timeline_sub": timeline_sub,
                 "block_soc": block_soc,
                 "block_state": block_state_name,
                 "savings_yesterday": saving_yesterday,
@@ -2615,21 +3089,21 @@ class GatewayMQTT(ComponentBase):
 
             live_enabled = self.gateway_display_only and self.gateway_live_display
             if live_enabled:
-                payload["live_display"] = live_display_payload(self.base, self.gateway_device_id, self.gateway_inverter_serial, int(time.time()))
+                payload["live_display"] = live_display_payload(self.base, self.gateway_device_id, self.gateway_inverter_serial, int(self.wall_time()))
                 if not self._live_display_binding()["enabled"]:
                     payload["live_display"] = {"v": 1, "enabled": True, "device_id": self.gateway_device_id, "available": False}
                 # Bound existing optional strings/matrices too: predbat_data's
                 # MQTT decoder receives a single chunk, not a reassembled blob.
-                payload["predbat_status"] = str(payload["predbat_status"])[:31]
-                payload["predbat_status_detail"] = str(payload["predbat_status_detail"])[:63]
-                payload["block_state"] = str(payload["block_state"])[:15]
+                payload["predbat_status"] = truncate_utf8(payload["predbat_status"], 31)
+                payload["predbat_status_detail"] = truncate_utf8(payload["predbat_status_detail"], 63)
+                payload["block_state"] = truncate_utf8(payload["block_state"], 15)
 
             # Live readings need a heartbeat even at genuine zero/unchanged SOC.
-            if payload == self._last_predbat_data and (not live_enabled or time.time() - self._last_live_display_publish < 60):
+            if payload == self._last_predbat_data and (not live_enabled or (self._last_live_display_publish and self.monotonic() - self._last_live_display_publish < 60)):
                 return
 
             dedup_payload = dict(payload)
-            payload["timestamp"] = int(time.time())
+            payload["timestamp"] = int(self.wall_time())
             topic = f"{self._topic_base}/predbat_data"
             payload_json = json.dumps(payload, separators=(",", ":")) if live_enabled else json.dumps(payload)
             # Include UTF-8 topic bytes and a conservative MQTT header budget.
@@ -2638,18 +3112,24 @@ class GatewayMQTT(ComponentBase):
                 payload["marginal_time_labels"] = []
                 payload_json = json.dumps(payload, separators=(",", ":"))
                 if len(payload_json.encode()) + len(topic.encode()) + 16 > 1400:
-                    self.log("Warn: Live Hub display packet exceeds 1400-byte limit; not published")
+                    # Rebuilt every cycle while it stays too big: warn at most every 15 minutes.
+                    now = self.monotonic()
+                    if self._last_oversize_warn is None or now - self._last_oversize_warn >= 15 * 60:
+                        self._last_oversize_warn = now
+                        self.log("Warn: Live Hub display packet exceeds 1400-byte limit; not published")
                     return
 
-            await self._publish_raw(topic, payload_json.encode(), retain=True)
-            self._last_predbat_data = dedup_payload  # store after the publish call completes
+            if not await self._publish_raw(topic, payload_json.encode(), retain=True):
+                return  # not sent (disconnected or blocked): leave dedup so it goes out next time
+            self._last_predbat_data = dedup_payload
             if live_enabled:
-                self._last_live_display_publish = time.time()
+                self._last_live_display_publish = self.monotonic()
             self.log(f"Info: Published predbat_data: price={payload['current_price']}p avg={payload['avg_price']}p cost=£{payload['total_cost']}")
 
         except Exception as e:
             self.log(f"Warn: Failed to publish predbat_data: {e}")
 
+    @writes
     async def _check_read_only_state(self):
         """Publish a set_read_only command whenever PredBat's read-only mode changes.
 
@@ -2661,21 +3141,59 @@ class GatewayMQTT(ComponentBase):
         least every 30 minutes even when unchanged. The command is gateway-wide, so it
         carries no inverter serial. Gated only on an active MQTT connection — it does not
         depend on auto-config, so the state is established as early as possible.
+
+        Enabling read-only is held back while the switch's handover reset is still pending (see
+        _hold_read_only_for_reset), because the Hub rejects writes once it is read-only and the
+        reset's safe-state writes would never land. Disabling is never held back. If a new handover
+        reset is pending while the Hub is already read-only (the switch went off and on between two
+        cycles, so no change was seen), read-only is first disabled to reopen the Hub, then held.
         """
         if not self._mqtt_connected:
             # Force a re-send after reconnect (command is not retained).
             self._last_read_only = None
             return
         read_only = bool(self.get_arg("set_read_only", False))
-        now = time.time()
+        reset_pending = getattr(self.base, "inverter_needs_reset_force", "") == "set_read_only"
+        if not read_only or not reset_pending:
+            self._read_only_held_since = None
+        now = self.monotonic()
+        if read_only and reset_pending and self._last_read_only and self._read_only_held_since is None:
+            # The switch went off and on again between two cycles, so the Hub is still read-only from the
+            # earlier enable and would reject the new handover reset's writes: reopen it, then hold as usual.
+            await self.publish_command("set_read_only", enable=False)
+            self._last_read_only = False
+            self._last_read_only_sent_time = now
+            self.log("Info: GatewayMQTT: set_read_only command sent (read_only=False) so the inverter can be reset to a safe state")
         changed = read_only != self._last_read_only
-        stale = now - self._last_read_only_sent_time >= 30 * 60
+        stale = not self._last_read_only_sent_time or now - self._last_read_only_sent_time >= 30 * 60
         if not changed and not stale:
+            return
+        if read_only and self._hold_read_only_for_reset(now):
             return
         await self.publish_command("set_read_only", enable=read_only)
         self._last_read_only = read_only
         self._last_read_only_sent_time = now
         self.log(f"Info: GatewayMQTT: set_read_only command sent (read_only={read_only})")
+
+    def _hold_read_only_for_reset(self, now):
+        """True while enabling read-only on the Hub should wait for reset_inverter()'s safe-state writes.
+
+        Turning the switch on arms inverter_needs_reset_force = "set_read_only", and reset_inverter()
+        clears it once it has written the safe state at the next plan execution. Until then the Hub
+        must stay writable. The wait is bounded by _READ_ONLY_HANDOVER_WAIT_SECONDS so a reset that
+        never runs does not leave the Hub writable indefinitely: after that this returns False even
+        though the reset is still pending.
+        """
+        if getattr(self.base, "inverter_needs_reset_force", "") != "set_read_only":
+            self._read_only_held_since = None
+            return False
+        if self._read_only_held_since is None:
+            self._read_only_held_since = now
+            self.log("Info: GatewayMQTT: set_read_only held back until the inverter has been reset to a safe state")
+        if now - self._read_only_held_since < _READ_ONLY_HANDOVER_WAIT_SECONDS:
+            return True
+        self.log(f"Warn: GatewayMQTT: inverter reset for read-only not done after {_READ_ONLY_HANDOVER_WAIT_SECONDS // 60} minutes, sending set_read_only anyway")
+        return False
 
     def _check_read_only_mismatch(self, reported):
         """Warn when the gateway's enforced read-only state differs from what PredBat asked for.
@@ -2698,6 +3216,7 @@ class GatewayMQTT(ComponentBase):
             self.log(f"Warn: GatewayMQTT: gateway reports read_only={reported} but PredBat requested {requested}")
             self._read_only_mismatch_logged = True
 
+    @writes
     async def _check_inverter_resets(self):
         """Send inverter_reset for each configured inverter not yet reset in control mode.
 
@@ -2716,14 +3235,33 @@ class GatewayMQTT(ComponentBase):
                 self._inverter_reset_done.add(serial)
                 self.log(f"Info: GatewayMQTT: inverter_reset sent for inverter {serial}")
 
+    def _slot_serials(self):
+        """{PredBat inverter slot: hub serial} for the units the hub drives.
+
+        The discovery coordinator places each unit's record (gateway:{serial}) in a slot and keeps it there, after any
+        inverter configured by hand, so slot N is the serial its slot map gives - not the Nth of the sorted
+        _inverter_slot_serials. Until a pass has given the hub's units a slot (or with no coordinator), slot N is the Nth
+        chosen serial, as automatic_config() bound them before discovery configured the hub.
+        """
+        chosen = set(self._inverter_slot_serials)
+        slot_of = {}
+        try:
+            slot_of = self.discovery_slot_map()
+        except Exception:
+            slot_of = {}
+        placed = {slot: device_id[len("gateway:") :] for device_id, slot in slot_of.items() if isinstance(device_id, str) and device_id.startswith("gateway:") and device_id[len("gateway:") :] in chosen and isinstance(slot, int)}
+        if placed:
+            return placed
+        return dict(enumerate(self._inverter_slot_serials))
+
     def _inverter_rate_caps(self):
         """Return {serial: (charge_w, discharge_w)} - the rate cap of each inverter the hub drives.
 
         The cap is the inverter's own battery_rate_max_charge / discharge, which is already
         limited by inverter_limit_charge / inverter_limit_discharge and battery_rate_max.
 
-        Which serial an inverter is comes from auto-config, which binds PredBat inverter slot N
-        to a hub inverter (_inverter_slot_serials). An inverter of another type has no hub slot
+        Which serial an inverter is comes from the slot the discovery coordinator gave each hub
+        unit (_slot_serials()). An inverter of another type has no hub slot
         and is left out, as is one whose limits PredBat has not read yet - a cap of 0 would
         tell the hub there is no cap.
         """
@@ -2731,36 +3269,39 @@ class GatewayMQTT(ComponentBase):
         if not isinstance(inverters, (list, tuple)):
             return {}
         caps = {}
+        serial_at = self._slot_serials()
         for inverter in inverters:
             slot = getattr(inverter, "id", None)
-            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or not 0 <= slot < len(self._inverter_slot_serials):
+            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or slot not in serial_at:
                 continue
             charge_cap_w = int(round((inverter.battery_rate_max_charge or 0) * MINUTE_WATT))
             discharge_cap_w = int(round((inverter.battery_rate_max_discharge or 0) * MINUTE_WATT))
             if charge_cap_w <= 0 or discharge_cap_w <= 0:
                 continue
-            caps[self._inverter_slot_serials[slot]] = (charge_cap_w, discharge_cap_w)
+            caps[serial_at[slot]] = (charge_cap_w, discharge_cap_w)
         return caps
 
     def _driven_serials(self):
         """Return the sorted serials of the inverters PredBat drives through the hub.
 
-        Auto-config binds PredBat inverter slot N to a hub inverter (_inverter_slot_serials);
+        The discovery coordinator gives each hub unit a PredBat inverter slot (_slot_serials());
         an inverter of another type has no hub slot and is left out.
         """
         inverters = getattr(self.base, "inverters", None)
         if not isinstance(inverters, (list, tuple)):
             return []
         serials = set()
+        serial_at = self._slot_serials()
         for inverter in inverters:
             slot = getattr(inverter, "id", None)
-            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or not 0 <= slot < len(self._inverter_slot_serials):
+            if getattr(inverter, "inverter_type", None) != "GWMQTT" or not isinstance(slot, int) or slot not in serial_at:
                 continue
-            serial = self._inverter_slot_serials[slot]
+            serial = serial_at[slot]
             if serial:
                 serials.add(serial)
         return sorted(serials)
 
+    @writes
     async def _check_commanded_serials(self):
         """Send set_commanded_serials: the set of inverters PredBat drives through the hub.
 
@@ -2792,19 +3333,20 @@ class GatewayMQTT(ComponentBase):
             return
         inverters = getattr(self.base, "inverters", None)
         hub_inverters = [inv for inv in inverters if getattr(inv, "inverter_type", None) == "GWMQTT"] if isinstance(inverters, (list, tuple)) else []
-        if len(hub_inverters) != len(self._inverter_slot_serials):
+        if len(hub_inverters) != len(self._slot_serials()):
             return  # PredBat's hub inverters and the hub's slots disagree mid-rebuild: a subset would drop units
         serials = self._driven_serials()
         if not serials:
             return  # no inverter bound to the hub yet
-        now = time.time()
-        if serials == self._commanded_serials_sent and now - self._commanded_serials_sent_time < 30 * 60:
+        now = self.monotonic()
+        if serials == self._commanded_serials_sent and self._commanded_serials_sent_time and now - self._commanded_serials_sent_time < 30 * 60:
             return
         await self.publish_command("set_commanded_serials", serials=serials)
         self._commanded_serials_sent = serials
         self._commanded_serials_sent_time = now
         self.log(f"Info: GatewayMQTT: set_commanded_serials sent: {', '.join(serials)}")
 
+    @writes
     async def _check_rate_caps(self):
         """Send set_rate_cap for each inverter whose charge/discharge rate cap the hub does not have yet.
 
@@ -2845,6 +3387,7 @@ class GatewayMQTT(ComponentBase):
             return True
         return plan_entries != self._last_published_plan
 
+    @writes
     async def publish_plan(self, plan_entries, timezone_str):
         """Build and publish an ExecutionPlan protobuf to the gateway.
 
@@ -2866,17 +3409,18 @@ class GatewayMQTT(ComponentBase):
             return
 
         self._plan_version += 1
-        data = self.build_execution_plan(plan_entries, plan_version=self._plan_version, timezone=timezone_str)
+        data = self.build_execution_plan(plan_entries, plan_version=self._plan_version, timezone=timezone_str, timestamp=self.wall_time())
         self._last_plan_data = data
         self._last_plan_entries = plan_entries
         self._last_plan_timezone = timezone_str
-        self._last_plan_publish_time = time.time()
+        self._last_plan_publish_time = self.monotonic()
 
         self._debug_dump(f"TX execution plan v{self._plan_version}", raw=data, message_type=pb.ExecutionPlan)
         await self._publish_raw(self.topic_schedule, data, retain=True)
         self._last_published_plan = plan_entries
         self.log(f"Info: GatewayMQTT: Published execution plan v{self._plan_version} ({len(plan_entries)} entries)")
 
+    @writes
     async def _republish_plan_if_stale(self):
         """Re-publish the last plan periodically so its embedded timestamp stays fresh.
 
@@ -2889,13 +3433,13 @@ class GatewayMQTT(ComponentBase):
         """
         if self._last_plan_entries is None or self._last_plan_timezone is None or not self._mqtt_connected:
             return
-        if time.time() - self._last_plan_publish_time <= _PLAN_REPUBLISH_INTERVAL:
+        if self._last_plan_publish_time and self.monotonic() - self._last_plan_publish_time <= _PLAN_REPUBLISH_INTERVAL:
             return
-        data = self.build_execution_plan(self._last_plan_entries, plan_version=self._plan_version, timezone=self._last_plan_timezone)
+        data = self.build_execution_plan(self._last_plan_entries, plan_version=self._plan_version, timezone=self._last_plan_timezone, timestamp=self.wall_time())
         self._debug_dump("TX execution plan (re-publish)", raw=data, message_type=pb.ExecutionPlan)
         await self._publish_raw(self.topic_schedule, data, retain=True)
         self._last_plan_data = data
-        self._last_plan_publish_time = time.time()
+        self._last_plan_publish_time = self.monotonic()
         self.log("Info: GatewayMQTT: Re-published execution plan (refreshed timestamp)")
 
     def _next_command_id(self):
@@ -2904,6 +3448,7 @@ class GatewayMQTT(ComponentBase):
             self._command_id += 1
             return self._command_id
 
+    @writes
     async def publish_command(self, command, command_id=None, **kwargs):
         """Build and publish a JSON command to the gateway.
 
@@ -2911,6 +3456,11 @@ class GatewayMQTT(ComponentBase):
             command: Command name (set_charge_rate, set_reserve, etc.)
             command_id: Pre-allocated id number (from _next_command_id); allocated here when None.
             **kwargs: Command-specific fields (power_w, target_soc, etc.).
+
+        Returns:
+            True when the command was sent, False when it was not (not connected, display
+            mode, or handed to the gateway's loop and not sent in time). Callers that track the
+            command's ack re-send it when no ack arrives, so most of them need not check this.
         """
         if command_id is None:
             command_id = self._next_command_id()
@@ -2918,15 +3468,21 @@ class GatewayMQTT(ComponentBase):
 
         self.log("Info: GatewayMQTT: publish_command: command={}, payload={}".format(command, cmd_json))
 
-        if self._mqtt_connected:
-            await self._publish_raw(self.topic_command, cmd_json.encode("utf-8"))
-            self.log(f"Info: GatewayMQTT: Published command: {command} payload={cmd_json}")
-        else:
+        if not self._mqtt_connected:
             self.log(f"Warn: GatewayMQTT: Not connected — cannot publish command: {command}")
+            return False
+        if not await self._publish_raw(self.topic_command, cmd_json.encode("utf-8")):
+            self.log(f"Warn: GatewayMQTT: Command {command} was not sent")
+            return False
+        self.log(f"Info: GatewayMQTT: Published command: {command} payload={cmd_json}")
+        return True
 
     def _live_display_binding(self):
         """Validate only the server-issued binding for this selected display role."""
-        return validated_binding(self.gateway_live_display_binding, self.gateway_device_id, self.gateway_inverter_serial, self.gateway_live_display)
+        # A screen turned off takes no feed: renewing the binding would keep the Hub
+        # waiting for data that _publish_raw will never send.
+        enabled = self.gateway_live_display is True and self.gateway_display_enabled is True
+        return validated_binding(self.gateway_live_display_binding, self.gateway_device_id, self.gateway_inverter_serial, enabled)
 
     async def _publish_display_binding(self, force=False):
         """Publish whitelist-only display metadata, never general config or control.
@@ -2939,7 +3495,7 @@ class GatewayMQTT(ComponentBase):
             return
         if not re.fullmatch(r"pbgw_[a-f0-9]{12}", self.gateway_device_id) or self._topic_base != f"predbat/devices/{self.gateway_device_id}":
             return
-        now = time.time()
+        now = self.wall_time()  # goes in the payload; the duplicate window below runs on the monotonic clock
         visibility = visibility_payload(self.gateway_display_visibility, self.gateway_device_id, int(now))
         binding = {"live_display": self._live_display_binding()} if self.gateway_display_only else {}
         if visibility is not None:
@@ -2950,59 +3506,71 @@ class GatewayMQTT(ComponentBase):
         preference = {**binding}
         if visibility is not None:
             preference["display_visibility"] = {k: v for k, v in visibility.items() if k not in ("issued_at", "expires_at")}
-        if not force and preference == self._last_live_binding and now - self._last_live_binding_publish < 60:
+        if not force and preference == self._last_live_binding and self._last_live_binding_publish and self.monotonic() - self._last_live_binding_publish < 60:
             return
         topic = f"{self._topic_base}/config"
         payload = json.dumps(binding, separators=(",", ":")).encode()
         if len(topic.encode()) + len(payload) + 16 > 1400:
             return
         try:
-            if self._loop is not None and self._loop is not asyncio.get_running_loop():
-                future = asyncio.run_coroutine_threadsafe(self._mqtt_client.publish(topic, payload, qos=1, retain=False), self._loop)
-                await asyncio.wrap_future(future)
-            else:
-                await self._mqtt_client.publish(topic, payload, qos=1, retain=False)
+            sent = await self._publish_on_component_loop(topic, payload, retain=False)
         except Exception as error:
             self.log(f"Warn: GatewayMQTT: Display binding publish failed: {error}")
             return
+        if not sent:
+            return
         self._last_live_binding = preference
-        self._last_live_binding_publish = now
+        self._last_live_binding_publish = self.monotonic()
 
     async def _publish_raw(self, topic, payload, retain=False):
         """Publish raw bytes to an MQTT topic.
 
-        Must run the actual client.publish() on the event loop that owns
-        self._mqtt_client (self._loop). Callers reached via ha.py::run_async()
-        (i.e. every control write issued from the synchronous engine thread)
-        run on a different, throwaway loop — publishing directly from there
-        binds aiomqtt's publish-confirmation Future to the wrong loop and
-        stalls for the client's ~10s default timeout instead of completing
-        near-instantly. When we're already on the owning loop (e.g. internal
-        periodic publishes from run()/housekeeping), publish directly.
+        The publish runs on the gateway's own loop; see _publish_on_component_loop().
 
         Args:
             topic: MQTT topic string.
             payload: Bytes to publish.
             retain: Whether to set the retain flag.
+
+        Returns:
+            True when the message was handed to the client, False when it was
+            blocked (display mode), dropped (not connected), or handed to the
+            gateway's loop and not sent within _PUBLISH_HANDOVER_SECONDS.
         """
         if self.gateway_display_only and (not self.gateway_display_enabled or topic != f"{self._topic_base}/predbat_data"):
             self.log(f"Warn: GatewayMQTT: Display mode blocked publish to {topic}")
-            return
+            return False
         if not (self._mqtt_client and self._mqtt_connected):
-            return
+            return False
 
-        if self._loop is not None and self._loop is not asyncio.get_running_loop():
-            future = asyncio.run_coroutine_threadsafe(
-                self._mqtt_client.publish(topic, payload, qos=1, retain=retain),
-                self._loop,
-            )
-            await asyncio.wrap_future(future)
-        else:
-            await self._mqtt_client.publish(topic, payload, qos=1, retain=retain)
+        return await self._publish_on_component_loop(topic, payload, retain=retain)
+
+    async def _publish_on_component_loop(self, topic, payload, retain=False):
+        """Publish on the event loop that owns self._mqtt_client, returning True once it is sent.
+
+        Callers reached via ha.py::run_async() (every control write issued from the
+        synchronous engine thread) run on a different, throwaway loop. Publishing
+        directly from there binds aiomqtt's publish-confirmation Future to the wrong
+        loop and stalls for the client's ~10s default timeout instead of completing
+        near-instantly, so ComponentBase.on_component_loop() hands the publish over.
+        On the owning loop (periodic publishes from run()) it is sent in place.
+
+        Returns False when the handed-over publish was not sent within
+        _PUBLISH_HANDOVER_SECONDS, or the gateway's loop stopped first. A publish
+        that raises still raises here.
+        """
+        client = self._mqtt_client
+
+        async def publish():
+            """Send the message, reporting it as sent."""
+            await client.publish(topic, payload, qos=1, retain=retain)
+            return True
+
+        return await self.on_component_loop(publish(), timeout=_PUBLISH_HANDOVER_SECONDS, what="GatewayMQTT publish to {}".format(topic))
 
     def _update_display_health(self):
         """Report optional display connectivity separately from the component loop's health."""
-        online = self._mqtt_connected and self._gateway_online and self._last_telemetry_time > 0 and time.time() - self._last_telemetry_time < _TELEMETRY_STALE_THRESHOLD
+        online = self._mqtt_connected and self._gateway_online and self._last_telemetry_time > 0 and self.monotonic() - self._last_telemetry_time < _TELEMETRY_STALE_THRESHOLD
         self.dashboard_item(
             f"binary_sensor.{self.prefix}_gateway_display_online",
             state="on" if online else "off",
@@ -3041,7 +3609,7 @@ class GatewayMQTT(ComponentBase):
         if self._last_telemetry_time == 0:
             return False
 
-        return (time.time() - self._last_telemetry_time) < _TELEMETRY_STALE_THRESHOLD
+        return (self.monotonic() - self._last_telemetry_time) < _TELEMETRY_STALE_THRESHOLD
 
     def get_error_count(self):
         """Return the cumulative error count (decode failures, MQTT disconnects, publish failures)."""
@@ -3123,7 +3691,7 @@ class GatewayMQTT(ComponentBase):
         Called once per status frame and before each commit or new staged write, so an entry
         for an inverter that has left the status frame is dropped too.
         """
-        now = _monotonic()
+        now = self.monotonic()
         with self._staged_lock:
             staged = getattr(self, "_staged", {})
             expired = [key for key, entry in staged.items() if now - entry["at"] > _STAGED_EXPIRY_SECONDS]
@@ -3146,7 +3714,7 @@ class GatewayMQTT(ComponentBase):
             if entry is None:
                 entry = {"start": None, "end": None, "enable": None}
                 entry[other] = self._time_str_to_hhmm(self.get_state_wrapper(entity_id[: -len(field)] + other))
-            entry = {**entry, field: hhmm, "at": _monotonic()}
+            entry = {**entry, field: hhmm, "at": self.monotonic()}
             self._staged = {**getattr(self, "_staged", {}), (suffix, side): entry}
         if entry[other] is None:
             self.log(f"Warn: GatewayMQTT: {side} slot {other} for {serial} is unknown, so the staged {side} window stays incomplete until it is written too")
@@ -3171,6 +3739,7 @@ class GatewayMQTT(ComponentBase):
             self._staged = {kept_key: kept for kept_key, kept in staged.items() if kept_key != key}
         return True
 
+    @writes
     async def number_event(self, entity_id, value):
         """Handle number entity changes (e.g. charge rate, target SOC).
 
@@ -3231,6 +3800,7 @@ class GatewayMQTT(ComponentBase):
         self.log(f"Warn: GatewayMQTT: inverter {serial} has not reported its maximum rate — rate write of {power_w}W held until it does")
         return True
 
+    @writes
     async def switch_event(self, entity_id, service):
         """Handle switch entity service calls (charge/discharge enable).
 
@@ -3272,7 +3842,7 @@ class GatewayMQTT(ComponentBase):
             if entry is not None:
                 # Written alongside a staged window: an EMS will not enable onto a window it does
                 # not have yet, so the enable goes after the window when the schedule is written
-                self._staged = {**self._staged, (suffix, side): {**entry, "enable": is_on, "at": _monotonic()}}
+                self._staged = {**self._staged, (suffix, side): {**entry, "enable": is_on, "at": self.monotonic()}}
         if entry is not None:
             self.dashboard_item(entity_id, "on" if is_on else "off", attributes=GATEWAY_ATTRIBUTE_TABLE.get(f"{side}_enabled", {}), app="gateway")
             self.log(f"Info: GatewayMQTT: {side.capitalize()} {'enable' if is_on else 'disable'} for {serial} staged until the schedule is written")
@@ -3280,6 +3850,7 @@ class GatewayMQTT(ComponentBase):
         await self._send_control(entity_id, f"set_{side}_enable", enable=is_on, serial=serial)
         self.log(f"Info: GatewayMQTT: {side.capitalize()} {'enabled' if is_on else 'disabled'}")
 
+    @writes
     async def _start_commit(self, serial):
         """Write what is staged for an inverter to the Hub, without making the caller wait.
 
@@ -3287,15 +3858,17 @@ class GatewayMQTT(ComponentBase):
         commit runs on the gateway's own loop. With no loop running (tests), or one that has
         closed with the component, it runs inline, where a stopped connection fails it at once.
         """
-        if self._loop is None or self._loop.is_closed():
+        loop = self.component_loop
+        if loop is None or loop.is_closed():
             await self._commit_staged(serial)
-        elif self._loop is not asyncio.get_running_loop():
-            asyncio.run_coroutine_threadsafe(self._commit_staged(serial), self._loop)
+        elif loop is not asyncio.get_running_loop():
+            asyncio.run_coroutine_threadsafe(self._commit_staged(serial), loop)
         else:
             task = asyncio.ensure_future(self._commit_staged(serial))
             self._commit_tasks.add(task)
             task.add_done_callback(self._commit_tasks.discard)
 
+    @writes
     async def _commit_staged(self, serial):
         """Write each staged side of an inverter to the Hub. A side already being written is left to that commit."""
         suffix = _serial_suffix(serial)
@@ -3313,6 +3886,7 @@ class GatewayMQTT(ComponentBase):
             finally:
                 self._commit_inflight.discard(key)
 
+    @writes
     async def _commit_side(self, serial, side):
         """Send one staged window, and its enable, to the Hub.
 
@@ -3377,6 +3951,7 @@ class GatewayMQTT(ComponentBase):
                 self.log(f"Info: GatewayMQTT: {side} window {window} for {serial} published to the Hub without an ack; the next status frame shows whether it landed")
             return True
 
+    @writes
     async def _commit_failed(self, serial, side, entry, reason, window_refused=False):
         """Give up on a staged window: show the Hub's schedule again so the next cycle retries.
 
@@ -3402,6 +3977,7 @@ class GatewayMQTT(ComponentBase):
             self._inject_entities(self._last_status)
         return True
 
+    @writes
     async def _export_fail_safe(self, serial):
         """Turn scheduled export off after the Hub refused an export window (#5532)."""
         self.log(f"Warn: GatewayMQTT: turning off scheduled export for {serial} until its window is written")
@@ -3421,6 +3997,7 @@ class GatewayMQTT(ComponentBase):
         self._commit_tasks.add(task)
         task.add_done_callback(self._commit_tasks.discard)
 
+    @writes
     async def _send_and_await(self, entity_id, command, **kwargs):
         """Send a schedule-write command and wait for the Hub to apply it.
 
@@ -3484,17 +4061,18 @@ class GatewayMQTT(ComponentBase):
         Returns:
             tuple: ("applied" or "refused", the ack's applied payload), or (None, None) if unanswered.
         """
-        deadline = _monotonic() + timeout
+        deadline = self.monotonic() + timeout
         while True:
             state, applied = self._attempt_outcome(entity_id, command, kwargs)
             if state == "gone":
                 return None, None
             if state is not None:
                 return state, applied
-            if _monotonic() >= deadline:
+            if self.monotonic() >= deadline:
                 return None, None
-            await _commit_pause()
+            await self.sleep(_COMMIT_POLL_SECONDS)
 
+    @writes
     async def _send_control(self, entity_id, command, **kwargs):
         """Publish a control write once and let the hub's ack confirm it.
 
@@ -3519,7 +4097,7 @@ class GatewayMQTT(ComponentBase):
             await self.publish_command(command, **kwargs)
             return
 
-        now = _monotonic()
+        now = self.monotonic()
         with self._command_lock:
             entry = self._pending_commands.get(entity_id)
             same = entry is not None and entry["command"] == command and entry["kwargs"] == kwargs
@@ -3616,7 +4194,7 @@ class GatewayMQTT(ComponentBase):
                 # Another send in this attempt already applied the value: only forget this id
                 entry["command_ids"].remove(command_id)
                 entry["attempt_ids"].remove(command_id)
-                entry["sent_at"] = _monotonic()  # still a refusal: the window runs from it
+                entry["sent_at"] = self.monotonic()  # still a refusal: the window runs from it
             elif drop_replay:
                 del self._pending_commands[entity_id]
             else:
@@ -3630,7 +4208,7 @@ class GatewayMQTT(ComponentBase):
                 if ok:
                     entry["applied"] = ack.get("applied")  # e.g. {"recorded": true} from an EMS that is off
                 if not ok:
-                    entry["sent_at"] = _monotonic()  # the window runs from the latest refusal
+                    entry["sent_at"] = self.monotonic()  # the window runs from the latest refusal
                     # Another unit refused an id whose ok updated the cache (in this attempt or an
                     # earlier one): that update overstated what was applied, so put back the last
                     # telemetry until the next status arrives
@@ -3756,7 +4334,7 @@ class GatewayMQTT(ComponentBase):
         if self.mqtt_token_expires_at == -1:
             return
 
-        if self.mqtt_token_expires_at and self.mqtt_token_expires_at > 0 and not self.token_needs_refresh(self.mqtt_token_expires_at):
+        if self.mqtt_token_expires_at and self.mqtt_token_expires_at > 0 and not self.token_needs_refresh(self.mqtt_token_expires_at, now=self.wall_time()):
             return
 
         await self._do_token_refresh()
@@ -3783,14 +4361,24 @@ class GatewayMQTT(ComponentBase):
         if not self._is_auth_failure(error):
             return False
         self.log("Info: GatewayMQTT: Broker rejected auth — refreshing MQTT token before reconnect")
-        return await self._do_token_refresh()
+        return await self._do_token_refresh(reason="mqtt_auth_rejected")
 
-    def _apply_refresh_response(self, data):
-        """Apply an oauth-refresh JSON reply to the in-memory token. Returns success."""
+    def _apply_refresh_response(self, data, rejected_token=None):
+        """Apply an oauth-refresh JSON reply to the in-memory token. Returns success.
+
+        rejected_token is the token the broker just refused, when the refresh was forced by that; a
+        reply carrying the same token is not a refresh and is reported as a failure (GH#6284).
+        """
         if not data.get("success"):
             self.log(f"Warn: GatewayMQTT: Token refresh failed: {data.get('error', 'unknown')}")
             return False
 
+        if rejected_token and data["access_token"] == rejected_token:
+            backoff = self._back_off_same_token()
+            self.log(f"Warn: GatewayMQTT: Token refresh after an auth rejection returned the same token the broker refused, next refresh in {backoff}s")
+            return False
+
+        unchanged = data["access_token"] == self.mqtt_token
         self.mqtt_token = data["access_token"]
         if data.get("expires_at"):
             try:
@@ -3801,27 +4389,63 @@ class GatewayMQTT(ComponentBase):
                     self.mqtt_token_expires_at = dt.timestamp()
             except (ValueError, AttributeError):
                 self.mqtt_token_expires_at = 0
-        self.log("Info: GatewayMQTT: MQTT token refreshed")
+        if unchanged:
+            backoff = self._back_off_same_token()
+            self.log(f"Info: GatewayMQTT: Token refresh returned the token already held, next refresh in {backoff}s")
+        else:
+            self._same_token_count = 0
+            self._token_refresh_after = 0
+            self.log("Info: GatewayMQTT: MQTT token refreshed")
         return True
 
-    async def _do_token_refresh(self):
+    def _back_off_same_token(self):
+        """Hold off the next token refresh after a reply carrying the token already held (GH#6284); returns the wait in seconds."""
+        self._same_token_count += 1
+        backoff = min(_SAME_TOKEN_REFRESH_BACKOFF * (2 ** (self._same_token_count - 1)), _SAME_TOKEN_REFRESH_BACKOFF_MAX)
+        self._token_refresh_after = self.wall_time() + backoff
+        return backoff
+
+    def _same_token_backoff_active(self, now):
+        """True while the last refresh handed back the token already held and that token has not expired yet."""
+        return now < self._token_refresh_after and self.mqtt_token_expires_at > now
+
+    async def _do_token_refresh(self, reason=None):
         """Refresh the MQTT JWT via the oauth-refresh edge function, unconditionally.
 
         Shared by the proactive near-expiry check and the auth-failure reconnect
-        path. The refresh token is held server-side in instance secrets. Returns
-        True if a new access token was obtained and applied.
+        path. The refresh token is held server-side in instance secrets. reason is
+        set when the broker rejected the token, so the request asks for a forced
+        refresh and a reply with the same token counts as a failure. Returns True
+        if a new access token was obtained and applied.
         """
         if not HAS_AIOHTTP:
             return False
+        from oauth_mixin import refresh_hook_kwargs  # here, not at module top: oauth_mixin needs aiohttp, which this module treats as optional
 
         if self._refresh_in_progress:
             return False
 
+        if self._same_token_backoff_active(self.wall_time()):
+            # Both callers land here: the proactive near-expiry check every cycle and the reconnect loop's forced refresh
+            if reason:
+                self.log(f"Warn: GatewayMQTT: the last token refresh returned the token already held, not asking again for {int(self._token_refresh_after - self.wall_time())}s")
+            return False
+
         self._refresh_in_progress = True
+        rejected_token = self.mqtt_token if reason else None
         try:
+            instance_id = self.args.get("user_id", "") if isinstance(self.args, dict) else ""
+
+            refresh_provider = getattr(getattr(self, "base", None), "oauth_refresh_provider", None)
+            if refresh_provider is not None:
+                data = await refresh_provider(instance_id, "predbat_gateway", "", **refresh_hook_kwargs(refresh_provider, reason))
+                if data is None:
+                    self.log("Warn: GatewayMQTT: Token refresh provider returned no answer")
+                    return False
+                return self._apply_refresh_response(data, rejected_token=rejected_token)
+
             supabase_url = os.environ.get("SUPABASE_URL", "")
             supabase_key = os.environ.get("SUPABASE_KEY", "")
-            instance_id = self.args.get("user_id", "") if isinstance(self.args, dict) else ""
 
             if not supabase_url or not supabase_key or not instance_id:
                 self.log("Warn: GatewayMQTT: Token refresh skipped — missing env vars or instance_id")
@@ -3836,11 +4460,14 @@ class GatewayMQTT(ComponentBase):
                 "instance_id": instance_id,
                 "provider": "predbat_gateway",
             }
+            if reason:
+                payload["force"] = True
+                payload["reason"] = reason
 
             self.log("Info: GatewayMQTT: Refreshing MQTT token")
 
             timeout = aiohttp.ClientTimeout(total=30)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with self.http_session(timeout=timeout) as session:
                 async with session.post(url, headers=headers, json=payload) as response:
                     if response.status != 200:
                         self.log(f"Warn: GatewayMQTT: Token refresh HTTP {response.status}")
@@ -3848,7 +4475,7 @@ class GatewayMQTT(ComponentBase):
 
                     data = await response.json()
 
-            return self._apply_refresh_response(data)
+            return self._apply_refresh_response(data, rejected_token=rejected_token)
 
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             self.log(f"Warn: GatewayMQTT: Token refresh network error: {e}")
@@ -3921,19 +4548,20 @@ class GatewayMQTT(ComponentBase):
             return "UTC0"
 
     @staticmethod
-    def build_execution_plan(entries, plan_version, timezone):
+    def build_execution_plan(entries, plan_version, timezone, timestamp=None):
         """Build protobuf ExecutionPlan from a list of plan entry dicts.
 
         Args:
             entries: List of dicts with keys matching PlanEntry fields.
             plan_version: Monotonic version number.
             timezone: IANA timezone string (e.g. "Europe/London") — converted to POSIX format internally.
+            timestamp: Epoch seconds to stamp the plan with (the component passes its wall clock); the system clock when None.
 
         Returns:
             Serialized protobuf bytes.
         """
         plan = pb.ExecutionPlan()
-        plan.timestamp = int(time.time())
+        plan.timestamp = int(time.time() if timestamp is None else timestamp)
         plan.plan_version = plan_version
         plan.timezone = GatewayMQTT.iana_to_posix_tz(timezone)
 
@@ -3976,16 +4604,17 @@ class GatewayMQTT(ComponentBase):
             return 0
 
     @staticmethod
-    def token_needs_refresh(exp_epoch):
+    def token_needs_refresh(exp_epoch, now=None):
         """Check if token should be refreshed (1 hour before expiry).
 
         Args:
             exp_epoch: Unix timestamp of token expiry.
+            now: Current epoch seconds (the component passes its wall clock); the system clock when None.
 
         Returns:
             True if token expires within 1 hour.
         """
-        return (exp_epoch - int(time.time())) < 3600
+        return (exp_epoch - int(time.time() if now is None else now)) < 3600
 
     @staticmethod
     def build_command(command, **kwargs):

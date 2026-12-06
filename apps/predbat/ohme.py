@@ -26,8 +26,9 @@ import time
 from typing import Dict, List, Union
 from datetime import timedelta, timezone
 from const import TIME_FORMAT_HA, DISPATCH_SOURCE_CHARGER_SCHEDULE
-from component_base import ComponentBase
-from car_charger_control import CarChargerControl, parse_control_setting
+from component_base import ComponentBase, new_http_session, writes
+from coordinator import car_record, charger_record
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from predbat_metrics import record_api_call
 
 GOOGLE_API_KEY = "AIzaSyC8ZeZngm33tpOXLpbXeKfwtyZ1WrkbdBY"  # cspell:disable-line
@@ -63,6 +64,7 @@ ohme_attribute_table = {
 # Ohme's own energy figure cannot be used for this
 ENERGY_TODAY_ENTITY = "sensor.predbat_ohme_energy_today"
 POWER_WATTS_ENTITY = "sensor.predbat_ohme_power_watts"
+BATTERY_PERCENT_ENTITY = "sensor.predbat_ohme_battery_percent"
 # The charge session's slots, published in the shape of Octopus Intelligent dispatches
 SLOT_ACTIVE_ENTITY = "binary_sensor.predbat_ohme_slot_active"
 
@@ -96,7 +98,7 @@ CHARGER_DISCOVERY_ENTITY_SPEC = {
 # octopus_ready_time/octopus_charge_limit to, and are published unconditionally by publish_data()
 # regardless of whether Intelligent wiring is actually in use.
 CAR_DISCOVERY_ENTITY_SPEC = {
-    "car_charging_soc": {"entity_id": "sensor.predbat_ohme_battery_percent", "domain": "sensor", "access": "r"},
+    "car_charging_soc": {"entity_id": BATTERY_PERCENT_ENTITY, "domain": "sensor", "access": "r"},
     "octopus_intelligent_slot": {"entity_id": SLOT_ACTIVE_ENTITY, "domain": "binary_sensor", "access": "r"},
     "octopus_ready_time": {"entity_id": "select.predbat_ohme_target_time", "domain": "select", "access": "rw"},
     "octopus_charge_limit": {"entity_id": "number.predbat_ohme_target_percent", "domain": "number", "access": "rw"},
@@ -210,6 +212,10 @@ class ChargerStatus(Enum):
 CONNECTED_STATUSES = (ChargerStatus.PENDING_APPROVAL, ChargerStatus.CHARGING, ChargerStatus.PLUGGED_IN, ChargerStatus.PAUSED)
 
 
+# The statuses in which an Ohme draws nothing, so a force hold needs to send it nothing
+OHME_FORCE_STOPPED = (ChargerStatus.PAUSED, ChargerStatus.UNPLUGGED, ChargerStatus.FINISHED)
+
+
 class ChargerMode(Enum):
     """Charger mode enum."""
 
@@ -235,7 +241,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         """Initialise the Ohme API component"""
         self.email = email
         self.password = password
-        self.client = OhmeApiClient(email, password, self.log)
+        self.client = OhmeApiClient(email, password, self.log, self.http_session)
         self.queued_events = []
         self.ohme_automatic = ohme_automatic
         # Tri-state: True/False force the Intelligent wiring on or off, None auto-detects it
@@ -346,10 +352,14 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         # "first or ..."), so the entities this reports against already exist by the time it runs.
         self.refresh_discovery()
 
-        if self.charger_control_active and (seconds % CONTROL_INTERVAL_SECONDS) == 0:
-            self.charger_control_publish_guest("ohme")
+        # With ohme_control off - Octopus driving the charger - only a hold for a slot cancelled for an export runs
+        if (seconds % CONTROL_INTERVAL_SECONDS) == 0 and (self.charger_control_active or self.charger_control_force_tick_wanted()):
             try:
-                await self.charger_control_tick(self.now_utc_exact)
+                if self.charger_control_active:
+                    self.charger_control_publish_guest("ohme")
+                    await self.charger_control_tick(self.now_utc_exact)
+                else:
+                    await self.charger_control_force_tick(self.now_utc_exact)
             except ApiException as exc:
                 # Ohme can refuse a command for reasons Predbat cannot see - the car unplugged since
                 # it was paused, say. Monitoring still worked, so this is a warning rather than a failed
@@ -435,6 +445,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         if saved.get("max_charge_started"):
             self.control_max_charge_started = True
 
+    @writes
     async def charger_control_send(self, client, charge, car_n):
         """Max charge inside a planned window, paused outside one."""
         if charge:
@@ -448,6 +459,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             self.log("Info: Ohme API: Outside the charge plan, pausing the charger")
             await client.async_pause_charge()
 
+    @writes
     async def charger_control_release_one(self, client, charge):
         """Hand the charger back to Ohme's own smart schedule."""
         self.log("Info: Ohme API: Releasing the charger back to Ohme")
@@ -463,6 +475,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             self.log("Info: Ohme API: Restored the charger target to {}%".format(self.control_saved_target))
             self.control_saved_target = None
 
+    @writes
     async def charger_control_hand_to_octopus(self, client, charge):
         """Hand the charger to Octopus without starting a charge.
 
@@ -479,6 +492,62 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             self.control_saved_target = None
         if not charge:
             await client.async_resume_charge()
+
+    def force_status(self, client):
+        """The charger's status for a force hold, or ChargerControlDeferred when there is no charge session to read it from."""
+        try:
+            return client.status
+        except (KeyError, TypeError):
+            raise ChargerControlDeferred()
+
+    def charger_control_can_force_hold(self, client):
+        """Can the Ohme be force-held off for a slot cancelled for an export: with ohme_automatic, which registers it as car 0.
+
+        Without it the Ohme may be wired to another car by hand, so a slot cancelled for car 0 could hold off the
+        charger another car is on.
+        """
+        return bool(self.ohme_automatic)
+
+    @writes
+    async def charger_control_force_pause(self, client, saved):
+        """Take one step towards stopping a force-held Ohme: record whether it was already paused, then pause it.
+
+        The first call only records that, so it is saved before the pause goes out and the hand-back resumes only a
+        pause the hold sent - one the user made in the Ohme app stays. Nothing is sent to a charger already paused,
+        unplugged or finished. One with no session read is left for the next cycle.
+        """
+        status = self.force_status(client)
+        if not isinstance(saved, dict) or "was_paused" not in saved:
+            return {"was_paused": status is ChargerStatus.PAUSED}
+        if status not in OHME_FORCE_STOPPED:
+            self.log("Info: Ohme API: pausing the charger for a hold for an export")
+            await client.async_pause_charge()
+        return saved
+
+    def charger_control_force_stopped(self, client, saved):
+        """Is a force-held Ohme confirmed stopped: paused, unplugged or finished. Unknown is not stopped."""
+        try:
+            return client.status in OHME_FORCE_STOPPED
+        except (KeyError, TypeError):
+            return False
+
+    @writes
+    async def charger_control_force_resume(self, client, saved):
+        """Take one step towards handing back a force-held Ohme: resume it, only if the hold paused it and it is still paused."""
+        if saved.get("was_paused") is not False:
+            return
+        if self.force_status(client) is ChargerStatus.PAUSED:
+            self.log("Info: Ohme API: resuming the charger after its hold for an export")
+            await client.async_resume_charge()
+
+    async def charger_control_force_handed_back(self, client, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or the charger no longer paused. Unknown is not confirmed."""
+        if saved.get("was_paused") is not False:
+            return True
+        try:
+            return client.status is not ChargerStatus.PAUSED
+        except (KeyError, TypeError):
+            return False
 
     def octopus_intelligent_wanted(self):
         """
@@ -698,6 +767,21 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.charger_slots_blocked = None
         return True
 
+    def user_car_soc_configured(self):
+        """
+        Has the user set car 0's car_charging_soc to a sensor of their own, rather than leaving it to Ohme.
+
+        Ohme only ever registers car 0. Its entry does not count when it is unset, or is a template's
+        regex that matched nothing (fetch.car_arg_configured), or names an Ohme sensor - Predbat's own,
+        set here on a previous run or written into apps.yaml by hand, or one left over from the Home
+        Assistant Ohme integration, which this component replaces.
+        """
+        if not self.car_arg_configured("car_charging_soc", 0):
+            return False
+        value = self.get_arg("car_charging_soc", default=None, indirect=False)
+        entry = value[0] if isinstance(value, list) else value
+        return not (isinstance(entry, str) and entry.split(".")[-1].startswith(("predbat_ohme_", "ohme_")))
+
     async def automatic_config(self):
         """
         Register the Ohme charger with Predbat as a car.
@@ -711,7 +795,15 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.set_arg("car_charging_planned", ["binary_sensor.predbat_ohme_connected"])
         # The connected sensor above turns off once a charge finishes, so whether the cable is in is its own sensor
         self.set_arg("car_charging_plugged", ["binary_sensor.predbat_ohme_plugged"])
-        self.set_arg("car_charging_soc", ["sensor.predbat_ohme_battery_percent"])
+        # Ohme only knows the SoC of a car it has an API link to, and reads 0 otherwise, so a car
+        # SoC sensor the user set in apps.yaml for car 0 (from the car's own integration) is kept (#6475).
+        # Otherwise Ohme's sensor goes in car 0's place, keeping any entries the user gave other cars
+        if self.user_car_soc_configured():
+            self.set_arg_auto("car_charging_soc", [BATTERY_PERCENT_ENTITY], overwrite=False)
+        else:
+            existing = self.get_arg("car_charging_soc", default=None, indirect=False)
+            others = existing[1:] if isinstance(existing, list) else []
+            self.set_arg("car_charging_soc", [BATTERY_PERCENT_ENTITY] + others)
         # Whether the car is drawing power, which Octopus Intelligent slot confirmation and the battery hold
         # for the car both read - a power sensor counts as charging from CAR_CHARGING_NOW_POWER_W. Bound
         # whoever owns car_charging_energy below, as it is the Ohme charger drawing the power either way.
@@ -898,7 +990,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         exactly the kind of fabricated record the catalogue design forbids - ratings is therefore
         never populated at all rather than populated with a guess.
 
-        The car record is a stub - device_id "ohme:{serial}:car", info.stub true - unless the Ohme
+        The car record is a stub - device_id "ohme:{serial}:car", flags ["stub"] - unless the Ohme
         account reports a current vehicle (self.client._cars, via _discovery_vehicle()), which this
         component discards today. When one is known, the record instead carries a genuine identity:
         device_id "ohme:{vehicle id}" with make/model in info. This is the one place a charger
@@ -936,29 +1028,26 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         if device_model:
             charger_info["model"] = device_model
 
-        charger = {
-            "device_id": charger_device_id,
-            "hardware_ids": {"serial": serial},
-            "info": charger_info,
-            "serves_cars": [car_device_id],
-            "entities": self.discovery_entities(CHARGER_DISCOVERY_ENTITY_SPEC),
-        }
+        charger = charger_record(
+            charger_device_id,
+            serves_cars=[car_device_id],
+            hardware_ids={"serial": serial},
+            info=charger_info,
+            entities=self.discovery_entities(CHARGER_DISCOVERY_ENTITY_SPEC),
+        )
 
-        if vehicle_id:
-            car_info = {}
-            if make:
-                car_info["make"] = make
-            if model:
-                car_info["model"] = model
-        else:
-            car_info = {"stub": True}
-
-        car = {
-            "device_id": car_device_id,
-            "charged_by": charger_device_id,
-            "info": car_info,
-            "entities": self.discovery_entities(CAR_DISCOVERY_ENTITY_SPEC),
-        }
+        car_info = {}
+        if make:
+            car_info["make"] = make
+        if model:
+            car_info["model"] = model
+        car = car_record(
+            car_device_id,
+            charged_by=charger_device_id,
+            flags=None if vehicle_id else ["stub"],
+            info=car_info,
+            entities=self.discovery_entities(CAR_DISCOVERY_ENTITY_SPEC),
+        )
 
         return {"automatic": self.ohme_automatic, "chargers": [charger], "cars": [car]}
 
@@ -1159,6 +1248,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
         self.queued_events.append((self.switch_event_handler, entity_id, service))
 
     # event handlers
+    @writes
     async def select_event_handler(self, entity_id, value):
         """
         Select event
@@ -1171,6 +1261,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
             else:
                 self.log(f"Warn: Ohme API: Invalid target time value: {value}")
 
+    @writes
     async def number_event_handler(self, entity_id, value):
         """
         Number event
@@ -1195,6 +1286,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
                 self.log(f"Info: Ohme API: Set preconditioning length to {int(value)} mins")
                 await self.client.async_set_target(pre_condition_length=int(value))
 
+    @writes
     async def switch_event_handler(self, entity_id, service):
         """
         Switch event
@@ -1218,7 +1310,7 @@ class OhmeAPI(ComponentBase, CarChargerControl):
 class OhmeApiClient:
     """API client for Ohme EV chargers."""
 
-    def __init__(self, email: str, password: str, log):
+    def __init__(self, email: str, password: str, log, session_factory=None):
         if email is None or password is None:
             raise AuthException("Credentials not provided")
 
@@ -1226,6 +1318,8 @@ class OhmeApiClient:
         self.email = email
         self._password = password
         self.log = log
+        # Called for every HTTP session; the owning component passes its http_session
+        self._session_factory = session_factory or new_http_session
 
         # Charger and its capabilities
         self.device_info: dict[str, Any] = {}
@@ -1264,7 +1358,7 @@ class OhmeApiClient:
     async def async_login(self) -> bool:
         """Refresh the user auth token from the stored credentials."""
         if self._session is None:
-            self._session = aiohttp.ClientSession()
+            self._session = self._session_factory()
             self._close_session = True
 
         async with asyncio.timeout(self._timeout):
@@ -1296,7 +1390,7 @@ class OhmeApiClient:
             return True
 
         if self._session is None:
-            self._session = aiohttp.ClientSession()
+            self._session = self._session_factory()
             self._close_session = True
 
         async with asyncio.timeout(self._timeout):
@@ -1344,7 +1438,7 @@ class OhmeApiClient:
         await self._async_refresh_session()
 
         if self._session is None:
-            self._session = aiohttp.ClientSession()
+            self._session = self._session_factory()
             self._close_session = True
 
         async with asyncio.timeout(self._timeout):
@@ -1729,9 +1823,7 @@ class OhmeApiClient:
 
 
 # Exceptions
-class ApiException(Exception):
-    ...
+class ApiException(Exception): ...
 
 
-class AuthException(ApiException):
-    ...
+class AuthException(ApiException): ...

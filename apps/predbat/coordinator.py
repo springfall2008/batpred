@@ -8,8 +8,14 @@
 Components report inverters, chargers, cars, meters, forecast providers and flexibility
 programmes as plain dicts during their first successful run. The coordinator validates,
 assembles and redacts them into a catalogue published in the debug YAML dump, so real user
-topologies can be read. Nothing here allocates anything or writes to self.args - see
-docs/superpowers/specs/2026-09-10-discovery-catalogue-design.md.
+topologies can be read - see docs/superpowers/specs/2026-09-10-discovery-catalogue-design.md.
+
+The coordinator also configures the inverters of components that opt in (allow_automatic()): configure()
+builds per-slot bindings from their reports and replays them into args. bindings.py makes every decision
+about slots and values; this module holds the state, the triggers and the orchestration. Until a component
+opts in nothing here writes to args - see docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md.
+The one site-wide setting it sets for every component whose report is automatic, opted in or not, is the
+inverter_hybrid switch (apply_hybrid()) - see docs/superpowers/specs/2026-11-14-discovery-site-settings-design.md.
 
 Safety comes from typed containers rather than from enumerating every field: a record is a
 few structural fields plus containers that each declare what they accept and what happens
@@ -17,16 +23,97 @@ to them when shared. A container taking only numbers cannot leak a name or a cre
 however the catalogue grows, so components add facts freely by choosing a container.
 """
 
-import hashlib
+import asyncio
+import copy
 import re
-import secrets
+import string
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+from bindings import BINDING_SETTINGS, COMPACT_SETTINGS, SUMMED_SETTINGS, build_bindings, replay_bindings, slot_map, slot_value
 from utils import is_secret_key
 
 SCHEMA_VERSION = 2
+
+# Settings indexed by slot, so a whole-value write to one can be traced to the slots whose entry changed
+SLOT_INDEXED_SETTINGS = (BINDING_SETTINGS - set(COMPACT_SETTINGS)) | {"inverter_type"}
+
+# The args the first pass keeps a copy of: every binding setting and inverter_type (see Coordinator.configure())
+BASELINE_SETTINGS = BINDING_SETTINGS | {"inverter_type"}
+
+# Marks a setting that was absent from args before a pass wrote it, so a failed pass can delete it again
+_ABSENT = object()
+
+
+def _unresolved(value):
+    """Whether an args value is a re: pattern that was not resolved to an entity."""
+    return isinstance(value, str) and value.startswith("re:")
+
+
+def _template_fields(value):
+    """The arg names a {name} template string refers to, or None when value is not a template format() can parse."""
+    if not isinstance(value, str) or "{" not in value:
+        return None
+    try:
+        fields = [field for _, field, _, _ in string.Formatter().parse(value) if field is not None]
+    except ValueError:
+        return None
+    return [re.split(r"[.\[]", field, maxsplit=1)[0] for field in fields]
+
+
+def expand_template(raw, resolved, args):
+    """
+    One args entry with its {name} template expanded: `resolved` (the entry as get_arg reads it) when raw is a template, otherwise raw.
+
+    Only a template is replaced, so an entry with no template is copied exactly as args hold it. A template stays as raw when
+    it did not expand to a string (get_arg gives the default for an unknown name), or when it names an arg that is still an
+    unresolved re: pattern: expanding then gives a string with the pattern inside, which names no entity and, written back,
+    would stay wrong after the pattern resolves. Kept raw, Predbat still expands it each time it reads the entry.
+    """
+    fields = _template_fields(raw)
+    if fields is None or not isinstance(resolved, str):
+        return raw
+    if any(_unresolved(args.get(field)) for field in fields):
+        return raw
+    return resolved
+
+
+def _expanded(raw, resolved, args):
+    """An args value with expand_template() applied entry by entry; a list resolved to a different length (a +[...] join) is left raw."""
+    if isinstance(raw, (list, tuple)):
+        if not isinstance(resolved, (list, tuple)) or len(resolved) != len(raw):
+            return raw
+        return [expand_template(entry, got, args) for entry, got in zip(raw, resolved)]
+    return expand_template(raw, resolved, args)
+
+
+def capture_baseline(args, read=None):
+    """A deep copy of args' BASELINE_SETTINGS with {name} templates expanded, an unresolved re: pattern counting as unset.
+
+    read(setting) gives the setting as get_arg reads it, with templates such as the GE templates' {geserial} expanded:
+    args keep the raw template and Predbat expands it only on a read, so a raw copy names no serial and a templated
+    manual slot could never be taken over. expand_template() decides, entry by entry, where the expanded value is used;
+    an entry with no template is copied as it is, read is called only for a setting that holds one, and with read None
+    (or a read that gives None) nothing is expanded.
+
+    In a list the pattern becomes None, so every other entry keeps its position; a scalar pattern drops the
+    key. A pattern can still be unresolved when the first pass runs, before finalize_config(), and copied as it
+    is it would later be written back as though it were an entity - nor can it name a serial.
+    """
+    baseline = {}
+    for setting in sorted(BASELINE_SETTINGS):
+        if setting not in args:
+            continue
+        value = args[setting]
+        if read is not None and (_template_fields(value) is not None or (isinstance(value, (list, tuple)) and any(_template_fields(entry) is not None for entry in value))):
+            value = _expanded(value, read(setting), args)
+        if isinstance(value, (list, tuple)):
+            baseline[setting] = [None if _unresolved(entry) else copy.deepcopy(entry) for entry in value]
+        elif not _unresolved(value):
+            baseline[setting] = copy.deepcopy(value)
+    return baseline
+
 
 MAX_STRING = 64
 VOCAB_RE = re.compile(r"^[a-z0-9_]{1,32}$")
@@ -45,6 +132,16 @@ CAPABILITY_KEYS = (
     "charge_control_immediate",
     "target_soc_used_for_discharge",
 )
+
+# Behaviour fields added to INVERTER_DEF after the record vocabulary was written, each with the value
+# inverter.py uses when a row leaves it out. A record may state one, but leaving it out is not a gap:
+# the field takes base's value, or this default - the rate_step_percent_of_capacity pattern. Only the
+# rows that need one (EnphaseCloud and TESLA set reserve_above_soc_charges_from_grid, TESLA alone sets
+# reserve_full_only_above_80, SIG alone sets reserve_via_discharge_rate) have to state it.
+OPTIONAL_CAPABILITY_DEFAULTS = {"reserve_above_soc_charges_from_grid": False, "reserve_full_only_above_80": False, "reserve_via_discharge_rate": False, "min_export_minutes": 5}
+
+# Capabilities stated as a whole number of minutes rather than True/False - TESLA alone sets min_export_minutes (GH#6434)
+CAPABILITY_MINUTE_KEYS = frozenset({"min_export_minutes"})
 
 # INVERTER_DEF presence flags -> the settings that must be bound to a real rw entity for the flag to be
 # True. inverter.py creates a dummy entity for exactly these settings when the flag is False
@@ -69,8 +166,18 @@ NOT_APPLICABLE_DEFAULTS = {
 
 ACCESS_VALUES = ("rw", "r")
 
+# Structural fields that must be a bool: anything else is dropped and logged rather than kept as a number or string
+BOOL_STRUCTURAL = {"inverters": ("hybrid", "online")}
+
+# How a component reaches an inverter: its own connection on the local network, or a vendor's cloud. When two components
+# report the same inverter the coordinator configures it from one of them, local before cloud (bindings.build_bindings())
+CONNECTION_VALUES = ("local", "cloud")
+
+# How old a component's data for a device may be and still count as online
+ONLINE_MAX_AGE = timedelta(minutes=10)
+
 SECTION_SPEC = {
-    "inverters": {"structural": ("device_id", "inverter_type", "control", "composition", "measures_meter", "serials"), "sub_records": ()},
+    "inverters": {"structural": ("device_id", "inverter_type", "control", "composition", "measures_meter", "serials", "hybrid", "connection", "online"), "sub_records": ()},
     "chargers": {"structural": ("device_id", "serves_cars"), "sub_records": ()},
     "cars": {"structural": ("device_id", "charged_by"), "sub_records": ()},
     "meters": {"structural": ("device_id", "direction"), "sub_records": ("tariff",)},
@@ -113,13 +220,28 @@ def _clean_token(value):
 
 
 def _clean_scalar(value):
-    """Any scalar, for account_ids - the container pseudonymises whatever it holds, so its type is open."""
-    return value if isinstance(value, (str, int, float, bool)) else None
+    """Any scalar, for account_ids - an identifier may be a string or a number - with strings held to MAX_STRING.
+
+    The cap is the container's value-side backstop: identifiers are published as reported, and the
+    credential check is by key name only, so a blob pasted under an innocent key (a token, say) is
+    dropped here like an over-long info string. Every real identifier fits - an MPAN, an account
+    number, a 36-character UUID.
+    """
+    if isinstance(value, str):
+        return value if len(value) <= MAX_STRING else None
+    return value if isinstance(value, (int, float, bool)) else None
 
 
 def _clean_bool(value):
     """A True/False fact, or None. Numbers are refused: 1 is not a capability statement."""
     return value if isinstance(value, bool) else None
+
+
+def _clean_minutes(value):
+    """A positive whole number of minutes, or None. Bools are refused: True is not a duration."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
 
 
 def _clean_descriptor_value(value):
@@ -207,586 +329,145 @@ def _clean_descriptor(value):
     return kept
 
 
-# container name -> (redaction class, value cleaner applied per key)
+def _clean_extra_descriptors(value):
+    """An extra_entities value: a non-empty list of entity descriptors (_clean_descriptor, entity_id only), or None.
+
+    Each entry names one more entity to count in a summed setting (a meter this inverter reads beside its own), so a
+    value stand-in adds nothing and is refused. Any entry that fails refuses the whole list rather than keeping part of
+    it: a half-valid list would count part of a meter.
+    """
+    if not isinstance(value, list) or not value:
+        return None
+    cleaned = []
+    for entry in value:
+        descriptor = _clean_descriptor(entry)
+        if descriptor is None or "entity_id" not in descriptor:
+            return None
+        cleaned.append(descriptor)
+    return cleaned
+
+
+# container name -> value cleaner applied per key. Every container is published as reported: identifiers
+# are not secret (maintainer decision, 2 Nov 2026), so there is no pseudonymised class any more - see Redactor.
 CONTAINER_SPEC = {
-    "hardware_ids": ("clear", _clean_string),
-    "account_ids": ("pseudonym", _clean_scalar),
-    "info": ("clear", _clean_string),
-    "ratings": ("clear", _clean_number),
-    "coverage": ("clear", _clean_measure_or_tokens),
-    "entities": ("clear", _clean_descriptor),
-    "capabilities": ("clear", _clean_bool),
+    "hardware_ids": _clean_string,
+    "account_ids": _clean_scalar,
+    "info": _clean_string,
+    "ratings": _clean_number,
+    "coverage": _clean_measure_or_tokens,
+    "entities": _clean_descriptor,
+    "extra_entities": _clean_extra_descriptors,
+    "capabilities": _clean_bool,
 }
 
 # Containers whose keys are a closed set - anything else is dropped and logged
-CONTAINER_KEYS = {"capabilities": CAPABILITY_KEYS}
+CONTAINER_KEYS = {"capabilities": CAPABILITY_KEYS + tuple(OPTIONAL_CAPABILITY_DEFAULTS), "extra_entities": SUMMED_SETTINGS}
 
-# Container name sets derived from CONTAINER_SPEC's own class tags rather than hardcoded, so a
-# container added there later is redacted correctly with nothing extra to keep in sync - a
-# hardcoded tuple here already went stale once, when entities moved into CONTAINER_SPEC as a
-# clear container and a copy of the old tuple would have kept quietly skipping it.
-CLEAR_CONTAINERS = tuple(name for name, (redaction_class, _) in CONTAINER_SPEC.items() if redaction_class == "clear")
-PSEUDONYM_CONTAINERS = tuple(name for name, (redaction_class, _) in CONTAINER_SPEC.items() if redaction_class == "pseudonym")
-
-# Key names _substitute_key must never rewrite, however coincidentally a component's account_ids
-# value equals one of them: Predbat's own document structure (section names, container names, the
-# two fleet-wide keys), not user data, so an exact-match rewrite here would make the whole section
-# or container silently vanish from the published catalogue rather than merely hide one value.
-PROTECTED_KEY_NAMES = frozenset(SECTION_SPEC) | frozenset(CONTAINER_SPEC) | {"components", "observations"}
-
-# A clear-container value shaped like an identifier rather than a measurement, once separators a
-# component might have used to format one are stripped: unanchored so it matches an identifier
-# embedded in a longer string ("MPAN 1234567890123"), not only a value that is nothing else.
-# str() of a misfiled float ("1234567890123.0") still trips it, since the "." is one of the
-# stripped separators, so casting an API number through float() cannot launder it. Underscore and
-# comma are included alongside whitespace/hyphen/slash/dot - grouping digits with "_" (a Python-
-# style numeric literal) or "," (thousands separators) reads identically to a human as the same
-# identifier and was verified, in an adversarial pass, to otherwise slip through untouched.
-DIGIT_RUN_RE = re.compile(r"\d{10,}")
-SEPARATOR_RE = re.compile(r"[\s\-/.,_]")
-
-# Field names that name a location fact by themselves, regardless of what their value looks like.
-# A latitude/longitude pair cannot be recognised from one value in isolation - a plausible
-# latitude and an ordinary rating overlap in numeric range - so this checks what the field is
-# called instead of what it contains.
-LOCATION_KEY_NAMES = frozenset({"lat", "latitude", "lon", "lng", "longitude", "postcode", "post_code"})
+# An email address anywhere in a string: the one kind of personal data the published catalogue withholds
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+")
+EMAIL_PLACEHOLDER = "<email>"
 
 
 class Redactor:
-    """Applies the catalogue's redaction classes to an assembled document.
+    """Removes email addresses from an assembled catalogue - the only thing the published document withholds.
 
-    Pseudonymises everything in a pseudonym container (account_ids today) and anything
-    cross-linking to it, substitutes those originals wherever else they appear (entity ids and
-    dict keys included), and defensively pseudonymises identifier-shaped values misfiled into a
-    clear container or used as a container key - including one nested inside a descriptor dict
-    or a token list, not just a container's top-level scalars. Two asymmetries keep this from
-    over-reaching: substring replacement is reserved for genuine identifiers (never a whole dict
-    key, which is rewritten by exact match only - see _substitute_key), and a value inside
-    hardware_ids is only shape-flagged when it is nothing BUT digits, since a letter-prefixed
-    vendor serial with a long digit tail is that container's entire declared purpose.
+    Identifiers are not secret (maintainer decision, 2 Nov 2026): hardware serials, account, site,
+    plant and system ids, charger ids and location are all published exactly as the components
+    reported them. Replacing them with tokens broke the records for the very reader they exist for - a
+    tokenised entity id is a dead end for anything that re-binds configuration from a record - and
+    an identifier shape guard kept mistaking ordinary values (a Sigenergy system-id slug, a firmware
+    build hash) for misfiled ones.
 
-    A hardware serial is not secret, so a serial a record declares - hardware_ids.serial or an
-    entry in the structural serials list - is clear wherever it appears as a whole token, however
-    many digits it has (Solis, Deye and Sunsynk serials are nothing but digits): in hardware_ids,
-    in a device_id built from it, in a duplicate_serial observation. See _collect_serials.
+    Credentials never get this far: validation refuses any field whose name reads as one
+    (is_secret_key), in every container. What is left to withhold is an email address a component
+    put into a value or a dict key - a login identifier in a device_id, say - which this replaces
+    with EMAIL_PLACEHOLDER wherever it appears.
     """
 
-    # Minimum length of an original before it is substituted inside other strings; below this a
-    # substring replacement would corrupt unrelated text more often than it would hide anything.
-    # Applied to whole-string matches too, so a one- or two-character coincidence cannot trigger
-    # a false-positive rewrite of unrelated data.
-    MIN_SUBSTITUTE = 6
-
-    def __init__(self, salt, log=None, warned=None):
-        """Hold the installation salt, an optional logger for misfiled values, and the set of
-        warnings already logged - owned by the caller so a warning is logged once per process
-        rather than on every redaction (every debug dump and publish)."""
-        self.salt = salt
-        self.log = log
-        self.warned = warned if warned is not None else set()
-        # Shape-guard hits, held until the walk is done - see _flush_warnings
-        self._pending_warnings = []
-        # device_id of the record being walked, so a warning is deduplicated per record rather
-        # than per field - see _flush_warnings
-        self._record_device_id = None
-        # Every variant of an account identifier noted from a pseudonym container or an
-        # identity-derived device_id: a guard hit wholly explained by one of these is the
-        # redaction working as designed, not a misfiling, so it is not warned about
-        self._identity_variants = set()
-        self.originals = {}
-        # Subset of self.originals eligible for substring replacement inside a VALUE (never a
-        # dict key - see _substitute_key) - true identifiers: account_ids values, an
-        # identity-derived device_id (one whose record also carries account_ids - see _walk), and
-        # anything the shape or key guard catches. A device_id with no account_ids alongside it is
-        # never noted at all, so an ordinary word used as one (e.g. "charger") cannot corrupt
-        # unrelated text it happens to share a substring with.
-        self.substring_ok = set()
-        self._substring_order = []
-        # Whole-token patterns for every serial the document's records declare - see _collect_serials
-        self._serial_patterns = []
-
-    def token(self, value):
-        """The stable pseudonym for one value under this installation's salt."""
-        digest = hashlib.sha256((self.salt + str(value)).encode("utf-8")).hexdigest()
-        return "#" + digest[:8]
-
-    def _note(self, value, substring=False, identity=False):
-        """Record an original so it can later be swapped for its token wherever it appears.
-
-        Builds the FULL variant set (see _numeric_variants/_identifier_variants) before minting
-        anything, then reuses whichever token, if any, a previous _note() call already assigned to
-        one of those variants - only minting a fresh token when none of them has been seen before.
-        Without this, the same identifier noted twice in different textual forms (a string MPAN
-        then its float echo; "AB-12CD34" then "ab_12cd34") derived its token from whichever form
-        happened to be handed to THIS call and blindly overwrote any mapping an earlier call had
-        already made for a shared variant - two calls for one real-world identifier then produced
-        two different, order-dependent tokens, defeating the stability a maintainer relies on to
-        correlate records within one dump and across successive dumps from the same installation.
-
-        Registers every numeric variant of the value (see _numeric_variants) and every
-        case-folded / separator-swapped variant (see _identifier_variants), composed together -
-        every combination of the two axes - so an identifier noted once resolves to the same
-        token however a component later echoes it: as a string, an int, a float, upper- or
-        lower-cased, or with "-" and "_" interchanged. That last pair matters because
-        get_entity_name()-style helpers commonly lower-case an identifier and swap "-" for "_"
-        when folding it into an entity id, producing a DIFFERENT string from the noted original -
-        one neither the exact-match nor the substring pass would otherwise ever match.
-        substring=True additionally makes every one of those variants eligible for substring
-        replacement inside a VALUE (never a dict key - see _substitute_key); otherwise each is
-        only ever matched by whole-string equality. Registering a variant here unconditionally,
-        even one shorter than MIN_SUBSTITUTE, is safe: nothing is ever matched against it below
-        that floor - see _exact_match/_substitute_text. identity=True marks the value as an account
-        identifier reported where one belongs - see _flush_warnings.
-        """
-        text = str(value)
-        variants = {text} | self._numeric_variants(text)
-        for variant in list(variants):
-            variants |= self._identifier_variants(variant)
-        existing = next((self.originals[variant] for variant in variants if variant in self.originals), None)
-        token = existing if existing is not None else self.token(text)
-        for variant in variants:
-            self.originals[variant] = token
-            if substring:
-                self.substring_ok.add(variant)
-            if identity:
-                self._identity_variants.add(variant)
-        return token
-
-    def _identifier_variants(self, text):
-        """Every case-folded / separator-swapped form of `text` a component might embed it under.
-
-        A helper shaped like Octopus's get_entity_name() - and Solcast's own entity naming embeds
-        a site id the same way - lower-cases an identifier and replaces "-" with "_" when folding
-        it into an entity id, so "A-1234ABCD" becomes "a_1234abcd": a string that is neither equal
-        to, nor contains as a literal substring, the noted original. Both fold directions are
-        registered, not just lower-casing: the canonical original noted first can itself be
-        lower-case (an entity_id, say), and a component elsewhere echoes an UPPER-cased form of the
-        same identifier (a account number as a user typed it) - folding down alone would leave that
-        upper-cased echo unmatched, since it is a case OTHER than the one that got registered.
-        Registering the lower-cased form, the upper-cased form, both separator directions and every
-        combination of the two axes closes that gap once, in shared code, rather than as a
-        per-component workaround.
-        """
-        variants = {text, text.lower(), text.upper()}
-        for source in list(variants):
-            variants.add(source.replace("-", "_"))
-            variants.add(source.replace("_", "-"))
-        return variants
-
-    def _numeric_variants(self, text):
-        """Every textual form representing the same integral value as `text`.
-
-        An identifier can be reported as a string, an int or a float depending on where a
-        component got it from ("123456" in account_ids, 123456.0 echoed in a ratings field), and
-        the exact-match substitution pass has to catch it whichever form it turns up in elsewhere
-        - a bare digit string and its "X.0" float repr must map to the same token in BOTH
-        directions, or the pair leaks each other's raw form right next to the one that got
-        tokenised.
-        """
-        variants = {text}
-        sign, body = ("-", text[1:]) if text.startswith("-") else ("", text)
-        if body.isdigit():
-            variants.add(sign + body + ".0")
-        elif body.endswith(".0") and body[:-2].isdigit():
-            variants.add(sign + body[:-2])
-        return variants
-
-    @staticmethod
-    def _declared_serials(record):
-        """The serials one record declares for itself: hardware_ids.serial and every entry in serials."""
-        declared = set()
-        hardware_ids = record.get("hardware_ids")
-        if isinstance(hardware_ids, dict) and hardware_ids.get("serial") not in (None, ""):
-            declared.add(str(hardware_ids["serial"]))
-        serials = record.get("serials")
-        if isinstance(serials, list):
-            declared |= {str(serial) for serial in serials if serial not in (None, "")}
-        return declared
-
-    def _collect_serials(self, node):
-        """Every serial any record in the document declares, anywhere in it.
-
-        Collected before the walk so the shape guard can leave a serial readable wherever it
-        turns up - a device_id built from it, the duplicate_serial observation that names it -
-        not only inside the record that declared it.
-        """
-        found = set()
-        if isinstance(node, dict):
-            found |= self._declared_serials(node)
-            for value in node.values():
-                found |= self._collect_serials(value)
-        elif isinstance(node, list):
-            for entry in node:
-                found |= self._collect_serials(entry)
-        return found
-
-    def _strip_serials(self, text):
-        """`text` with every declared serial removed where it stands as a whole token.
-
-        Whole-token only - bounded by a non-alphanumeric character or the string's ends, matched
-        case-insensitively as entity ids fold case - so "solis:1031260253072197" and
-        "sensor.predbat_solis_1031260253072197_soc" lose the serial, but a short serial that
-        happens to sit inside a longer number does not split that number's digit run and let a
-        misfiled MPAN through.
-        """
-        for pattern in self._serial_patterns:
-            text = pattern.sub("", text)
-        return text
-
-    def _pseudonym_values(self, node):
-        """Every value held in a pseudonym container (account_ids) anywhere in this record."""
-        values = set()
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in PSEUDONYM_CONTAINERS and isinstance(value, dict):
-                    values |= {str(entry) for entry in value.values()}
-                else:
-                    values |= self._pseudonym_values(value)
-        elif isinstance(node, list):
-            for entry in node:
-                values |= self._pseudonym_values(entry)
-        return values
-
-    @staticmethod
-    def _whole_token(text):
-        """A case-insensitive pattern matching `text` only where it stands as a whole token.
-
-        Bounded by a non-alphanumeric character or the string's ends, so "2306178123" is found in
-        "deye:2306178123" and "sensor.predbat_solis_2306178123_soc" but not inside "inv98765432".
-        """
-        return re.compile(r"(?<![0-9A-Za-z]){}(?![0-9A-Za-z])".format(re.escape(text)), re.IGNORECASE)
-
-    def _serial_derived(self, record):
-        """Whether a record's device_id is built from its own serial rather than from an account identifier.
-
-        True only when a serial the record declares stands in the device_id as a whole token and
-        none of the record's own pseudonym values does - whole tokens both ways, as the shape
-        guard matches serials (see _strip_serials). A serial merely sitting inside a longer token
-        is coincidence, not construction; and an account id counts however short it is, since one
-        under MIN_SUBSTITUTE is not otherwise caught by the substring pass. Deye's "deye:{serial}"
-        beside a station id in account_ids is serial-derived; Octopus's "octopus:{mpan}" declares
-        no serial and a device_id that embeds an account id does, so both stay identity-derived
-        exactly as before.
-        """
-        device_id = record["device_id"]
-        if not any(self._whole_token(serial).search(device_id) for serial in self._declared_serials(record)):
-            return False
-        return not any(self._whole_token(value).search(device_id) for value in self._pseudonym_values(record) if value)
-
-    def _misfiled(self, value, strict_numeric=False):
-        """Whether a value looks like an identifier rather than a measurement, a vendor code, or ordinary text.
-
-        A NUMERIC value is judged on its INTEGER PART's digit count, not its stringified repr: a
-        genuine measurement computed as a float (an efficiency, a percentage, a unit conversion)
-        can easily carry ten-plus digits after the decimal point - str(1/3) is
-        "0.3333333333333" - and judging the whole repr would flag every one of those as a
-        misfiled identifier, silently turning a number into a string for every consumer of a
-        numbers-only container. int(1234567890123.0) is still 1234567890123, so a genuinely
-        misfiled float identifier is still caught. A STRING keeps the separator-stripped
-        digit-run search.
-
-        strict_numeric additionally requires a string to be nothing BUT digits before it counts -
-        used only inside hardware_ids, where a letter-prefixed serial with a long digit tail (the
-        industry-standard shape: "HV2160123456") is that container's entire declared purpose, not
-        a misfiling; a BARE all-digit string there is still genuinely suspicious, since an MPAN
-        misfiled where a serial belongs looks exactly like one.
-
-        A serial some record declares is never a misfiling: it is removed (as a whole token - see
-        _strip_serials) before any of the above is judged, so a declared all-digit serial and a
-        device_id built from one stay readable while anything left beside them is still checked.
-        """
-        if isinstance(value, bool):
-            return False
-        if isinstance(value, (int, float)):
-            try:
-                integer_part = abs(int(value))
-            except (ValueError, OverflowError):
-                return False
-            if not self._strip_serials(str(integer_part)):
-                return False
-            return len(str(integer_part)) >= 10
-        text = self._strip_serials(str(value))
-        if "@" in text:
-            return True
-        stripped = SEPARATOR_RE.sub("", text)
-        if strict_numeric:
-            return len(stripped) >= 10 and stripped.isdigit()
-        return bool(DIGIT_RUN_RE.search(stripped))
-
-    def _is_location_key(self, name):
-        """Whether a field name itself names a location fact, independent of its value's shape."""
-        if not name:
-            return False
-        return name.rsplit(".", 1)[-1].lower() in LOCATION_KEY_NAMES
-
-    def _guard_scalar(self, container, name, value):
-        """Pseudonymise one scalar value if it looks misfiled or sits under a location-named field, logging where it was found."""
-        strict_numeric = container == "hardware_ids"
-        location = self._is_location_key(name)
-        if not (location or self._misfiled(value, strict_numeric=strict_numeric)):
-            return value
-        label = container if container == name else "{}.{}".format(container, name)
-        message = "Warn: Coordinator: {} looks like an identifier in a clear container - pseudonymised".format(label)
-        # A location-named field is flagged by its name, whatever the value, so it is always warned about
-        self._pending_warnings.append((message, None if location else value, strict_numeric, self._record_device_id))
-        return self._note(value, substring=True)
-
-    def _guard_value(self, container, name, value):
-        """Shape-guard one clear-container value, recursing through nested dicts and lists to reach every scalar.
-
-        Most clear containers (hardware_ids, info, ratings, coverage) hold a flat dict of
-        scalars, so guarding the top-level value would be enough for those. entities is the
-        exception every future reporter populates: its values are descriptor dicts (entity_id,
-        unit, min, max, options, ...), so a scalar-only guard would stringify a whole dict and
-        never match a shape pattern - an identifier misfiled into descriptor["max"] or
-        descriptor["unit"] would then reach the published catalogue untouched. Recursing into
-        dict and list values closes that gap for every present and future descriptor-shaped
-        container, not just entities.
-        """
-        if isinstance(value, dict):
-            return {key: self._guard_value(container, "{}.{}".format(name, key), entry) for key, entry in value.items()}
-        if isinstance(value, list):
-            return [self._guard_value(container, name, entry) for entry in value]
-        return self._guard_scalar(container, name, value)
-
-    def _guard_key(self, container, name):
-        """A container dict key, pseudonymised if the key text ITSELF looks like a misfiled identifier.
-
-        A component could key its data by a raw identifier-shaped string (hardware_ids keyed by
-        the serial itself, say) rather than only ever putting one in a value; being a dict key
-        rather than a value does not make it any less publishable.
-
-        Logs only the container name, never `name` itself - unlike a field label, the key here IS
-        the value being hidden, so writing it into the log would republish, in Predbat's own log
-        file, exactly what this guard exists to keep out of the debug dump attached to the same
-        public issue. Matches _guard_scalar, which never logs the raw value it pseudonymises either.
-        """
-        strict_numeric = container == "hardware_ids"
-        if not self._misfiled(name, strict_numeric=strict_numeric):
-            return name
-        self._pending_warnings.append(("Warn: Coordinator: {} key looks like an identifier - pseudonymised".format(container), name, strict_numeric, self._record_device_id))
-        return self._note(name, substring=True)
-
-    def _flush_warnings(self):
-        """Log the shape-guard hits that are genuinely misfiled values, each at most once per process.
-
-        Runs after the walk, once every account identifier in the document has been noted, so a
-        hit can be judged against all of them whatever order the records were walked in. A value
-        that stops looking like an identifier once those are removed - Octopus's
-        "octopus:{mpan}" device_id, a programme's cross-link to it, a station id echoed as a
-        number - is the redaction working as designed: it is still pseudonymised, but warning
-        about it on every debug dump is noise, not advice. The message itself never holds the
-        value (see _guard_key), so it is deduplicated on the message plus the pseudonym of the
-        record's device_id: a second record misfiling the same field is a new leak and warns
-        too, while the same record on the next dump does not.
-        """
-        if not self._pending_warnings:
-            return
-        identities = [self._whole_token(identity) for identity in sorted(self._identity_variants, key=len, reverse=True)]
-        for message, value, strict_numeric, device_id in self._pending_warnings:
-            if value is not None and self._explained_by_identity(value, identities, strict_numeric):
-                continue
-            key = (message, None if device_id is None else self.token(device_id))
-            if key in self.warned:
-                continue
-            self.warned.add(key)
-            if self.log:
-                self.log(message)
-        self._pending_warnings = []
-
-    def _explained_by_identity(self, value, identities, strict_numeric):
-        """Whether a shape-guard hit is wholly an account identifier reported where one belongs.
-
-        `identities` are whole-token patterns (see _whole_token), so a short identifier never
-        splits a longer number's digit run and hides a genuine misfiling. A number is judged by
-        its integer part, as _misfiled does, and is only explained when that IS an identifier -
-        a numeric echo - since stripping digits out of it would rewrite it into something else.
-        """
-        if isinstance(value, bool):
-            return False
-        if isinstance(value, (int, float)):
-            try:
-                text = str(abs(int(value)))
-            except (ValueError, OverflowError):
-                return False
-            return any(identity.fullmatch(text) for identity in identities)
-        # Replaced by a non-digit, non-separator placeholder, not removed: removing it would join
-        # the digit runs either side of it into one that looks like an identifier
-        remaining = str(value)
-        for identity in identities:
-            remaining = identity.sub("|", remaining)
-        return not self._misfiled(remaining, strict_numeric=strict_numeric)
-
-    def _embeds_account_id(self, record):
-        """Whether a record's device_id carries one of its own account identifiers as a whole token."""
-        return any(self._whole_token(value).search(record["device_id"]) for value in self._pseudonym_values(record) if value)
-
-    def _has_pseudonym_container(self, node):
-        """Whether a pseudonym container (account_ids) sits anywhere in this record - the record
-        itself, or a nested sub-record (a meter's tariff, say) - not only its own top-level keys.
-
-        _validate_record accepts account_ids inside any sub-record CONTAINER_SPEC recognises, so
-        a component reporting its account identifier one level down (structurally legal even
-        though v1's own reporters put Octopus's account_ids at meter level) must still mark that
-        record's device_id as identity-derived - checking only node's direct keys left such a
-        device_id, and any free-text echo or cross-link pointing at it, published raw.
-        """
-        if isinstance(node, dict):
-            if any(name in node for name in PSEUDONYM_CONTAINERS):
-                return True
-            return any(self._has_pseudonym_container(value) for value in node.values())
-        if isinstance(node, list):
-            return any(self._has_pseudonym_container(entry) for entry in node)
-        return False
-
-    def _walk(self, node, container=None):
-        """Recursively redact a node: pseudonym containers by class, clear containers via the shape guard.
-
-        A record carrying a pseudonym container (account_ids), anywhere in it - see
-        _has_pseudonym_container - also has its own device_id noted as an original, alongside that
-        container's values. Nothing here has to know that "meter" or "measures_meter" are
-        cross-link field names: the later substitution pass rewrites any string equal to (or,
-        since the id is identity-derived, containing) a noted original wherever it appears, so
-        noting the owning record's device_id is what lets a cross-link field resolve to the same
-        token as the record it points to, even when that field merely repeats the device_id rather
-        than embedding the account identifier itself - and what catches the SAME device_id text
-        left in the clear elsewhere in that record (an entity_id, a free-text note) rather than
-        just tokenising the one place it was noted. A device_id with no pseudonym container
-        anywhere in its record is never noted at all, so an ordinary word used as one still cannot
-        corrupt unrelated text it happens to share a substring with. Every scalar reached through
-        the generic else branch - structural fields (device_id, serials, meter, measures_meter,
-        ...) included - is routed through the same shape guard as a clear container's values,
-        since a misfiled identifier does not stop being one just because it landed outside
-        CONTAINER_SPEC.
-        """
-        if isinstance(node, dict):
-            if isinstance(node.get("device_id"), str) and self._has_pseudonym_container(node) and not self._serial_derived(node):
-                self._note(node["device_id"], substring=True, identity=self._embeds_account_id(node))
-            outer_device_id = self._record_device_id
-            if isinstance(node.get("device_id"), str):
-                self._record_device_id = node["device_id"]
-            out = {}
-            for key, value in node.items():
-                if key in PSEUDONYM_CONTAINERS:
-                    out[key] = {self._guard_key(key, name): self._note(entry, substring=True, identity=True) for name, entry in value.items()}
-                elif key in CLEAR_CONTAINERS and isinstance(value, dict):
-                    out[key] = {self._guard_key(key, name): self._guard_value(key, name, entry) for name, entry in value.items()}
-                elif key in VOCAB_CONTAINERS:
-                    # Vocabulary lists are clear too, and a token is free-form enough (digits
-                    # are legal in the pattern) that a misfiled identifier can hide as one.
-                    out[key] = [self._guard_scalar(key, "token", entry) for entry in value]
-                else:
-                    out[key] = self._walk(value, container=key)
-            self._record_device_id = outer_device_id
-            return out
-        if isinstance(node, list):
-            return [self._walk(entry, container=container) for entry in node]
-        if container:
-            return self._guard_scalar(container, container, node)
-        return node
-
-    def _exact_match(self, text):
-        """The token for a noted original if `text` equals it exactly and clears the length floor, else None.
-
-        Exact equality is what lets a device_id with no account_ids alongside it (never
-        substring-eligible - see __init__) resolve nothing at all since it was never noted, what
-        lets a dict key resolve only when it wholly IS a noted original (see _substitute_key), and
-        what catches a non-string scalar echoed verbatim elsewhere (str(node) compared as text) -
-        none of those is a substring-corruption risk, since the entire value is being replaced
-        rather than a fragment of a larger string.
-        """
-        if len(text) >= self.MIN_SUBSTITUTE and text in self.originals:
-            return self.originals[text]
-        return None
-
-    def _substitute_text(self, text):
-        """Replace a VALUE string: an exact match first, then substring-eligible originals, longest first.
-
-        Longest-first matters when one noted original is itself a substring of another (a short
-        MSN inside a longer MPAN): substituting the longer one first replaces it whole, so the
-        shorter original no longer appears as a fragment afterwards. Substituting the shorter one
-        first would splice a token into the middle of the longer identifier and leave the
-        surrounding digits of the longer one exposed on either side. Never called for a dict key -
-        see _substitute_key, which does not do the substring pass at all.
-        """
-        exact = self._exact_match(text)
-        if exact is not None:
-            return exact
-        for original in self._substring_order:
-            if len(original) >= self.MIN_SUBSTITUTE and original in text:
-                text = text.replace(original, self.originals[original])
-        return text
-
-    def _substitute_key(self, key):
-        """Rewrite a dict key by exact match only - never by substring.
-
-        A key drawn from Predbat's own naming - a section name, a container name, a descriptor
-        field a component chose to call something - is short and structural enough that an
-        ordinary account_ids value (nothing stops a component reporting something as mundane as
-        "charge" for an account label) can coincidentally appear as a substring of one:
-        substring-rewriting keys turned exactly that coincidence into an entire published section
-        vanishing from the document. _guard_key (applied earlier, during _walk) is what catches a
-        key that IS ITSELF shaped like a misfiled identifier; this pass only catches a key that
-        happens to equal a noted original in full.
-
-        PROTECTED_KEY_NAMES is checked first for the same reason, one step further: an account_ids
-        value does not even need to be identifier-shaped to collide here, only to equal a structural
-        name byte-for-byte ("chargers", "account_ids", "observations", ...) - exact match alone
-        would still rewrite it away, deleting that whole section or container rather than a value.
-        Excluding Predbat's own structural vocabulary from rewriting closes that regardless of what
-        a component ever reports as an identifier.
-
-        Residual, deliberately accepted: an identifier embedded as a SUBSTRING of a
-        component-chosen key (an entities key like "pv_abcdef123456_today") is not substituted -
-        only whole-key equality is ever rewritten, keys are never substring-matched the way values
-        are (see above). The identifier still appears tokenised in the record's device_id/
-        account_ids, so nothing is lost that could not already be found there.
-        """
-        if key in PROTECTED_KEY_NAMES:
-            return key
-        exact = self._exact_match(key)
-        return exact if exact is not None else key
-
-    def _substitute(self, node):
-        """Replace every noted original wherever it appears: in string values, dict keys, and non-string scalars.
-
-        A dict key is rewritten by _substitute_key (exact match only, never substring - see its
-        docstring); a value string goes through the full exact-then-substring pass. A non-string
-        scalar (an int or float identifier echoed outside its guarded container) is matched by
-        exact equality against every noted numeric variant (see _numeric_variants), since a
-        numeric value cannot meaningfully contain a "substring" of another number the way a
-        longer string can.
-        """
-        if isinstance(node, dict):
-            return {(self._substitute_key(key) if isinstance(key, str) else key): self._substitute(value) for key, value in node.items()}
-        if isinstance(node, list):
-            return [self._substitute(entry) for entry in node]
-        if isinstance(node, str):
-            return self._substitute_text(node)
-        if isinstance(node, (int, float)) and not isinstance(node, bool):
-            return self._exact_match(str(node)) or node
-        return node
-
     def redact(self, catalogue):
-        """Return a redacted copy of an assembled catalogue.
+        """Return a copy of an assembled catalogue with every email address replaced."""
+        return self._walk(catalogue)
 
-        "generated" is restored verbatim afterwards: it is the catalogue's own timestamp, stamped
-        by assemble() itself rather than sourced from any component report, so it can never
-        legitimately hold a cross-link or an embedded identifier - only ever a coincidental digit
-        collision with an unrelated pseudonymised original, which the substitution pass would
-        otherwise be free to corrupt it with.
-        """
-        generated = catalogue.get("generated")
-        # Longest first, so a serial that contains a shorter one is removed whole
-        serials = sorted(self._collect_serials(catalogue), key=len, reverse=True)
-        self._serial_patterns = [self._whole_token(serial) for serial in serials]
-        walked = self._walk(catalogue)
-        self._flush_warnings()
-        self._substring_order = sorted(self.substring_ok, key=len, reverse=True)
-        substituted = self._substitute(walked)
-        if "generated" in catalogue:
-            substituted["generated"] = generated
-        return substituted
+    def _walk(self, node):
+        """Recursively copy a node, scrubbing every string - dict keys included."""
+        if isinstance(node, dict):
+            return {self._scrub(key) if isinstance(key, str) else key: self._walk(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [self._walk(entry) for entry in node]
+        if isinstance(node, str):
+            return self._scrub(node)
+        return node
+
+    @staticmethod
+    def _scrub(text):
+        """`text` with each email address in it replaced by EMAIL_PLACEHOLDER."""
+        return EMAIL_RE.sub(EMAIL_PLACEHOLDER, text)
+
+
+# The apps.yaml setting that overrides the inverter_hybrid rule (see Coordinator.hybrid_override()). Not inverter_hybrid
+# itself: that is the Predbat switch's own CONFIG_ITEM, whose value get_arg() returns ahead of apps.yaml
+HYBRID_OVERRIDE_KEY = "inverter_hybrid_override"
+HYBRID_OVERRIDE_TRUE = ("true", "on", "yes", "enable", "enabled")
+HYBRID_OVERRIDE_FALSE = ("false", "off", "no", "disable", "disabled")
+# Strings that mean "not set" - YAML reads a bare None as the string "None"
+HYBRID_OVERRIDE_UNSET = ("", "none", "null")
+
+
+def hybrid_override_unset(value):
+    """Whether an inverter_hybrid_override value or list entry means "not set": None, or an empty, "None" or "null" string."""
+    return value is None or (isinstance(value, str) and value.strip().lower() in HYBRID_OVERRIDE_UNSET)
+
+
+def hybrid_override_bool(value):
+    """True or False for a boolean, or a string that spells one (true/false, on/off, yes/no, enable(d)/disable(d)); None for anything else."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in HYBRID_OVERRIDE_TRUE:
+            return True
+        if word in HYBRID_OVERRIDE_FALSE:
+            return False
+    return None
+
+
+def remembered_hybrid(report, previous):
+    """The hybrid memory for one source after it files report: device_id -> last bool, from previous (that source's memory before).
+
+    A record carrying a bool hybrid gives that value; a record without one keeps its device's previous value, if any;
+    a device that is not in this report is dropped, so a removed inverter no longer counts.
+    """
+    known = {}
+    for record in report.get("inverters", []):
+        device_id = record.get("device_id")
+        if not isinstance(device_id, str):
+            continue
+        if isinstance(record.get("hybrid"), bool):
+            known[device_id] = record["hybrid"]
+        elif isinstance(previous.get(device_id), bool):
+            known[device_id] = previous[device_id]
+    return known
+
+
+def standby_line(entry, bindings):
+    """The Info line for one bindings["standby"] entry: which source configures the device instead, and why."""
+    active = next((slot for slot in bindings.get("inverters", []) if slot.get("slot") == entry.get("shadows")), {})
+    shared = sorted(set(entry.get("serials") or []) & set(active.get("serials") or []))
+    serial = shared[0] if shared else (entry.get("serials") or [entry.get("device_id")])[0]
+    # Serials are compared casefolded; the line gives the one the standby record reported, in its own case
+    serial = (entry.get("serial_names") or {}).get(serial, serial)
+    slot = "-" if entry.get("shadows") is None else entry["shadows"]
+    if entry.get("source") == entry.get("active_source"):
+        # One component reporting a device both on its own and behind its EMS or Gateway: the EMS or Gateway drives it
+        return "Coordinator: inverter slot {}: {} is reported by {} on its own and behind its {} - configured through the {}".format(slot, serial, entry["source"], entry.get("active_composition") or "gateway", entry.get("active_composition") or "gateway")
+    # A record that gives no composition is a direct one (inverter_record() leaves an unset field out)
+    if (entry.get("composition") or "direct") == (entry.get("active_composition") or "direct"):
+        return "Coordinator: inverter slot {}: {} is reported by {} ({}) and {} ({}) - configured from {}".format(
+            slot, serial, entry["active_source"], active.get("connection") or "-", entry["source"], entry.get("connection") or "-", entry["active_source"]
+        )
+    return "Coordinator: inverter slot {}: {} is reported by {} as {} but by {} as {} - configured from {}, {} cannot drive it as {} yet".format(
+        slot, serial, entry["source"], entry.get("composition") or "direct", entry["active_source"], entry["active_composition"], entry["active_source"], entry["source"], entry["active_composition"]
+    )
 
 
 class Coordinator:
@@ -794,6 +475,12 @@ class Coordinator:
 
     Thread-safe: components report from their own threads while assembly runs on the main
     thread at startup.
+
+    Two locks, always taken in this order and never the other way round: configure_lock (an RLock,
+    held for a whole configure() pass - build, replay and check) and then lock (held only briefly, to
+    read or replace the stored reports and opt-ins). report() and allow_automatic() release lock before
+    they call configure(), so a component thread reporting while another thread is part way through a
+    pass waits for that pass to finish and then runs its own.
     """
 
     def __init__(self, base):
@@ -801,6 +488,25 @@ class Coordinator:
         self.base = base
         self.log = base.log
         self.lock = threading.Lock()
+        self.configure_lock = threading.RLock()
+        # Automatic configuration: component name -> its allow_automatic() options, the last bindings
+        # built (None before the first pass) and their device_id -> slot map
+        self.automatic = {}
+        self.bindings = None
+        self.slot_map = {}
+        # capture_baseline() of the live args on the first pass, before anything was replayed: the serials are
+        # scanned in it, and its SUMMED_SETTINGS stand in for the snapshot's raw entries (see configure())
+        self.args_baseline = None
+        # The snapshot's ge_cloud_serial as the first pass expanded it (slot 0's serial, see _configure_pass())
+        self.ge_cloud_serial_baseline = None
+        self.warned = set()
+        # Info lines already logged by _note_once(), so a pass repeating the same situation stays quiet
+        self.noted = set()
+        # The inverter_hybrid value apply_hybrid() last scheduled a write of, until the setting holds it (None: nothing pending)
+        self.hybrid_pending = None
+        # The last bool each reported inverter record gave for hybrid, by component name then device_id: a record whose
+        # hybrid goes missing keeps its last value while its source still reports it (see hybrid_decision())
+        self.hybrid_known = {}
         self.reports = {}
         # UTC ISO-8601 timestamp of the last report(), by component name - surfaced as
         # "reported_at" for a status "ok" component in _component_status(). Kept apart from
@@ -812,18 +518,419 @@ class Coordinator:
         # (see catalogue()'s docstring for why a frozen snapshot missed every report filed after
         # the original startup-barrier assemble() call).
         self.assembled = None
-        self.salt = None
-        # Redaction warnings already logged - see Redactor._flush_warnings
-        self.redaction_warned = set()
 
     def report(self, component_name, report):
-        """Validate and store one component's discovery report, replacing any previous one."""
+        """Validate and store one component's discovery report, replacing any previous one; a changed report re-runs configure() (opted in) and apply_hybrid() (always)."""
         cleaned = validate_report(report, component_name, self.log)
         with self.lock:
+            changed = self.reports.get(component_name) != cleaned
             self.reports[component_name] = cleaned
+            self.hybrid_known[component_name] = remembered_hybrid(cleaned, self.hybrid_known.get(component_name, {}))
             self.reported_at[component_name] = datetime.now(timezone.utc).isoformat()
+            opted_in = component_name in self.automatic
         counts = ", ".join("{} {}".format(len(cleaned.get(section, [])), section) for section in SECTION_SPEC if cleaned.get(section))
         self.log("Coordinator: {} reported {}".format(component_name, counts or "nothing"))
+        # Outside lock: configure() takes configure_lock first and lock only briefly inside it
+        if opted_in and changed:
+            self.configure()
+        # Every changed report, opted in or not: the hybrid rule is site-wide and does not depend on slot configuration
+        if changed:
+            self.apply_hybrid()
+
+    def allow_automatic(self, component_name, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
+        """Opt a component in to automatic configuration by the coordinator; returns True, as the coordinator will configure it.
+
+        The options are stored under the component's name and a pass runs at once. skip_settings are left exactly
+        as args hold them; keep_user_settings yield to an apps.yaml value at the slot; include_pv_only lets records
+        with no inverter_type contribute pv_power and pv_today. A per-inverter setting a slot's record does not bind keeps
+        the user's own value there (bindings._fill_user_fallbacks()), except reset_settings, which are cleared whatever
+        apps.yaml gives.
+        """
+        options = {
+            "skip_settings": frozenset(skip_settings or ()),
+            "keep_user_settings": frozenset(keep_user_settings or ()),
+            "include_pv_only": bool(include_pv_only),
+            "reset_settings": frozenset(reset_settings or ()),
+        }
+        with self.lock:
+            self.automatic[component_name] = options
+        self.configure()
+        return True
+
+    def configure(self):
+        """One automatic configuration pass: build the bindings, replay what differs into args, then check. Never raises.
+
+        A no-op until a component has opted in (allow_automatic()). Runs on whichever thread triggered it, under configure_lock for the whole pass. A pass
+        with nothing new writes nothing and logs nothing.
+
+        The first pass keeps a baseline: a copy of the live binding settings and inverter_type, before anything is
+        replayed, with {name} templates expanded as get_arg reads them (capture_baseline()). Every pass scans it for a manual slot's serials - replay rewrites the live entries at
+        every slot it takes over or clears, so a scan of live args would let such a slot come back on the next pass -
+        and hands bindings.py the snapshot with the baseline's SUMMED_SETTINGS in place of its own, since
+        args_from_apps_yaml is taken before Predbat resolves re: patterns.
+
+        A failure is logged as a warning and the writes the pass had already made are undone, so args are as they
+        were before it; the bindings stay as the last good pass left them. Every call ends with apply_hybrid(), even
+        with nothing opted in, so the startup passes apply an inverter_hybrid_override on a site with no report.
+        """
+        with self.lock:
+            opted_in = bool(self.automatic)
+        if not opted_in:
+            self.apply_hybrid()
+            return
+        with self.configure_lock:
+            before = {}
+            try:
+                self._configure_pass(before)
+            except Exception as e:
+                self.log("Warn: Coordinator: automatic configuration failed: {}".format(e))
+                self._undo(before)
+        self.apply_hybrid()
+
+    def inverter_records(self, source):
+        """A deep copy of one source's validated inverter records, in report order; [] when it has not reported."""
+        with self.lock:
+            report = self.reports.get(source) or {}
+            return copy.deepcopy(report.get("inverters", []))
+
+    def hybrid_override(self):
+        """inverter_hybrid_override from apps.yaml: None when unset, True or False, or a list by inverter slot of True, False or None.
+
+        Read through get_arg() under its own name - never inverter_hybrid, whose CONFIG_ITEM (the switch) get_arg()
+        answers first. A boolean string (on, off, yes, no and the like) counts as the boolean, and None, "None", "null"
+        or an empty string as not set. A value that is neither
+        a boolean nor a list is ignored, and so is a list entry that is not a boolean or None (it becomes None), each
+        with one Warn line naming the key.
+        """
+        raw = self.base.get_arg(HYBRID_OVERRIDE_KEY, None)
+        if hybrid_override_unset(raw):
+            return None
+        if isinstance(raw, (list, tuple)):
+            entries = []
+            for index, entry in enumerate(raw):
+                value = hybrid_override_bool(entry)
+                if value is None and not hybrid_override_unset(entry):
+                    self._warn_once("{}[{}] in apps.yaml is {!r}, not true, false or None - ignored".format(HYBRID_OVERRIDE_KEY, index, entry))
+                entries.append(value)
+            return entries
+        value = hybrid_override_bool(raw)
+        if value is None:
+            self._warn_once("{} in apps.yaml is {!r}, not true, false or a list of them - ignored".format(HYBRID_OVERRIDE_KEY, raw))
+        return value
+
+    def hybrid_decision(self):
+        """The site's inverter_hybrid value and what decides it: _hybrid_decide() without its single-override flag."""
+        value, deciders, _single = self._hybrid_decide()
+        return value, deciders
+
+    def _hybrid_decide(self):
+        """(value, deciders, single): the site's inverter_hybrid value from inverter_hybrid_override and the stored reports.
+
+        A single inverter_hybrid_override (True or False) decides alone: (value, ["inverter_hybrid_override in
+        apps.yaml"], True), and the records are not read. Otherwise single is False and the value comes from the records,
+        with a list override's True/False entry i standing in for slot i: it replaces the verdict of the discovered
+        record bound there, or for a manual slot counts as that inverter's verdict, named "inverter_hybrid_override[i]",
+        whether or not any component is automatic. A free slot, or one past the slots, takes nothing. With no bindings
+        (no component opted in) the manual slots are the apps.yaml inverters, 0 to num_inverters - 1.
+
+        Of the records, only reports whose automatic is true count (a component the user has not asked to configure automatically
+        does not change Predbat's settings), and only their driven records (with an inverter_type; PV-only records do
+        not count). A record's value is its hybrid, or when that is missing the last bool the same device gave in an
+        earlier report from the same source (hybrid_known): a component that loses the value on one reply does not
+        flip the switch, while a device that has left its source's report is forgotten. Any verdict False -> False,
+        decided by those device_ids (and override entries); otherwise any True -> True; otherwise (None, []), which
+        leaves the switch alone. Reports are read in component-name order, records in report order, then the list
+        override's entries in slot order.
+        """
+        override = self.hybrid_override()
+        if isinstance(override, bool):
+            return override, ["{} in apps.yaml".format(HYBRID_OVERRIDE_KEY)], True
+        slot_overrides = {index: value for index, value in enumerate(override or []) if isinstance(value, bool)}
+        with self.lock:
+            reports = [(self.reports[name], dict(self.hybrid_known.get(name, {}))) for name in sorted(self.reports)]
+            bindings = self.bindings
+        slots = slot_map(bindings)
+        found = {False: [], True: []}
+        for report, known in reports:
+            if not report.get("automatic"):
+                continue
+            for record in report.get("inverters", []):
+                if not (isinstance(record.get("inverter_type"), str) and record["inverter_type"].strip()):
+                    continue
+                if slots.get(record.get("device_id")) in slot_overrides:
+                    continue
+                value = record.get("hybrid") if isinstance(record.get("hybrid"), bool) else known.get(record.get("device_id"))
+                if isinstance(value, bool):
+                    found[value].append(record["device_id"])
+        if slot_overrides:
+            if bindings is not None:
+                occupied = {index for index, entry in enumerate(bindings.get("inverters", [])) if entry.get("origin") in ("manual", "discovered")}
+            else:
+                try:
+                    occupied = set(range(int(self.base.get_arg("num_inverters", 1))))
+                except (TypeError, ValueError):
+                    occupied = {0}
+            for index in sorted(slot_overrides):
+                if index in occupied:
+                    found[slot_overrides[index]].append("{}[{}]".format(HYBRID_OVERRIDE_KEY, index))
+        for value in (False, True):
+            if found[value]:
+                return value, found[value], False
+        return None, [], False
+
+    def apply_hybrid(self):
+        """Set Predbat's inverter_hybrid switch from hybrid_decision() when it differs from the setting and from a write still pending. Never raises.
+
+        Does nothing until the base has an HA interface (ha_interface is None until the HA component starts). The
+        write goes through ha_interface.set_state_external() - the path a component uses, which changes the setting the
+        planner reads - and is scheduled, never awaited here (see _schedule_hybrid_write()). The value is held as pending
+        while the write is in flight - until it completes, or the setting is seen to equal it - so a second changed report
+        before the write lands does not send it again, while a user's later change is corrected on the next one.
+        """
+        base = self.base
+        if base.ha_interface is None:
+            return
+        scheduled = None
+        try:
+            value, device_ids, single = self._hybrid_decide()
+            current = base.get_arg("inverter_hybrid", True)
+            with self.lock:
+                if self.hybrid_pending is not None and current == self.hybrid_pending:
+                    self.hybrid_pending = None
+                if value is None or value == current or value == self.hybrid_pending:
+                    return
+                self.hybrid_pending = value
+                scheduled = value
+            if single:
+                reason = "{}"
+            elif value:
+                reason = "{} reports it is a hybrid inverter" if len(device_ids) == 1 else "{} report they are hybrid inverters"
+            else:
+                reason = "{} reports it is not a hybrid inverter" if len(device_ids) == 1 else "{} report they are not hybrid inverters"
+            self.log("Coordinator: inverter_hybrid set {} - {}".format("on" if value else "off", reason.format(", ".join(device_ids))))
+            self._schedule_hybrid_write("switch.{}_inverter_hybrid".format(base.prefix), value)
+        except Exception as e:
+            self._hybrid_write_failed(e, scheduled)
+
+    def _hybrid_write_done(self, value):
+        """A write of value has completed: it is no longer pending, unless a newer write has replaced it."""
+        with self.lock:
+            if self.hybrid_pending is not None and self.hybrid_pending == value:
+                self.hybrid_pending = None
+
+    def _hybrid_write_failed(self, error, value):
+        """Log a failed inverter_hybrid write of value and drop it from pending (only if still the pending one), so a later changed report tries again."""
+        self._hybrid_write_done(value)
+        self.log("Warn: Coordinator: could not set inverter_hybrid: {}".format(error))
+
+    def _schedule_hybrid_write(self, entity_id, value):
+        """Run set_state_external(entity_id, value) without awaiting it here.
+
+        The coordinator runs on whichever thread reported: a component's, inside that component's running event loop,
+        or the main thread, inside Predbat's loop - which sleeps between timer ticks and so cannot be relied on to run
+        a task handed to it. With a loop running in this thread the write therefore goes to a thread of its own:
+        base.create_task() (hass.py: a new thread running the coroutine to completion with its own loop, as every
+        component is started), or a plain thread on a base without one (the command-line harness). With no loop running
+        in this thread (the harness, the unit tests) it runs to completion here on a private loop, which leaves the
+        thread's own event loop setting alone.
+        """
+
+        async def write():
+            """The write, its failure logged rather than raised; either way it is no longer pending once it completes."""
+            try:
+                await self.base.ha_interface.set_state_external(entity_id, value)
+            except Exception as e:
+                self._hybrid_write_failed(e, value)
+                return
+            self._hybrid_write_done(value)
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            try:
+                loop.run_until_complete(write())
+            finally:
+                loop.close()
+            return
+        coro = write()
+        try:
+            create_task = getattr(self.base, "create_task", None)
+            if callable(create_task):
+                create_task(coro, name="coordinator_inverter_hybrid")
+            else:
+                threading.Thread(target=asyncio.run, args=(coro,), name="coordinator_inverter_hybrid").start()
+        except Exception:
+            coro.close()
+            raise
+
+    def _configure_pass(self, before):
+        """The body of configure(): build, replay, then log and check what changed. `before` collects each written setting's prior value."""
+        snapshot = self.base.args_from_apps_yaml
+        args = self.base.args
+        if self.args_baseline is None:
+            self.args_baseline = capture_baseline(args, self._read_arg)
+            # ge_cloud_serial names slot 0's inverter, and the templates write it as {geserial} too. Expanded once, with the
+            # baseline, so a template that cannot resolve is logged once rather than on every pass; nothing writes it back to args
+            serial = snapshot.get("ge_cloud_serial")
+            self.ge_cloud_serial_baseline = expand_template(serial, self._read_arg("ge_cloud_serial"), args) if _template_fields(serial) is not None else serial
+        baseline = copy.deepcopy(self.args_baseline)
+        apps_yaml = {key: value for key, value in snapshot.items() if key not in SUMMED_SETTINGS}
+        apps_yaml.update({setting: baseline[setting] for setting in SUMMED_SETTINGS if setting in baseline})
+        if "ge_cloud_serial" in apps_yaml:
+            apps_yaml["ge_cloud_serial"] = self.ge_cloud_serial_baseline
+
+        with self.lock:
+            automatic = dict(self.automatic)
+            reports = dict(self.reports)
+        # A component that opted in but has filed no report yet is left out: build_bindings keeps an absent source's
+        # slots, and would otherwise warn that it reported no inverter before it had reported anything
+        sources = [dict(automatic[name], name=name, records=list(reports[name].get("inverters", []))) for name in sorted(automatic) if name in reports]
+
+        bindings, warnings = build_bindings(apps_yaml, args, sources, self.bindings, scan_args=baseline)
+        for warning in warnings:
+            self._warn_once(warning)
+        written = replay_bindings(bindings, apps_yaml, args, self._recording_set_arg(before))
+        changed_slots = self._changed_slots(written, before, bindings)
+        self.bindings = bindings
+        self.slot_map = slot_map(bindings)
+        # Committed: from here on a failure leaves this pass's writes in place, matching the bindings just stored
+        before.clear()
+        # Every pass, not only one that wrote: a record can go on standby without changing what is bound
+        for entry in bindings.get("standby", []):
+            self._note_once(standby_line(entry, bindings))
+        # Every pass, not only one that wrote: a component not opted in never triggers a pass, so one that reports
+        # after the opted-in components are configured is only seen here; _warn_once keeps a repeat silent
+        self._warn_unconverted(reports, automatic)
+        if not written:
+            return
+
+        for index in sorted(changed_slots):
+            entry = bindings["inverters"][index]
+            self.log("Coordinator: inverter slot {} configured from {} ({})".format(index, entry["source"], entry["device_id"]))
+        self._check(written, bindings, sources)
+
+    def _read_arg(self, setting):
+        """setting as the base's get_arg reads it with {name} templates expanded: no HA lookup (indirect off), no API override; None when that read fails."""
+        try:
+            return self.base.get_arg(setting, indirect=False, can_override=False)
+        except Exception:
+            return None
+
+    def _note_once(self, text):
+        """Log an Info line the first time its text is seen in this coordinator's life."""
+        if text not in self.noted:
+            self.noted.add(text)
+            self.log(text)
+
+    def standby_records(self, source):
+        """A deep copy of one source's standby entries from the last automatic configuration pass ([] before any pass)."""
+        with self.lock:
+            entries = (self.bindings or {}).get("standby", [])
+            return copy.deepcopy([entry for entry in entries if entry.get("source") == source])
+
+    def _warn_once(self, text):
+        """Log a warning the first time its text is seen in this coordinator's life; passes repeat them while the situation lasts."""
+        if text not in self.warned:
+            self.warned.add(text)
+            self.log("Warn: Coordinator: " + text)
+
+    def _recording_set_arg(self, before):
+        """base.set_arg, recording each setting's value before this pass first writes it into `before`."""
+        args = self.base.args
+        set_arg = self.base.set_arg
+
+        def record(arg, value, index=None):
+            """Note arg's prior value once, then write through to base.set_arg."""
+            if arg not in before:
+                before[arg] = copy.deepcopy(args[arg]) if arg in args else _ABSENT
+            if index is None:
+                set_arg(arg, value)
+            else:
+                set_arg(arg, value, index=index)
+
+        return record
+
+    def _undo(self, before):
+        """Put back the args a failed pass wrote, directly rather than through set_arg, which may be what failed."""
+        try:
+            for arg, value in before.items():
+                if value is _ABSENT:
+                    self.base.args.pop(arg, None)
+                else:
+                    self.base.args[arg] = value
+            # What set_arg itself would have done after changing args (userinterface.py)
+            invalidate = getattr(self.base, "_invalidate_log_secret_pattern", None)
+            if before and callable(invalidate):
+                invalidate()
+        except Exception as e:
+            self.log("Warn: Coordinator: could not undo a failed automatic configuration pass: {}".format(e))
+
+    def _changed_slots(self, written, before, bindings):
+        """The discovered slots this pass wrote: an indexed write's slot, and for a whole-value write to a slot-indexed setting each slot whose entry changed.
+
+        A compact summed list (load_today and the like) leaves unbound slots out, so its index is not a slot
+        and its writes name no slot here.
+        """
+        entries = bindings.get("inverters", [])
+        slots = set()
+        for setting, index in written:
+            if setting in COMPACT_SETTINGS:
+                continue
+            if index is not None:
+                candidates = [index]
+            elif setting in SLOT_INDEXED_SETTINGS:
+                old = before.get(setting)
+                old = None if old is _ABSENT else old
+                new = self.base.args.get(setting)
+                candidates = [slot for slot in range(len(entries)) if slot_value(old, slot) != slot_value(new, slot)]
+            else:
+                candidates = []
+            slots.update(slot for slot in candidates if slot < len(entries) and entries[slot].get("origin") == "discovered")
+        return slots
+
+    def _warn_unconverted(self, reports, automatic):
+        """Warn about a component that configures inverters itself (automatic, with a driven inverter) alongside the opted-in ones."""
+        if not automatic:
+            return
+        opted_in = ", ".join(sorted(automatic))
+        for name in sorted(reports):
+            report = reports[name]
+            if name in automatic or not report.get("automatic"):
+                continue
+            if any(isinstance(record.get("inverter_type"), str) and record["inverter_type"].strip() for record in report.get("inverters", [])):
+                self._warn_once("{} configures inverters itself and is not yet handled by discovery - running it alongside {} is not supported".format(name, opted_in))
+
+    def _check(self, written, bindings, sources):
+        """Call check_automatic_config(slots) on each opted-in component a write was attributed to, if it is running and defines one.
+
+        A write at index i is attributed to the source of slot i. A whole-value write, or one to a compact summed
+        list (whose index is not a slot), is attributed to every opted-in source. slots is the slot of each of the
+        component's records with an inverter_type, in report order, None for one that got no slot. A checker that
+        raises is logged and the pass stands.
+        """
+        entries = bindings.get("inverters", [])
+        names = set()
+        for setting, index in written:
+            if index is None or setting in COMPACT_SETTINGS:
+                names.update(source["name"] for source in sources)
+            elif index < len(entries) and entries[index].get("source"):
+                names.add(entries[index]["source"])
+        components = self.base.components
+        if not components:
+            return
+        for source in sources:
+            if source["name"] not in names:
+                continue
+            component = components.get_component(source["name"])
+            checker = getattr(component, "check_automatic_config", None) if component is not None else None
+            if not callable(checker):
+                continue
+            slots = [self.slot_map.get(record["device_id"]) for record in source["records"] if isinstance(record.get("inverter_type"), str) and record["inverter_type"].strip()]
+            try:
+                checker(slots)
+            except Exception as e:
+                self.log("Warn: Coordinator: {} automatic configuration check failed: {}".format(source["name"], e))
 
     def assemble(self):
         """Merge every report into one catalogue, with a status per component and the observation layer.
@@ -838,6 +945,9 @@ class Coordinator:
         with self.lock:
             reports = {name: report for name, report in self.reports.items()}
             reported_at = dict(self.reported_at)
+        # Read once, and the slots derived from it, so they always belong to the same pass's bindings
+        bindings = self.bindings
+        slots = slot_map(bindings)
         catalogue = {"schema_version": SCHEMA_VERSION, "generated": datetime.now(timezone.utc).isoformat(), "components": self._component_status(reports, reported_at)}
         for section in SECTION_SPEC:
             merged = []
@@ -845,9 +955,13 @@ class Coordinator:
                 for record in reports[name].get(section, []):
                     entry = {"source": name}
                     entry.update(record)
+                    if section == "inverters" and entry.get("device_id") in slots:
+                        entry["slot"] = slots[entry["device_id"]]
                     merged.append(entry)
             catalogue[section] = merged
         catalogue["observations"] = {"conflicts": self._conflicts(catalogue), "resulting_config": self._resulting_config()}
+        if bindings is not None:
+            catalogue["observations"]["bindings"] = copy.deepcopy(bindings)
         self.assembled = catalogue
         return catalogue
 
@@ -879,9 +993,8 @@ class Coordinator:
         cannot hold a name or a credential however the schema grows, and one unbounded string
         outside that boundary would be the single field a future component could leak a URL or an
         account value through into a dump attached to a public issue. The message is not lost -
-        components.initialize() logs it (with a traceback for anything but an ImportError) and
-        inverter_source_status() puts it on the component-status entity - so a maintainer reading
-        a bug report still has it, just not from this document.
+        components.initialize() logs it (with a traceback for anything but an ImportError) - so a
+        maintainer reading a bug report still has it, just not from this document.
 
         reported_at is a component-name -> ISO-8601 UTC timestamp snapshot, taken under the same
         lock as reports so the two agree with each other; it is only ever populated for a status
@@ -945,43 +1058,8 @@ class Coordinator:
         """What apps.yaml actually ended up as, so every dump compares discovered against configured."""
         return {key: self.base.get_arg(key, None) for key in ("num_inverters", "num_cars", "inverter_type")}
 
-    def load_salt(self):
-        """The per-installation pseudonym salt, generated and stored on first use.
-
-        Without Storage (MockBase, CLI harnesses) a per-process salt is generated instead, so
-        redaction never silently falls back to an unsalted digest - a 13-digit MPAN under one of
-        those is brute-forceable in seconds. ``ha`` is imported lazily here, and only once a
-        Storage component actually exists, rather than at module level: ha.py pulls in
-        aiohttp/requests via component_base, and a later task adds a module-level
-        "from coordinator import Coordinator" to components.py, so a module-level ha import here
-        would widen the startup import graph for every install - including the common case, this
-        method's other branch, where there is no Storage component to talk to at all.
-        """
-        if self.salt:
-            return self.salt
-        components = getattr(self.base, "components", None)
-        storage = components.get_component("storage") if components else None
-        if not storage:
-            self.salt = secrets.token_hex(16)
-            return self.salt
-        from ha import run_async
-
-        try:
-            stored = run_async(storage.load("coordinator", "salt"))
-            if isinstance(stored, dict) and stored.get("salt"):
-                self.salt = str(stored["salt"])
-                return self.salt
-        except Exception as e:
-            self.log("Warn: Coordinator: could not load the pseudonym salt: {}".format(e))
-        self.salt = secrets.token_hex(16)
-        try:
-            run_async(storage.save("coordinator", "salt", {"salt": self.salt}, format="json"))
-        except Exception as e:
-            self.log("Warn: Coordinator: could not save the pseudonym salt: {}".format(e))
-        return self.salt
-
     def catalogue(self):
-        """The assembled catalogue, redacted. This is what every consumer gets.
+        """The assembled catalogue with email addresses scrubbed (see Redactor). This is what every consumer gets.
 
         Re-assembles on every call rather than reusing whatever self.assembled last held. A report
         arrives from a component's own thread at any point in the process's life - a retry after a
@@ -992,10 +1070,10 @@ class Coordinator:
         dicts under a lock briefly held to copy self.reports, so redoing it on every debug dump or
         publish() call - its only two callers - costs milliseconds, not a measurable resource.
         """
-        return Redactor(self.load_salt(), log=self.log, warned=self.redaction_warned).redact(self.assemble())
+        return Redactor().redact(self.assemble())
 
     def catalogue_raw(self):
-        """The assembled catalogue, unredacted. In-process diagnostics only - never write this anywhere.
+        """The assembled catalogue as reported, email addresses included. In-process diagnostics only - never write this anywhere.
 
         Re-assembles on every call, consistent with catalogue() - see its docstring.
         """
@@ -1059,7 +1137,7 @@ def _validate_container(container_name, value, component_name, section, log):
         return out
     if not isinstance(value, dict):
         return None
-    _, cleaner = CONTAINER_SPEC[container_name]
+    cleaner = CONTAINER_SPEC[container_name]
     allowed = CONTAINER_KEYS.get(container_name)
     out = {}
     for key, entry in value.items():
@@ -1071,7 +1149,7 @@ def _validate_container(container_name, value, component_name, section, log):
         if allowed is not None and key not in allowed:
             log("Warn: Coordinator: {} {}.{} is not a recognised key - dropped".format(component_name, container_name, key))
             continue
-        cleaned = cleaner(entry)
+        cleaned = _clean_minutes(entry) if container_name == "capabilities" and key in CAPABILITY_MINUTE_KEYS else cleaner(entry)
         if cleaned is None:
             log("Warn: Coordinator: {} {}.{} value does not fit the container's type - dropped".format(component_name, container_name, key))
             continue
@@ -1090,6 +1168,18 @@ def _validate_record(record, section, component_name, log):
         if field not in record or record[field] is None:
             continue
         value = record[field]
+        if field in BOOL_STRUCTURAL.get(section, ()):
+            if isinstance(value, bool):
+                out[field] = value
+            else:
+                log("Warn: Coordinator: {} {} {} is not a bool - dropped".format(component_name, section, field))
+            continue
+        if field == "connection" and section == "inverters":
+            if value in CONNECTION_VALUES:
+                out[field] = value
+            else:
+                log("Warn: Coordinator: {} {} connection {!r} is not local or cloud - dropped".format(component_name, section, value))
+            continue
         if isinstance(value, list):
             out[field] = [entry for entry in value if isinstance(entry, str) and len(entry) <= MAX_STRING]
         elif isinstance(value, bool) or isinstance(value, (int, float)):
@@ -1139,6 +1229,9 @@ def inverter_record(
     composition=None,
     measures_meter=None,
     serials=None,
+    hybrid=None,
+    connection=None,
+    online=None,
     functions=None,
     capabilities=None,
     flags=None,
@@ -1149,6 +1242,7 @@ def inverter_record(
     ratings=None,
     coverage=None,
     entities=None,
+    extra_entities=None,
 ):
     """Assemble one inverters-section record, omitting every field that is unset or empty.
 
@@ -1179,24 +1273,50 @@ def inverter_record(
     reason, sorted by string form so that a set mixing types cannot raise and withhold the whole
     report, and sorted because string hashing is randomised per process, so list(some_set) comes
     out in a different order after a restart and two dumps of the same hardware would diff for nothing.
+
+    hybrid is True when the inverter is a hybrid (PV on its own DC inputs), False when it is not (AC coupled, or a
+    battery-only unit) and None, left out, when the component cannot tell. False is a fact and is kept.
+
+    connection is "local" or "cloud" (CONNECTION_VALUES): how this component reaches the device, a constant per component.
+    online is whether this component currently holds fresh data for the device (no older than ONLINE_MAX_AGE); None, left
+    out, means the component does not say.
+
+    extra_entities is {summed setting: [entity descriptor, ...]}: more entities to count in that setting wherever this
+    inverter is configured, beside the one entities binds - a third-party generator the inverter meters, say.
     """
-    fields = {
-        "inverter_type": inverter_type,
-        "control": control,
-        "composition": composition,
-        "measures_meter": measures_meter,
-        "serials": serials,
-        "functions": functions,
-        "capabilities": capabilities,
-        "flags": flags,
-        "effects": effects,
-        "hardware_ids": hardware_ids,
-        "account_ids": account_ids,
-        "info": info,
-        "ratings": ratings,
-        "coverage": coverage,
-        "entities": entities,
-    }
+    return _record(
+        device_id,
+        {
+            "inverter_type": inverter_type,
+            "control": control,
+            "composition": composition,
+            "measures_meter": measures_meter,
+            "serials": serials,
+            "hybrid": hybrid,
+            "connection": connection,
+            "online": online,
+            "functions": functions,
+            "capabilities": capabilities,
+            "flags": flags,
+            "effects": effects,
+            "hardware_ids": hardware_ids,
+            "account_ids": account_ids,
+            "info": info,
+            "ratings": ratings,
+            "coverage": coverage,
+            "entities": entities,
+            "extra_entities": extra_entities,
+        },
+    )
+
+
+def _record(device_id, fields):
+    """One record from `device_id` and a field-name -> value dict, by the rules inverter_record() documents.
+
+    Shared by every section's builder so the omit/copy/sort rules live in one place: None, an empty
+    string and an empty container are left out; a bool is always kept; each container is copied;
+    a set or tuple becomes a list, a set sorted by string form.
+    """
     record = {"device_id": device_id}
     for name, value in fields.items():
         if isinstance(value, (set, frozenset)):
@@ -1210,6 +1330,40 @@ def inverter_record(
             continue
         record[name] = value
     return record
+
+
+def charger_record(device_id, *, serves_cars=None, hardware_ids=None, account_ids=None, info=None, ratings=None, entities=None):
+    """Assemble one chargers-section record, omitting every field that is unset or empty.
+
+    The chargers counterpart of inverter_record(), with the same keyword-only schema-as-parameters
+    design and the same omit/copy rules (see _record()). serves_cars names the car records this
+    charger charges - a cross-link that may dangle.
+    """
+    return _record(device_id, {"serves_cars": serves_cars, "hardware_ids": hardware_ids, "account_ids": account_ids, "info": info, "ratings": ratings, "entities": entities})
+
+
+def car_record(device_id, *, charged_by=None, flags=None, hardware_ids=None, info=None, ratings=None, entities=None):
+    """Assemble one cars-section record, omitting every field that is unset or empty.
+
+    The cars counterpart of inverter_record(). charged_by names the charger record that charges
+    this car. A car the reporter knows nothing about carries flags ["stub"] - see
+    charger_with_stub_car().
+    """
+    return _record(device_id, {"charged_by": charged_by, "flags": flags, "hardware_ids": hardware_ids, "info": info, "ratings": ratings, "entities": entities})
+
+
+def charger_with_stub_car(device_id, *, hardware_ids=None, account_ids=None, info=None, entities=None):
+    """A (charger, car) record pair for a charger that knows nothing about the vehicle it charges.
+
+    Predbat indexes cars, not chargers, so every charger is reported with a car even when the
+    integration has no vehicle data at all. That car is a stub - device_id "{charger}:car", flags
+    ["stub"] - cross-linked both ways. The marker is a flag rather than info.stub because info only
+    holds strings, and validation dropped a boolean there (GH#5849).
+    """
+    car_device_id = "{}:car".format(device_id)
+    charger = charger_record(device_id, serves_cars=[car_device_id], hardware_ids=hardware_ids, account_ids=account_ids, info=info, entities=entities)
+    car = car_record(car_device_id, charged_by=device_id, flags=["stub"])
+    return charger, car
 
 
 def _bound_entity(entities, name, access=None):
@@ -1231,7 +1385,7 @@ def _decimal_places(step):
     return max(0, -exponent) if isinstance(exponent, int) else None
 
 
-def inverter_definition(record, write_and_poll_sleep, base=None):
+def inverter_definition(record, write_and_poll_sleep, base=None, write_max_retry=None, write_backoff=False):
     """Rebuild an INVERTER_DEF-shaped definition for one inverter from its discovery record.
 
     Returns (definition, gaps, not_applicable). definition is always a new dict: base, when given, is
@@ -1242,7 +1396,10 @@ def inverter_definition(record, write_and_poll_sleep, base=None):
     Sources, per the vocabulary spec (docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md):
     the seven CAPABILITY_KEYS from record["capabilities"]; the PRESENCE_FLAGS and the two GE mode flags
     from which settings record["entities"] binds to a real rw entity; the protocol fields from those
-    entities' descriptors; write_and_poll_sleep from the component. A field it cannot work out - a
+    entities' descriptors; write_and_poll_sleep, write_max_retry and write_backoff from the component
+    (the last two only when the component sets them, as only GWMQTT's row does). The optional
+    capabilities in OPTIONAL_CAPABILITY_DEFAULTS are never gaps: absent, they keep base's value or
+    take the default. A field it cannot work out - a
     missing capability, or a bound entity lacking the format/unit/domain it needs - is listed in gaps
     and keeps base's value (or is left out without a base). A protocol field whose source setting is not
     bound at all does not apply to this device: it takes NOT_APPLICABLE_DEFAULTS' value (or base's) and
@@ -1262,6 +1419,16 @@ def inverter_definition(record, write_and_poll_sleep, base=None):
             definition[key] = capabilities[key]
         else:
             gaps.append(key)
+    for key, default in OPTIONAL_CAPABILITY_DEFAULTS.items():
+        if key in CAPABILITY_MINUTE_KEYS:
+            if _clean_minutes(capabilities.get(key)) is not None:
+                definition[key] = capabilities[key]
+            else:
+                definition.setdefault(key, default)
+        elif isinstance(capabilities.get(key), bool):
+            definition[key] = capabilities[key]
+        else:
+            definition.setdefault(key, default)
 
     for flag, settings in PRESENCE_FLAGS.items():
         definition[flag] = all(_bound_entity(entities, setting, access="rw") is not None for setting in settings)
@@ -1342,6 +1509,10 @@ def inverter_definition(record, write_and_poll_sleep, base=None):
     definition["num_load_entities"] = count
 
     definition["write_and_poll_sleep"] = write_and_poll_sleep
+    if write_max_retry is not None:
+        definition["write_max_retry"] = write_max_retry
+    if write_backoff:
+        definition["write_backoff"] = True
     return definition, gaps, not_applicable
 
 

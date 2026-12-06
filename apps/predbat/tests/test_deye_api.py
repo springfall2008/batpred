@@ -11,7 +11,7 @@
 import predbat  # noqa: F401  (import first - avoids circular import: config.py does `from predbat import THIS_VERSION`)
 import pytz
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from coordinator import validate_report
 from deye import DeyeAPI
 from deye_const import DEYE_BASE_URLS, DEYE_TELEMETRY_KEYS, CONFIG_BATTERY_KEYS, DEYE_LATEST_BODY_KEY
@@ -64,6 +64,7 @@ class MockDeye(DeyeAPI):
         self.local_tz = pytz.timezone("Europe/London")
         self.base = MagicMock()
         self.base.args = {"user_id": "test-deye-1"}
+        self.base.oauth_refresh_provider = None  # As on the real base: no host hook
         # A real clock on the mock base, not a MagicMock attribute: ComponentBase.minutes_now
         # derives from base.now_utc (GH#4804), and MagicMock would answer that arithmetic with a
         # value of its own rather than failing. Tests wanting a particular time of day call
@@ -225,6 +226,65 @@ def test_fetch_device_data_against_live_payload():
         print(f"ERROR: unexpected missing-key warning: {d.log_messages}")
         failed = True
     assert not failed, "test_fetch_device_data_against_live_payload"
+
+
+def _pv_payload_without_total_solar(extra):
+    """The live payload with TotalSolarPower swapped for the given PV keys."""
+    return [row for row in LIVE_DATA_LIST if row["key"] != "TotalSolarPower"] + extra
+
+
+def _fetch_pv(data_list):
+    """Run fetch_device_data on data_list, return (pv_power, missing-key warnings)."""
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: return the given device/latest dataList."""
+        return {"success": True, "deviceDataList": [{"deviceSn": "INV1", "dataList": data_list}]}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        out = run_async_local(d.fetch_device_data("INV1"))
+    return out.get("pv_power"), [m for m in d.log_messages if "missing expected keys" in m]
+
+
+def test_fetch_device_data_pv_fallback_keys():
+    """Models without TotalSolarPower still report PV power (#5016)."""
+    failed = False
+    strings = [
+        {"key": "DCPowerPV1", "value": "1800.00", "unit": "W"},
+        {"key": "DCPowerPV2", "value": "1200.00", "unit": "W"},
+        {"key": "DCPowerPV3", "value": "420.00", "unit": "W"},
+    ]
+    cases = [
+        ("TotalDCInputPower is used", _pv_payload_without_total_solar([{"key": "TotalDCInputPower", "value": "3420.00", "unit": "W"}] + strings), 3420.0),
+        ("per-string sum when there is no total", _pv_payload_without_total_solar(strings), 3420.0),
+        ("TotalSolarPower still wins", LIVE_DATA_LIST + [{"key": "TotalDCInputPower", "value": "9999.00", "unit": "W"}] + strings, 1584.0),
+        ("0 W at night is a reading, not a miss", _pv_payload_without_total_solar([{"key": "TotalDCInputPower", "value": "0.00", "unit": "W"}, {"key": "DCPowerPV1", "value": "5.00", "unit": "W"}]), 0.0),
+        ("empty total falls through to the strings", _pv_payload_without_total_solar([{"key": "TotalDCInputPower", "value": "", "unit": "W"}] + strings), 3420.0),
+        ("null string reading is skipped in the sum", _pv_payload_without_total_solar(strings + [{"key": "DCPowerPV4", "value": None, "unit": "W"}]), 3420.0),
+    ]
+    for label, data_list, want in cases:
+        pv, warnings = _fetch_pv(data_list)
+        if pv is None or abs(pv - want) > 0.001:
+            print(f"ERROR: {label}: pv_power expected {want}, got {pv}")
+            failed = True
+        if warnings:
+            print(f"ERROR: {label}: unexpected missing-key warning: {warnings}")
+            failed = True
+
+    # Nothing usable at all: still zero, and still warned about under the primary key name
+    no_pv_cases = [
+        ("no PV keys", _pv_payload_without_total_solar([{"key": "DCPowerPVx", "value": "50", "unit": "W"}])),
+        ("only empty PV values", _pv_payload_without_total_solar([{"key": "TotalDCInputPower", "value": "", "unit": "W"}, {"key": "DCPowerPV1", "value": None, "unit": "W"}])),
+    ]
+    for label, data_list in no_pv_cases:
+        pv, warnings = _fetch_pv(data_list)
+        if pv != 0.0:
+            print(f"ERROR: {label}: pv_power expected 0.0, got {pv}")
+            failed = True
+        if not any("TotalSolarPower" in m for m in warnings):
+            print(f"ERROR: {label}: expected a missing-key warning naming TotalSolarPower, got {warnings}")
+            failed = True
+    assert not failed, "test_fetch_device_data_pv_fallback_keys"
 
 
 def test_derive_battery_capacity_from_live_payload():
@@ -615,6 +675,9 @@ def test_run_first_cycle_publishes_and_configures():
         publish_schedule_settings_ha=fake_pub_sched,
         get_schedule_settings_ha=fake_get_sched,
         automatic_config=fake_auto,
+        # Read on the static and config tiers; without a stub, they post the fake token to the live Deye API
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
     ):
         ok = run_async_local(d.run(0, True))
     if not ok:
@@ -687,6 +750,9 @@ def test_deye_catalogue_describes_each_inverter():
             failed = True
     if "info" in record:
         print("ERROR: Deye holds no model or firmware, so info must be absent: {}".format(record["info"]))
+        failed = True
+    if "hybrid" in record:
+        print("ERROR: Deye holds nothing that tells a hybrid from an AC-coupled inverter, so hybrid must be absent: {}".format(record["hybrid"]))
         failed = True
     return failed
 
@@ -786,6 +852,9 @@ def test_deye_catalogue_filed_when_first_cycle_defers():
         publish_schedule_settings_ha=fake_pub_sched,
         get_schedule_settings_ha=fake_get_sched,
         automatic_config=fake_auto,
+        # Read on the static and config tiers; without a stub, they post the fake token to the live Deye API
+        fetch_measure_points=AsyncMock(return_value={}),
+        fetch_tou_config=AsyncMock(return_value=[]),
     ):
         ok = run_async_local(d.run(0, True))
     if ok:
@@ -902,6 +971,296 @@ def test_deye_record_is_per_device_in_a_mixed_fleet():
     return False
 
 
+def test_get_station_ids_failure_returns_empty():
+    """A failed station/list warns and yields no station ids rather than raising."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: every endpoint reports a failure."""
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        stations = run_async_local(d.get_station_ids())
+    if stations != []:
+        print(f"ERROR: stations {stations}")
+        failed = True
+    if not any("station/list failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/list warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_get_station_ids_failure_returns_empty"
+
+
+def test_get_device_list_device_failure_and_pagination():
+    """A failed station/device page warns and stops; a full page against a larger total fetches the next page."""
+    failed = False
+    d = MockDeye()
+
+    # (a) The first page reports a failure: warn and stop with no devices.
+    async def fake_post_fail(endpoint_key, body):
+        """Fake DEYE POST: stations resolve, devices fail."""
+        if endpoint_key == "station_list":
+            return {"success": True, "stationList": [{"id": 10}]}
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post_fail):
+        devices = run_async_local(d.get_device_list())
+    if devices != []:
+        print(f"ERROR: devices {devices}")
+        failed = True
+    if not any("station/device failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/device warning: {d.log_messages}")
+        failed = True
+
+    # (b) Pagination: a full first page (== the fixed page size) against a larger total
+    # must fetch the next page before stopping.
+    d2 = MockDeye()
+    pages = {
+        1: {"success": True, "total": 150, "deviceListItems": [{"deviceType": "INVERTER", "deviceSn": f"INV{i:03d}"} for i in range(100)]},
+        2: {"success": True, "total": 150, "deviceListItems": [{"deviceType": "INVERTER", "deviceSn": f"INV{i:03d}"} for i in range(100, 150)]},
+    }
+
+    async def fake_post_pages(endpoint_key, body):
+        """Fake DEYE POST: serve device pages by requested page number."""
+        if endpoint_key == "station_list":
+            return {"success": True, "stationList": [{"id": 10}]}
+        return pages[body["page"]]
+
+    with patch.object(d2, "_post", side_effect=fake_post_pages):
+        devices = run_async_local(d2.get_device_list())
+    if len(devices) != 150 or devices[0] != "INV000" or devices[-1] != "INV149":
+        print(f"ERROR: pagination lost devices: {len(devices)} {devices[:2]} {devices[-2:]}")
+        failed = True
+    assert not failed, "test_get_device_list_device_failure_and_pagination"
+
+
+def test_fetch_device_data_empty_rows():
+    """A success body with no deviceDataList rows yields no telemetry, not a zeroed one."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: success but no rows."""
+        return {"success": True, "deviceDataList": []}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        out = run_async_local(d.fetch_device_data("INV1"))
+    if out != {}:
+        print(f"ERROR: expected empty telemetry, got {out}")
+        failed = True
+    if "INV1" in d.device_values:
+        print("ERROR: empty rows must not cache device values")
+        failed = True
+    assert not failed, "test_fetch_device_data_empty_rows"
+
+
+def test_fetch_measure_points_and_station_latest_failures():
+    """The read-only first-cycle reads fail soft: a failure body warns and yields {}."""
+    failed = False
+    d = MockDeye()
+
+    async def fake_post(endpoint_key, body):
+        """Fake DEYE POST: every endpoint reports a failure."""
+        return {"success": False, "msg": "boom"}
+
+    with patch.object(d, "_post", side_effect=fake_post):
+        measures = run_async_local(d.fetch_measure_points("INV1"))
+        latest = run_async_local(d.fetch_station_latest(10))
+    if measures != {}:
+        print(f"ERROR: measure points {measures}")
+        failed = True
+    if latest != {}:
+        print(f"ERROR: station latest {latest}")
+        failed = True
+    if not any("device/measurePoints failed" in m for m in d.log_messages):
+        print(f"ERROR: no measurePoints warning: {d.log_messages}")
+        failed = True
+    if not any("station/latest failed" in m for m in d.log_messages):
+        print(f"ERROR: no station/latest warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_fetch_measure_points_and_station_latest_failures"
+
+
+def test_run_token_and_oauth_gates():
+    """run()'s two credential gates: a failed app-credentials login and an invalid OAuth token both skip the run."""
+    failed = False
+
+    # (a) app_credentials with no token: a failing fetch_token skips the run.
+    d = MockDeye(auth_method="app_credentials")
+
+    async def fake_fetch_token():
+        """Simulate a failed login."""
+        return False
+
+    with patch.object(d, "fetch_token", side_effect=fake_fetch_token):
+        ok = run_async_local(d.run(0, True))
+    if ok:
+        print("ERROR: run should skip when the token is unavailable")
+        failed = True
+    if not any("token unavailable" in m for m in d.log_messages):
+        print(f"ERROR: no token warning: {d.log_messages}")
+        failed = True
+
+    # (b) OAuth mode with an invalid token: the OAuth check failure skips the run.
+    d2 = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_invalid(*args, **kwargs):
+        """Simulate an OAuth check that fails."""
+        return False
+
+    with patch.object(d2, "check_and_refresh_oauth_token", side_effect=fake_oauth_invalid):
+        ok = run_async_local(d2.run(0, True))
+    if ok:
+        print("ERROR: run should skip when the OAuth token is invalid")
+        failed = True
+    if not any("OAuth token invalid" in m for m in d2.log_messages):
+        print(f"ERROR: no OAuth warning: {d2.log_messages}")
+        failed = True
+    assert not failed, "test_run_token_and_oauth_gates"
+
+
+def test_run_reports_no_inverters():
+    """Discovery finding nothing ends the run with an error, before any publish."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Simulate discovery finding nothing."""
+        d.device_list = []
+        return []
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            ok = run_async_local(d.run(0, True))
+    if ok:
+        print("ERROR: run should fail with no inverters")
+        failed = True
+    if not any("no inverters found" in m for m in d.log_messages):
+        print(f"ERROR: no error log: {d.log_messages}")
+        failed = True
+    assert not failed, "test_run_reports_no_inverters"
+
+
+def test_run_survives_schedule_read_failure():
+    """A schedule read that explodes is logged per device and the run still completes."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Fake device discovery returning a single inverter serial."""
+        d.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_data(sn):
+        """Fake telemetry fetch caching a single SoC reading."""
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    async def fake_batt(sn):
+        """Fake battery config fetch returning an empty payload."""
+        return {}
+
+    async def fake_publish():
+        """Fake publish that is a no-op."""
+        pass
+
+    async def fake_pub_sched(sn):
+        """Fake schedule publish that is a no-op."""
+        pass
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            with patch.object(d, "fetch_device_data", side_effect=fake_data):
+                with patch.object(d, "fetch_battery_config", side_effect=fake_batt):
+                    with patch.object(d, "publish_data", side_effect=fake_publish):
+                        with patch.object(d, "publish_schedule_settings_ha", side_effect=fake_pub_sched):
+                            with patch.object(d, "get_schedule_settings_ha", side_effect=RuntimeError("schedule read exploded")):
+                                with patch.object(d, "fetch_measure_points", AsyncMock(return_value={})):
+                                    with patch.object(d, "fetch_tou_config", AsyncMock(return_value=[])):
+                                        ok = run_async_local(d.run(0, True))
+    if not ok:
+        print("ERROR: run should complete despite the schedule read failure")
+        failed = True
+    if not any("schedule read failed" in m for m in d.log_messages):
+        print(f"ERROR: no schedule-read warning: {d.log_messages}")
+        failed = True
+    assert not failed, "test_run_survives_schedule_read_failure"
+
+
+def test_run_survives_order_poll_exception():
+    """An exploding order poll is logged and counted, deferring the order rather than losing it."""
+    failed = False
+    d = MockDeye(auth_method="oauth")
+    d.pending_orders["INV1"] = "ord-1"
+
+    async def fake_oauth_ok(*args, **kwargs):
+        """Simulate a successful OAuth check."""
+        return True
+
+    async def fake_dev_list():
+        """Fake device discovery returning a single inverter serial."""
+        d.device_list = ["INV1"]
+        return ["INV1"]
+
+    async def fake_data(sn):
+        """Fake telemetry fetch caching a single SoC reading."""
+        d.device_values[sn] = {"soc": 55.0}
+        return d.device_values[sn]
+
+    async def fake_batt(sn):
+        """Fake battery config fetch returning an empty payload."""
+        return {}
+
+    async def fake_publish():
+        """Fake publish that is a no-op."""
+        pass
+
+    async def fake_pub_sched(sn):
+        """Fake schedule publish that is a no-op."""
+        pass
+
+    with patch.object(d, "check_and_refresh_oauth_token", side_effect=fake_oauth_ok):
+        with patch.object(d, "get_device_list", side_effect=fake_dev_list):
+            with patch.object(d, "fetch_device_data", side_effect=fake_data):
+                with patch.object(d, "fetch_battery_config", side_effect=fake_batt):
+                    with patch.object(d, "publish_data", side_effect=fake_publish):
+                        with patch.object(d, "publish_schedule_settings_ha", side_effect=fake_pub_sched):
+                            with patch.object(d, "get_schedule_settings_ha", AsyncMock(return_value={})):
+                                with patch.object(d, "fetch_measure_points", AsyncMock(return_value={})):
+                                    with patch.object(d, "fetch_tou_config", AsyncMock(return_value=[])):
+                                        with patch.object(d, "poll_order", side_effect=RuntimeError("poll exploded")):
+                                            ok = run_async_local(d.run(0, True))
+    if not ok:
+        print("ERROR: run should complete despite the order poll failure")
+        failed = True
+    if not any("order poll failed" in m for m in d.log_messages):
+        print(f"ERROR: no order-poll warning: {d.log_messages}")
+        failed = True
+    if d.order_poll_count.get("INV1") != 1:
+        print(f"ERROR: poll count not incremented: {d.order_poll_count}")
+        failed = True
+    assert not failed, "test_run_survives_order_poll_exception"
+
+
+def test_final_logs_shutdown():
+    """final() logs the shutdown line and does not raise."""
+    failed = False
+    d = MockDeye()
+    run_async_local(d.final())
+    if not any("DeyeAPI shutdown" in m for m in d.log_messages):
+        print(f"ERROR: no shutdown log: {d.log_messages}")
+        failed = True
+    assert not failed, "test_final_logs_shutdown"
+
+
 def run_deye_api_tests(my_predbat):
     """Run all DEYE API tests."""
     failed = False
@@ -910,6 +1269,7 @@ def run_deye_api_tests(my_predbat):
         ("device_list_filter", test_get_device_list_filters_inverters),
         ("fetch_device_data", test_fetch_device_data_maps_keys),
         ("fetch_device_data_live_payload", test_fetch_device_data_against_live_payload),
+        ("fetch_device_data_pv_fallback", test_fetch_device_data_pv_fallback_keys),
         ("fetch_device_data_missing_keys", test_fetch_device_data_warns_on_missing_keys),
         ("derive_battery_capacity", test_derive_battery_capacity_from_live_payload),
         ("nominal_pack_voltage", test_nominal_pack_voltage_variants),
@@ -936,6 +1296,15 @@ def run_deye_api_tests(my_predbat):
         ("two_inverters_two_records", test_deye_two_inverters_give_two_distinct_records),
         ("record_keeps_pv_when_ignored", test_deye_record_keeps_pv_when_automatic_ignore_pv),
         ("record_is_per_device_in_mixed_fleet", test_deye_record_is_per_device_in_a_mixed_fleet),
+        ("station_ids_failure", test_get_station_ids_failure_returns_empty),
+        ("device_list_failure_and_pagination", test_get_device_list_device_failure_and_pagination),
+        ("fetch_device_data_empty_rows", test_fetch_device_data_empty_rows),
+        ("measure_points_station_latest_failures", test_fetch_measure_points_and_station_latest_failures),
+        ("run_token_and_oauth_gates", test_run_token_and_oauth_gates),
+        ("run_reports_no_inverters", test_run_reports_no_inverters),
+        ("run_survives_schedule_read_failure", test_run_survives_schedule_read_failure),
+        ("run_survives_order_poll_exception", test_run_survives_order_poll_exception),
+        ("final_logs_shutdown", test_final_logs_shutdown),
     ]:
         try:
             if fn():

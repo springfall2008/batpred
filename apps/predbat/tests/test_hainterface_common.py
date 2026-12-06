@@ -74,8 +74,9 @@ class MockDatabaseManager:
         """Mock get_all_entities_db - returns list of entity IDs"""
         return list(self.state_data.keys())
 
-    def get_history_db(self, sensor, now, days=30):
-        """Mock get_history_db - returns empty list"""
+    def get_history_db(self, sensor, now, days=30, from_time=None):
+        """Mock get_history_db - records the request and returns empty list"""
+        self.get_history_calls = getattr(self, "get_history_calls", []) + [{"sensor": sensor, "now": now, "days": days, "from_time": from_time}]
         return []
 
 
@@ -93,6 +94,7 @@ class MockBase:
         self.args = {}
         self.CONFIG_ITEMS = []
         self.SERVICE_REGISTER_LIST = []
+        self.dashboard_index_app = {}
         self.update_pending = False
         self.callback_calls = []
         self.watch_list_calls = []
@@ -119,6 +121,23 @@ class MockBase:
     def fatal_error_occurred(self):
         """Mock fatal_error_occurred - tracks calls"""
         self.fatal_error_occurred_called = True
+
+
+def make_fake_time(clock, sleeps=None):
+    """
+    Stand-in for the 'time' module as seen by ha.py (use with patch("ha.time", ...)), driven by clock[0].
+    Patching ha.time rather than ha.time.monotonic keeps the fake clock away from asyncio and threading,
+    which share the real time module. sleep() advances the clock instead of waiting.
+    """
+    import time as real_time
+    from types import SimpleNamespace
+
+    def fake_sleep(seconds):
+        clock[0] += seconds
+        if sleeps is not None:
+            sleeps.append(seconds)
+
+    return SimpleNamespace(monotonic=lambda: clock[0], time=real_time.time, sleep=fake_sleep)
 
 
 class MockWebsocket:
@@ -273,17 +292,17 @@ def create_mock_requests_response(status_code=200, json_data=None, json_error=Fa
         Mock Response object or exception
     """
     if timeout:
-        import requests
+        from http_sync import HttpJSONDecodeError, HttpTimeout
 
-        raise requests.Timeout("Mocked timeout")
+        raise HttpTimeout("Mocked timeout")
 
     mock_response = Mock()
     mock_response.status_code = status_code
 
     if json_error:
-        import requests
+        from http_sync import HttpJSONDecodeError, HttpTimeout
 
-        mock_response.json.side_effect = requests.exceptions.JSONDecodeError("Mock error", "", 0)
+        mock_response.json.side_effect = HttpJSONDecodeError("Mock error")
     elif json_data is not None:
         mock_response.json.return_value = json_data
     else:
@@ -367,7 +386,7 @@ def create_ha_interface(mock_base, ha_url="http://test", ha_key=None, db_enable=
     # Now call initialize with proper parameters
     if skip_app_check and ha_key:
         # Mock the API calls in initialize()
-        with patch("ha.requests.get") as mock_get:
+        with patch("ha.http_get") as mock_get:
             # Mock services check to return valid data
             mock_get.return_value = create_mock_requests_response(200, [{"domain": "test"}])
             ha_interface.initialize(ha_url, ha_key, db_enable, db_mirror_ha, db_primary)

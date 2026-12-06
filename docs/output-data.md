@@ -45,14 +45,23 @@ This will give you a simple Predbat control and output dashboard that you can th
 You can also create a dashboard page that's dynamically generated to automatically include all the Predbat control and output entities,
 so when new entities are added in future Predbat releases, you don't have to edit the dashboard.
 
-Firstly you need to install HACS if it isn't already installed, and then install two HACS front-end components:
+Firstly you need to install two front-end (Dashboard) components from the [Marketplace](install.md#hacs-and-the-marketplace) (or from HACS on Home Assistant 2026.10 or older):
 
 - Auto Entities ([https://github.com/thomasloven/lovelace-auto-entities](https://github.com/thomasloven/lovelace-auto-entities))
 automatically generates a list of entities that match a wildcard expression
 - Lovelace Collapsable Cards ([https://github.com/RossMcMillan92/lovelace-collapsable-cards](https://github.com/RossMcMillan92/lovelace-collapsable-cards))
 wraps the entity lists within a drop-down toggle
 
-Installation steps:
+Installation steps on Home Assistant 2026.11 or newer, using the Marketplace:
+
+- Go to **Settings** → **Marketplace**
+- Select **Add from link** in the upper-right corner, enter `https://github.com/RossMcMillan92/lovelace-collapsable-cards` under 'GitHub link' and select **Add**
+(if asked for the Type, choose 'Dashboard' and select **Add** again)
+- Open the 'collapsable cards' repository page, select **Install**, check the version and select **Install** again
+- Search for 'auto-entities', open its repository page, then select **Install** and **Install** again
+- Reload your browser to load the new dashboard resources
+
+Installation steps on Home Assistant 2026.10 or older, using HACS:
 
 - Click the HACS icon on the left-hand side panel
 - Click the three dots in the top right corner then 'Custom Repositories'
@@ -289,10 +298,11 @@ Use it in an automation that follows Predbat's status, e.g. `state_attr('predbat
 
 Predbat outputs the values it read from your inverters as totals, this gives the current power flow:
 
-- predbat.load_power - The current house load in Watts
-- predbat.battery_power - The current power of your battery (charging or discharging) in Watts
-- predbat.pv_power - The current power of your PV system in Watts
-- predbat.grid_power - The current grid power flow (import or export) in Watts
+- predbat.load_power - The current house load in kW
+- predbat.battery_power - The current power of your battery in kW, positive when discharging and negative when charging
+- predbat.pv_power - The current power of your PV system in kW
+- predbat.grid_power - The current grid power flow in kW, positive when exporting and negative when importing
+- predbat.solar_surplus_power - The power in kW a flexible load (a car charger, an immersion heater or anything else you can divert to) could take right now without importing or draining the battery, capped at your current PV generation. Attributes give the **grid_power**, **battery_power**, **pv_power** and **car_charging_power** it was calculated from, plus **car_charging_power_configured** and **car_charging_power_included** - see [charging from solar surplus](car-charging.md#charging-from-solar-surplus)
 - predbat.car_charging_power - The current power drawn by your car charger in kW. Only published when **car_charging_power** is set in `apps.yaml`, or wired up automatically by a supported charger integration (Ohme, myenergi Zappi, GivEnergy EV charger, AlphaESS or the Predbat gateway) - see [car charging](car-charging.md#configure-appsyaml-for-your-car-charging)
 
 ## Baseline data
@@ -432,6 +442,9 @@ The following sensors are set based on what Predbat is currently controlling the
 
 - binary_sensor.predbat_charging - Set to 'on' when Predbat is force charging the battery (from solar, or if that is insufficient, from grid import), or 'off' otherwise
 - binary_sensor.predbat_exporting - Set to 'on' when Predbat is force discharging the battery for export income, 'off' otherwise.
+- binary_sensor.predbat_force_export_slot - Set to 'on' when the plan has a force export slot running now, 'off' otherwise.
+Unlike the two sensors above this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
+includes freeze export slots, and still reports when Predbat is in read-only mode - see [charging from solar surplus](car-charging.md#charging-from-solar-surplus)
 
 These are useful for automations if for example, you want to turn off car charging when the battery is being exported.
 
@@ -453,6 +466,7 @@ These are useful for automations if for example, you want to turn off car chargi
 - predbat.low_rate_start - Start time of the next low import rate slot
 - predbat.low_rate_cost_2, predbat.low_rate_end_2, predbat.low_rate_start_2 - The cost and times of the following low import rate slot
 - binary_sensor.predbat_low_rate_slot - A sensor that is 'on' to indicate when there is a low energy rate import slot active, 'off' otherwise
+- binary_sensor.predbat_rate_override_import / binary_sensor.predbat_rate_override_export - 'on' while the current slot's import (or export) rate is one you overrode - a manual rate, or a `rates_import_override` / `rates_export_override` in apps.yaml - 'off' otherwise. The `tag` attribute says which: `manual`, `user` (an override rate) or `increment` (an override that adds to the rate). Their recorded history is how the History view marks overridden slots on older days.
 
 ### High-rate export entities
 
@@ -551,6 +565,7 @@ as described in [Predbat led car charging](car-charging.md#car-charging-planning
 The *planned* attribute of the binary_sensor contains details of all planned car charging activity with start and end dates and times, kWh to charge and charging cost.
 Note that the start and ends are expressed in 'MM-DD HH:MM:SS" format, use the template sensor below if you want to convert these to full date format, e.g. to display on an Apex chart
 - predbat.car_charging_start - The time that car charging is planned to start at, in HH:MM:SS format
+- predbat.octopus_cap_used - On a tariff with the Octopus Intelligent daily cap ([octopus_slot_max](car-charging.md#planned-car-charging)), the minutes of the cap used so far in the current midday-to-midday period, leaving out the minutes Predbat saw no car charging in. Attributes give the dispatch minutes planned from now that fit what is left (*planned_minutes*), the cap (*cap_minutes*), what would still be left after them (*remaining_minutes*) and when the period started (*period_start*). It reads 0 with `octopus_slot_low_rate` off, as no dispatch is priced cheap then
 - predbat.car_soc_best - Predicted charge level of your car in the best plan at the end of the plan using the proposed car charging SoC% and charge window. Can also be charted
 - predbat.cost_today_car - Current cost in pence so far today of charging all cars, with attribute of the projected future car charging costs and slots. Predbat calculates car charging cost based upon your energy rates and the [car_charging_energy](car-charging.md#filtering-car-charging-energy-from-house-load) sensors set in `apps.yaml`
 - predbat.cost_total_car - A running total in pence of the below cost_yesterday_car sensor, with attribute of the total in pounds
@@ -638,6 +653,13 @@ and only charging at the lowest import rate in the 24 hour period
 - predbat.savings_yesterday_pvbat - A sensor which tells you how much money you saved from using Predbat
 vs not having a PV and battery system at all and all house load being met from grid import
 
+- sensor.predbat_billing - What your supplier actually billed, published when Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.ON Next).
+The state is the most recent complete day's billed energy cost in pence (import less export, standing charge excluded); with an export meter a day only counts as complete once its export billing has been read too.
+Attributes: `supplier`, `legs` (whether import and export billing were read: true, false if the last read failed, or null if not configured), `complete_until` (the end of the last billed half hour, UTC),
+`days` (a summary per day: billed import and export cost and kWh, standing charge and the cost and kWh in each rate bucket) and `slots` (every billed half hour of the last week, with its rate buckets).
+It is refreshed every three hours (give or take up to 27 minutes with [plan_random_delay](apps-yaml.md#plan_random_delay) set); billing usually appears one to two days after the half hour. The supplier can re-price a half hour after publishing it, so each day is read again once a day until it is five days old, and a day's figures can change until then. The attributes are too large for Home Assistant's recorder to store, so only the current value is kept.
+- predbat.plan_history - The 'History' view for each of the older days in the [web interface](web-interface.md#plan-view) day picker, rebuilt once a day and again when new billing arrives. The state is the number of days available. A day that had a saving session, free electricity session, Axle event or rate override lists them in its `history_events`.
+
 Note: predbat.savings_yesterday_predbat's own displayed state is the *adjusted* saving (it factors in the change in battery value across the day, via the `saving_adjusted` attribute), while predbat.savings_total_predbat accumulates the *real*, unadjusted `saving_real` attribute from that same sensor. This is deliberate - the running total is meant to track real money saved, not a figure that includes the battery-value adjustment - but it means the two numbers are not simply "yesterday's bar vs the running total plus that bar", and the daily figure can legitimately be negative on a day the total still rises. Both `saving_real` and `saving_adjusted` are published as attributes on predbat.savings_yesterday_predbat if you want to chart either one explicitly.
 
 Note: The savings using Predbat are calculated by default compared to having one fixed nightly charge slot set to charge at the lowest import rate with a target of 100%
@@ -654,6 +676,9 @@ because without Predbat the baseline assumes charging to 100% in the cheapest wi
 After each plan calculation Predbat runs a set of what-if simulations to determine the marginal cost (in pence per kWh) of consuming extra electricity at different
 levels and at different times in the upcoming forecast window. The results are published as a matrix sensor and a set of binary sensors.
 
+The cost is worked out against the current plan, so it includes any planned export the extra load would displace. Energy the battery would otherwise still hold at the end of the plan
+is valued the same way the planner values it, so extra load the battery covers is not shown as free.
+
 ### Main matrix sensor
 
 - **sensor.predbat_marginal_energy_costs** - The primary marginal cost sensor. State is the 1 kWh marginal cost for the current time window.
@@ -663,7 +688,7 @@ levels and at different times in the upcoming forecast window. The results are p
     - `grid_export` - Dict of actual grid export rate (p/kWh) at each time window label
     - `grid_import_now` - Current grid import rate (p/kWh)
     - `grid_export_now` - Current grid export rate (p/kWh)
-    - `baseline_metric` - Internal baseline cost used to compute deltas (standing charge excluded)
+    - `baseline_metric` - Internal baseline used to compute deltas: the plan's cost less the value of the energy left in the battery at the end (standing charge excluded), so it can be negative
     - `rate_now_low_consumption` - Marginal cost now for the 'low' (1 kWh) load level
     - `rate_now_med_consumption` - Marginal cost now for the 'medium' (2 kWh) load level
     - `rate_now_high_consumption` - Marginal cost now for the 'high' (4 kWh) load level
@@ -687,6 +712,9 @@ The cheap/moderate thresholds are computed relative to the current day's import 
 
 - **Cheap threshold** = `rate_min × 1.2`
 - **Moderate threshold** = `max(rate_max × 0.5, rate_min × 1.5)`
+
+`rate_min` and `rate_max` are the base tariff's lowest and highest import rates, the same values as the sensor's `rate_min`/`rate_max` attributes.
+Octopus free and saving sessions, Axle events and rate overrides are left out, so a free session does not drag the cheap threshold down to zero.
 
 These binary sensors are useful in Home Assistant automations, e.g. to start an EV charge or run a dishwasher only when energy is cheap.
 
@@ -744,6 +772,20 @@ Nothing is checked in read-only mode, while an inverter is calibrating, after th
 
 Common causes are an inverter app or schedule overriding Predbat's mode, a battery management system limiting the charge or discharge rate, a command that never reached the inverter, or a cloud integration that reports battery power several minutes late.
 The same data is shown in the Control Failures section of the [Metrics view](web-interface.md#metrics-view).
+
+## Inverter balancing data
+
+With two or more inverters, Predbat publishes what [inverter balancing](customisation.md#balance-inverters) is doing each time it runs. That is once a minute while it is switched on, and with each plan run otherwise. There is no sensor for a single inverter.
+
+- **sensor.predbat_balance_inverters** - the number of inverters balancing is holding right now (holding back their charge or discharge rate). Attributes:
+    - `status` - `off` (balancing switched off), `read_only`, `calibrating`, `balanced` (running, nothing held) or `holding`.
+    - `fleet_direction` - whether the batteries should be `discharge`ing (covering the house) or `charge`ing (soaking up spare solar), as balancing judged it, together with the `spread_percent` between the fullest and emptiest battery and the `spare_pv_w` it judged on.
+    - `inverters` - one entry per inverter with its `soc_percent`, `charge_hold` and `discharge_hold`, and any rate it has learned that inverter can really deliver (`charge_ceiling_w` / `discharge_ceiling_w`, with their age in minutes). A hold is `soc` (SoC balancing), `cross_charge` (caught charging from, or discharging into, the other batteries) or `cross_charge_latched` (kept from an earlier pass while the batteries keep their direction).
+    - `holds_24h`, `releases_24h`, `cross_charges_caught_24h` and `ceilings_learned_24h` - what balancing has done in the last 24 hours, counted by the hour.
+    - `events` - the ten most recent holds, releases and learned ceilings, with their times.
+    - `history` - the hourly counts behind those totals. After a restart, Predbat reads `history` and `events` back from this sensor (from Home Assistant's history if Home Assistant restarted too) and carries on counting, so the totals survive a restart.
+
+A steady stream of holds and releases in the same direction is balancing flapping, and each one is a register write. A high `cross_charges_caught_24h` usually means the inverters disagree with each other about the grid reading, so one keeps charging from another. A learned ceiling well below the battery's rate is usually a cold battery or a BMS limit.
 
 ## Predbat Logfile
 
