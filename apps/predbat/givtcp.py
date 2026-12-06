@@ -332,11 +332,6 @@ def givtcp_user_wins_keys(apps_yaml):
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
 # reason. check_automatic_config() logs these at Info, never as a warning.
 GIVTCP_FLEET_GATED = "the previous automatic configuration binds it only when every inverter supports it, discovery per inverter (spec D10)"
-# The keys the previous automatic configuration claimed only where every inverter supported them, leaving the user's
-# apps.yaml value otherwise. Discovery binds them per inverter, and keeps the user's own value at an inverter whose record
-# cannot bind one (fallback_user_settings), rather than clearing it: a hand-set charge_limit_enable or battery_voltage
-# survives on an inverter GivTCP cannot control it on, while Predbat's own entity still replaces the template's elsewhere
-GIVTCP_FALLBACK_USER_SETTINGS = ("pause_mode", "pause_start_time", "pause_end_time", "charge_limit_enable", "battery_voltage", "discharge_target_soc")
 
 GIVTCP_KNOWN_DIFFERENCES = {
     "pause_mode": GIVTCP_FLEET_GATED,
@@ -1070,7 +1065,7 @@ class GivTCPComponent(ComponentBase):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
             skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False, fallback_user_settings=GIVTCP_FALLBACK_USER_SETTINGS):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:

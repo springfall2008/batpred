@@ -22,7 +22,7 @@ import yaml
 from datetime import datetime, timedelta, UTC
 from predbat_metrics import record_api_call
 from component_base import ComponentBase, writes
-from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, slot_value
+from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -66,9 +66,6 @@ SOLIS_RECORD_SETTINGS = frozenset(
     }
 )
 
-# The binding settings Solis's record never binds, which keep the user's own value at a discovered slot rather than
-# being cleared: soc_max above all, which the Solis Cloud template and docs have the user set by hand
-SOLIS_FALLBACK_USER_SETTINGS = tuple(sorted(BINDING_SETTINGS - SOLIS_RECORD_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}))
 
 # inverter_type values, casefolded, a hand-written Solis slot may carry: the Solis Modbus templates' and Solis Cloud's own
 SOLIS_INVERTER_TYPES = ("gs", "gs_fb00", "solis_rc", "soliscloud")
@@ -2838,7 +2835,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
         """Hand the Solis inverters to the discovery coordinator, which configures them from build_discovery()'s records.
 
         Solis writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what each
-        record names. Settings the record never binds keep the user's own value (SOLIS_FALLBACK_USER_SETTINGS), the slot
+        record names. Settings the record never binds keep the user's own value (the coordinator's default), the slot
         power caps a record names are written only where apps.yaml gives none, and solis_cloud_pv_load_ignore leaves
         load_today, pv_today, load_power and pv_power to apps.yaml. Every inverter's PV counts, battery or not (#4922).
 
@@ -2862,7 +2859,7 @@ class SolisAPI(ComponentBase, OAuthMixin):
     def _automatic_options(self):
         """The options Solis opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
         skip = ("load_today", "pv_today", "load_power", "pv_power") if self.get_arg("solis_cloud_pv_load_ignore", default=False) else ()
-        return {"skip_settings": skip, "keep_user_settings": (), "include_pv_only": True, "fallback_user_settings": SOLIS_FALLBACK_USER_SETTINGS}
+        return {"skip_settings": skip, "keep_user_settings": (), "include_pv_only": True}
 
     def _log_no_battery(self):
         """When no inverter is a battery inverter Predbat drives, say so once: a Warn once every detail is read, an Info while some are not."""

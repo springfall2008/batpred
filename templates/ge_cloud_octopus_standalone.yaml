@@ -200,22 +200,24 @@ pred_bat:
   # Minimum octopoints_per_kwh an available saving session must offer for Predbat to auto-join it (default 0, joins any non-negative reward).
   octopus_saving_session_min_octopoints_per_kwh: 0
 
-  # Octopus free session points to the free session Sensor in the Octopus plugin
-  # Note: You must enable this event sensor in the Octopus Integration in Home Assistant for it to work
+  # Octopus free electricity sessions, read from the Octopus website
   octopus_free_url: 'http://octopus.energy/free-electricity'
 
   # Energy rates
   # Please set one of these three, if multiple are set then Octopus is used first, second rates_import/rates_export and latest basic metric
 
-  # Set import and export entity to point to the Octopus Energy plugin import and export sensors
+  # Octopus Energy direct: with octopus_automatic on (the default), Predbat reads your tariffs from your Octopus account and sets
+  # metric_octopus_import, metric_octopus_export (if you have an export tariff),
+  # metric_octopus_gas (if you have a gas tariff) and metric_standing_charge itself,
+  # so don't set those here, or rates_import_octopus_url / rates_export_octopus_url, which would override them.
 
+  # Rather than writing the API key here, you can put it in secrets.yaml next to this file and write
+  # octopus_api_key: !secret octopus_api_key - see 'Storing secrets' in the apps.yaml documentation
   octopus_api_key: 'xxxx'
   octopus_api_account: 'A-yyyyy'
 
-  # Standing charge in pounds, can be set to a sensor or manually entered (e.g. 0.50 is 50p)
-  # The default below will pick up the standing charge from the Octopus Plugin
-  # The standing charge only impacts the cost graphs and doesn't change the way Predbat plans
-  # If you don't want to show the standing charge then just delete this line or set to zero
+  # Standing charge in pounds (e.g. 0.50 is 50p), only used for the cost graphs
+  # Octopus Energy direct sets this for you (replacing anything set here), so leave it commented out
   #metric_standing_charge: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_standing_charge)'
 
   # Or set your actual rates across time for import and export
@@ -310,6 +312,7 @@ pred_bat:
   # iboost_energy_today: 'sensor.xxxx'
 
   # Gas rates for comparison
+  # Octopus Energy direct sets metric_octopus_gas for you if you have an Octopus gas tariff; use rates_gas otherwise
   #metric_octopus_gas: 're:(sensor.(octopus_energy_|)gas_[0-9a-z]+_[0-9a-z]+_current_rate)'
   #rates_gas:
   #  rate: 9.9

@@ -23,6 +23,11 @@ from components import COMPONENT_LIST
 from config import APPS_SCHEMA, INVERTER_DEF
 from growatt import (
     GrowattAPI,
+    _build_cli_client,
+    _cli_print_device,
+    _cli_read_baseline,
+    _cli_sample,
+    _parse_utc_time,
     build_cli_test_slots,
     classify_cli_reading,
     cli_slot_end,
@@ -63,7 +68,7 @@ from growatt_const import (
     parse_export_limit,
     parse_timed_command,
 )
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_infra import run_async as run_async_local
 
 
@@ -423,7 +428,7 @@ def test_growatt_automatic_config_and_publish():
     client, sn = _ready_client(automatic=True)
     client.device_values[sn].update({"battery_power": 100, "grid_power": -50, "pv_power": 700, "load_power": 550})
     run_async_local(client.publish_data())
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert client.base.args["inverter_type"] == ["GrowattCloud"]
     assert client.base.args["soc_percent"] == ["sensor.predbat_growatt_sph123_soc"]
     assert client.base.args["grid_power_invert"] == [False]
@@ -468,7 +473,7 @@ def test_growatt_inverter_definition_is_complete():
 def test_growatt_discovery_matches_definition_and_automatic_config():
     client, _ = _ready_client(automatic=True)
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert len(records) == 1
     assert_definition_complete(records[0], GrowattAPI.WRITE_AND_POLL_SLEEP)
     assert_record_agrees(records[0], captured)
@@ -972,15 +977,17 @@ def test_growatt_zero_capacity_leaves_soc_max_unset():
     client.device_detail[sn]["batteryList"] = [{"batteryCapacity": 0, "batteryNominalPower": 3680}]
     client.device_values[sn].update({"battery_power": 0, "grid_power": 0, "pv_power": 0, "load_power": 0})
     run_async_local(client.publish_data())
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert "soc_max" not in client.base.args
     assert "sensor.predbat_growatt_sph123_battery_capacity" not in client.published
-    assert any("soc_max is left unset" in message for message in client.log_messages)
+    # automatic_config() logs the previous configuration's line on opting in
+    run_async_local(client.automatic_config())
+    assert any("otherwise Predbat estimates the battery size" in message for message in client.log_messages)
     # The discovery record carries no capacity either, and still agrees with automatic_config()
     records = validated_inverters(client.build_discovery())
     assert "soc_max" not in records[0].get("ratings", {})
     assert "soc_max" not in records[0].get("entities", {})
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert_record_agrees(records[0], captured)
     assert_record_binds_nothing_extra(records[0], captured)
 
@@ -1063,8 +1070,9 @@ def test_growatt_cli_single_cycle():
     assert "dispatch" not in endpoints, "the CLI must not write to the inverter"
     # user_id reaches the base args, where OAuthMixin's refresh reads the instance id
     assert calls[0][2]["user_id"] == "instance-1"
-    assert "Set arg inverter_type = ['GrowattCloud']" in text
-    assert "Set arg soc_percent = ['sensor.predbat_growatt_sph123_soc']" in text
+    # The discovery coordinator binds the settings, slot by slot
+    assert "Set arg inverter_type[0] = GrowattCloud" in text, text
+    assert "Set arg soc_percent[0] = sensor.predbat_growatt_sph123_soc" in text, text
     assert "=== SPH123 ===" in text
     assert "SoC 55.0%" in text
     assert "01:00-03:00 +50%" in text
@@ -1489,6 +1497,33 @@ class _ScriptedSession(_RecordingSession):
         return _Response()
 
 
+class _ScriptedStatusSession(_RecordingSession):
+    """A session answering each post with the next scripted (HTTP status, answer) pair."""
+
+    def __init__(self, script):
+        """Start with the scripted answers, in order."""
+        super().__init__([])
+        self.script = list(script)
+        self.bodies = []
+
+    def post(self, url, headers=None, json=None):
+        """Record the URL and body, then answer with the next scripted status and answer."""
+        self.urls.append(url)
+        self.bodies.append(dict(json or {}))
+        status, answer = self.script.pop(0)
+
+        class _Response(_RecordingResponse):
+            """A response carrying the scripted status and answer."""
+
+            async def json(self):
+                """Return the scripted answer."""
+                return answer
+
+        response = _Response()
+        response.status = status
+        return response
+
+
 def test_growatt_rate_limited_request_is_retried_once_with_a_new_request_id():
     """A 105 is retried once after the wait it gives, under a new requestId; a second 105 is returned."""
     limited = {"code": 105, "message": "Endpoint rate limited for clientId=x deviceSn=SPH123, retry after 1500ms"}
@@ -1621,11 +1656,12 @@ def test_growatt_zero_export_limit_is_planned_only_once_it_holds():
     assert sensor["attributes"]["enabled"] is True
     assert sensor["attributes"]["device_limit_w"] == 0
     assert sensor["attributes"]["locked"] is False
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert client.base.args["export_limit"] == [sensor_name]
     assert client.overwrite_flags["export_limit"] is False
+    assert client._automatic_options()["keep_user_settings"] == ("export_limit",)
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert records[0]["entities"]["export_limit"]["entity_id"] == sensor_name
     assert_record_agrees(records[0], captured)
     assert_record_binds_nothing_extra(records[0], captured)
@@ -2255,6 +2291,905 @@ def test_growatt_soc_cutoffs_are_published():
     assert "sensor.predbat_growatt_sph123_backup_cutoff_soc" not in client.published
 
 
+def test_growatt_request_auth_and_transport_failures():
+    """_request gates on the OAuth state before sending, and reports a latched failure, a missing token, an HTTP error and a non-numeric code."""
+    # A latched OAuth failure stops the request before anything is sent
+    client = MockGrowatt()
+    client.oauth_failed = True
+    client.oauth_failed_reason = "needs_reauth"
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([])
+    code, data = run_async_local(client._request("device_info", {"deviceSn": "SPH123"}))
+    assert code == -1 and data is None
+    assert client.last_api_error == "OAuth token refresh failed"
+
+    # With no access token, even a passing token check cannot send
+    client = MockGrowatt()
+    client.access_token = None
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([])
+    code, _ = run_async_local(client._post("device_info", {"deviceSn": "SPH123"}))
+    assert code == -1
+    assert client.last_api_error == "No OAuth access token"
+
+    # An HTTP error is retried GROWATT_RETRIES times, with growing sleeps between them, then reported
+    client = MockGrowatt()
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([(500, {})] * 3)
+    with patch("growatt.asyncio.sleep", new=AsyncMock()) as fake_sleep:
+        code, _ = run_async_local(client._post("device_info", {"deviceSn": "SPH123"}))
+    assert code == -1
+    assert client.last_api_error == "HTTP 500"
+    assert fake_sleep.call_count == 2
+
+    # A non-numeric response code is taken as -1 and described as unknown
+    client = MockGrowatt()
+    session = _ScriptedStatusSession([(200, {"code": "abc", "message": ""})])
+    client.http_session = lambda **kwargs: session
+    code, _ = run_async_local(client._post("device_info", {"deviceSn": "SPH123"}))
+    assert code == -1
+    assert client.last_api_error == "Unknown Growatt response code -1"
+
+    # A non-OAuth auth method never needs a refresh
+    client = MockGrowatt()
+    client.initialize(key="api-key", auth_method="app_credentials", token_expires_at=None, api_delay=0)
+    assert client._token_needs_refresh() is False
+
+
+def test_growatt_request_reauth_on_401_and_invalid_token():
+    """A 401 and a token-invalid answer each trigger exactly one refresh and one retry, with the fresh token."""
+    refreshed = {"success": True, "access_token": "fresh-token", "expires_at": "2099-01-01T00:00:00Z"}
+    for first in ((401, {}), (200, {"code": 2, "message": "Token is invalid"})):
+        client = MockGrowatt()
+        provider = AsyncMock(return_value=refreshed)
+        client.base.oauth_refresh_provider = provider
+        session = _ScriptedStatusSession([first, (200, {"code": 0, "data": None})])
+        client.http_session = lambda **kwargs: session
+        code, _ = run_async_local(client._request("device_info", {"deviceSn": "SPH123"}))
+        assert code == 0, first
+        assert client.access_token == "fresh-token"
+        assert provider.await_count == 1
+
+
+def test_growatt_device_list_filter_and_malformed_items():
+    """get_device_list skips items that are not devices and serials the configured filter excludes."""
+    client = MockGrowatt()
+    client.inverter_sn_filter = ["SPH123"]
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([(200, {"code": 0, "data": ["not-a-dict", {"noSn": 1}, {"deviceSn": "SPH123"}, {"deviceSn": "OTHER"}]})])
+    found = run_async_local(client.get_device_list())
+    assert found == ["SPH123"]
+    assert client.device_list == ["SPH123"]
+    assert client.discovery_ok is True
+
+
+def test_growatt_refresh_static_no_devices_and_missing_battery():
+    """refresh_static reports an empty account both ways, sleeps between devices when asked, and drops a device with no battery."""
+    # An empty account, no filter configured
+    client = MockGrowatt()
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([(200, {"code": 0, "data": []})])
+    assert not run_async_local(client.refresh_static())
+    assert any("found no authorised devices" in message for message in client.log_messages)
+
+    # An empty account with a filter configured
+    client = MockGrowatt()
+    client.inverter_sn_filter = ["SPH123"]
+    client.http_session = lambda **kwargs: _ScriptedStatusSession([(200, {"code": 0, "data": []})])
+    assert not run_async_local(client.refresh_static())
+    assert any("matched no authorised battery inverter" in message for message in client.log_messages)
+
+    # A device reporting no battery is not registered
+    client = MockGrowatt()
+    session = _ScriptedStatusSession([(200, {"code": 0, "data": [{"deviceSn": "SPH1"}]}), (200, {"code": 0, "data": {"model": "SPA 3000", "existBattery": False}})])
+    client.http_session = lambda **kwargs: session
+    assert not run_async_local(client.refresh_static())
+    assert any("has no battery and will not be registered" in message for message in client.log_messages)
+    assert client.device_list == []
+
+    # The gap between devices is slept when an api delay is configured
+    client = MockGrowatt()
+    client.api_delay = 0.25
+    info = {"code": 0, "data": {"model": "SPH 6000TL", "nominalPower": 6000, "existBattery": True}}
+    session = _ScriptedStatusSession([(200, {"code": 0, "data": [{"deviceSn": "SPH1"}, {"deviceSn": "SPH2"}]}), (200, info), (200, info)])
+    client.http_session = lambda **kwargs: session
+    with patch("growatt.asyncio.sleep", new=AsyncMock()) as fake_sleep:
+        assert run_async_local(client.refresh_static())
+    fake_sleep.assert_awaited_once_with(0.25)
+
+
+def test_growatt_refresh_live_delay_and_unusable_telemetry():
+    """refresh_live sleeps between devices when asked and warns for one that reports nothing usable."""
+    client = MockGrowatt()
+    client.device_list = ["SPH1", "SPH2"]
+    client.api_delay = 0.25
+    session = _ScriptedStatusSession([(200, {"code": 0, "data": {"soc": 50}}), (200, {"code": 0, "data": {}})])
+    client.http_session = lambda **kwargs: session
+    with patch("growatt.asyncio.sleep", new=AsyncMock()) as fake_sleep:
+        assert run_async_local(client.refresh_live())
+    fake_sleep.assert_awaited_once_with(0.25)
+    assert "SPH1" in client.telemetry_time
+    assert "SPH2" not in client.telemetry_time
+    assert any("SPH2 returned no usable telemetry" in message for message in client.log_messages)
+
+
+def test_growatt_export_limit_read_back_paths():
+    """A read-back that cannot be understood is flagged for a sooner retry, and an enabled limit of an unrated inverter logs without a wattage."""
+    # The read succeeds but the answer is not understood
+    client, sn = _ready_client()
+    client.read_dispatch_retry = AsyncMock(return_value=(True, {"unexpected": True}))
+    assert not run_async_local(client.refresh_export_limit(sn))
+    assert sn in client.export_limit_read_failed
+    assert any("read-back was not understood" in message for message in client.log_messages)
+
+    # An enabled limit of an inverter with no usable rating logs without a wattage
+    client, sn = _ready_client()
+    client.device_detail[sn].pop("nominalPower")
+    client.read_dispatch_retry = AsyncMock(return_value=(True, {"exportLimitEnabled": 1, "percentage": 50}))
+    assert run_async_local(client.refresh_export_limit(sn))
+    assert client.export_limit_setting[sn] == (True, 50.0)
+    assert any("export limit is enabled at 50%; Predbat disables" in message for message in client.log_messages)
+
+
+def test_growatt_battery_rate_max_override():
+    """A configured battery_rate_max replaces the device's own ratings."""
+    client = MockGrowatt()
+    client.initialize(key="access-token", auth_method="oauth", token_expires_at=(datetime.now(pytz.utc) + timedelta(days=1)).isoformat(), battery_rate_max=3000, api_delay=0)
+    assert client.battery_rate_max("SPH1") == 3000.0
+
+
+def test_growatt_automatic_config_gates():
+    """automatic_config binds nothing with no devices, and skips the PV arguments when PV is ignored."""
+    client = MockGrowatt()
+    run_async_local(client.automatic_config())
+    assert "inverter_type" not in client.base.args
+
+    client, sn = _ready_client(automatic=True)
+    client.automatic_ignore_pv = True
+    legacy = client._legacy_bindings()
+    assert "pv_power" not in legacy
+    assert "pv_today" not in legacy
+    assert "load_today" in legacy
+
+
+def test_growatt_control_event_helpers():
+    """The entity helpers resolve a serial, coerce a switch value and update the local schedule."""
+    client, sn = _ready_client()
+    assert client._sn_from_entity("select.unknown_thing") is None
+    assert GrowattAPI._to_bool(True) is True
+    assert GrowattAPI._to_bool("off") is False
+    assert GrowattAPI._to_bool("toggle", current=True) is False
+    assert GrowattAPI._to_bool("nonsense", current=True) is True
+
+    client.update_local_schedule(sn, "select.predbat_growatt_sph123_battery_schedule_charge_start_time", "02:00:00")
+    client.update_local_schedule(sn, "number.predbat_growatt_sph123_battery_schedule_charge_soc", "75")
+    client.update_local_schedule(sn, "switch.predbat_growatt_sph123_battery_schedule_charge_enable", "on")
+    client.update_local_schedule(sn, "switch.predbat_growatt_sph123_battery_schedule_charge_enable", "toggle")
+    client.update_local_schedule(sn, "select.predbat_growatt_sph123_battery_schedule_mystery", "x")
+    schedule = client.local_schedule[sn]
+    assert schedule["charge"]["start"] == "02:00:00"
+    assert schedule["charge"]["soc"] == 75
+    assert schedule["charge"]["enable"] is False
+
+    run_async_local(client.number_event("number.predbat_growatt_sph123_battery_schedule_charge_soc", "60"))
+    assert client.local_schedule[sn]["charge"]["soc"] == 60
+    assert client.published["number.predbat_growatt_sph123_battery_schedule_charge_soc"]["state"] == 60
+    run_async_local(client.select_event("select.predbat_growatt_sph123_battery_schedule_charge_start_time", "03:00:00"))
+    assert client.local_schedule[sn]["charge"]["start"] == "03:00:00"
+
+    client.log_messages.clear()
+    run_async_local(client.switch_event("switch.unknown_entity", "turn_on"))
+    assert any("could not resolve a device" in message for message in client.log_messages)
+
+
+def test_growatt_gate_reasons_and_unrated_device():
+    """The SoC gate explains itself, the clock is the component's own, and an unrated device gets no slots and no export command."""
+    client, sn = _ready_client()
+    client.device_values.pop(sn)
+    assert client._gate_reason(sn, "charge", {"soc": 50}) is None
+    client.device_values[sn] = {"soc": 50.0}
+    assert client._gate_reason(sn, "charge", {"soc": 0}) == "charge target is not ready"
+    assert client._gate_reason(sn, "export", {"soc": 60}) == "SoC 50.0% reached discharge floor 60%"
+
+    now = GrowattAPI._now_local(client)
+    assert abs((now - datetime.now(pytz.utc)).total_seconds()) < 5
+
+    bare = MockGrowatt()
+    bare.device_list = ["SPH1"]
+    schedule = _schedule()
+    assert bare.build_time_slots("SPH1", schedule) == []
+    assert any("no battery power rating" in message for message in bare.log_messages)
+    assert bare.export_command_target("SPH1", schedule) is None
+
+
+def test_growatt_sleep_and_unreadable_readbacks():
+    """The production sleep waits; a read-back that cannot be parsed never confirms anything."""
+    client, sn = _ready_client()
+    with patch("growatt.asyncio.sleep", new=AsyncMock()) as fake_sleep:
+        run_async_local(GrowattAPI._sleep(client, 3))
+        fake_sleep.assert_awaited_once_with(3)
+
+    client.unverified_slots[sn] = [{"startTime": "01:00", "endTime": "03:00", "percentage": 50}]
+    client.read_dispatch_retry = AsyncMock(return_value=(True, "not json"))
+    assert not run_async_local(client._confirm_unverified(sn, client.unverified_slots[sn]))
+
+    calls = _recording_dispatch(client)
+    calls.refuse_timed = True
+    calls.timed = {"duration": 0}
+    assert not run_async_local(client._send_timed_command(sn, export_command_payload(10, 50), active=True))
+
+
+def test_growatt_apply_slot_table_and_release_gates():
+    """A serial with no schedule writes nothing, and pacing defers both a table write and a release."""
+    client, sn = _ready_client()
+    client.local_schedule[sn] = _schedule()
+    client.control_active.add(sn)
+    calls = _recording_dispatch(client)
+
+    # No schedule for the serial: nothing is written
+    assert not run_async_local(client._apply_slot_table("SPH999"))
+    assert calls == []
+
+    # Pacing defers the write
+    client.last_write_time[sn] = time.monotonic()
+    assert not run_async_local(client._apply_slot_table(sn))
+    assert any("deferred" in message and "dispatch rate limit" in message for message in client.log_messages)
+
+    # Pacing also defers a release
+    client.control_claimed.add(sn)
+    assert not run_async_local(client.release_control(sn))
+
+
+def test_growatt_storage_failures_warn_and_continue():
+    """A storage that raises neither kills a save nor pretends a restore happened."""
+
+    class FailingStorage:
+        """A Storage component that raises on every access."""
+
+        async def load(self, module, name):
+            """Raise, as a broken store would."""
+            raise RuntimeError("storage down")
+
+        async def save(self, module, name, payload, format="yaml", expiry=None, indent=None):
+            """Raise, as a broken store would."""
+            raise RuntimeError("storage down")
+
+    client, sn = _ready_client(store=FailingStorage())
+    run_async_local(client.save_state())
+    assert any("could not save control state" in message for message in client.log_messages)
+    run_async_local(client.restore_state())
+    assert any("could not load control state" in message for message in client.log_messages)
+    assert not client._state_restored
+
+
+def test_growatt_restore_skips_malformed_export_command():
+    """A saved export command of the wrong type is skipped; the valid one is restored."""
+    client, sn = _ready_client()
+    client._restore_state_from({"export_command": {sn: {"percentage": 50, "until": time.time() + 600}, "OTHER": "not-a-dict"}})
+    assert set(client.export_command) == {sn}
+    assert client.export_command[sn]["percentage"] == 50
+
+
+def test_growatt_reconcile_control_gates():
+    """Reconciling an inactive serial does nothing, and a failed apply is logged."""
+    client, sn = _ready_client()
+    client.apply_schedule = AsyncMock(return_value=True)
+    run_async_local(client._reconcile_control(sn))
+    client.apply_schedule.assert_not_awaited()
+
+    client.control_active.add(sn)
+    client.apply_schedule = AsyncMock(side_effect=RuntimeError("boom"))
+    run_async_local(client._reconcile_control(sn))
+    assert any("schedule apply failed" in message for message in client.log_messages)
+
+
+def test_growatt_health_message_and_empty_discovery():
+    """health_message names what is missing, and an empty device list builds no discovery."""
+    client = MockGrowatt()
+    client.access_token = None
+    assert client.health_message() == "Growatt has no OAuth access token"
+    client.access_token = "token"
+    assert client.health_message() == "Growatt found no authorised battery inverter"
+    assert client.build_discovery() is None
+    client.device_list = ["SPH1"]
+    assert client.health_message() is None
+    assert client.build_discovery() is not None
+
+
+def test_growatt_run_failure_paths():
+    """run() stops on a dead OAuth token, survives a failed schedule read or control update, and defers startup after an empty first poll."""
+    # A latched OAuth failure stops the run
+    client, sn = _ready_client()
+    client.oauth_failed = True
+    client.oauth_failed_reason = "needs_reauth"
+    assert not run_async_local(client.run(60, False))
+
+    # A schedule read failure is logged and the run continues
+    client, sn = _ready_client()
+    client.refresh_discovery = MagicMock()
+    client._tier_refreshed = {"static": time.time(), "live": time.time()}
+    _recording_dispatch(client)
+    client.local_schedule[sn] = _schedule()
+    with patch.object(client, "get_schedule_settings_ha", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        assert run_async_local(client.run(60, False))
+    assert any("schedule read failed" in message for message in client.log_messages)
+
+    # A control update failure is logged and the run continues
+    client, sn = _ready_client()
+    client.refresh_discovery = MagicMock()
+    client._tier_refreshed = {"static": time.time(), "live": time.time()}
+    _recording_dispatch(client)
+    client.control_active.add(sn)
+    with patch.object(client, "_reconcile_control", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        assert run_async_local(client.run(60, False))
+    assert any("control update failed" in message for message in client.log_messages)
+
+    # An empty first telemetry poll defers startup
+    client = MockGrowatt()
+    client.refresh_discovery = MagicMock()
+    session = _ScriptedStatusSession(
+        [
+            (200, {"code": 0, "data": [{"deviceSn": "SPH123"}]}),
+            (200, {"code": 0, "data": {"model": "SPH 6000TL", "nominalPower": 6000, "existBattery": True, "batteryCapacity": 10000, "batteryNominalPower": 5000}}),
+            (200, {"code": 0, "data": {}}),
+            (200, {"code": 0, "data": {"value": [{"startTime": "01:00", "endTime": "03:00", "percentage": 50}]}}),
+            (200, {"code": 0, "data": {"exportLimitEnabled": 0, "percentage": 0}}),
+        ]
+    )
+    client.http_session = lambda **kwargs: session
+    assert not run_async_local(client.run(0, True))
+    assert any("first telemetry poll returned nothing" in message for message in client.log_messages)
+
+
+def test_growatt_cli_print_device_handles_missing_telemetry():
+    """The CLI device summary copes with a device that has no telemetry and no read-back yet."""
+    client, sn = _ready_client()
+    client.device_values.pop(sn)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        _cli_print_device(client, sn)
+    text = output.getvalue()
+    assert "no telemetry" in text
+    assert "not read back" in text
+
+
+def test_growatt_cli_client_builder_passes_overrides():
+    """The CLI client builder forwards base_url and battery_rate_max, and leaves control off."""
+    client = _build_cli_client(key="k", base_url="https://example.invalid/prod-api", battery_rate_max=4800, user_id="instance-1", trace=False)
+    assert client.base_url == "https://example.invalid/prod-api"
+    assert client.battery_rate_max_override == 4800.0
+    assert client.control_enable is False
+    assert client.base.args["user_id"] == "instance-1"
+
+
+def test_growatt_cli_run_failure_branches():
+    """The CLI explains each failed cycle: a dead OAuth token, an empty account, an empty first poll, and a write test on several devices."""
+
+    # A latched OAuth failure
+    async def dead_token(self):
+        """Latch the OAuth failure, as a refused refresh does."""
+        self.oauth_failed = True
+        self.oauth_failed_reason = "needs_reauth"
+        return False
+
+    output = io.StringIO()
+    with patch.object(GrowattAPI, "check_and_refresh_oauth_token", new=dead_token), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_cli_run(key="token", trace=False))
+    assert "needs re-authorising" in output.getvalue()
+
+    # An empty account
+    calls = []
+    output = io.StringIO()
+
+    async def empty_account_post(self, endpoint_key, body=None):
+        """Answer an account with no authorised devices."""
+        calls.append(endpoint_key)
+        if endpoint_key == "devices":
+            return 0, []
+        return -1, None
+
+    with patch.object(GrowattAPI, "_post", new=empty_account_post), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_cli_run(key="token", token_expires_at="2099-01-01T00:00:00Z", trace=False))
+    assert "no authorised battery inverter found" in output.getvalue()
+
+    # An empty first telemetry poll
+    calls = []
+    output = io.StringIO()
+
+    async def empty_poll_post(self, endpoint_key, body=None):
+        """Answer an empty device list, usable details, and telemetry with no SoC."""
+        calls.append(endpoint_key)
+        if endpoint_key == "devices":
+            return 0, [{"deviceSn": "SPH123", "deviceType": "sph"}]
+        if endpoint_key == "device_info":
+            return 0, {"model": "SPH 6000TL", "nominalPower": 6000, "existBattery": True, "batteryCapacity": 10000, "batteryNominalPower": 5000, "dischargeCutOffSOC": 10}
+        if endpoint_key == "device_data":
+            return 0, {"batPower": 0}
+        if endpoint_key == "read_dispatch":
+            return 0, {"value": [{"startTime": "01:00", "endTime": "03:00", "percentage": 50}]}
+        return -1, None
+
+    with patch.object(GrowattAPI, "_post", new=empty_poll_post), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_cli_run(key="token", token_expires_at="2099-01-01T00:00:00Z", trace=False))
+    assert "first telemetry poll came back empty" in output.getvalue()
+
+    # A write test on several devices is refused
+    calls = []
+    output = io.StringIO()
+
+    async def two_device_post(self, endpoint_key, body=None):
+        """Answer two inverters."""
+        calls.append(endpoint_key)
+        if endpoint_key == "devices":
+            return 0, [{"deviceSn": "SPH1", "deviceType": "sph"}, {"deviceSn": "SPH2", "deviceType": "sph"}]
+        if endpoint_key == "device_info":
+            return 0, {"model": "SPH 6000TL", "nominalPower": 6000, "existBattery": True, "batteryCapacity": 10000, "batteryNominalPower": 5000, "dischargeCutOffSOC": 10}
+        if endpoint_key == "device_data":
+            return 0, {"soc": 55, "batPower": 0, "utcTime": "2026-11-11 20:00:00"}
+        return -1, None
+
+    with patch.object(GrowattAPI, "_post", new=two_device_post), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_cli_run(key="token", token_expires_at="2099-01-01T00:00:00Z", write_test="charge", trace=False))
+    assert "choose one with --serial" in output.getvalue()
+
+
+def test_growatt_cli_write_test_runs_through_the_cli():
+    """--write-test drives the one inverter end to end through the CLI and returns its verdict."""
+    import tempfile
+
+    device = FakeGrowattDevice(enable=0)
+    far_future = datetime(2999, 1, 1, tzinfo=pytz.utc)
+
+    async def post(self, endpoint_key, body=None):
+        """Answer the read endpoints the CLI cycle uses, delegating the device's own endpoints."""
+        if endpoint_key == "devices":
+            return 0, [{"deviceSn": "SPH123", "deviceType": "sph"}]
+        if endpoint_key == "device_info":
+            return 0, {"model": "SPH 6000TL", "nominalPower": 6000, "existBattery": True, "batteryCapacity": 10000, "batteryNominalPower": 5000, "dischargeCutOffSOC": 10}
+        return await device.post(endpoint_key, body)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with (
+            patch.object(GrowattAPI, "_post", new=post),
+            patch("growatt.build_cli_test_slots", new=lambda scenario, now_utc, minutes, percentage: [{"startTime": "00:00", "endTime": "23:59", "percentage": 20}]),
+            patch("growatt.cli_slot_end", new=lambda built_utc, slots: far_future),
+            patch("growatt.asyncio.sleep", new=AsyncMock()),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            ok = run_async_local(growatt_cli_run(key="token", token_expires_at="2099-01-01T00:00:00Z", write_test="charge", minutes=2, settle_seconds=0, snapshot_dir=tmp_dir, trace=False))
+    text = output.getvalue()
+    assert ok, text
+    assert "PASSED" in text
+    assert device.enable == 0
+    assert device.table == [dict(FakeGrowattDevice.UNUSED) for _ in range(16)]
+
+
+def test_growatt_cli_read_helpers():
+    """The CLI read helpers: a UTC timestamp parse, a failed telemetry poll, and an unparseable slot table."""
+    assert _parse_utc_time("2026-11-11 21:06:37") == datetime(2026, 11, 11, 21, 6, 37, tzinfo=pytz.utc)
+    assert _parse_utc_time("garbage") is None
+    assert _parse_utc_time(None) is None
+
+    client, sn = _ready_client()
+
+    async def failing_post(endpoint_key, body=None):
+        """Refuse every read."""
+        return 18, None
+
+    client._post = failing_post
+    assert run_async_local(_cli_sample(client, sn)) == (None, None)
+
+    client.read_dispatch_retry = AsyncMock(side_effect=[(True, 0), (False, None)])
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert run_async_local(_cli_read_baseline(client, sn)) == (None, None)
+    assert "Could not read the slot table" in output.getvalue()
+
+
+def test_growatt_write_test_refusals():
+    """growatt_write_test refuses an unrated device, an enable_control that cannot be confirmed, and a slot that would cross UTC midnight."""
+    import tempfile
+
+    # No battery power rating: a power cannot become a percentage
+    client = MockGrowatt()
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp_dir, contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_write_test(client, "SPH1", ["charge"], 1000, 2, lambda prompt: True, tmp_dir))
+    assert "reports no battery power rating" in output.getvalue()
+
+    # enable_control 1 cannot be confirmed: nothing is written
+    device = FakeGrowattDevice(enable=0)
+    client, sn = _ready_client()
+    client._post = device.post
+    client.set_control_verified = AsyncMock(return_value=False)
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
+    assert "enable_control 1 could not be confirmed by read-back" in output.getvalue()
+    assert device.writes() == []
+
+    # Too close to UTC midnight for a slot that does not cross it: the test is skipped, not failed
+    device = FakeGrowattDevice(enable=0)
+    client, sn = _ready_client()
+    client._post = device.post
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.build_cli_test_slots", new=lambda scenario, now_utc, minutes, percentage: None), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
+    assert "too close to UTC midnight" in output.getvalue()
+    assert "INCONCLUSIVE" in output.getvalue()
+
+
+def test_growatt_write_test_unconfirmed_writes():
+    """growatt_write_test reports and restores through every unconfirmed-write path: table, restore, final restore, slot ended and enable_control."""
+    import tempfile
+
+    far_future = datetime(2999, 1, 1, tzinfo=pytz.utc)
+    fixed_slots = lambda scenario, now_utc, minutes, percentage: [{"startTime": "00:00", "endTime": "23:59", "percentage": 20}]
+
+    # The table write is never confirmed: the scenario fails, the restore fails, and the finally block tries once more
+    device = FakeGrowattDevice(enable=0)
+    client, sn = _ready_client()
+    client._post = device.post
+    client.write_slots_verified = AsyncMock(return_value=False)
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
+    text = output.getvalue()
+    assert "could not be confirmed by read-back after 2 attempts" in text
+    assert "restore after charge" in text
+    assert "final slot table restore" in text
+
+    # The slot has ended by the time the watch would run: watching stops, and the verdict is inconclusive
+    device = FakeGrowattDevice(enable=1)
+    client, sn = _ready_client()
+    client._post = device.post
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp_dir, patch("growatt.asyncio.sleep", new=AsyncMock()), patch("growatt.cli_slot_end", new=lambda built_utc, slots: datetime(2000, 1, 1, tzinfo=pytz.utc)), contextlib.redirect_stdout(output):
+        assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
+    text = output.getvalue()
+    assert "the slot has ended, so watching stops here" in text
+    assert "INCONCLUSIVE" in text
+
+    # The enable_control restore fails in the finally block
+    device = FakeGrowattDevice(enable=0)
+    client, sn = _ready_client()
+    client._post = device.post
+
+    def claim_only_enable_one(serial, value):
+        """Accept the enable claim but refuse its disable, as a stuck control switch would."""
+        if value == GROWATT_CONTROL_ON:
+            device.enable = value
+        return value == GROWATT_CONTROL_ON
+
+    client.set_control_verified = AsyncMock(side_effect=claim_only_enable_one)
+    output = io.StringIO()
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        patch("growatt.asyncio.sleep", new=AsyncMock()),
+        patch("growatt.build_cli_test_slots", new=fixed_slots),
+        patch("growatt.cli_slot_end", new=lambda built_utc, slots: far_future),
+        contextlib.redirect_stdout(output),
+    ):
+        assert not run_async_local(growatt_write_test(client, sn, ["charge"], 1000, 2, lambda prompt: True, tmp_dir, settle_seconds=0))
+    text = output.getvalue()
+    assert "restore enable_control: FAILED" in text
+    assert "enable_control restore" in text
+
+
+# ---------------------------------------------------------------------------
+# Automatic configuration through the discovery coordinator
+# ---------------------------------------------------------------------------
+
+GROWATT_COORDINATOR_UNAVAILABLE = "Warn: Growatt: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+
+
+def _apply_legacy(client):
+    """Write client._legacy_bindings() with set_arg_auto as the previous automatic_config() did (export_limit with overwrite=False); return the bindings."""
+    bindings = client._legacy_bindings()
+    for setting, value in bindings.items():
+        client.set_arg_auto(setting, value, overwrite=setting != "export_limit")
+    return bindings
+
+
+def _recording_opt_in(client, answer=True):
+    """Replace client's opt-in and setters with recorders: (opt-in keyword dicts, refresh count list, set_arg calls)."""
+    opt_ins, refreshes, writes = [], [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    client.allow_automatic_config = allow
+    client.refresh_discovery = lambda: refreshes.append(1)
+    client.set_arg = lambda *args, **kwargs: writes.append(args)
+    client.set_arg_auto = lambda *args, **kwargs: writes.append(args)
+    return opt_ins, refreshes, writes
+
+
+def _two_device_client():
+    """A ready client with a second device, SPH456, as the first; both report every energy counter."""
+    client, sn = _ready_client(automatic=True)
+    other = "SPH456"
+    client.device_list = [sn, other]
+    client.device_detail[other] = dict(client.device_detail[sn], deviceSn=other)
+    client.device_values[other] = {"soc": 40.0}
+    client.device_energy[other] = dict(client.device_energy[sn])
+    client.export_limit_setting[other] = (False, 0.0)
+    return client, sn, other
+
+
+def _record_entities(client):
+    """{serial: the entities its discovery record binds}."""
+    return {record["hardware_ids"]["serial"]: record["entities"] for record in validated_inverters(client.build_discovery())}
+
+
+def test_growatt_record_counters_all_or_none():
+    """An energy counter is bound in the records only when every device reports it, as the previous configuration did."""
+    client, sn, other = _two_device_client()
+    del client.device_energy[other]["load_today"]
+    entities = _record_entities(client)
+    assert all("load_today" not in entities[serial] for serial in (sn, other)), entities
+    assert all("import_today" in entities[serial] for serial in (sn, other)), entities
+
+
+def test_growatt_record_counters_bound_once_every_device_reports():
+    """The second device's load_today arrives a poll later: unbound in both records until then, bound in both after."""
+    client, sn, other = _two_device_client()
+    del client.device_energy[other]["load_today"]
+    assert all("load_today" not in entities for entities in _record_entities(client).values())
+    client.device_energy[other]["load_today"] = 3.0
+    entities = _record_entities(client)
+    assert all("load_today" in entities[serial] for serial in (sn, other)), entities
+
+
+def test_growatt_automatic_config_opts_in():
+    """automatic_config() opts in with _automatic_options(), files the report and writes nothing itself."""
+    client, _ = _ready_client(automatic=True)
+    opt_ins, refreshes, writes = _recording_opt_in(client)
+    assert run_async_local(client.automatic_config()) is True
+    assert opt_ins == [{"skip_settings": (), "keep_user_settings": ("export_limit",)}], opt_ins
+    assert refreshes == [1] and writes == [], (refreshes, writes)
+    client.automatic_ignore_pv = True
+    assert client._automatic_options() == {"skip_settings": ("pv_today", "pv_power"), "keep_user_settings": ("export_limit",)}
+    # No devices yet: nothing to opt in for, and no error
+    empty = MockGrowatt(automatic=True)
+    opt_ins, _, _ = _recording_opt_in(empty)
+    assert run_async_local(empty.automatic_config()) is False and opt_ins == []
+
+
+def test_growatt_no_coordinator_warns_once():
+    """With no coordinator to opt in to, one Warn and False."""
+    client, _ = _ready_client(automatic=True)
+    _recording_opt_in(client, answer=False)
+    assert run_async_local(client.automatic_config()) is False and run_async_local(client.automatic_config()) is False
+    assert client.log_messages.count(GROWATT_COORDINATOR_UNAVAILABLE) == 1, client.log_messages
+
+
+def test_growatt_run_asks_until_opted_in():
+    """run() asks automatic_config() every cycle until it has opted in, then stops asking."""
+    client, _ = _ready_client(automatic=True)
+    client.refresh_discovery = MagicMock()
+    client._tier_refreshed = {"static": time.time(), "live": time.time()}
+    _recording_dispatch(client)
+    client.automatic_config = AsyncMock(side_effect=[False, True])
+    for seconds in (60, 120, 180):
+        assert run_async_local(client.run(seconds, False))
+    assert client.automatic_config.await_count == 2, client.automatic_config.await_count
+
+
+def _growatt_site(devices=None, apps_yaml=None, ignore_pv=False, missing=None):
+    """
+    A real GrowattAPI on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, client, log lines).
+
+    devices: serials (default SPH123 and SPH456), each set up as _ready_client() sets SPH123 up. missing maps a serial to
+    the energy counters or ratings ("battery_capacity") it does not report. apps_yaml is the snapshot (and the starting args).
+    """
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    client = GrowattAPI(
+        base,
+        key="access-token",
+        auth_method="oauth",
+        token_expires_at=(datetime.now(pytz.utc) + timedelta(days=1)).isoformat(),
+        token_hash="token-hash",
+        automatic=True,
+        automatic_ignore_pv=ignore_pv,
+        api_delay=0,
+        min_write_interval=5,
+    )
+    client.component_name = "growatt"
+    harness.register("growatt", client)
+    source, sn = _ready_client(automatic=True)
+    client.device_list = list(devices or [sn, "SPH456"])
+    for serial in client.device_list:
+        client.device_detail[serial] = dict(source.device_detail[sn], deviceSn=serial)
+        client.device_values[serial] = dict(source.device_values[sn])
+        client.device_energy[serial] = dict(source.device_energy[sn])
+        client.export_limit_setting[serial] = (False, 0.0)
+        for leaf in (missing or {}).get(serial, ()):
+            if leaf == "battery_capacity":
+                client.device_detail[serial]["batteryCapacity"] = 0
+            else:
+                client.device_energy[serial].pop(leaf, None)
+    client.refresh_discovery()
+    assert run_async_local(client.automatic_config()) is True
+    return base, client, harness.log_lines
+
+
+def _assert_growatt_matches_legacy(base, client, apps_yaml=None, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, Growatt's slots starting at offset.
+
+    Summed settings are compared by what they count, invert flags as bools, export_limit only where apps.yaml gives the
+    slot none (the user's then, as with overwrite=False), inverter_type and num_inverters after the offset manual slots.
+    """
+    from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    apps_yaml = apps_yaml or {}
+    legacy = client._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        else:
+            for index, entry in enumerate(value):
+                if setting == "export_limit" and slot_value(apps_yaml.get(setting), offset + index) is not None:
+                    continue
+                actual = slot_value(live, offset + index)
+                if setting in INVERT_SETTINGS:
+                    actual, entry = str(actual).lower() == "true", str(entry).lower() == "true"
+                assert actual == entry, (setting, index, live, value)
+
+
+def test_accept_growatt_two_devices():
+    """[Growatt] Two devices: the same configuration as before, checker quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site()
+    assert base.args["inverter_type"] == ["GrowattCloud", "GrowattCloud"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    _assert_growatt_matches_legacy(base, client)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+    assert "Growatt: discovery configuration matches the previous automatic configuration" in lines, lines
+
+
+def test_accept_growatt_rating_falls_back_per_slot():
+    """[Growatt] SPH456 reports no battery size: SPH123's soc_max is its sensor, SPH456's the apps.yaml value; checker quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"soc_max": [5.0, 9.5]}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml, missing={"SPH456": ["battery_capacity"]})
+    assert base.args["soc_max"] == ["sensor.predbat_growatt_sph123_battery_capacity", 9.5], base.args.get("soc_max")
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_user_export_limit_wins():
+    """[Growatt] An apps.yaml export_limit is kept, as before (overwrite=False): an Info line, no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": [3000]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["export_limit"] == [3000], base.args.get("export_limit")
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+    assert [line for line in lines if line.startswith("Info: Growatt: export_limit[0] keeps your apps.yaml value")], lines
+
+
+def test_accept_growatt_ignore_pv():
+    """[Growatt] growatt_automatic_ignore_pv: the apps.yaml pv_today and pv_power are kept."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"pv_today": ["sensor.my_pv_today"], "pv_power": ["sensor.my_pv_power"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml, ignore_pv=True)
+    assert base.args["pv_today"] == ["sensor.my_pv_today"] and base.args["pv_power"] == ["sensor.my_pv_power"], (base.args.get("pv_today"), base.args.get("pv_power"))
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_partial_counters_not_summed():
+    """[Growatt] SPH456 reports no load_today: load_today is left as apps.yaml has it (absent stays absent), never a partial total."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site(missing={"SPH456": ["load_today"]})
+    assert "load_today" not in base.args, base.args.get("load_today")
+    assert base.args["import_today"] == ["sensor.predbat_growatt_sph123_import_today", "sensor.predbat_growatt_sph456_import_today"], base.args.get("import_today")
+    _assert_growatt_matches_legacy(base, client)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_user_total_kept_when_a_device_lacks_it():
+    """[Growatt] SPH456 reports no load_today and apps.yaml names the house's own load_today: it is kept, as before, not deleted."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"load_today": ["sensor.house_load_today"]}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml, missing={"SPH456": ["load_today"]})
+    assert base.args.get("load_today") == ["sensor.house_load_today"], base.args.get("load_today")
+    assert "load_today" in client._automatic_options()["skip_settings"], client._automatic_options()
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it():
+    """[Growatt] load_today bound for both devices stays bound through a poll where SPH456 omits it, at every step, and is no longer skipped once it returns.
+
+    run() adds a skip before filing the report and removes one only after the report that binds the counter again is
+    filed: removing it first would let the coordinator configure from the previous report, which binds it for no
+    device, and delete the total in between.
+    """
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site()
+    bound = ["sensor.predbat_growatt_sph123_load_today", "sensor.predbat_growatt_sph456_load_today"]
+    assert base.args["load_today"] == bound, base.args.get("load_today")
+    # A poll without batteryList: SPH456's load_today goes missing, and run() goes through its three steps
+    del client.device_energy["SPH456"]["load_today"]
+    for step in (lambda: client._refresh_automatic_options(before_report=True), client.refresh_discovery, client._refresh_automatic_options):
+        step()
+        assert base.args.get("load_today") == bound, base.args.get("load_today")
+    assert "load_today" in client.automatic_options_sent["skip_settings"], client.automatic_options_sent
+    # It comes back: never deleted on the way, and no longer skipped at the end
+    client.device_energy["SPH456"]["load_today"] = 3.0
+    for step in (lambda: client._refresh_automatic_options(before_report=True), client.refresh_discovery, client._refresh_automatic_options):
+        step()
+        assert base.args.get("load_today") == bound, base.args.get("load_today")
+    assert "load_today" not in client.automatic_options_sent["skip_settings"], client.automatic_options_sent
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_single_export_limit_two_devices_checker_quiet():
+    """[Growatt] A single export_limit value in apps.yaml is the user's for every inverter: kept whole, and no Warn for the second slot."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": 3000}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml)
+    assert base.args["export_limit"] == 3000, base.args.get("export_limit")
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_hand_written_cloud_slot_warns():
+    """[Growatt] A hand-written GrowattCloud slot naming no serial of these devices is kept, and one Warn names it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GrowattCloud"], "charge_limit": ["number.my_growatt_charge_soc"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GrowattCloud", "GrowattCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Growatt: inverter slot 0 is configured by hand as GrowattCloud")]) == 1, lines
+
+
+def test_accept_growatt_hand_written_slot_naming_the_serial_taken_over():
+    """[Growatt] A hand-written slot whose entities name the device serial is the same inverter: discovery takes it over."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GrowattCloud"], "charge_limit": ["number.predbat_growatt_sph123_battery_schedule_charge_soc"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GrowattCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert not [line for line in lines if "configured by hand" in line], lines
+
+
+def test_growatt_checker_warns_on_difference():
+    """A setting that no longer matches the previous automatic configuration is one Warn."""
+    base, client, lines = _growatt_site(devices=["SPH123"])
+    base.args["charge_limit"] = ["number.somewhere_else"]
+    warnings = client.check_automatic_config([0])
+    assert len(warnings) == 1 and "charge_limit[0]" in warnings[0] and warnings[0].startswith("Warn: Growatt: discovery"), warnings
+
+
+def test_growatt_checker_never_raises():
+    """A failing comparison is one Info line and no warnings."""
+    base, client, lines = _growatt_site(devices=["SPH123"])
+
+    def broken(log=None):
+        """Stand in for a _legacy_bindings() that fails."""
+        raise KeyError("boom")
+
+    client._legacy_bindings = broken
+    assert client.check_automatic_config([0]) == []
+    assert [line for line in lines if line.startswith("Info: Growatt: could not compare")], lines
+
+
 def run_growatt_tests(my_predbat):
     """Run the Growatt component tests in Predbat's custom test harness."""
     failed = False
@@ -2343,6 +3278,47 @@ def run_growatt_tests(my_predbat):
         ("cli_write_test_exception", test_growatt_cli_write_test_restores_after_an_exception),
         ("cli_write_test_no_baseline", test_growatt_cli_write_test_refuses_without_a_baseline),
         ("cli_restore_snapshot", test_growatt_cli_restore_snapshot),
+        ("request_failures", test_growatt_request_auth_and_transport_failures),
+        ("request_reauth", test_growatt_request_reauth_on_401_and_invalid_token),
+        ("device_list_filter", test_growatt_device_list_filter_and_malformed_items),
+        ("refresh_static_gates", test_growatt_refresh_static_no_devices_and_missing_battery),
+        ("refresh_live_gates", test_growatt_refresh_live_delay_and_unusable_telemetry),
+        ("export_limit_read_paths", test_growatt_export_limit_read_back_paths),
+        ("rate_max_override", test_growatt_battery_rate_max_override),
+        ("automatic_config_gates", test_growatt_automatic_config_gates),
+        ("record_counters_all_or_none", test_growatt_record_counters_all_or_none),
+        ("record_counters_once_every_device", test_growatt_record_counters_bound_once_every_device_reports),
+        ("automatic_config_opts_in", test_growatt_automatic_config_opts_in),
+        ("no_coordinator_warns_once", test_growatt_no_coordinator_warns_once),
+        ("run_asks_until_opted_in", test_growatt_run_asks_until_opted_in),
+        ("accept_two_devices", test_accept_growatt_two_devices),
+        ("accept_rating_falls_back", test_accept_growatt_rating_falls_back_per_slot),
+        ("accept_user_export_limit", test_accept_growatt_user_export_limit_wins),
+        ("accept_ignore_pv", test_accept_growatt_ignore_pv),
+        ("accept_partial_counters", test_accept_growatt_partial_counters_not_summed),
+        ("accept_user_total_kept", test_accept_growatt_user_total_kept_when_a_device_lacks_it),
+        ("accept_bound_total_kept_through_poll", test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it),
+        ("accept_single_export_limit_quiet", test_accept_growatt_single_export_limit_two_devices_checker_quiet),
+        ("accept_hand_written_slot_warns", test_accept_growatt_hand_written_cloud_slot_warns),
+        ("accept_hand_slot_serial_taken_over", test_accept_growatt_hand_written_slot_naming_the_serial_taken_over),
+        ("checker_warns_on_difference", test_growatt_checker_warns_on_difference),
+        ("checker_never_raises", test_growatt_checker_never_raises),
+        ("control_event_helpers", test_growatt_control_event_helpers),
+        ("gate_reasons", test_growatt_gate_reasons_and_unrated_device),
+        ("unreadable_readbacks", test_growatt_sleep_and_unreadable_readbacks),
+        ("apply_table_gates", test_growatt_apply_slot_table_and_release_gates),
+        ("storage_failures", test_growatt_storage_failures_warn_and_continue),
+        ("restore_malformed_command", test_growatt_restore_skips_malformed_export_command),
+        ("reconcile_gates", test_growatt_reconcile_control_gates),
+        ("health_message", test_growatt_health_message_and_empty_discovery),
+        ("run_failure_paths", test_growatt_run_failure_paths),
+        ("cli_print_device", test_growatt_cli_print_device_handles_missing_telemetry),
+        ("cli_client_builder", test_growatt_cli_client_builder_passes_overrides),
+        ("cli_run_failures", test_growatt_cli_run_failure_branches),
+        ("cli_write_test_via_cli", test_growatt_cli_write_test_runs_through_the_cli),
+        ("cli_read_helpers", test_growatt_cli_read_helpers),
+        ("write_test_refusals", test_growatt_write_test_refusals),
+        ("write_test_unconfirmed", test_growatt_write_test_unconfirmed_writes),
     ]
     for name, test in tests:
         try:

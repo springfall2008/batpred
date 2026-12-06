@@ -132,8 +132,9 @@ happened to run first - the catalogue observes them, it does not resolve them:
 
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
-**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`) and **Solis Cloud** (`solis_automatic`) do so far, and none of them writes
-any inverter setting itself. Every other component with an
+**GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
+(unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`), **Enphase** (`enphase_automatic`, once the site
+has a battery and both charge and export scheduling) and **Growatt** (`growatt_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -197,13 +198,19 @@ discovered slot.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
-- **Fallback settings** are ones the component's record may not bind; where it binds none, the value
-  you wrote in `apps.yaml` for that slot is kept rather than cleared; a single value (not a list) is
-  inverter 0's, so it is kept at slot 0. GivTCP uses this for the pause, charge
-  limit, battery voltage and discharge target controls an inverter may lack; Fox and Solis for every
-  per-inverter setting their records never bind (Fox's `battery_charge_today`, `battery_discharge_today`,
-  `inverter_mode`, `battery_calibration` and others; Solis's `soc_max`, `battery_temperature`, `inverter_mode`
-  and others), which their old configurations never touched.
+  The PredBat Hub keeps every inverter setting and `battery_temperature_history`: its inverters are almost
+  never configured by hand, so a value in `apps.yaml` (or a predbat.com override) is a deliberate override
+  and wins over the hub's own entity. `inverter_type` and `num_inverters` are never kept. A kept site setting
+  such as `battery_temperature_history` yields to your value the same way.
+- **Settings a record does not bind** keep the value you wrote in `apps.yaml` for that slot, for every
+  component: `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc` for GE Cloud, say, or
+  `soc_max` for Solis. A single value (not a list) is inverter 0's, so it is kept at slot 0, and a value is
+  placed by its position: an inverter that lands on a slot your `apps.yaml` wrote for another one takes that
+  slot's value. With no value of yours the setting is left unset. The exception is GE Cloud, which clears
+  the controls its old configuration wrote wherever a device lacks the register: pause, discharge target,
+  the charge and discharge rates (power or percentage), reserve, the charge limit and its switch, and the
+  charge and discharge schedule switches. That way a GivTCP template's entity for a control the device
+  does not have does not stay bound.
 - **PV-only devices** contribute their `pv_power` and `pv_today` only when the component counts them:
   GE Cloud when `ge_cloud_automatic_split_pv` is on; Solis always (an inverter with no battery, or a folded
   parallel slave); Fox when some Fox battery inverter has no PV of its
@@ -245,12 +252,23 @@ the only thing naming the inverter:
 Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
+A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
+site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+(casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
+another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
+cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
+account covering several devices never takes a slot over:
+
+```text
+Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
+```
+
 So an install still carrying the `givenergy_cloud.yaml` template bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
-`inverter_mode`, where your value stays. Any other manual slot naming the same serial is cleared,
+`inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
 with its own warning. The serials are looked for in your settings as they were before discovery first
 wrote anything, so a slot taken over or cleared stays that way on every later pass. A manual inverter
-that shares no serial with a discovered one is never changed.
+that shares no serial, URL or account id with a discovered one is never changed.
 
 ### A slot with no inverter_type
 
@@ -279,6 +297,9 @@ inverters behind it - discovery configures it once, from one of them:
 - A record that describes how the hardware is driven more completely wins: an EMS record over a Gateway record over a plain
   inverter record, since driving the inverters behind an EMS or Gateway directly would fight it.
 - Then the local connection (`connection: local`, GivTCP) over the cloud (GE Cloud).
+- A GivEnergy EMS or Gateway record is taken to front every GivEnergy inverter on the site (a GivEnergy inverter beside an EMS
+  but not behind it is not supported automatically), and never an inverter of another brand: a Fox or Solis inverter on the
+  same site is configured by its own component.
 
 The other records wait on standby: they are not configured, and they are listed under `observations.bindings.standby` with the
 source configuring that inverter instead and the slot it uses. The log says so once:
@@ -447,6 +468,35 @@ as the old configuration wrote the text `True`. An inverter whose details Solis 
 yet is one `Info` line, since it joins the PV totals once they are read. It warns about an inverter
 you configured by hand as `GS`, `GS_fb00`, `solis_rc` or `SolisCloud` beside the ones discovery
 configures, usually the same inverter left over from a Solis Modbus template.
+
+The PredBat Hub does the same, logging `GatewayMQTT: discovery configuration matches the previous automatic
+configuration` or a `Warn: GatewayMQTT: discovery ...` line per difference. A value of yours that was kept
+is an `Info` line, and the energy totals and `pv_power` are compared by what they count rather than their
+order. A unit the hub starts reading later takes the next free slot while Predbat runs, where the old
+configuration re-sorted every slot by serial at once; after a restart the hub's units are placed in serial
+order again, so a per-slot list in `apps.yaml` applies to the restart's order. The hub finds each unit's slot
+from discovery, so its rate caps and the inverters it tells the hub Predbat drives follow the unit. The `ems_total_*` settings are no longer written, as nothing
+reads them; the sensors are still published.
+
+SolaX Cloud does the same, logging `SolaX API: discovery configuration matches the previous automatic
+configuration` or a `Warn: SolaX API: discovery ...` line per difference. `battery_power_invert` is compared as on
+or off, as the old configuration wrote the text `True`, and `battery_temperature_history` only when SolaX holds the
+lowest discovered slot. A hand-written `SolaxCloud` slot whose entities name the plant id is taken over (see
+Takeover above). It warns about any other inverter you configured by hand as `SX4`, `SOLAX` or `SolaxCloud` beside
+the plants discovery configures, usually the same inverter left over from the SolaX Modbus template.
+
+Enphase does the same, logging `Enphase: discovery configuration matches the previous automatic configuration` or a
+`Warn: Enphase: discovery ...` line per difference. `pv_today` and `pv_power` are not compared under
+`enphase_automatic_ignore_pv`. A hand-written `EnphaseCloud` slot whose entities name the site id, such as an older
+automatic configuration saved into `apps.yaml`, is taken over (see Takeover above). It warns about any other inverter
+you configured by hand as `EnphaseCloud` beside the site discovery configures: if it is the same system, remove it,
+or it is counted and driven twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
+Enphase does not hand it over, so nothing is configured for it.
+
+Growatt does the same, logging `Growatt: discovery configuration matches the previous automatic configuration` or a
+`Warn: Growatt: discovery ...` line per difference. An `export_limit` you set in `apps.yaml` is yours and is an `Info`
+line, and the energy totals are compared by what they count. A hand-written slot whose entities name an inverter's
+serial is taken over; it warns about any other inverter you configured by hand as `GrowattCloud`.
 
 ## What is, and is not, redacted
 
