@@ -97,7 +97,7 @@ export default defineConfig({
         changeOrigin: true,
       },
 
-      '^/(?:chat|annual|component_restart|download|debug_)[^/]*(?:/.*)?$': {
+      '^/(?:chat|annual|component_|download|debug_)[^/]*(?:/.*)?$': {
         target: 'http://localhost:5052',
         changeOrigin: true,
       },

@@ -666,6 +666,181 @@ def test_component_discovery_route_is_registered(my_predbat):
     return failed
 
 
+def _api_components(my_predbat, coordinator, names):
+    """Call /api/components against a stub registry and return its decoded JSON body."""
+    w = _make_web(my_predbat, coordinator, names)
+    my_predbat.components = _StubComponentsPage(coordinator, names)
+    w.get_arg = lambda *args, **kwargs: None
+    w.count_entities_matching_filter = lambda event_filter: 0
+    return json.loads(asyncio.run(w.html_api_components(FakeRequest())).text)
+
+
+def _api_component_discovery(my_predbat, coordinator, name, names=("givtcp", "octopus", "gecloud")):
+    """Call /api/components/discovery for `name` and return (status, decoded JSON body)."""
+    w = _make_web(my_predbat, coordinator, names)
+    response = asyncio.run(w.html_api_component_discovery(FakeRequest({"name": name})))
+    return response.status, json.loads(response.text)
+
+
+def test_api_components_carries_discovery_summary(my_predbat):
+    """Each /api/components entry carries the card's Discovery line, or None when the component has no reporter."""
+    print("**** test_api_components_carries_discovery_summary ****")
+    failed = False
+    saved = getattr(my_predbat, "components", None)
+    try:
+        data = _api_components(my_predbat, _real_coordinator(my_predbat), ("givtcp", "octopus", "web"))
+        by_id = {component["id"]: component for component in data["components"]}
+        if by_id.get("givtcp", {}).get("discovery") != "1 inverter":
+            print(f"  ERROR: expected givtcp's discovery summary '1 inverter', got {by_id.get('givtcp', {}).get('discovery')!r}")
+            failed = True
+        if by_id.get("octopus", {}).get("discovery") != "1 meter":
+            print(f"  ERROR: expected octopus's discovery summary '1 meter', got {by_id.get('octopus', {}).get('discovery')!r}")
+            failed = True
+        if "discovery" not in by_id.get("web", {}) or by_id["web"]["discovery"] is not None:
+            print(f"  ERROR: a component that never reports should carry discovery None, got {by_id.get('web')!r}")
+            failed = True
+    finally:
+        my_predbat.components = saved
+
+    if not failed:
+        print("PASS: /api/components carries each component's discovery summary")
+    return failed
+
+
+def test_api_component_discovery_returns_glance_and_record(my_predbat):
+    """The pop-up API returns the meta line, and per record its glance rows and full record, for that component only."""
+    print("**** test_api_component_discovery_returns_glance_and_record ****")
+    failed = False
+    saved = getattr(my_predbat, "components", None)
+    try:
+        status, data = _api_component_discovery(my_predbat, _real_coordinator(my_predbat), "givtcp")
+        if status != 200:
+            print(f"  ERROR: expected status 200, got {status}")
+            failed = True
+        if data.get("name") != "givtcp" or not data.get("display_name"):
+            print(f"  ERROR: expected the component's id and display name, got {data.get('name')!r} / {data.get('display_name')!r}")
+            failed = True
+        if "1 inverter" not in data.get("meta", ""):
+            print(f"  ERROR: expected the meta line to summarise the report, got {data.get('meta')!r}")
+            failed = True
+        records = data.get("records", [])
+        if len(records) != 1:
+            print(f"  ERROR: expected exactly givtcp's one record, got {len(records)}")
+            return True
+        record = records[0]
+        if record.get("device_id") != "givtcp:CE2143G123" or record.get("section") != "inverter":
+            print(f"  ERROR: expected the inverter's device id and section, got {record.get('device_id')!r} / {record.get('section')!r}")
+            failed = True
+        rows = {row["label"]: row for row in record.get("glance", [])}
+        if rows.get("serial", {}).get("value") != "CE2143G123" or rows.get("firmware", {}).get("value") != "D0.450":
+            print(f"  ERROR: expected identity rows in the glance, got {sorted(rows)}")
+            failed = True
+        if rows.get("soc max", {}).get("value") != 9.5:
+            print("  ERROR: expected the ratings in the glance, labelled with spaces")
+            failed = True
+        capabilities = rows.get("capabilities", {})
+        if capabilities.get("value") != ["support charge freeze", "can span midnight"] or capabilities.get("off") != []:
+            print(f"  ERROR: expected capabilities as chips with none switched off, got {capabilities!r}")
+            failed = True
+        if rows.get("Predbat controls", {}).get("value") != ["charge rate"]:
+            print(f"  ERROR: expected the writable entities as Predbat controls, got {rows.get('Predbat controls')!r}")
+            failed = True
+        if "number.givtcp_ce2143g123_charge_rate" in json.dumps(record.get("glance")):
+            print("  ERROR: an entity id belongs in the full record, not the glance")
+            failed = True
+        if record.get("record", {}).get("entities", {}).get("charge_rate", {}).get("entity_id") != "number.givtcp_ce2143g123_charge_rate":
+            print("  ERROR: expected the full record, entities included")
+            failed = True
+
+        _, octopus = _api_component_discovery(my_predbat, _real_coordinator(my_predbat), "octopus")
+        if SAMPLE_EMAIL in json.dumps(octopus) or SAMPLE_MPAN not in json.dumps(octopus):
+            print("  ERROR: the pop-up API must show the MPAN and withhold the email")
+            failed = True
+        if "CE2143G123" in json.dumps(octopus):
+            print("  ERROR: the octopus pop-up showed a record another component reported")
+            failed = True
+    finally:
+        my_predbat.components = saved
+
+    if not failed:
+        print("PASS: the pop-up API returns the glance and the full record")
+    return failed
+
+
+def test_api_component_discovery_marks_capabilities_off(my_predbat):
+    """A capability reported false is listed in the row's `off`, so the page can strike it through."""
+    print("**** test_api_component_discovery_marks_capabilities_off ****")
+    failed = False
+    saved = getattr(my_predbat, "components", None)
+    try:
+        catalogue = {
+            "schema_version": 2,
+            "generated": "2026-11-03T01:00:00+00:00",
+            "components": {"future": {"status": "ok", "reported_at": "2026-11-03T00:59:00+00:00", "counts": {"inverters": 1}}},
+            "inverters": [{"source": "future", "device_id": "future:1", "capabilities": {"has_timed_pause": False, "can_span_midnight": True}}],
+            "observations": {"conflicts": []},
+        }
+        _, data = _api_component_discovery(my_predbat, _StubCoordinator(catalogue), "future")
+        rows = {row["label"]: row for row in data["records"][0]["glance"]}
+        if rows.get("capabilities", {}).get("off") != ["has timed pause"]:
+            print(f"  ERROR: expected 'has timed pause' marked off, got {rows.get('capabilities')!r}")
+            failed = True
+    finally:
+        my_predbat.components = saved
+
+    if not failed:
+        print("PASS: capabilities reported false are marked off")
+    return failed
+
+
+def test_api_component_discovery_explains_silence_and_absence(my_predbat):
+    """A silent component gets the explaining sentence; with no coordinator the API answers 503 with an error."""
+    print("**** test_api_component_discovery_explains_silence_and_absence ****")
+    failed = False
+    saved = getattr(my_predbat, "components", None)
+    try:
+        catalogue = {"schema_version": 2, "generated": "x", "components": {"fox": {"status": "no_report", "reported_at": None}}, "inverters": [], "observations": {"conflicts": []}}
+        status, data = _api_component_discovery(my_predbat, _StubCoordinator(catalogue), "fox")
+        if status != 200 or "not reported" not in data.get("meta", "").lower() or data.get("records") != []:
+            print(f"  ERROR: expected a no_report component to explain itself with no records, got {status} {data!r}")
+            failed = True
+
+        w = WebInterface.__new__(WebInterface)
+        w.base = my_predbat
+        w.log = my_predbat.log
+        w.prefix = my_predbat.prefix
+        my_predbat.components = None
+        response = asyncio.run(w.html_api_component_discovery(FakeRequest({"name": "givtcp"})))
+        if response.status != 503 or "not available" not in json.loads(response.text).get("error", "").lower():
+            print(f"  ERROR: expected a 503 explaining discovery is not available, got {response.status}: {response.text[:120]!r}")
+            failed = True
+    finally:
+        my_predbat.components = saved
+
+    if not failed:
+        print("PASS: the pop-up API explains silence and degrades without a coordinator")
+    return failed
+
+
+def test_api_component_discovery_route_is_registered_and_protected(my_predbat):
+    """/api/components/discovery is on the router and asks for the web login like /api/components."""
+    print("**** test_api_component_discovery_route_is_registered_and_protected ****")
+    import inspect
+
+    from web import WEB_AUTH_PROTECTED_PREFIXES
+
+    failed = False
+    if '"/api/components/discovery"' not in inspect.getsource(WebInterface.start):
+        print("  ERROR: expected /api/components/discovery to be registered on the router")
+        failed = True
+    if not "/api/components/discovery".startswith(WEB_AUTH_PROTECTED_PREFIXES):
+        print("  ERROR: expected /api/components/discovery to ask for the web login")
+        failed = True
+    if not failed:
+        print("PASS: the /api/components/discovery route is registered and protected")
+    return failed
+
+
 def test_discovery_api_is_redacted_by_default(my_predbat):
     """The API withholds emails by default and keeps identifiers readable, like the classic page."""
     print("**** test_discovery_api_is_redacted_by_default ****")
@@ -713,4 +888,9 @@ def run_web_discovery_tests(my_predbat):
     failed |= test_component_discovery_places_every_container()
     failed |= test_components_page_offers_discovery_info(my_predbat)
     failed |= test_component_discovery_route_is_registered(my_predbat)
+    failed |= test_api_components_carries_discovery_summary(my_predbat)
+    failed |= test_api_component_discovery_returns_glance_and_record(my_predbat)
+    failed |= test_api_component_discovery_marks_capabilities_off(my_predbat)
+    failed |= test_api_component_discovery_explains_silence_and_absence(my_predbat)
+    failed |= test_api_component_discovery_route_is_registered_and_protected(my_predbat)
     return failed
