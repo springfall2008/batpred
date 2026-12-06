@@ -8,6 +8,7 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 
+import asyncio
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -190,6 +191,33 @@ def run_web_charts_tests(my_predbat):
             previous = stripped
 
     # -------------------------------------------------------------------------
+    # ApexCharts draws its toolbar at the top right of the chart, in the same band as the top legend, and reserves
+    # no room for it, so once the legend's "value unit / name" entries reached the right-hand edge the toolbar was
+    # painted over them (#6529). render_chart() must lift the toolbar into a row of its own above the chart and pad
+    # the container by the same height, for both chart layouts, before the chart is created.
+    print("Test: render_chart() gives the ApexCharts toolbar its own row above the legend")
+    for daily_chart in (True, False):
+        html = web.render_chart(series_data, "%", "SoC Chart", now_str, tagname="chart_t", daily_chart=daily_chart)
+        chart_block = html.split("var options = {", 1)[1].split("\n  },\n", 1)[0] if "var options = {" in html else ""
+        row_match = re.search(r"\nvar chart_toolbar_row_px = (\d+);\n", html)
+        if not row_match or row_match.start() > html.find("var options = {"):
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) does not declare chart_toolbar_row_px before the chart options, got: {html}")
+            failed += 1
+        elif int(row_match.group(1)) < 28:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) reserves a {row_match.group(1)}px toolbar row, too short for the toolbar's 24px icons and padding")
+            failed += 1
+        if "toolbar: {\n        offsetY: -chart_toolbar_row_px\n    }" not in chart_block:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) leaves the ApexCharts toolbar in the legend's band - chart options have no toolbar offsetY of -chart_toolbar_row_px, got: {chart_block}")
+            failed += 1
+        padding = "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
+        if padding not in html:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) lifts the toolbar but does not pad the chart container to make room for it, got: {html}")
+            failed += 1
+        elif html.find(padding) > html.find("new ApexCharts("):
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) pads the chart container after the chart is created, got: {html}")
+            failed += 1
+
+    # -------------------------------------------------------------------------
     print("Test: render_timeline_chart() targets a percent-unit tagname via getElementById, not a CSS id selector")
     timeline_data = [{"name": "Status", "entity_id": "sensor.x", "data": {"2026-07-23T10:00:00+00:00": "on"}}]
     html = web.render_timeline_chart(timeline_data, "chart_%", 7)
@@ -224,5 +252,130 @@ def run_web_charts_tests(my_predbat):
         failed += 1
 
     failed += run_web_timeline_fidelity_tests(web)
+    failed += run_web_predheat_chart_tests(my_predbat)
+
+    return failed
+
+
+class FakeChartsRequest:
+    """A minimal aiohttp-request stand-in carrying only the query string html_charts() reads."""
+
+    def __init__(self, query):
+        """Store the query string."""
+        self.query = query
+
+
+class FakePredHeat:
+    """Stands in for a configured PredHeat: the web interface reads only its entity prefix and display unit."""
+
+    prefix = "predheat"
+    display_unit = "°C"
+
+
+def run_web_predheat_chart_tests(my_predbat):
+    """The PredHeat charts (#2804): listed in the Charts menu only while PredHeat is on, and drawn from PredHeat's own entities."""
+    failed = 0
+    original_predheat = my_predbat.predheat
+    original_dashboard_values = getattr(my_predbat, "dashboard_values", {})
+    dummy_items = my_predbat.ha_interface.dummy_items
+    predheat_entities = ("predheat.internal_temp", "predheat.external_temp", "predheat.target_temp", "predheat.heat_to_temp", "predheat.volume_temp", "predheat.heat_energy", "predheat.cost", "predheat.cost_today")
+    try:
+        web = make_web(my_predbat)
+
+        # -------------------------------------------------------------------------
+        print("Test: the PredHeat charts are in the Charts menu only when PredHeat is configured and switched on")
+        for configured, enabled, expected in ((False, True, False), (True, False, False), (True, True, True)):
+            my_predbat.predheat = FakePredHeat() if configured else None
+            my_predbat.expose_config("predheat_enable", enabled)
+            response = asyncio.run(web.html_charts(FakeChartsRequest({"chart": "Battery"})))
+            for chart in ("PredHeat", "PredHeatCost", "PredHeatCalibration"):
+                listed = f'href="./charts?chart={chart}"' in response.text
+                if listed != expected:
+                    print(f"  ERROR: with PredHeat configured={configured} and predheat_enable={enabled} the {chart} chart link is {'listed' if listed else 'missing'}, expected {'listed' if expected else 'missing'}")
+                    failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: get_chart() draws the PredHeat charts from PredHeat's 'results' attributes and history, without waiting for a Predbat plan")
+        my_predbat.predheat = FakePredHeat()
+        # No Predbat plan yet: the battery charts would only say "Loading..."
+        my_predbat.dashboard_values = {}
+        stamp_1h = (my_predbat.midnight_utc + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S%z")
+        stamp_2h = (my_predbat.midnight_utc + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S%z")
+        # PredHeat publishes these with set_state_wrapper(), so they are in HA's state but never in dashboard_values
+        dummy_items["predheat.internal_temp"] = {"state": 19.5, "results": {stamp_1h: 19.6, stamp_2h: 19.8}}
+        dummy_items["predheat.heat_to_temp"] = {"state": "unknown", "results": {stamp_1h: None, stamp_2h: 21.0}}
+        dummy_items["predheat.heat_energy"] = {"state": 2.0, "results": {stamp_1h: 2.5, stamp_2h: 3.0}}
+        dummy_items["predheat.cost"] = {"state": 40.0, "results": {stamp_1h: 10.0, stamp_2h: 20.0}}
+        dummy_items["predheat.cost_today"] = {"state": 5.0, "results": {stamp_1h: 5.0}}
+        histories = {
+            "predheat.internal_temp": [[{"state": "19.4", "last_updated": stamp_1h}]],
+            "predheat.internal_temp_h1": [[{"state": "19.9", "last_updated": stamp_1h}]],
+            "predheat.heat_energy": [[{"state": "1.5", "last_updated": stamp_1h}]],
+        }
+        web.get_history_wrapper = lambda entity_id, *args, **kwargs: histories.get(entity_id, [])
+
+        captured = {}
+
+        def capture(series_data, yaxis_name, chart_name, now_str, extra_yaxis=None, **kwargs):
+            """Record each series' data by name, and the energy axis, instead of rendering them."""
+            captured.clear()
+            captured.update({series["name"]: series["data"] for series in series_data})
+            captured["__extra_yaxis__"] = extra_yaxis
+            return ""
+
+        web.render_chart = capture
+        html = web.get_chart("PredHeat")
+        if "Loading" in html:
+            print("  ERROR: the PredHeat chart waits for a Predbat plan (soc_kw_best) it does not use")
+            failed += 1
+        if captured.get("Internal Temp Predicted") != {stamp_1h: 19.6, stamp_2h: 19.8}:
+            print(f"  ERROR: Internal Temp Predicted should be predheat.internal_temp's 'results' attribute, got {captured.get('Internal Temp Predicted')}")
+            failed += 1
+        if captured.get("Heat To Temperature") != {stamp_1h: "null", stamp_2h: 21.0}:
+            print(f"  ERROR: Heat To Temperature should pass heating-off (None) points on as JS null, got {captured.get('Heat To Temperature')}")
+            failed += 1
+        if list(captured.get("Internal Temp Actual", {}).values()) != [19.4]:
+            print(f"  ERROR: Internal Temp Actual should come from predheat.internal_temp's history, got {captured.get('Internal Temp Actual')}")
+            failed += 1
+        energy_axis = captured.get("__extra_yaxis__") or [{}]
+        if energy_axis[0].get("series_names") != ["Energy Actual", "Energy Predicted"]:
+            print(f"  ERROR: the energy series should be on their own kWh axis, got {captured.get('__extra_yaxis__')}")
+            failed += 1
+
+        web.get_chart("PredHeatCost")
+        if captured.get("Predicted") != {stamp_1h: 10.0, stamp_2h: 20.0} or captured.get("Actual") != {stamp_1h: 5.0}:
+            print(f"  ERROR: the PredHeat cost chart should plot predheat.cost and predheat.cost_today results, got {captured}")
+            failed += 1
+
+        web.get_chart("PredHeatCalibration")
+        plus_1h = list(captured.get("Internal Temp +1h", {}).keys())
+        if len(plus_1h) != 1 or datetime.fromisoformat(plus_1h[0]) != my_predbat.midnight_utc + timedelta(hours=2):
+            print(f"  ERROR: a +1h prediction recorded at 01:00 should be drawn at 02:00, the time it forecast, got {plus_1h}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: the rendered PredHeat chart writes a heating-off point as null, not Python's None")
+        del web.render_chart
+        html = web.get_chart("PredHeat")
+        if "y: None" in html:
+            print("  ERROR: the PredHeat chart writes 'y: None', an undefined name in JS that stops the chart script")
+            failed += 1
+        if "y: null" not in html or "PredHeat Temperature" not in html:
+            print(f"  ERROR: expected the PredHeat Temperature chart with a null point, got: {html}")
+            failed += 1
+
+        # -------------------------------------------------------------------------
+        print("Test: a PredHeat chart link opened without PredHeat configured says so instead of failing")
+        my_predbat.predheat = None
+        html = web.get_chart("PredHeat")
+        if "PredHeat is not configured" not in html:
+            print(f"  ERROR: expected a 'not configured' message, got: {html}")
+            failed += 1
+    finally:
+        my_predbat.predheat = original_predheat
+        my_predbat.dashboard_values = original_dashboard_values
+        my_predbat.expose_config("predheat_enable", False)
+        for entity_id in predheat_entities:
+            dummy_items.pop(entity_id, None)
 
     return failed

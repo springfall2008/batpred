@@ -446,11 +446,19 @@ def test_warm_start_reads_controls_only(scenario):
 
 
 def test_stale_cache_reads_everything(scenario):
-    """A cache whose last full read is over 7 days old is read again in full."""
+    """
+    A cache whose last full read is over 7 days old is still used to start up: start-up reads only the control
+    registers, so automatic configuration is not held up behind a full read that can take many minutes when the
+    device is slow to answer, and the full read follows on the next 10-minute settings check.
+    """
+    failed = False
     cache = _cache_from(_started(scenario), full_age_days=8)
     harness = _started(scenario, storage=cache)
     reads = _reads(harness.startup_calls)
-    return _expect(len(reads) == harness.fake.register_count(), "stale cache start read {} registers, expected {}".format(len(reads), harness.fake.register_count()))
+    failed |= _expect(sorted(reads) == sorted(CONTROL_NAMES), "stale cache start read {} registers, expected the {} control registers".format(len(reads), len(CONTROL_NAMES)))
+    reads = _reads(_polled(harness, 1, 10))
+    failed |= _expect(len(reads) == harness.fake.register_count(), "the first 10 minutes after a stale-cache start read {} registers, expected the full {}".format(len(reads), harness.fake.register_count()))
+    return failed
 
 
 def test_failed_full_read_keeps_cached_values(scenario):
@@ -464,6 +472,8 @@ def test_failed_full_read_keeps_cached_values(scenario):
 
     harness = GECloudBudgetHarness(scenario, storage=cache, read_timeouts=[setting_id])
     harness.startup()
+    # The full read a stale cache calls for runs on the first 10-minute settings check after start-up
+    _polled(harness, 1, 10)
     settings = harness.gecloud.settings[serial]
     failed |= _expect(all(isinstance(key, int) for key in settings), "restored settings keep string register ids: {}".format(sorted(str(key) for key in settings if not isinstance(key, int))[:5]))
     value = settings.get(setting_id, {}).get("value", None)
