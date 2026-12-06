@@ -9658,11 +9658,13 @@ def _test_evc_control(my_predbat):
         ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
         ge.entity_attributes = plan
         await ge.charger_control_apply(inside)
+        assert commands == [], "The window should open with the start skipped, got {}".format(commands)
         ge.evc_device["evc-001"]["status"] = "Preparing"
         await ge.charger_control_apply(inside)
         assert commands == [("evc-001", "start-charge")], "A charger back at Preparing should be started, got {}".format(commands)
 
-        # Test 18: SuspendedEVSE is the charger holding the session, which start-charge can lift, so it is sent
+        # Test 18: SuspendedEVSE is the session suspended at the charger end, which start-charge is for, so it is still
+        # sent - skipping it could leave a charger Predbat (or its own schedule) paused held as charging all window
         commands = []
         ge = _evc_control_component(commands)
         ge.evc_device_list = ["evc-001"]

@@ -775,6 +775,11 @@ in the log and leaves control off rather than guessing. On Octopus Intelligent, 
 
 - A command is only sent when the wanted state actually changes, so a charger already
   charging inside a window is left alone rather than commanded every minute
+- A charger whose car has paused its session (`SuspendedEV`: the car is full, or its own
+  timer or charge limit is holding it) is left alone too, since GE Cloud rejects a start while
+  the session is open. It is still stopped at the end of the window, and started if the
+  session ends and the charger goes back to `Preparing`. `SuspendedEVSE`, a session paused at
+  the charger end, is still sent `start-charge`
 - A charger with no car plugged in is never commanded — Predbat waits for
   `_evc_car_connected` to go `on`
 - Nothing is commanded until Predbat has published a car plan, so a restart cannot stop a
