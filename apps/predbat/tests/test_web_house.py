@@ -36,6 +36,7 @@ class Request:
 
 def png_image():
     """Create a structurally valid transparent one-pixel PNG."""
+
     def chunk(kind, data):
         """Encode a PNG chunk with its checksum."""
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -61,11 +62,13 @@ async def check_house_api(root):
     webp = b"RIFF" + struct.pack("<I", 18) + b"WEBP" + b"VP8L" + struct.pack("<I", 5) + b"12345\x00"
     assert image_type(webp) == "image/webp" and image_type(webp[:-1]) is None
     original_write = api.atomic_write
+
     def fail_manifest(path, content):
         """Simulate an interrupted manifest write."""
         if path == api.manifest:
             raise OSError("write failed")
         original_write(path, content)
+
     api.atomic_write = fail_manifest
     try:
         await api.put_image(Request(body=image))
