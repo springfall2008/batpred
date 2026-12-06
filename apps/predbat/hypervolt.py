@@ -29,11 +29,11 @@ import math
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 import aiohttp
 
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -138,6 +138,30 @@ def _to_float(value):
     return result if math.isfinite(result) else None
 
 
+def _session_key(value):
+    """
+    A session id in one form, so 5, 5.0 and "5" are the same session: an int as it is, digit text as an int, another
+    number as an int when whole (a float when not), anything else as its text. None for no session id: None, a bool,
+    empty text, "null" or "none".
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text == "" or text.lower() in ("null", "none"):
+        return None
+    if text.lstrip("+-").isdigit():
+        try:
+            return int(text)
+        except ValueError:
+            pass  # e.g. "+-5" or a superscript digit: not a whole number after all
+    number = _to_float(value)
+    if number is not None:
+        return int(number) if number.is_integer() else number
+    return text
+
+
 @dataclass
 class HypervoltCharger:
     """One charger's state, built up from the messages its websockets carry."""
@@ -151,8 +175,10 @@ class HypervoltCharger:
     charging: bool = False
     pilot_status: Optional[str] = None
     power_w: float = 0.0
-    session_id: Optional[int] = None
-    session_energy_kwh: float = 0.0
+    session_id: Optional[Union[int, float, str]] = None  # as _session_key() gives it
+    # None while unknown: at start-up, and from the first session id seen since start-up until a message carries its watt_hours,
+    # so a restart mid-session never publishes 0 (#6285)
+    session_energy_kwh: Optional[float] = None
     max_current_a: Optional[int] = None
     charge_mode: Optional[str] = None
     features: list = field(default_factory=list)
@@ -204,18 +230,23 @@ def apply_session(charger, result):
             # true_milli_amps and voltage already show ~30 A at 231 V, so current x voltage wins then
             charger.power_w = measured
         # A message with neither leaves the last power alone
-    if "session" in result and result["session"] != charger.session_id:
-        # A new session: its energy starts again from whatever this message says
-        charger.session_id = result["session"]
-        charger.session_energy_kwh = 0.0
+    session = _session_key(result.get("session"))
+    if session is not None and session != charger.session_id:
+        # A new session: its energy starts again from whatever this message says.
+        # The first session id seen since start-up may be a session already part-way through, so its energy is unknown until watt_hours arrives,
+        # and energy held from earlier messages without a session id can't be carried into it either. A null session id is not a new session,
+        # and ids are compared in one form (_session_key), so 5, 5.0 and "5" are the same session
+        charger.session_energy_kwh = 0.0 if charger.session_id is not None else None
+        charger.session_id = session
     watt_hours = _to_float(result.get("watt_hours"))
     if watt_hours is not None:
         kwh = round(watt_hours / 1000.0, 3)
-        if charger.api_version >= 3 and "session" not in result and kwh < charger.session_energy_kwh:
-            # The V3 API sends no session id, and its watt_hours drops to 0 when a session ends
-            charger.session_energy_kwh = 0.0
-        # The session's maximum, so the sensor only ever rises within a session
-        charger.session_energy_kwh = max(charger.session_energy_kwh, kwh)
+        if charger.session_energy_kwh is None or (charger.api_version >= 3 and session is None and kwh < charger.session_energy_kwh):
+            # Unknown until now, or on V3, which sends no session id, a drop in watt_hours: a session ended and a new one started
+            charger.session_energy_kwh = kwh
+        else:
+            # The session's maximum, so the sensor only ever rises within a session
+            charger.session_energy_kwh = max(charger.session_energy_kwh, kwh)
 
 
 def apply_pilot(charger, result):
@@ -871,6 +902,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         # Chargers Predbat stopped and still owes a release
         self.released_by_predbat = set()
         self.control_state_loaded = False
+        # The force hold part of the last document saved, so charger_control_save() only writes when it changes
+        self.force_state_saved = {}
         self.control_state_dirty = False
         self.release_announced = False
         self.refusal_warned = False
@@ -1197,7 +1230,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
 
             self.dashboard_item("sensor.{}_status".format(prefix), state=status_text(charger), attributes=status_attributes, app="hypervolt")
             self.dashboard_item("sensor.{}_power".format(prefix), state=charger.power_w, attributes=self.charger_attributes(charger, "power"), app="hypervolt")
-            self.dashboard_item("sensor.{}_session_energy".format(prefix), state=charger.session_energy_kwh, attributes=self.charger_attributes(charger, "session_energy"), app="hypervolt")
+            # Unavailable rather than 0 until the session's energy is known: a 0 then the real total reads as a counter reset and double-counts
+            session_energy = charger.session_energy_kwh if charger.session_energy_kwh is not None else "unavailable"
+            self.dashboard_item("sensor.{}_session_energy".format(prefix), state=session_energy, attributes=self.charger_attributes(charger, "session_energy"), app="hypervolt")
             connected = connected_state(charger)
             if connected == "unavailable" and charger.charger_id in self.released_by_predbat and charger.release_state == "released":
                 # Fail open: a charger Predbat stopped must keep its car's plan, or it is never started again
@@ -1243,6 +1278,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_enabled = bool(saved["control_enabled"])
         if isinstance(saved.get("released"), list):
             self.released_by_predbat.update(str(charger_id) for charger_id in saved["released"])
+        # Holds for a slot cancelled for an export, so one under way at a restart is still handed back
+        self.charger_control_restore_force_holds(saved.get("force_holds"))
+        self.charger_control_restore_force_hold_ended(saved.get("force_hold_ended"))
 
     async def save_control_state(self):
         """Persist the control switch and the released list. A failed write leaves control_state_dirty set, so the next cycle tries again."""
@@ -1250,6 +1288,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.control_state_dirty = False
             return True
         state = {"control_enabled": self.charger_control_enabled, "released": sorted(self.released_by_predbat)}
+        # As charger_control_save() writes them, and only while there is one, so the document is unchanged otherwise
+        force_state = self.force_hold_state()
+        state.update(force_state)
         try:
             saved = await self.storage.save(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE, state)
         except Exception as exc:  # pylint: disable=broad-except
@@ -1257,12 +1298,35 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.log("Warn: hypervolt: could not save the charge control state: {}".format(exc))
         self.control_state_dirty = saved is False
         if not self.control_state_dirty:
+            self.force_state_saved = force_state
             # What is on disk is now this session's state, so there is nothing older left to read
             self.control_state_loaded = True
         return not self.control_state_dirty
 
     async def charger_control_save_enabled(self):
         """Save the control switch together with the released list, which share one stored document."""
+        await self.save_control_state()
+
+    def force_hold_state(self):
+        """The force holds and the holds the user ended, as charger_control_save() would write them - each only while there is one."""
+        state = {}
+        if self.charger_control_force_holds:
+            state["force_holds"] = {key: dict(hold) for key, hold in self.charger_control_force_holds.items()}
+        ended = {key: end.isoformat() for key, end in self.charger_control_force_hold_ended.items() if end is not None}
+        if ended:
+            state["force_hold_ended"] = ended
+        return state
+
+    async def charger_control_save(self):
+        """Save the force holds in Hypervolt's own document, as it has no charger_control_storage.
+
+        Only when they have changed since the last save: the rest of the shared loop's state is Hypervolt's own to save
+        (released_by_predbat), so its other saves stay no-ops as they were. A failed write leaves control_state_dirty
+        set, and run() tries again each cycle.
+        """
+        if self.force_hold_state() == self.force_state_saved:
+            return
+        self.control_state_dirty = True
         await self.save_control_state()
 
     def charger_control_read_only_now(self):
@@ -1355,6 +1419,54 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         await self.charger_control_release_one(charger, charge)
 
+    def charger_control_can_force_hold(self, charger):
+        """Can a Hypervolt be force-held off for a slot cancelled for an export: stopped, with automatic configuration on.
+
+        Automatic configuration is what makes charger N car N, as for Predbat-led control, so without it a slot
+        cancelled for one car could hold off a charger another car is on.
+        """
+        return bool(self.automatic) and bool(self.car_order)
+
+    @writes
+    async def charger_control_force_pause(self, charger, saved):
+        """Take one step towards stopping a force-held Hypervolt: record its release state, then stop it.
+
+        The first call only records that, so it is saved before the stop goes out and the hand-back lets the charger
+        charge again only if the hold stopped it - one the user had stopped stays stopped. The hold keeps that record
+        itself, apart from released_by_predbat, which is Predbat-led control's. A charger not heard from recently is
+        left for the next cycle.
+        """
+        if is_stale(charger, time.time()) or charger.release_state not in RELEASE_STATES:
+            # Fresh from session messages but no snapshot yet: what the hold would have to undo is not known
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "release_state" not in saved:
+            return {"release_state": charger.release_state}
+        if charger.release_state != "released":
+            self.log("Info: hypervolt: stopping {} for a hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(False))
+        return saved
+
+    def charger_control_force_stopped(self, charger, saved):
+        """Is a force-held Hypervolt confirmed stopped: heard from recently and released."""
+        return not is_stale(charger, time.time()) and charger.release_state == "released"
+
+    @writes
+    async def charger_control_force_resume(self, charger, saved):
+        """Take one step towards handing back a force-held Hypervolt: let it charge again, only if the hold stopped it."""
+        if saved.get("release_state") != "default":
+            return
+        if is_stale(charger, time.time()):
+            raise ChargerControlDeferred()
+        if charger.release_state == "released":
+            self.log("Info: hypervolt: letting {} charge again after its hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(True))
+
+    async def charger_control_force_handed_back(self, charger, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or heard from recently and back in default."""
+        if saved.get("release_state") != "default":
+            return True
+        return not is_stale(charger, time.time()) and charger.release_state == "default"
+
     def forget(self, charger):
         """Drop a charger from the released list."""
         if charger.charger_id in self.released_by_predbat:
@@ -1424,6 +1536,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         self.log("Info: hypervolt: releasing the chargers because charge control is not enabled")
                         self.release_announced = True
                     await self.guarded(self.charger_control_release())
+                # An Octopus-led car's charger: only a hold for a slot cancelled for an export runs
+                if self.charger_control_force_tick_wanted():
+                    await self.guarded(self.charger_control_force_tick(now))
                 return
             await self.guarded(self.charger_control_tick(now))
             if self.charger_control_released is not None and self.released_by_predbat:
@@ -1446,14 +1561,14 @@ def print_charger_table(chargers):  # pragma: no cover
     print("{:<22} {:<16} {:<13} {:>4} {:>8} {:>9} {:>12} {:>6} {:<10} {:>8}".format("CHARGER", "NAME", "STATUS", "API", "PILOT", "POWER W", "SESSION kWh", "MAX A", "MODE", "RELEASE"))
     for charger in chargers:
         print(
-            "{:<22} {:<16} {:<13} {:>4} {:>8} {:>9.0f} {:>12.3f} {:>6} {:<10} {:>8}".format(
+            "{:<22} {:<16} {:<13} {:>4} {:>8} {:>9.0f} {:>12} {:>6} {:<10} {:>8}".format(
                 charger.charger_id,
                 charger.name[:16],
                 status_text(charger),
                 charger.api_version,
                 charger.pilot_status or "-",
                 charger.power_w,
-                charger.session_energy_kwh,
+                "-" if charger.session_energy_kwh is None else "{:.3f}".format(charger.session_energy_kwh),
                 charger.max_current_a or "-",
                 charger.charge_mode or "-",
                 charger.release_state or "-",

@@ -175,8 +175,9 @@ COMPONENT_LIST = {
                 "default": False,
                 "config": "ge_cloud_evc_direct",
             },
+            # A personal API key, or the Predbat.com partner access token in OAuth mode - see credentials_or
             "api_key": {
-                "required": True,
+                "required": False,
                 "secret": True,
                 "config": "ge_cloud_key",
             },
@@ -205,9 +206,20 @@ COMPONENT_LIST = {
                 "default": False,
                 "config": "ge_cloud_poll_settings",
             },
+            "status_poll_minutes": {
+                "required": False,
+                "default": None,
+                "config": "ge_cloud_status_poll_minutes",
+            },
+            "auth_method": {"required": False, "config": "ge_cloud_auth_method"},
+            "token_expires_at": {"required": False, "config": "ge_cloud_token_expires_at"},
+            "token_hash": {"required": False, "config": "ge_cloud_token_hash", "secret": True},
         },
         # ge_cloud_direct monitors the inverter (and EV charger), ge_cloud_evc_direct the EV charger alone
         "required_or": ["ge_cloud_direct", "evc_direct"],
+        # Credentials are a separate gate from the switches above: ge_cloud_key, or a Predbat.com
+        # partner connection, which can request an access token without a saved one
+        "credentials_or": [{"api_key": True}, {"auth_method": "oauth", "token_hash": True}],
         "phase": 1,
     },
     "gecloud_data": {
@@ -218,8 +230,9 @@ COMPONENT_LIST = {
                 "required_true": True,
                 "config": "ge_cloud_data",
             },
+            # A personal API key, or the Predbat.com partner access token in OAuth mode - see credentials_or
             "ge_cloud_key": {
-                "required": True,
+                "required": False,
                 "secret": True,
                 "config": "ge_cloud_key",
             },
@@ -227,6 +240,9 @@ COMPONENT_LIST = {
                 "config": "ge_cloud_serial",
                 "config_late_resolve": True,
             },
+            "auth_method": {"required": False, "config": "ge_cloud_auth_method"},
+            "token_expires_at": {"required": False, "config": "ge_cloud_token_expires_at"},
+            "token_hash": {"required": False, "config": "ge_cloud_token_hash", "secret": True},
             "days_previous": {
                 "required": False,
                 "default": [7],
@@ -238,6 +254,8 @@ COMPONENT_LIST = {
                 "shared_config": True,
             },
         },
+        # ge_cloud_key, or a Predbat.com partner connection that can request an access token
+        "credentials_or": [{"ge_cloud_key": True}, {"auth_method": "oauth", "token_hash": True}],
         "phase": 1,
     },
     "octopus": {
@@ -755,7 +773,8 @@ COMPONENT_LIST = {
         "args": {
             "system_id": {"required": True, "secret": True, "config": "sigenergy_system_id"},
             "app_key": {"required": True, "secret": True, "config": "sigenergy_app_key"},
-            "app_secret": {"required": True, "secret": True, "config": "sigenergy_app_secret"},
+            "app_secret": {"required": False, "secret": True, "config": "sigenergy_app_secret"},  # needed by the default api_key auth method only
+            "auth_method": {"required": False, "default": "api_key", "config": "sigenergy_auth_method"},
             "base_url": {"required": False, "config": "sigenergy_base_url", "default": "https://openapi-eu.sigencloud.com"},
             "mqtt_host": {"required": False, "config": "sigenergy_mqtt_host"},
             "ca_cert": {"required": False, "config": "sigenergy_ca_pem"},
@@ -964,6 +983,32 @@ class Components:
             value = default
         return bool(value)
 
+    @staticmethod
+    def credentials_option_met(option, arg_dict):
+        """Return whether one "credentials_or" alternative is met by the resolved args.
+
+        An alternative maps each arg either to True, meaning it must be non-empty,
+        or to the exact value it must hold. {"auth_method": "oauth", "token_hash": True}
+        is a token hash that only counts as credentials in OAuth mode.
+        """
+        for arg, expected in option.items():
+            value = arg_dict.get(arg, None)
+            if expected is True:
+                if not value:
+                    return False
+            elif value != expected:
+                return False
+        return True
+
+    @staticmethod
+    def describe_credentials_option(args_info, option):
+        """Describe one "credentials_or" alternative by its apps.yaml keys, for the skip warning."""
+        parts = []
+        for arg, expected in option.items():
+            config = args_info[arg]["config"]
+            parts.append(config if expected is True else f"{config}: {expected}")
+        return " with ".join(parts)
+
     def initialize(self, only=None, phase=0):
         """Initialise components without starting them"""
         for component_name, component_info in COMPONENT_LIST.items():
@@ -975,6 +1020,7 @@ class Components:
             have_all_args = True
             missing_config = []
             required_or_config = []
+            credentials_config = []
             switched_off = []
             self.components[component_name] = None
             self.component_tasks[component_name] = None
@@ -1019,6 +1065,13 @@ class Components:
                 if not any(arg_dict.get(arg, None) for arg in required_or):
                     have_all_args = False
                     required_or_config = [component_info["args"][arg]["config"] for arg in required_or]
+            # Opt-in: if credentials_or is set at least one alternative must be met in full. Kept apart
+            # from required_or so a component can gate on its enable switches and its credentials separately.
+            credentials_or = component_info.get("credentials_or", [])
+            if credentials_or:
+                if not any(self.credentials_option_met(option, arg_dict) for option in credentials_or):
+                    have_all_args = False
+                    credentials_config = [self.describe_credentials_option(component_info["args"], option) for option in credentials_or]
             if have_all_args:
                 try:
                     component_class = load_component_class(component_info)
@@ -1050,6 +1103,8 @@ class Components:
                         reasons.append(f"missing required configuration: {', '.join(missing_config)}")
                     if required_or_config:
                         reasons.append(f"needs at least one of: {', '.join(required_or_config)}")
+                    if credentials_config:
+                        reasons.append(f"needs credentials: {' or '.join(credentials_config)}")
                     self.log(f"Warn: Skipping {component_info['name']} interface, {'; '.join(reasons)}")
 
     def start(self, only=None, phase=0):
@@ -1228,56 +1283,6 @@ class Components:
     def inverter_source_names(self):
         """The display names of every active inverter component, for user-facing messages."""
         return [COMPONENT_LIST[name]["name"] for name, component in self.components.items() if component and COMPONENT_LIST.get(name, {}).get("inverter", False) and serves_inverter(component)]
-
-    def inverter_source_status(self):
-        """
-        Every configured inverter component paired with whether it is currently healthy.
-
-        The name of an inverter type is not much help when nobody chose it: with inverter_type
-        absent from apps.yaml the only thing Predbat can name is the assumed GE default, which on
-        the Solis install in #4990 read as "check the GivEnergy credentials". What the user needs
-        instead is which inverter components they actually have configured and which of those is
-        failing, so a component-level fault is reported as a component-level fault.
-
-        Components that failed to construct are included even though they are inactive, and so
-        absent from inverter_source_names(): a component that never loaded is precisely the one
-        worth telling the user about.
-
-        Current health comes from is_alive() - the same test the dashboard's health reporting
-        already consumes - because count_errors is a lifetime counter that nothing resets (a
-        component that needed retries at boot and then polled cleanly for a week would otherwise
-        be reported "in error" forever), and api_started answers "did run() ever return truthy"
-        rather than "is this serving data now" - the gateway declares itself started on a
-        successful run() with no inverter args set, so it would read OK with no data ever
-        delivered. The lifetime counter is demoted to secondary detail, and only consulted when
-        the component is not currently alive: a retrying startup has counted errors and never
-        started, while api_started-but-stale reads as "not responding". getattr keeps the
-        api_started fallback working for components that predate the flag.
-        """
-        status = []
-        for name, component_info in COMPONENT_LIST.items():
-            if not component_info.get("inverter", False):
-                continue
-            load_error = self.load_error(name)
-            component = self.components.get(name, None)
-            if component and not serves_inverter(component):
-                continue
-            if load_error is not None:
-                state = "failed to start: {}".format(load_error)
-            elif not component:
-                continue
-            elif self.is_alive(name):
-                state = "OK"
-            else:
-                errors = self.get_error_count(name) or 0
-                if errors:
-                    state = "in error, {} error{} so far".format(errors, "s" if errors != 1 else "")
-                elif not getattr(component, "api_started", True):
-                    state = "still starting, no data yet"
-                else:
-                    state = "not responding"
-            status.append("{} ({})".format(component_info["name"], state))
-        return status
 
     def get_all(self):
         all_components = [name for name in self.components.keys()]

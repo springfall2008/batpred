@@ -20,10 +20,13 @@ import pytz
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
+from car_charger_control import ChargerControlDeferred
 from mock_base import MockBase
 
 from hypervolt import (
     HYPERVOLT_API_URL,
+    HYPERVOLT_CONTROL_STATE,
+    HYPERVOLT_STORAGE_MODULE,
     HYPERVOLT_TOKEN_URL,
     HypervoltApiError,
     CHARGER_LIST_SECONDS,
@@ -47,9 +50,11 @@ from hypervolt import (
     is_stale,
     max_current_command,
     plugged_state,
+    _session_key,
     release_command,
     status_text,
 )
+from utils import minute_data
 
 # Charger ids are decimal; their hex form is 12 digits for a V2 and 16 for a V3
 V2_ID = str(int("a" * 12, 16))
@@ -683,6 +688,123 @@ def test_session_energy_v3_without_session_id():
     print("  ✓ Session energy on V3 without a session id")
 
 
+def test_session_key():
+    """Session ids are held in one form: 5, 5.0 and "5" are one session, a large int keeps its value, and empty or null text is no id."""
+    for value, expected in ((5, 5), (5.0, 5), ("5", 5), ("5.0", 5), (" 7 ", 7), (5.5, 5.5), ("5.50", 5.5), (2**53 + 1, 2**53 + 1), (str(2**53 + 1), 2**53 + 1), ("abc", "abc"), ("+-5", "+-5")):
+        assert _session_key(value) == expected and type(_session_key(value)) is type(expected), (value, _session_key(value))
+    for value in (None, True, "", "null", "None"):
+        assert _session_key(value) is None, (value, _session_key(value))
+    print("  ✓ Session ids held in one form")
+
+
+def test_session_energy_unknown_after_restart():
+    """After a restart the session's energy stays unknown until a message carries watt_hours (#6285)."""
+    charger = HypervoltCharger(V2_ID)
+    assert charger.session_energy_kwh is None
+    apply_snapshot(charger, MOCK_SNAPSHOT)
+    assert charger.session_energy_kwh is None
+    # The first session id since start-up may be a session already part-way through, so no 0 is invented for it
+    apply_session(charger, {"charging": False, "session": 5})
+    assert charger.session_energy_kwh is None and charger.session_id == 5
+    apply_session(charger, {"charging": True, "session": 5, "watt_hours": 4500})
+    assert charger.session_energy_kwh == 4.5
+    # A later new session still starts again from 0
+    apply_session(charger, {"charging": True, "session": 6})
+    assert charger.session_energy_kwh == 0.0 and charger.session_id == 6
+    # A null session id, or the same id as text, is not a new session
+    apply_session(charger, {"charging": True, "session": 6, "watt_hours": 1200})
+    apply_session(charger, {"charging": True, "session": None})
+    apply_session(charger, {"charging": True, "session": "6"})
+    apply_session(charger, {"charging": True, "session": 6.0})
+    assert charger.session_energy_kwh == 1.2 and charger.session_id == 6, (charger.session_energy_kwh, charger.session_id)
+    # The same whichever form arrives first
+    text_first = HypervoltCharger(V2_ID)
+    apply_session(text_first, {"charging": True, "session": "7", "watt_hours": 800})
+    for session in (7.0, 7, "7.0"):
+        # No watt_hours, so a wrong reset to 0 would show
+        apply_session(text_first, {"charging": True, "session": session})
+    assert text_first.session_id == 7 and text_first.session_energy_kwh == 0.8, (text_first.session_id, text_first.session_energy_kwh)
+    # Energy held from messages without a session id isn't carried into the first session id seen
+    v3 = HypervoltCharger(V3_ID, api_version=3)
+    apply_session(v3, {"charging": True, "watt_hours": 17836})
+    apply_session(v3, {"charging": True, "session": 9})
+    assert v3.session_energy_kwh is None and v3.session_id == 9, v3.session_energy_kwh
+    apply_session(v3, {"charging": True, "session": 9, "watt_hours": 500})
+    assert v3.session_energy_kwh == 0.5
+    print("  ✓ Session energy unknown after a restart")
+
+
+def test_restart_history_counts_session_once():
+    """
+    A restart mid-session, published by the component and read back through minute_data as car_charging_energy reads it,
+    counts the session once; the 0 the old code published counted it twice (#6285).
+    """
+    now = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.timezone.utc)
+    start = now - datetime.timedelta(minutes=120)
+    entity = "sensor.predbat_hypervolt_{}_session_energy".format(V2_ID)
+    history = []
+
+    def publish(component, minute):
+        """Publish the component's chargers and record the session energy state at this minute."""
+        run_async(component.publish_data())
+        history.append({"state": str(component.base.entities[entity]["state"]), "last_updated": (start + datetime.timedelta(minutes=minute)).isoformat()})
+
+    before = HypervoltCharger(V2_ID, charging=True, last_message=time.time())
+    component = _make_component([before])
+    component.update_car_order([V2_ID])
+    apply_session(before, {"charging": True, "session": 5, "watt_hours": 0})
+    for minute in range(0, 91, 5):
+        apply_session(before, {"charging": True, "session": 5, "watt_hours": round(4500 * minute / 90)})
+        publish(component, minute)
+    # Predbat restarts: a new component and charger record, heard from (a snapshot and a session message without watt_hours)
+    after = HypervoltCharger(V2_ID, charging=True, last_message=time.time())
+    component = _make_component([after])
+    component.update_car_order([V2_ID])
+    apply_snapshot(after, MOCK_SNAPSHOT)
+    apply_session(after, {"charging": True, "session": 5})
+    publish(component, 91)
+    for minute, watt_hours in ((101, 4500), (115, 5000)):
+        apply_session(after, {"charging": True, "session": 5, "watt_hours": watt_hours})
+        publish(component, minute)
+
+    def counted(states):
+        """Energy minute_data counts over these states."""
+        data, _ = minute_data([dict(entry) for entry in states], 1, now, "state", "last_updated", backwards=True, smoothing=True, scale=1.0, clean_increment=True, can_modify_history=True)
+        return data[0] - data[max(data)]
+
+    assert history[-3]["state"] == "unavailable", history[-3]
+    assert abs(counted(history) - 5.0) < 0.01, counted(history)
+    # The 0 the old code published at the restart
+    old = [dict(entry, state="0.0") if entry["state"] == "unavailable" else entry for entry in history]
+    assert abs(counted(old) - 9.5) < 0.01, counted(old)
+    print("  ✓ Restart history counts the session once")
+
+
+def test_publishes_unavailable_session_energy_until_known():
+    """A charger heard from but with no watt_hours yet publishes session energy as unavailable, not 0 (#6285)."""
+    component = _make_component([HypervoltCharger(V3_ID, api_version=3, release_state="default", pilot_status="C", charging=True, last_message=time.time())])
+    assert run_async(component.run(0, True)) is True
+    entity = "sensor.predbat_hypervolt_{}_session_energy".format(V3_ID)
+    assert component.base.entities[entity]["state"] == "unavailable", component.base.entities[entity]
+    charger = component.transport.chargers[V3_ID]
+    apply_session(charger, {"charging": True, "session": 3, "watt_hours": 2100})
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["state"] == 2.1, component.base.entities[entity]
+    apply_session(charger, {"charging": True, "session": 4})
+    run_async(component.publish_data())
+    assert component.base.entities[entity]["state"] == 0.0, component.base.entities[entity]
+    # A V3 charger that sends no session id publishes its first watt_hours after a restart, and a later drop as a new session
+    v3 = HypervoltCharger(V3_ID, api_version=3, release_state="default", pilot_status="C", charging=True, last_message=time.time())
+    component = _make_component([v3])
+    assert run_async(component.run(0, True)) is True
+    assert component.base.entities[entity]["state"] == "unavailable", component.base.entities[entity]
+    for watt_hours, expected in ((3100, 3.1), (3400, 3.4), (200, 0.2)):
+        apply_session(v3, {"charging": True, "watt_hours": watt_hours})
+        run_async(component.publish_data())
+        assert component.base.entities[entity]["state"] == expected, (watt_hours, component.base.entities[entity])
+    print("  ✓ Session energy unavailable until known")
+
+
 def test_apply_pilot():
     """Pilot A is unplugged, B and C plugged; anything else is ignored."""
     charger = HypervoltCharger(V3_ID)
@@ -1119,7 +1241,7 @@ def test_component_registration():
     import inspect
 
     from components import COMPONENT_LIST, load_component_class
-    from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["hypervolt"]
     assert load_component_class(entry) is HypervoltAPI
@@ -1133,10 +1255,10 @@ def test_component_registration():
     parameters = inspect.signature(HypervoltAPI.initialize).parameters
     for arg_name in entry["args"]:
         assert arg_name in parameters, "initialize() has no parameter '{}'".format(arg_name)
-    assert APPS_SCHEMA["hypervolt_username"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_password"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_automatic"] == {"type": "boolean"}
-    assert APPS_SCHEMA["hypervolt_control"] == {"type": "boolean"}
+    assert validation_spec("hypervolt_username") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_password") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_automatic") == {"type": "boolean"}
+    assert validation_spec("hypervolt_control") == {"type": "boolean"}
     print("  ✓ Component is registered with matching config keys")
 
 
@@ -1734,6 +1856,147 @@ def test_control_state_load_is_retried():
     print("  ✓ Control state load is retried and merged")
 
 
+def _force_charger(release_state="default", **fields):
+    """A component with automatic configuration on and one plugged-in charger in the given release state, for the force hold hooks."""
+    charger = _charger(release_state=release_state, pilot_status=fields.pop("pilot_status", "C"), **fields)
+    component = _control_component({}, [charger], hypervolt_control=False)
+    component.update_car_order([V3_ID])
+    return component, charger
+
+
+def test_hypervolt_force_hold_stops_then_releases():
+    """A hold for an export records the release state, stops the charger, confirms it, then lets it charge again and confirms the hand-back."""
+    component, charger = _force_charger("default")
+    assert component.charger_control_can_force_hold(charger)
+    saved = run_async(component.charger_control_force_pause(charger, None))
+    assert saved == {"release_state": "default"}, saved
+    assert _requests(component) == []
+    assert not component.charger_control_force_stopped(charger, saved)
+    run_async(component.charger_control_force_pause(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    assert V3_ID not in component.released_by_predbat, "the hold keeps its own record, not Predbat-led control's"
+    charger.release_state = "released"
+    assert component.charger_control_force_stopped(charger, saved)
+    component.transport.calls.clear()
+    run_async(component.charger_control_force_pause(charger, saved))
+    assert _requests(component) == [], "nothing sent to a charger already stopped"
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert not run_async(component.charger_control_force_handed_back(charger, saved))
+    charger.release_state = "default"
+    assert run_async(component.charger_control_force_handed_back(charger, saved))
+    print("  ✓ A force hold stops the charger, then lets it charge again")
+
+
+def test_hypervolt_force_hold_runs_without_control():
+    """With hypervolt_control off - an Octopus-led car - a slot cancelled for an export still holds the charger off."""
+    component, charger = _force_charger("default")
+    assert component.charger_control_active is False
+    component.base.args["car_charging_cancel_for_export"] = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    assert V3_ID in component.charger_control_force_holds
+    # With the switch off and no hold under way nothing is sent
+    component, charger = _force_charger("default")
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [] and component.charger_control_force_holds == {}
+    print("  ✓ A force hold runs with hypervolt_control off")
+
+
+def _restart_hold_component(storage, release_state, switch=True):
+    """A component with hypervolt_control off on the given storage, its charger in release_state, and car 0's slot cancelled now."""
+    component = _control_component({}, [_charger(release_state=release_state, pilot_status="C")], storage=storage, hypervolt_control=False)
+    component.update_car_order([V3_ID])
+    component.base.args["car_charging_cancel_for_export"] = switch
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    return component
+
+
+def test_hypervolt_force_hold_survives_a_restart():
+    """A hold is saved in Hypervolt's own document, so after a restart the charger the hold stopped is still let charge again."""
+    storage = _Storage()
+    component = _restart_hold_component(storage, "default")
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    document = storage.data[(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)]
+    assert document["force_holds"][V3_ID]["saved"] == {"release_state": "default"}, document
+    assert "released" in document and "control_enabled" in document, "the hold is saved alongside the existing state"
+    # Predbat restarts with the charger stopped, and the switch is turned off: the hold is handed back
+    restarted = _restart_hold_component(storage, "released", switch=False)
+    assert V3_ID in restarted.charger_control_force_holds, restarted.charger_control_force_holds
+    run_async(restarted.control_tick(CONTROL_NOW))
+    assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})], _requests(restarted)
+    print("  ✓ A force hold survives a restart and is handed back")
+
+
+def test_hypervolt_force_hold_waits_for_the_release_state():
+    """A charger fresh but whose release state is not known yet is left for the next cycle, so the hold records what it must undo."""
+    component, charger = _force_charger(None)
+    try:
+        run_async(component.charger_control_force_pause(charger, None))
+    except ChargerControlDeferred:
+        pass
+    else:
+        assert False, "expected ChargerControlDeferred"
+    assert _requests(component) == []
+    print("  ✓ A force hold waits for the release state")
+
+
+def test_hypervolt_force_hold_leaves_a_user_stop_alone():
+    """A charger the user had stopped before the hold stays stopped after it."""
+    component, charger = _force_charger("released")
+    saved = run_async(component.charger_control_force_pause(charger, None))
+    assert saved == {"release_state": "released"}, saved
+    run_async(component.charger_control_force_pause(charger, saved))
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == []
+    assert run_async(component.charger_control_force_handed_back(charger, saved))
+    run_async(component.charger_control_force_resume(charger, {}))
+    assert _requests(component) == [] and run_async(component.charger_control_force_handed_back(charger, {}))
+    print("  ✓ A force hold leaves a charger the user stopped stopped")
+
+
+def test_hypervolt_force_hold_needs_automatic():
+    """Without automatic configuration charger N is not known to be car N, so no charger is held."""
+    component, charger = _force_charger("default")
+    component.automatic = False
+    assert not component.charger_control_can_force_hold(charger)
+    component.automatic = True
+    component.car_order = []
+    assert not component.charger_control_can_force_hold(charger)
+    print("  ✓ A force hold needs automatic configuration")
+
+
+def test_hypervolt_force_saved_is_json():
+    """The saved state survives a JSON round trip, as the hold is stored, and still drives the hand-back."""
+    component, charger = _force_charger("default")
+    saved = json.loads(json.dumps(run_async(component.charger_control_force_pause(charger, None))))
+    charger.release_state = "released"
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    print("  ✓ A force hold's saved state survives a restart")
+
+
+def test_hypervolt_force_stale_defers():
+    """A charger not heard from recently is left for the next cycle, and never read as stopped or handed back."""
+    component, charger = _force_charger("released", last_message=time.time() - 3600)
+    for step in (lambda: component.charger_control_force_pause(charger, None), lambda: component.charger_control_force_resume(charger, {"release_state": "default"})):
+        try:
+            run_async(step())
+        except ChargerControlDeferred:
+            pass
+        else:
+            assert False, "expected ChargerControlDeferred"
+    assert not component.charger_control_force_stopped(charger, {"release_state": "default"})
+    assert not run_async(component.charger_control_force_handed_back(charger, {"release_state": "default"}))
+    assert _requests(component) == []
+    print("  ✓ A stale charger defers its force hold steps")
+
+
 def test_control_failure_does_not_fail_run():
     """A refused control command warns once and the run still succeeds."""
     component = _make_component([_charger(release_state="default", pilot_status="C", charging=True)], hypervolt_control=True)
@@ -2292,6 +2555,10 @@ def test_hypervolt(my_predbat=None):
     test_apply_session_power()
     test_session_energy_holds_and_resets()
     test_session_energy_v3_without_session_id()
+    test_session_key()
+    test_session_energy_unknown_after_restart()
+    test_restart_history_counts_session_once()
+    test_publishes_unavailable_session_energy_until_known()
     test_apply_pilot()
     test_connected_state_unknown_until_pilot()
     test_apply_plugncharge()
@@ -2351,6 +2618,14 @@ def test_hypervolt(my_predbat=None):
     test_control_without_storage_still_works()
     test_control_state_load_is_retried()
     test_control_failure_does_not_fail_run()
+    test_hypervolt_force_hold_stops_then_releases()
+    test_hypervolt_force_hold_leaves_a_user_stop_alone()
+    test_hypervolt_force_hold_needs_automatic()
+    test_hypervolt_force_hold_runs_without_control()
+    test_hypervolt_force_hold_survives_a_restart()
+    test_hypervolt_force_hold_waits_for_the_release_state()
+    test_hypervolt_force_saved_is_json()
+    test_hypervolt_force_stale_defers()
     test_released_charger_reads_connected_without_pilot()
     test_octopus_drives_car_leaves_charger_alone()
     test_octopus_drives_car_follows_dispatches()
