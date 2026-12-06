@@ -11,9 +11,10 @@
 from datetime import timedelta
 
 from tests.test_infra import reset_inverter
-from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, MINUTE_WATT
+from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MINUTE_WATT
 from utils import pack_export_limit
 from utils import calc_percent_limit
+from utils import services_send_power
 from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE_S
 
 
@@ -36,6 +37,8 @@ class ActiveTestInverter:
         self.immediate_discharge_soc_target = -1
         self.immediate_charge_soc_freeze = False
         self.immediate_discharge_soc_freeze = False
+        self.immediate_charge_power = None
+        self.immediate_discharge_power = None
         self.charge_start_time_minutes = -1
         self.charge_end_time_minutes = -1
         self.charge_rate = 1000
@@ -49,6 +52,7 @@ class ActiveTestInverter:
         self.inv_has_timed_pause = True
         self.current_hold_cycle_calls = []
         self.current_holds_released_directions = []
+        self.battery_target_calls = []
         self.inv_reserve_above_soc_charges_from_grid = False
         self.inv_reserve_full_only_above_80 = False
         self.inv_reserve_via_discharge_rate = False
@@ -75,6 +79,8 @@ class ActiveTestInverter:
         self.inv_support_charge_freeze = True
         self.inv_support_feedin_first = False
         self.inv_battery_export_permitted = True
+        self.inv_min_export_minutes = 5
+        self.inv_reserve_full_only_above_80 = False
         self.inv_has_reserve_soc = True
         self.current_charge_limit = 0
         self.charge_rate_now = 1000
@@ -97,6 +103,9 @@ class ActiveTestInverter:
         self.reserve_percent = 0
         self.reserve_percent_current = 0
         self.battery_temperature = 20
+        # What adjust_discharge_rate() / adjust_force_export() report, so a test can make a write fail
+        self.discharge_rate_write_ok = True
+        self.force_export_result = None
 
     def find_battery_size(self):
         return self.soc_max * 0.90
@@ -132,12 +141,17 @@ class ActiveTestInverter:
     def adjust_charge_immediate(self, target_soc, freeze=False):
         self.immediate_charge_soc_target = target_soc
         self.immediate_charge_soc_freeze = freeze
+        # The {power} the real service call would carry: the rate stored when it is made (#5252)
+        if target_soc > 0:
+            self.immediate_charge_power = self.charge_rate
 
     def adjust_export_immediate(self, target_soc, freeze=False):
         self.immediate_discharge_soc_target = target_soc
         self.immediate_discharge_soc_freeze = freeze
+        if target_soc < 100:
+            self.immediate_discharge_power = self.discharge_rate
 
-    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None):
+    def adjust_force_export(self, force_export, new_start_time=None, new_end_time=None, discharge_rate_limit=None):
         self.force_export = force_export
         if new_start_time is not None:
             delta = new_start_time - self.midnight_utc
@@ -146,6 +160,7 @@ class ActiveTestInverter:
             delta = new_end_time - self.midnight_utc
             self.discharge_end_time_minutes = delta.total_seconds() / 60
         # print("Force export {} start_time {} end_time {}".format(self.force_export, self.discharge_start_time_minutes, self.discharge_end_time_minutes))
+        return self.force_export_result
 
     def adjust_idle_time(self, charge_start=None, charge_end=None, discharge_start=None, discharge_end=None):
         self.idle_charge_start = charge_start
@@ -166,8 +181,11 @@ class ActiveTestInverter:
         self.pause_charge = pause_charge
         self.pause_discharge = pause_discharge
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
+        # Every write this cycle, so a test can see the freeze flag even when a later write resets the target
+        self.battery_target_calls.append((soc, isFreezeCharge))
         self.current_charge_limit = soc
         self.isCharging = isCharging
         self.isExporting = isExporting
@@ -192,10 +210,16 @@ class ActiveTestInverter:
         # Mirrors the real signature so tests can assert that balancing writes stay silent
         self.charge_rate_notify = notify
 
-    def adjust_discharge_rate(self, discharge_rate, notify=True):
+    def limit_export_rate(self, watts):
+        """Use a one-watt minimum for the test inverter."""
+        return watts
+
+    def adjust_discharge_rate(self, discharge_rate, notify=True, strict_limit=False):
         self.discharge_rate = discharge_rate
         self.discharge_rate_now = discharge_rate
         self.discharge_rate_notify = notify
+        self.discharge_rate_strict = strict_limit
+        return self.discharge_rate_write_ok
 
 
 # Expected rates must be worked out the way execute.py writes them: apply_inverter_rates() truncates with int(), floating point
@@ -284,6 +308,7 @@ def run_execute_test(
     set_charge_freeze_only=False,
     inverter_discharge_time_minutes_start=None,
     inverter_discharge_time_minutes_end=None,
+    assert_battery_target_freeze=None,
 ):
     if assert_immediate_charge_soc_freeze_array is None:
         assert_immediate_charge_soc_freeze_array = []
@@ -362,6 +387,8 @@ def run_execute_test(
         # rather than inheriting whatever the previous scenario in this run happened to leave behind.
         inverter.immediate_charge_soc_target = -1
         inverter.immediate_discharge_soc_target = -1
+        inverter.immediate_charge_power = None
+        inverter.immediate_discharge_power = None
         if soc_kw_array:
             inverter.soc_kw = soc_kw_array[inverter.id]
         else:
@@ -438,6 +465,7 @@ def run_execute_test(
 
     for inverter in my_predbat.inverters:
         inverter.current_hold_cycle_calls = []
+        inverter.battery_target_calls = []
     status, status_extra = my_predbat.execute_plan()
 
     if assert_status_extra is not None and assert_status_extra != status_extra:
@@ -529,6 +557,13 @@ def run_execute_test(
         if assert_soc_target != inverter.soc_target:
             print("ERROR: Inverter {} SOC target should be {} got {}".format(inverter.id, assert_soc_target, inverter.soc_target))
             failed = True
+        # A freeze charge must reach adjust_battery_target() flagged as one: at a SoC reading 100% a current-controlled
+        # inverter (Solis GS) otherwise takes it for a 100% charge target and releases its 0 A hold (#6501)
+        if assert_battery_target_freeze is not None:
+            freeze_flags = [freeze for _, freeze in inverter.battery_target_calls]
+            if not freeze_flags or any(freeze != assert_battery_target_freeze for freeze in freeze_flags):
+                print("ERROR: Inverter {} adjust_battery_target isFreezeCharge should be {} on every write got {}".format(inverter.id, assert_battery_target_freeze, inverter.battery_target_calls))
+                failed = True
 
         if assert_immediate_soc_target_array:
             assert_immediate_soc_target = assert_immediate_soc_target_array[inverter.id]
@@ -571,6 +606,17 @@ def run_execute_test(
             failed = True
         if assert_status in ["Freeze exporting"] and inverter.immediate_discharge_soc_freeze is not True:
             print("ERROR: Inverter {} Immediate export SOC freeze should be True got {}".format(inverter.id, inverter.immediate_discharge_soc_freeze))
+            failed = True
+        # A service-driven inverter is sent {power} in the same cycle the rate is planned, so it must be
+        # the rate this cycle writes - not the previous cycle's (#5252). Without a {power} service the
+        # immediate calls stay in the loop, ahead of the rate writes, as they always were
+        send_charge_power = services_send_power(my_predbat.args, "charge")
+        send_discharge_power = services_send_power(my_predbat.args, "discharge")
+        if send_charge_power and inverter.immediate_charge_power is not None and inverter.immediate_charge_power != inverter.charge_rate:
+            print("ERROR: Inverter {} charge service power {} should match this cycle's charge rate {}".format(inverter.id, inverter.immediate_charge_power, inverter.charge_rate))
+            failed = True
+        if send_discharge_power and inverter.immediate_discharge_power is not None and inverter.immediate_discharge_power != inverter.discharge_rate:
+            print("ERROR: Inverter {} export service power {} should match this cycle's discharge rate {}".format(inverter.id, inverter.immediate_discharge_power, inverter.discharge_rate))
             failed = True
 
     # Validate isCharging binary sensor state: must be True for any charging status (Freeze charging, Hold charging, Charging variants)
@@ -1597,6 +1643,54 @@ def undo_control_monitor_exporting(my_predbat, saved):
         inverter.discharge_end_time_minutes = end
 
 
+def test_control_monitor_expectation_after_start_service(my_predbat):
+    """
+    With a {power} start service the immediate calls are queued until after the rates are set
+    (#5252); each inverter's Charging expectation is only recorded once its start call has been
+    made, so the slot's grace period starts from the command rather than before it.
+    """
+    saved_monitor = my_predbat.control_monitor
+    my_predbat.control_monitor = ControlMonitor()
+    events = []
+    real_set_expectation = my_predbat.control_monitor.set_expectation
+
+    def record_set_expectation(inverter_id, *args, **kwargs):
+        """Note the expectation, then record it as normal."""
+        events.append(("expectation", inverter_id))
+        return real_set_expectation(inverter_id, *args, **kwargs)
+
+    def wrap_charge_immediate(inverter):
+        """Note this inverter's charge start call, then make it as normal."""
+        real_call = inverter.adjust_charge_immediate
+
+        def record_charge_immediate(target_soc, freeze=False):
+            """Note the call, then make it."""
+            events.append(("charge_immediate", inverter.id))
+            return real_call(target_soc, freeze=freeze)
+
+        return record_charge_immediate
+
+    my_predbat.control_monitor.set_expectation = record_set_expectation
+    for inverter in my_predbat.inverters:
+        inverter.adjust_charge_immediate = wrap_charge_immediate(inverter)
+    failed = False
+    try:
+        if control_monitor_charging_scenario(my_predbat, "control_monitor_after_start_service"):
+            return True
+        for inverter in my_predbat.inverters:
+            call = ("charge_immediate", inverter.id)
+            expectation = ("expectation", inverter.id)
+            if call not in events or expectation not in events or events.index(call) > events.index(expectation):
+                print("ERROR: inverter {} expectation recorded before its start call: {}".format(inverter.id, events))
+                failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        for inverter in my_predbat.inverters:
+            # Drop the instance wrapper so the class method is used again
+            del inverter.adjust_charge_immediate
+    return failed
+
+
 def test_control_monitor_exporting_expectation(my_predbat):
     """Exporting sets an Exporting expectation, with the discharge rate written recorded on the inverter."""
     saved_monitor = my_predbat.control_monitor
@@ -2334,6 +2428,12 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    reset_inverter(my_predbat)
+    # Service-driven inverters, so execute_plan() makes the immediate calls after the rates are set and
+    # each scenario's {power} check applies (#5252). The test inverters stub the calls, so no service runs.
+    my_predbat.args["charge_start_service"] = "charge_start"
+    my_predbat.args["discharge_start_service"] = "discharge_start"
+
     charge_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "average": 1}]
     charge_window_best_slot = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 7.5}]
     charge_window_best_no_slot = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 60, "kwh": 0}]
@@ -2677,6 +2777,8 @@ def run_execute_tests(my_predbat):
         assert_immediate_soc_target_array=[100, 60],
         soc_kw=5.5,
         soc_kw_array=[5, 0.5],
+        # A normal charge, including the inverter whose share is 100%, is not flagged as a freeze
+        assert_battery_target_freeze=False,
     )
     if failed:
         return failed
@@ -3516,6 +3618,66 @@ def run_execute_tests(my_predbat):
         assert_charge_start_time_minutes=my_predbat.minutes_now,
         assert_charge_end_time_minutes=my_predbat.minutes_now + 23 * 60,
     )
+    if failed:
+        return failed
+
+    # Merged charge/freeze slots running exactly a day past the slot start: moving the start on to the current slot
+    # leaves start and end on the same clock time (read back as no window, so the charge fell through to a freeze),
+    # so the end must be cut to a minute short of a day
+    failed |= run_execute_test(
+        my_predbat,
+        "charge_window_exactly_one_day",
+        charge_window_best=[{"start": 12 * 60, "end": 12 * 60 + 24 * 60, "average": 1}],
+        charge_limit_best=charge_limit_best,
+        set_charge_window=True,
+        set_export_window=True,
+        minutes_now=12 * 60 + 15,
+        assert_charge_time_enable=True,
+        assert_status="Charging",
+        assert_charge_start_time_minutes=12 * 60,
+        assert_charge_end_time_minutes=12 * 60 + 24 * 60 - 1,
+    )
+    if failed:
+        return failed
+
+    # The clock skew is added to the written times after the cap: an end skew a minute past the start skew would make
+    # the day-long window equal again, so the cap leaves room for it
+    my_predbat.inverter_clock_skew_end = 1
+    failed |= run_execute_test(
+        my_predbat,
+        "charge_window_exactly_one_day_skew",
+        charge_window_best=[{"start": 12 * 60, "end": 12 * 60 + 24 * 60, "average": 1}],
+        charge_limit_best=charge_limit_best,
+        set_charge_window=True,
+        set_export_window=True,
+        minutes_now=12 * 60 + 15,
+        assert_charge_time_enable=True,
+        assert_status="Charging",
+        assert_charge_start_time_minutes=12 * 60,
+        assert_charge_end_time_minutes=12 * 60 + 24 * 60 - 2,
+    )
+    my_predbat.inverter_clock_skew_end = 0
+    if failed:
+        return failed
+
+    # A day-long window that has not started yet: the "avoid wrap" guard only moves a start already in the past, so
+    # here the cap alone keeps the written start and end clock times apart
+    failed |= run_execute_test(
+        my_predbat,
+        "charge_window_exactly_one_day_future",
+        charge_window_best=[{"start": 12 * 60 + 30, "end": 12 * 60 + 30 + 24 * 60, "average": 1}],
+        charge_limit_best=charge_limit_best,
+        set_charge_window=True,
+        set_export_window=True,
+        minutes_now=12 * 60,
+        assert_charge_time_enable=True,
+        assert_status="Demand",
+        assert_charge_start_time_minutes=12 * 60 + 30,
+        assert_charge_end_time_minutes=12 * 60 + 30 + 24 * 60 - 1,
+    )
+    if failed:
+        return failed
+
     # Reproduce an EMS which still holds yesterday's 23:30 start after midnight.
     # A capable inverter keeps the overnight window; a same-day device starts at 00:00.
     for can_span_midnight in [False, True]:
@@ -3776,6 +3938,53 @@ def run_execute_tests(my_predbat):
         assert_immediate_charge_soc_target_array=[-1, -1],
         assert_immediate_discharge_soc_target_array=[-1, -1],
     )
+    if failed:
+        return failed
+
+    # Calibration drops control ownership after its own writes. The immediate call cancelling inverter 0's
+    # charge must land before that drop: a write it makes (the Solis FB00 energy control switch) would
+    # otherwise be owned while the firmware drives the settings.
+    def owning_immediate(inverter, call):
+        """Wrap an immediate call so that, like write_solis_energy_control(), it confers ownership of a control."""
+
+        def wrapped(target_soc, freeze=False):
+            """Record ownership of the control, then make the call."""
+            my_predbat.control_ledger.record_write("select.energy_control_{}".format(inverter.id), "energy_control", target_soc, now=1.0)
+            call(target_soc, freeze=freeze)
+
+        return wrapped
+
+    for inverter in inverters:
+        inverter.adjust_charge_immediate = owning_immediate(inverter, inverter.adjust_charge_immediate)
+        inverter.adjust_export_immediate = owning_immediate(inverter, inverter.adjust_export_immediate)
+    my_predbat.control_ledger.clear()
+    try:
+        failed |= run_execute_test(
+            my_predbat,
+            "calibration_after_charging_inverter_drops_ownership",
+            charge_window_best=charge_window_best,
+            charge_limit_best=charge_limit_best,
+            set_charge_window=True,
+            set_export_window=True,
+            in_calibration_array=[False, True],
+            assert_charge_time_enable=False,
+            assert_status="Calibration",
+            assert_reserve=0,
+            assert_soc_target=100,
+            assert_charge_start_time_minutes=-1,
+            assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+            assert_immediate_charge_soc_target_array=[0, -1],
+            assert_immediate_discharge_soc_target_array=[100, -1],
+            assert_is_charging=False,
+        )
+        if my_predbat.control_ledger.records:
+            print("ERROR: calibration should leave no control owned, got {}".format(sorted(my_predbat.control_ledger.records)))
+            failed = True
+    finally:
+        for inverter in inverters:
+            del inverter.adjust_charge_immediate
+            del inverter.adjust_export_immediate
+        my_predbat.control_ledger.clear()
     if failed:
         return failed
     failed |= run_execute_test(my_predbat, "no_charge3", set_charge_window=True, set_export_window=True)
@@ -4214,6 +4423,7 @@ def run_execute_tests(my_predbat):
         assert_charge_time_enable=True,
         assert_charge_start_time_minutes=-1,
         assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_battery_target_freeze=True,
     )
     if failed:
         return failed
@@ -4257,6 +4467,7 @@ def run_execute_tests(my_predbat):
         has_timed_pause=False,
         assert_charge_start_time_minutes=-1,
         assert_charge_end_time_minutes=my_predbat.minutes_now + 60,
+        assert_battery_target_freeze=True,
     )
     if failed:
         return failed
@@ -4397,7 +4608,7 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=0,
-        assert_force_export=True,
+        assert_force_export=False,
         assert_discharge_start_time_minutes=my_predbat.minutes_now + 30,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
     )
@@ -4410,7 +4621,7 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=0,
-        assert_force_export=True,
+        assert_force_export=False,
         assert_discharge_start_time_minutes=my_predbat.minutes_now + 15,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 90 + 1,
     )
@@ -4779,6 +4990,127 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
+    # A 6.3 kW inverter can use more than the remaining 0.325 kWh before the next plan.
+    saved_efficiency = my_predbat.battery_loss_discharge
+    my_predbat.battery_loss_discharge = 1.0
+    try:
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_near_reserve",
+            export_window_best=export_window_best,
+            export_limits_best=export_limits_best,
+            assert_force_export=True,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.75,
+            reserve=2,
+            assert_status="Exporting",
+            assert_immediate_soc_target=0,
+            assert_discharge_start_time_minutes=my_predbat.minutes_now,
+            assert_discharge_end_time_minutes=my_predbat.minutes_now + 60 + 1,
+            battery_max_rate=6300,
+            assert_discharge_rate=3250,
+        )
+        for inverter in my_predbat.inverters:
+            if inverter.immediate_discharge_power != 3250 or not inverter.discharge_rate_strict:
+                print("ERROR: The discharge service must start with the capped rate")
+                failed = True
+        saved_balance = my_predbat.balance_inverters_enable
+        my_predbat.balance_inverters_enable = True
+        try:
+            my_predbat.rebalance_inverter_rates()
+            for inverter in my_predbat.inverters:
+                if inverter.discharge_rate > 3250 or not inverter.discharge_rate_strict:
+                    print("ERROR: Quick balance must respect the export cap")
+                    failed = True
+
+            # The balance poll re-applies the cap with no start_capped_export() after it: a cap write that
+            # cannot be confirmed must stop the running export there and then, and record no live rate
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = False
+            my_predbat.rebalance_inverter_rates()
+            for inverter in my_predbat.inverters:
+                if inverter.force_export or inverter.immediate_discharge_soc_target != EXPORT_LIMIT_IDLE or inverter.requested_discharge_w != 0:  # encoding-ok: the idle target execute.py passes to adjust_export_immediate()
+                    print(
+                        "ERROR: Inverter {} an unconfirmed cap in the balance poll must stop the export: force_export {} immediate target {} requested {}W".format(
+                            inverter.id, inverter.force_export, inverter.immediate_discharge_soc_target, inverter.requested_discharge_w
+                        )
+                    )
+                    failed = True
+        finally:
+            my_predbat.balance_inverters_enable = saved_balance
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = True
+
+        # The same failure in the plan cycle: start_capped_export() must not re-arm the export it stopped,
+        # so the rate it starts from has to be the 0 the failed write recorded, not the cap
+        for inverter in my_predbat.inverters:
+            inverter.discharge_rate_write_ok = False
+            inverter.force_export = True
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_cap_unconfirmed",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=False,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=EXPORT_LIMIT_IDLE,
+                battery_max_rate=6300,
+                assert_discharge_rate=3250,
+            )
+            for inverter in my_predbat.inverters:
+                if inverter.requested_discharge_w != 0:
+                    print("ERROR: Inverter {} an unconfirmed cap must record 0W requested, got {}W".format(inverter.id, inverter.requested_discharge_w))
+                    failed = True
+        finally:
+            for inverter in my_predbat.inverters:
+                inverter.discharge_rate_write_ok = True
+
+        # The cap is written but the inverter refuses to start the export window: go to idle rather than leave it half-armed
+        for inverter in my_predbat.inverters:
+            inverter.force_export_result = False
+            inverter.force_export = True
+        try:
+            failed |= run_execute_test(
+                my_predbat,
+                "discharge_near_reserve_force_export_refused",
+                export_window_best=export_window_best,
+                export_limits_best=export_limits_best,
+                assert_force_export=False,
+                set_charge_window=True,
+                set_export_window=True,
+                soc_kw=2.75,
+                reserve=2,
+                assert_status="Exporting",
+                assert_immediate_soc_target=EXPORT_LIMIT_IDLE,
+                battery_max_rate=6300,
+                assert_discharge_rate=3250,
+            )
+        finally:
+            for inverter in my_predbat.inverters:
+                inverter.force_export_result = None
+
+        failed |= run_execute_test(
+            my_predbat,
+            "discharge_without_reserve_headroom",
+            export_window_best=export_window_best,
+            export_limits_best=export_limits_best,
+            set_charge_window=True,
+            set_export_window=True,
+            soc_kw=2.062,
+            reserve=2,
+            assert_status="Hold exporting",
+        )
+    finally:
+        my_predbat.battery_loss_discharge = saved_efficiency
+    if failed:
+        return failed
+
     # Test inverter_limit_export: discharge rate during forced export should be capped to battery_max_export_rate (500) not battery_max_rate (1000)
     failed |= run_execute_test(
         my_predbat,
@@ -4966,6 +5298,64 @@ def run_execute_tests(my_predbat):
         assert_immediate_soc_target=0,
         assert_discharge_start_time_minutes=my_predbat.minutes_now,
         assert_discharge_end_time_minutes=my_predbat.minutes_now + 23 * 60 + 1,
+    )
+    if failed:
+        return failed
+
+    # Export window running a day past its start: the end (with the 1 minute export margin) must stay short of a day
+    failed |= run_execute_test(
+        my_predbat,
+        "export_window_exactly_one_day",
+        export_window_best=[{"start": 12 * 60, "end": 12 * 60 + 24 * 60, "average": 1}],
+        export_limits_best=export_limits_best,
+        assert_force_export=True,
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=10,
+        minutes_now=12 * 60 + 15,
+        assert_status="Exporting",
+        assert_immediate_soc_target=0,
+        assert_discharge_start_time_minutes=12 * 60,
+        assert_discharge_end_time_minutes=12 * 60 + 24 * 60 - 1,
+    )
+    if failed:
+        return failed
+
+    # As for charge: room for an end skew past the start skew, applied when the times are written
+    my_predbat.inverter_clock_skew_discharge_end = 1
+    failed |= run_execute_test(
+        my_predbat,
+        "export_window_exactly_one_day_skew",
+        export_window_best=[{"start": 12 * 60, "end": 12 * 60 + 24 * 60, "average": 1}],
+        export_limits_best=export_limits_best,
+        assert_force_export=True,
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=10,
+        minutes_now=12 * 60 + 15,
+        assert_status="Exporting",
+        assert_immediate_soc_target=0,
+        assert_discharge_start_time_minutes=12 * 60,
+        assert_discharge_end_time_minutes=12 * 60 + 24 * 60 - 2,
+    )
+    my_predbat.inverter_clock_skew_discharge_end = 0
+    if failed:
+        return failed
+
+    # As for charge: a day-long export window that has not started yet is kept short of a day by the cap alone
+    failed |= run_execute_test(
+        my_predbat,
+        "export_window_exactly_one_day_future",
+        export_window_best=[{"start": 12 * 60 + 30, "end": 12 * 60 + 30 + 24 * 60, "average": 1}],
+        export_limits_best=export_limits_best,
+        assert_force_export=True,
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=10,
+        minutes_now=12 * 60,
+        inverter_discharge_time_minutes_start=-1,
+        assert_discharge_start_time_minutes=12 * 60 + 30,
+        assert_discharge_end_time_minutes=12 * 60 + 30 + 24 * 60 - 1,
     )
     if failed:
         return failed
@@ -5630,7 +6020,8 @@ def run_execute_tests(my_predbat):
         return failed
 
     # Export window would wrap over 24 hours (lines 330-331): start time gets realigned to the
-    # nearest plan_interval_minutes boundary rather than left far in the past
+    # nearest plan_interval_minutes boundary rather than left far in the past, and the end is cut
+    # to a minute short of a day (written as clock times, a 25 hour window would end at 13:01 today)
     export_window_best_long = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + 1500, "average": 1}]
     for inverter in my_predbat.inverters:
         inverter.discharge_start_time_minutes = -1
@@ -5645,7 +6036,7 @@ def run_execute_tests(my_predbat):
         assert_status="Exporting",
         assert_force_export=True,
         assert_discharge_start_time_minutes=my_predbat.minutes_now,
-        assert_discharge_end_time_minutes=my_predbat.minutes_now + 1500 + 1,
+        assert_discharge_end_time_minutes=my_predbat.minutes_now + 24 * 60 - 1,
         assert_immediate_soc_target=0,
     )
     if failed:
@@ -6032,6 +6423,7 @@ def run_execute_tests(my_predbat):
 
     for control_monitor_test in (
         test_control_monitor_charging_counts_once,
+        test_control_monitor_expectation_after_start_service,
         test_control_monitor_exporting_expectation,
         test_control_monitor_read_only_records_nothing,
         test_control_monitor_read_only_between_plan_runs,

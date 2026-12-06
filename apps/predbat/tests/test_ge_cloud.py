@@ -15,17 +15,20 @@ from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
 from gecloud import ems_load_balance, ems_today_counters
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
-from utils import dp4
+from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS, apply_legacy_bindings, discovery_review_lines
+from utils import dp4, givenergy_model_is_hybrid
+from control_monitor import CONFIRM_READINGS, GRACE_S, MODE_EXPORTING, ControlMonitor
 import asyncio
 import copy
 import json
 import pytz
 from unittest.mock import MagicMock, patch, AsyncMock
+from types import SimpleNamespace
 import tempfile
 from datetime import datetime, timedelta, timezone
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
-from coordinator import inverter_definition
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+from coordinator import Coordinator, inverter_definition
 from storage import StorageLocalFiles
 
 
@@ -35,6 +38,7 @@ class MockGECloudDirect(GECloudDirect):
     def __init__(self):
         # Don't call parent __init__ to avoid ComponentBase
         self.api_key = "test_api_key"
+        self._init_oauth(None, self.api_key, None, "givenergy_cloud")
         self.automatic = True
         # ge_cloud_direct set, and ge_cloud_inverter_control on, the components.py default when apps.yaml does not mention it
         self.inverter_monitor = True
@@ -42,6 +46,8 @@ class MockGECloudDirect(GECloudDirect):
         self.mock_api_responses = {}
         self.dashboard_items = {}
         self.log_messages = []
+        # Every setting written through set_arg (and so set_arg_auto), in order
+        self.set_arg_names = []
         self.config_args = {}
         # ComponentBase shares base.args as self.args; get_arg reads config_args here, so they are one dict
         self.args = self.config_args
@@ -64,6 +70,7 @@ class MockGECloudDirect(GECloudDirect):
         self.evc_device_list = []
         self.evc_device = {}
         self.evc_data = {}
+        self.evc_data_fresh = {}
         self.evc_sessions = {}
         self.evc_status_unknown = set()
         self.evc_start_skipped = set()
@@ -74,6 +81,7 @@ class MockGECloudDirect(GECloudDirect):
         self.entity_states = {}
         self.entity_attributes = {}
         self.pending_writes = {}
+        self.unconfirmed_settings = {}
         self.register_entity_map = {}
         self.polling_mode = False
         # ge_cloud_poll_settings off, the components.py default; register read state as initialize() leaves it
@@ -84,6 +92,8 @@ class MockGECloudDirect(GECloudDirect):
         self.control_reread_reason = None
         self.control_failures_seen = None
         self.control_failure_reread_stamp = None
+        self.control_reread_left_read_only = False
+        self.control_failure_follow_up_at = None
         self.read_only_seen = None
         self.last_success_timestamp = None
         self.devices_dict = {}
@@ -93,14 +103,14 @@ class MockGECloudDirect(GECloudDirect):
         self.ems_slot_warned = set()
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
+        self.inverter_error_since = {}
+        self.inverter_error_restored = False
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
         self.device_hold = {}
         self.settings_from_cache = False
         self.default_options_stamp = None
         self.pending_default_options = set()
-        self.ems_disabled_ge_cloud_data = False
-        self.ge_cloud_data_before_ems = None
         self._read_only = False
         self.local_tz = pytz.timezone("Europe/London")
         self.account = {}
@@ -114,6 +124,9 @@ class MockGECloudDirect(GECloudDirect):
         self.site_inverters = []
         self.site_stamp = None
         self.site_fetch_stamp = None
+        # As GECloudDirect.initialize() sets them
+        self.automatic_check_logged = set()
+        self.automatic_unavailable_warned = False
 
         class MockHAInterface:
             def __init__(self):
@@ -134,6 +147,8 @@ class MockGECloudDirect(GECloudDirect):
                 # whether auto-discovery may replace a setting
                 self.args_from_apps_yaml = {}
                 self.apps_yaml_override_warned = set()
+                # As PredBat before its registry is built: no discovery coordinator
+                self.components = None
 
         self.base = MockBase()
 
@@ -157,7 +172,8 @@ class MockGECloudDirect(GECloudDirect):
         return self.config_args.get(name, default)
 
     def set_arg(self, name, value):
-        """Mock set_arg"""
+        """Mock set_arg, noting the setting written"""
+        self.set_arg_names.append(name)
         self.config_args[name] = value
 
     def get_state_wrapper(self, entity_id, default=None, attribute=None, **kwargs):
@@ -178,12 +194,33 @@ class MockGECloudDirect(GECloudDirect):
         return getattr(self, "_mock_storage", None)
 
 
+# What async_automatic_config() logs, once, when no discovery coordinator is there to configure the inverters
+NO_COORDINATOR_WARNING = "Warn: GECloud: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+
+
+def _assert_no_binding_written(ge):
+    """GE Cloud wrote no inverter binding itself (num_inverters, inverter_type, a binding or site setting) through set_arg or set_arg_auto."""
+    written = [name for name in ge.set_arg_names if name in GE_CLOUD_CONFIGURATION_SETTINGS]
+    assert not written, "GE Cloud configures only through discovery, but wrote {}".format(written)
+
+
+def _legacy_args(ge, devices):
+    """ge's args with _legacy_bindings(devices) applied by the previous automatic configuration's rules: what it would have left in args."""
+    return apply_legacy_bindings(ge._legacy_bindings(devices), ge.config_args, ge.base.args_from_apps_yaml)
+
+
+def _capture_legacy(ge):
+    """{setting: value} the previous automatic configuration binds for ge's install: GE Cloud's stand-in for capture_automatic_config()."""
+    return dict(ge._legacy_bindings(ge.devices_dict))
+
+
 class MockGECloudData(GECloudData):
     """Mock GECloudData class for testing without ComponentBase dependencies"""
 
     def __init__(self, config_root="/tmp"):
         # Don't call parent initialise
         self.ge_cloud_key = "test_api_key"
+        self._init_oauth(None, self.ge_cloud_key, None, "givenergy_cloud")
         self.ge_cloud_serial_config_item = "ge_cloud_serial"
         self.ge_cloud_serial = "test123"
         self.days_previous = [7, 30]
@@ -192,6 +229,8 @@ class MockGECloudData(GECloudData):
         self.ge_url_cache = {}
         self.ge_cloud_data = True
         self.mdata = []
+        self.ems_skip_logged = False
+        self.serial_missing_logged = False
         self.requests_total = 0
         self.failures_total = 0
         self.oldest_data_time = None
@@ -257,6 +296,7 @@ def test_ge_cloud(my_predbat=None):
     # Sub-test registry - each entry is (key, function, description)
     sub_tests = [
         ("api_success", _test_async_get_inverter_data_success, "API call success"),
+        ("partner_token_refresh", _test_givenergy_oauth_refresh, "Partner tokens refresh for live and history reads"),
         ("api_auth_error", _test_async_get_inverter_data_auth_error, "API auth error handling"),
         ("api_auth_sets_flag", _test_async_get_inverter_data_auth_sets_flag, "API 403 sets api_auth_failed flag"),
         ("api_success_clears_auth_flag", _test_async_get_inverter_data_success_clears_auth_flag, "API success clears api_auth_failed flag"),
@@ -265,6 +305,10 @@ def test_ge_cloud(my_predbat=None):
         ("non_auth_clears_auth_flag", _test_async_get_inverter_data_non_auth_clears_flag, "Non-401/403 response clears api_auth_failed"),
         ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
+        ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
+        ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
+        ("inverter_error_unknown_restart", _test_inverter_error_survives_unknown_and_restart, "An inverter Error report survives Unknown status polls and restarts, and names its start day"),
+        ("inverter_error_dropped_with_device", _test_inverter_error_dropped_with_device, "A device leaving the account drops its Error start, so a re-add starts the clock again"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
         ("api_json_error", _test_async_get_inverter_data_json_error, "API JSON error handling"),
@@ -313,7 +357,7 @@ def test_ge_cloud(my_predbat=None):
         ("rediscover_ems_change_rearms_warning", _test_apply_devices_ems_change_rearms_slot_warning, "A new EMS re-arms the slot override warning"),
         ("rediscover_drops_unpolled_state", _test_apply_devices_drops_unpolled_state, "State for unpolled devices is dropped"),
         ("settings_cache_drops_departed", _test_settings_cache_drops_departed_devices, "Settings cache keeps only devices found at startup"),
-        ("automatic_config_restores_ge_cloud_data", _test_automatic_config_restores_ge_cloud_data_after_ems, "ge_cloud_data restored when the EMS goes"),
+        ("automatic_config_leaves_ge_cloud_data", _test_automatic_config_leaves_ge_cloud_data_across_ems, "ge_cloud_data left alone as the EMS comes and goes"),
         ("settings_refetch_failed_register_list", _test_inverter_settings_refetch_after_failed_register_list, "Failed register list fetch is retried"),
         ("settings_saved_to_storage", _test_settings_saved_to_storage, "Settings saved to storage after poll"),
         ("settings_restored_from_cache", _test_settings_restored_from_fresh_cache, "Settings restored from fresh storage cache"),
@@ -338,7 +382,14 @@ def test_ge_cloud(my_predbat=None):
         ("device_timeout_capped", _test_device_timeout_retries_capped, "Device timeouts are retried a capped number of times"),
         ("api_bare_code", _test_async_get_inverter_data_terminal_code_without_success_flag, "Terminal code without a success flag is a failure"),
         ("api_negative_value", _test_async_get_inverter_data_negative_value_other_endpoint, "Negative value outside the setting endpoints is data"),
+        ("reread_restored_total", _test_control_reread_restored_total_is_not_a_failure, "Restored control failure total is not a new failure"),
+        ("reread_follow_up", _test_control_reread_follow_up, "Control failure still failing after 30 minutes is re-read once more"),
+        ("reread_follow_up_hold_off", _test_control_reread_follow_up_ignores_hold_off, "Follow-up re-read is not blocked by the 4 hour hold-off"),
+        ("reread_unrestored_total", _test_control_reread_unrestored_total_still_a_failure, "First failure on a fresh install is re-read though the publish marks the monitor restored"),
+        ("reread_follow_up_not_pushed_back", _test_control_reread_follow_up_not_pushed_back, "Failures counted while a follow-up is pending do not push it back"),
+        ("reread_reason_left_read_only", _test_control_reread_reason_kept_on_leaving_read_only, "Control failure reason kept when Predbat leaves read only in the same cycle"),
         ("switch_event", _test_switch_event, "Switch event handler"),
+        ("switch_event_writeonly_action", _test_switch_event_writeonly_action, "Write-only action register writes its exact value, nothing on turn_off"),
         ("number_event", _test_number_event, "Number event handler"),
         ("select_event", _test_select_event, "Select event handler"),
         ("select_event_bracketed_options", _test_select_event_bracketed_options, "Select event with bracketed or unparseable option validation"),
@@ -351,6 +402,7 @@ def test_ge_cloud(my_predbat=None):
         ("publish_registers", _test_publish_registers, "Publish registers"),
         ("publish_registers_bracketed_options", _test_publish_registers_bracketed_options, "Publish registers with bracketed or unparseable option validation"),
         ("publish_evc_data", _test_publish_evc_data, "Publish EVC data"),
+        ("evc_data_stale", _test_evc_data_stale, "A charger with no fresh data point publishes no import power"),
         ("automatic_config", _test_async_automatic_config, "Automatic config"),
         ("grid_charge_only", _test_grid_charge_only, "Charge rate marked grid_charge_only on the 3-phase register set"),
         ("discovery_direct", _test_build_discovery_battery_only_direct, "build_discovery: single battery, direct composition"),
@@ -371,6 +423,26 @@ def test_ge_cloud(my_predbat=None):
         ("discovery_record_two_devices", _test_discovery_record_two_devices, "two devices give two agreeing records with distinct entities"),
         ("discovery_record_shared_ct", _test_discovery_record_shared_ct, "shared-CT records mirror the single-source binding"),
         ("discovery_record_ems", _test_discovery_record_ems, "EMS records rebuild the GEE row and agree"),
+        ("automatic_config_golden", _test_automatic_config_golden, "the previous automatic configuration's plan, the live writes and the log order are unchanged for every layout"),
+        ("legacy_bindings_is_pure", _test_legacy_bindings_is_pure, "_legacy_bindings() matches the automatic configuration and writes nothing"),
+        ("switch_on_writes_no_binding", _test_switch_on_opts_in_and_writes_no_binding, "opts in, files the report, writes no binding"),
+        ("no_coordinator_configures_nothing", _test_no_coordinator_configures_nothing, "no coordinator: one warning, no binding, live work still done"),
+        ("discovery_review_lines", _test_discovery_review_lines, "the command-line discovery review of a two-inverter install"),
+        ("opt_in_options_follow_config", _test_opt_in_options_follow_config, "opt-in options follow ge_cloud_load_today_ignore and ge_cloud_automatic_split_pv"),
+        ("switch_on_control_registers", _test_switch_on_configures_before_control_registers, "args configured by the coordinator before the control registers are read"),
+        ("checker_clean", _test_checker_clean, "check_automatic_config: matching args"),
+        ("status_fresh", _test_status_fresh, "status_fresh follows the status time"),
+        ("discovery_online", _test_discovery_online, "record online follows the status time"),
+        ("checker_standby", _test_checker_standby_is_info, "check_automatic_config: standby inverter is Info"),
+        ("checker_reports_difference", _test_checker_reports_difference, "check_automatic_config: a differing slot is a warning"),
+        ("checker_slot_offset", _test_checker_slot_offset, "check_automatic_config: compares at the coordinator's slot"),
+        ("checker_known_difference", _test_checker_known_difference_is_info, "check_automatic_config: a known difference is Info"),
+        ("checker_kept_and_skipped", _test_checker_kept_and_skipped_are_info, "check_automatic_config: kept and skipped settings are Info"),
+        ("checker_warns_once", _test_checker_warns_once, "check_automatic_config: a repeated warning is logged once"),
+        ("checker_never_raises", _test_checker_never_raises, "check_automatic_config: never raises"),
+        ("checker_inverter_without_slot", _test_checker_inverter_without_slot, "check_automatic_config: an inverter given no slot is a warning"),
+        ("known_differences_are_real", _test_known_differences_are_real, "GE_CLOUD_KNOWN_DIFFERENCES holds only differences a coordinator run shows"),
+        ("checker_no_warnings_on_layouts", _test_checker_no_warnings_on_layouts, "coordinator run: no checker warning on any layout"),
         ("discovery_record_gateway", _test_discovery_record_gateway, "gateway record rebuilds the GEC row and agrees"),
         ("discovery_record_percentage_rate", _test_discovery_record_percentage_rate, "percentage-rate model records charge_rate_percent"),
         ("discovery_record_export_limit", _test_discovery_record_export_limit_share, "export_limit rating is the published per-inverter share"),
@@ -383,7 +455,8 @@ def test_ge_cloud(my_predbat=None):
         ("publish_evc_device", _test_publish_evc_device, "Publish EVC device status"),
         ("automatic_config_evc", _test_async_automatic_config_evc, "Automatic config for EV chargers"),
         ("evc_control", _test_evc_control, "EV charger control from the car plan"),
-        ("hybrid_detection", _test_hybrid_detection, "Hybrid inverter detection"),
+        ("givenergy_model_is_hybrid", _test_givenergy_model_is_hybrid, "GivEnergy model name to hybrid"),
+        ("hybrid_detection", _test_hybrid_detection, "Records report hybrid from the model; no inverter_hybrid write"),
         ("enable_defaults", _test_enable_default_options, "Enable default options"),
         ("enable_defaults_skip_target", _test_enable_default_options_skips_discharge_target, "Enable defaults skips the discharge target register"),
         ("force_charge_control", _test_force_charge_control, "Force charge is the scheduled charge control when both charge switches exist"),
@@ -396,6 +469,13 @@ def test_ge_cloud(my_predbat=None):
         ("inverter_control_setting", _test_inverter_control_setting, "ge_cloud_inverter_control defaults to on"),
         ("inverter_control_off_run", _test_inverter_control_off_run, "Inverter control off skips inverter config and default options"),
         ("inverter_control_off_user_writes", _test_inverter_control_off_user_writes, "Inverter control off still sends the user's writes, but not Predbat's"),
+        ("read_keeps_write_made_during_read", _test_read_keeps_write_made_during_read, "A register read does not rewind a write made while it was running"),
+        ("pending_write_latest_wins", _test_pending_write_latest_wins, "A read answered from pending writes returns the newest write"),
+        ("failed_read_marks_unconfirmed", _test_failed_read_marks_unconfirmed, "A failed register read marks the setting unconfirmed, a good read or write clears it"),
+        ("rewrite_unconfirmed_settings", _test_rewrite_unconfirmed_settings, "An unconfirmed control register is rewritten once on the next cycle"),
+        ("rewrite_unconfirmed_concurrent_write", _test_rewrite_unconfirmed_concurrent_write, "A plan write that lands during the rewrite of an unconfirmed register is kept"),
+        ("rewrite_unconfirmed_respects_control", _test_rewrite_unconfirmed_respects_control, "Unconfirmed registers are not rewritten read only, without inverter control or while held"),
+        ("run_rewrites_unconfirmed", _test_run_rewrites_unconfirmed, "The settings cycle rewrites a control register whose read failed last cycle"),
         ("evc_direct_setting", _test_evc_direct_setting, "ge_cloud_evc_direct starts GE Cloud Direct for the EV charger alone"),
         ("inverter_roles", _test_inverter_roles_from_settings, "ge_cloud_direct monitors the inverter, ge_cloud_inverter_control controls it"),
         ("evc_control_off_releases_held", _test_evc_control_off_releases_held, "EVC control turned off in config still releases a charger an earlier session stopped"),
@@ -404,9 +484,18 @@ def test_ge_cloud(my_predbat=None):
         ("enable_defaults_read_only", _test_run_read_only_skips_reset, "Enable defaults skipped in read-only mode"),
         ("enable_defaults_after_read_only", _test_run_enables_reset_after_read_only, "Enable defaults on first non-read-only run"),
         ("enable_defaults_24h", _test_run_enables_reset_after_24h, "Enable defaults re-runs after 24 hours"),
+        ("cloud_data_serial_from_apps_yaml", _test_cloud_data_serial_from_apps_yaml, "GE Cloud Data: the user's ge_cloud_serial wins over discovery"),
+        ("cloud_data_serial_from_record", _test_cloud_data_serial_from_record, "GE Cloud Data: serial from a direct GE Cloud record"),
+        ("cloud_data_serial_from_gateway", _test_cloud_data_serial_from_gateway, "GE Cloud Data: serial from a gateway record's first battery"),
+        ("cloud_data_serial_lowest_slot", _test_cloud_data_serial_lowest_slot, "GE Cloud Data: serial from the record in the lowest slot"),
+        ("cloud_data_serial_arrives_late", _test_cloud_data_serial_arrives_late, "GE Cloud Data: a GE Cloud report that arrives late is picked up"),
+        ("cloud_data_ems_comes_and_goes", _test_cloud_data_ems_comes_and_goes, "GE Cloud Data: declines behind an EMS and resumes when it goes"),
+        ("gecloud_sets_neither", _test_gecloud_sets_neither, "GE Cloud writes neither ge_cloud_serial nor ge_cloud_data"),
         ("download_single", _test_download_ge_data_single_day, "Download single day"),
         ("download_multi", _test_download_ge_data_multi_day, "Download multi-day"),
         ("download_pagination", _test_download_ge_data_pagination, "Download pagination"),
+        ("history_oauth_preflight_failure", _test_history_oauth_preflight_failure, "Partner history with no usable token fails visibly, without a request, keeping the last good history"),
+        ("history_oauth_terminal_after_good_pages", _test_history_oauth_terminal_after_good_pages, "Partner 401 after one retry abandons a batch with good pages, keeping the last good history"),
         ("cache_hit", _test_get_ge_url_cache_hit, "Cache hit"),
         ("cache_miss", _test_get_ge_url_cache_miss, "Cache miss"),
         ("cache_clean", _test_clean_ge_url_cache, "Cache cleanup"),
@@ -472,6 +561,37 @@ def _test_async_get_inverter_data_success(my_predbat):
                 if ge_cloud.failures_total != 0:
                     print("ERROR: Expected failures_total=0, got {}".format(ge_cloud.failures_total))
                     return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_givenergy_oauth_refresh(my_predbat):
+    """Live and history reads retry a rejected partner token once and keep the legacy key unused."""
+
+    async def test():
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        response = create_aiohttp_mock_response(status=200, json_data={"data": []})
+        denied = create_aiohttp_mock_response(status=401, json_data={})
+
+        for component in (MockGECloudDirect(), MockGECloudData()):
+            component._init_oauth("oauth", "old-token", expiry, "givenergy_cloud")
+            component.token_hash = "old-hash"
+            refresh = AsyncMock(return_value={"success": True, "access_token": "new-token", "expires_at": expiry, "token_hash": "new-hash"})
+            component.base = SimpleNamespace(args={"user_id": "test-site"}, oauth_refresh_provider=refresh)
+            session = create_aiohttp_mock_session([denied, response])
+            with patch("aiohttp.ClientSession", return_value=session):
+                if isinstance(component, GECloudDirect):
+                    assert await component.async_get_inverter_data(GE_API_DEVICES) == []
+                    assert not component.api_auth_failed
+                else:
+                    now = datetime.now(timezone.utc)
+                    assert await component.get_ge_url("https://api.givenergy.cloud/v1/inverter/TEST/data-points/2026-12-01", {}, now) == ([], None)
+                    assert await component.get_ge_url("https://other.example/test", {}, now) == ({}, None)
+
+            assert [request.kwargs["headers"]["Authorization"] for request in session.get.call_args_list] == ["Bearer old-token", "Bearer new-token"]
+            assert component.token_hash == "new-hash"
+            refresh.assert_awaited_once_with("test-site", "givenergy_cloud", "old-hash", force=True, reason="401")
         return 0
 
     return run_async(test())
@@ -781,6 +901,260 @@ def _test_run_auth_status_reported_on_transition_only(my_predbat):
         await ge_cloud.run(seconds=1200, first=False)
         if not any(denied in m for m in status_messages):
             print("ERROR: a new denial episode after recovery should report again")
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_auth_denied_status_mode_aware(my_predbat):
+    """The access-denied status names the remedy for the auth mode: a partner (OAuth) connection is reconnected in
+    Predbat.com, as it has no personal API key, while API key mode keeps its existing wording."""
+
+    async def test():
+        key_wording = "Warn: GivEnergy cloud API access denied — check your GivEnergy API key. A GivEnergy Premium subscription is now required for API access (since May 2026). PredBat cannot read live inverter data."
+        for oauth in (False, True):
+            ge_cloud = MockGECloudDirect()
+            if oauth:
+                ge_cloud._init_oauth("oauth", "partner-token", (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(), "givenergy_cloud")
+            ge_cloud.automatic = False
+            ge_cloud.device_list = ["inv001"]
+            ge_cloud.evc_device_list = []
+            ge_cloud.pending_writes = {"inv001": []}
+
+            status_messages = []
+            ge_cloud.base.record_status = lambda message, had_errors=False, **kwargs: status_messages.append((message, had_errors))
+
+            async def benign(*args, **kwargs):
+                return {}
+
+            async def status_auth_fail(device, previous, ge_cloud=ge_cloud):
+                ge_cloud.api_auth_failed = True
+                return {}
+
+            ge_cloud.publish_status = benign
+            ge_cloud.async_get_inverter_meter = benign
+            ge_cloud.publish_meter = benign
+            ge_cloud.async_get_device_info = benign
+            ge_cloud.publish_info = benign
+            # Account details are not under test; without a stub, run() fetches them from the live API with fake credentials
+            ge_cloud.async_get_account = benign
+            ge_cloud.async_get_inverter_status = status_auth_fail
+
+            await ge_cloud.run(seconds=300, first=False)
+            if len(status_messages) != 1 or not status_messages[0][1]:
+                print("ERROR: oauth={} expected one access-denied status with had_errors, got {}".format(oauth, status_messages))
+                return 1
+            message = status_messages[0][0]
+            if oauth:
+                if "reconnect GivEnergy" not in message or "API key" in message or "access denied" not in message:
+                    print("ERROR: a partner connection should be told to reconnect GivEnergy, not to check an API key, got {}".format(message))
+                    return 1
+            elif message != key_wording:
+                print("ERROR: API key mode should keep its existing wording, got {}".format(message))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_reports_inverter_error(my_predbat):
+    """An inverter whose GivEnergy status stays at Error makes the component unhealthy, so the run status names it.
+
+    The status comes from system-data/latest on each poll cycle. A battery that has stopped charging and
+    discharging otherwise leaves Predbat planning as normal with a clean status. A short Error is not
+    reported, a device no longer polled is not reported, and recovery clears it.
+    """
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        ge_cloud.api_started = True
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.evc_device_list = []
+        ge_cloud.pending_writes = {"inv001": [], "inv002": []}
+
+        async def benign(*args, **kwargs):
+            return {}
+
+        current = {"status": "Error"}
+
+        async def status(device, previous):
+            return dict(current)
+
+        ge_cloud.async_get_inverter_status = status
+        ge_cloud.publish_status = benign
+        ge_cloud.async_get_inverter_meter = benign
+        ge_cloud.publish_meter = benign
+        ge_cloud.async_get_device_info = benign
+        ge_cloud.publish_info = benign
+        ge_cloud.async_get_account = benign
+        ge_cloud.async_get_inverter_settings = benign
+
+        start = ge_cloud._now_utc_exact
+        await ge_cloud.run(seconds=300, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: an Error status just seen should not yet be reported, got alive={} message={}".format(ge_cloud.is_alive(), ge_cloud.health_message()))
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=29)
+        await ge_cloud.run(seconds=600, first=False)
+        if not ge_cloud.is_alive():
+            print("ERROR: an Error status under 30 minutes old should not be reported")
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=31)
+        await ge_cloud.run(seconds=900, first=False)
+        message = ge_cloud.health_message() or ""
+        if ge_cloud.is_alive():
+            print("ERROR: an inverter reporting Error for over 30 minutes should make the component unhealthy")
+            return 1
+        if "INV001" not in message or "Error" not in message or start.astimezone(ge_cloud.local_tz).strftime("%H:%M") not in message:
+            print("ERROR: the health message should name the inverter, the Error status and when it started, got {}".format(message))
+            return 1
+
+        # A device that is no longer polled is not reported, even though its last status was Error
+        ge_cloud.device_list = ["inv002"]
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=1200, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a device no longer polled should not be reported, got {}".format(ge_cloud.health_message()))
+            return 1
+
+        # Compared without case, and recovery clears it
+        ge_cloud.device_list = ["inv001"]
+        current = {"status": "ERROR"}
+        await ge_cloud.run(seconds=1500, first=False)
+        ge_cloud._now_utc_exact = start + timedelta(minutes=70)
+        await ge_cloud.run(seconds=1800, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an ERROR status should be reported like Error")
+            return 1
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=2100, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a Normal status should clear the report, got {}".format(ge_cloud.health_message()))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _inverter_error_ge_cloud(statuses, storage=None):
+    """A MockGECloudDirect polling inv001 whose status reads are taken from statuses[0]["status"], with everything else stubbed."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.automatic = False
+    ge_cloud.api_started = True
+    ge_cloud.device_list = ["inv001"]
+    ge_cloud.evc_device_list = []
+    ge_cloud.pending_writes = {"inv001": []}
+    ge_cloud._mock_storage = storage
+
+    async def benign(*args, **kwargs):
+        return {}
+
+    async def status(device, previous):
+        return {"status": statuses[0]}
+
+    ge_cloud.async_get_inverter_status = status
+    ge_cloud.publish_status = benign
+    ge_cloud.async_get_inverter_meter = benign
+    ge_cloud.publish_meter = benign
+    ge_cloud.async_get_device_info = benign
+    ge_cloud.publish_info = benign
+    ge_cloud.async_get_account = benign
+    ge_cloud.async_get_inverter_settings = benign
+    return ge_cloud
+
+
+def _test_inverter_error_survives_unknown_and_restart(my_predbat):
+    """An Error report is not reset by a poll with no status, nor by a restart, and names the day it started.
+
+    Gateway systems intermittently answer with every value null and status "Unknown", which says nothing
+    about the fault. A restart (Predbat itself unhealthy can be restarted by a liveness check) must keep
+    when the error was first seen, or every restart would hide the fault for another 30 minutes.
+    """
+
+    async def test():
+        statuses = ["Error"]
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+
+        # "Unknown" and an empty status leave the error clock running
+        ge_cloud = _inverter_error_ge_cloud(statuses)
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.run(seconds=300, first=False)
+        for minutes, status in ((10, "Unknown"), (20, ""), (35, "Error")):
+            statuses[0] = status
+            ge_cloud._now_utc_exact = start + timedelta(minutes=minutes)
+            await ge_cloud.run(seconds=300 * (minutes // 5 + 2), first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: Unknown or empty status polls must not restart the 30 minute error clock")
+            return 1
+        statuses[0] = "Unknown"
+        ge_cloud._now_utc_exact = start + timedelta(minutes=40)
+        await ge_cloud.run(seconds=3000, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an Unknown status poll must not clear a reported error")
+            return 1
+        message = ge_cloud.health_message() or ""
+        if "3 Dec 09:26" not in message:
+            print("ERROR: the message should give the day and local time the error was first seen, got {}".format(message))
+            return 1
+
+        # A restart keeps when the error was first seen, so it is reported on the first poll rather than 30 minutes later
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = StorageLocalFiles(tmpdir, print)
+            statuses[0] = "Error"
+            first = _inverter_error_ge_cloud(statuses, storage)
+            first._now_utc_exact = start
+            await first.run(seconds=300, first=False)
+
+            restarted = _inverter_error_ge_cloud(statuses, storage)
+            restarted._now_utc_exact = start + timedelta(days=2)
+            await restarted.run(seconds=300, first=False)
+            if restarted.is_alive() or "3 Dec 09:26" not in (restarted.health_message() or ""):
+                print("ERROR: after a restart the error should be reported at once with its original start, got {}".format(restarted.health_message()))
+                return 1
+
+            # Recovery is kept in storage too, so the next restart does not bring the old error back
+            statuses[0] = "Normal"
+            await restarted.run(seconds=600, first=False)
+            statuses[0] = "Error"
+            again = _inverter_error_ge_cloud(statuses, storage)
+            again._now_utc_exact = start + timedelta(days=3)
+            await again.run(seconds=300, first=False)
+            if not again.is_alive():
+                print("ERROR: a cleared error must not come back from storage after a restart")
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_inverter_error_dropped_with_device(my_predbat):
+    """A device that leaves the account loses its Error start, so if it comes back the 30 minute clock starts again rather than reporting at once."""
+
+    async def test():
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+
+        ge_cloud.apply_devices(_gec_devices(battery=["inv002"]), [])
+        if "inv001" in ge_cloud.inverter_error_since or "inv002" not in ge_cloud.inverter_error_since:
+            print("ERROR: only the departed device's Error start should be dropped, got {}".format(ge_cloud.inverter_error_since))
+            return 1
+
+        # Back in the account and still at Error: a new episode, not reported until it has lasted 30 minutes
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start + timedelta(hours=2)
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+        errors = ge_cloud.inverter_errors()
+        if "inv001" in errors or "inv002" not in errors:
+            print("ERROR: a re-added device should start a fresh Error clock while the device that stayed keeps its own, got {}".format(errors))
             return 1
         return 0
 
@@ -2159,6 +2533,13 @@ def _test_async_get_evc_device_data(my_predbat):
             if result.get(21) != 230:  # Voltage
                 print(f"ERROR: Expected Voltage 230, got {result.get(21)}")
                 return 1
+            # A fresh data point is remembered by its own timestamp (the latest point's), so the reading ages out
+            # 20 minutes after the charger last sent data, not after the poll that happened to see it
+            expected_fresh = datetime(2025, 12, 24, 12, 5, tzinfo=timezone.utc)
+            if ge_cloud.evc_data_fresh.get(test_uuid) != expected_fresh:
+                print(f"ERROR: Expected a fresh data point at {expected_fresh}, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
+                return 1
+            fresh_at = ge_cloud.evc_data_fresh[test_uuid]
 
         # Scenario 2: No data returned (network issue) - should return previous data
         previous_data = {1: 25.0, 13: 5750, 19: 70}
@@ -2174,6 +2555,10 @@ def _test_async_get_evc_device_data(my_predbat):
             # Should return previous data when API fails
             if result != previous_data:
                 print(f"ERROR: Expected previous data to be returned, got {result}")
+                return 1
+            # ...and it is not a fresh data point
+            if ge_cloud.evc_data_fresh.get(test_uuid) != fresh_at:
+                print(f"ERROR: A failed read should leave the last fresh time alone, got {ge_cloud.evc_data_fresh.get(test_uuid)}")
                 return 1
 
         # Scenario 3: Empty data array - should return previous data (bug fix)
@@ -2846,8 +3231,9 @@ def _test_run_method(my_predbat):
             call_order.append(f"async_get_evc_sessions:{uuid}")
             return []
 
-        async def mock_publish_evc_data(serial, data):
+        async def mock_publish_evc_data(serial, data, stale=False):
             call_order.append(f"publish_evc_data:{serial}")
+            stale_flags.append((serial, stale))
 
         async def mock_publish_evc_device(serial, device):
             call_order.append(f"publish_evc_device:{serial}")
@@ -2892,6 +3278,7 @@ def _test_run_method(my_predbat):
 
         # Test first run (first=True, seconds=0)
         call_order = []
+        stale_flags = []
         result = await ge_cloud.run(seconds=0, first=True)
 
         if not result:
@@ -2930,6 +3317,19 @@ def _test_run_method(my_predbat):
             print("Expected: {}".format(expected_order))
             print("Got:      {}".format(call_order))
             return 1
+
+        # The run loop tells publish_evc_data whether the charger's data is stale: with no fresh data point yet it is,
+        # so the import power (car_charging_now) is published unknown rather than as a reading nobody sent
+        if stale_flags != [("evc-serial-001", True)]:
+            print("ERROR: publish_evc_data should be told the data is stale with no fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh["evc-001"] = ge_cloud.now_utc_exact
+        stale_flags = []
+        await ge_cloud.run(seconds=300, first=False)
+        if stale_flags != [("evc-serial-001", False)]:
+            print("ERROR: publish_evc_data should be told the data is fresh after a fresh data point, got {}".format(stale_flags))
+            return 1
+        ge_cloud.evc_data_fresh.pop("evc-001", None)
 
         # The EVC wiring is off unless asked for - it registers a car and moves num_cars,
         # so an existing ge_cloud_automatic user must not get it from an upgrade alone
@@ -3400,7 +3800,7 @@ def _test_run_rediscovers_removed_inverter(my_predbat):
             print("ERROR: the removed inverter should not be polled, got status {} settings {}".format(calls["status"], calls["settings"]))
             return 1
         # Anything kept for it would be republished or acted on as if it were live
-        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list"):
+        for name in ("status", "meter", "info", "settings", "pending_writes", "register_list", "unconfirmed_settings"):
             if "inv002" in getattr(ge_cloud, name):
                 print("ERROR: {} should no longer hold the removed inverter, got {}".format(name, list(getattr(ge_cloud, name).keys())))
                 return 1
@@ -3753,8 +4153,10 @@ def _test_automatic_config_full_power_discharge_eco(my_predbat):
         ge.settings = {"battery001": {"1": dict(eco)}, "battery002": {"1": dict(eco)}}
         ge.info = {"battery001": {"flags": ["full-power-discharge-in-eco-mode"]}, "battery002": {"flags": []}}
         await ge.async_automatic_config(devices)
-        if ge.config_args.get("inverter_mode") != [None, "switch.predbat_gecloud_battery002_enable_eco_mode"]:
-            print("ERROR: the flagged inverter should have no inverter_mode and the other its eco switch, got {}".format(ge.config_args.get("inverter_mode")))
+        _assert_no_binding_written(ge)
+        bound = _legacy_args(ge, devices)
+        if bound.get("inverter_mode") != [None, "switch.predbat_gecloud_battery002_enable_eco_mode"]:
+            print("ERROR: the flagged inverter should have no inverter_mode and the other its eco switch, got {}".format(bound.get("inverter_mode")))
             return 1
         return 0
 
@@ -3791,8 +4193,8 @@ def _test_default_options_restore_full_power_eco(my_predbat):
     return run_async(test())
 
 
-def _test_automatic_config_restores_ge_cloud_data_after_ems(my_predbat):
-    """An EMS turns GE Cloud Data off; once the EMS has gone the value it had before is put back (#5295 review)"""
+def _test_automatic_config_leaves_ge_cloud_data_across_ems(my_predbat):
+    """An EMS arriving, staying and leaving never changes the user's ge_cloud_data: GE Cloud Data declines behind the EMS itself (_test_cloud_data_ems_comes_and_goes)"""
 
     async def test():
         for before in (True, None):
@@ -3801,17 +4203,21 @@ def _test_automatic_config_restores_ge_cloud_data_after_ems(my_predbat):
             ge.settings = {"battery001": {}, "battery002": {}}
 
             await ge.async_automatic_config({"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}})
-            if ge.config_args.get("ge_cloud_data") is not False:
-                print("ERROR: an EMS should turn GE Cloud Data off, got {}".format(ge.config_args.get("ge_cloud_data")))
+            if ge.config_args.get("ge_cloud_data") != before:
+                print("ERROR: an EMS should leave ge_cloud_data at the user's {}, got {}".format(before, ge.config_args.get("ge_cloud_data")))
                 return 1
 
-            # Re-running with the EMS still there must not lose the value it replaced
+            # Re-running with the EMS still there, then with it gone, leaves it alone too
             await ge.async_automatic_config({"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}})
 
             await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}})
             if ge.config_args.get("ge_cloud_data") != before:
-                print("ERROR: with the EMS gone ge_cloud_data should be back to {}, got {}".format(before, ge.config_args.get("ge_cloud_data")))
+                print("ERROR: with the EMS gone ge_cloud_data should still be the user's {}, got {}".format(before, ge.config_args.get("ge_cloud_data")))
                 return 1
+            if "ge_cloud_data" in ge.set_arg_names or "ge_cloud_serial" in ge.set_arg_names:
+                print("ERROR: GE Cloud wrote {}".format(ge.set_arg_names))
+                return 1
+            _assert_no_binding_written(ge)
 
         # A plant that never had an EMS leaves the setting alone
         ge = MockGECloudDirect()
@@ -3821,6 +4227,7 @@ def _test_automatic_config_restores_ge_cloud_data_after_ems(my_predbat):
         if ge.config_args.get("ge_cloud_data") is not True:
             print("ERROR: a plant without an EMS should not touch ge_cloud_data, got {}".format(ge.config_args.get("ge_cloud_data")))
             return 1
+        _assert_no_binding_written(ge)
 
         return 0
 
@@ -4818,6 +5225,181 @@ def _test_async_get_inverter_data_negative_value_other_endpoint(my_predbat):
 # =============================================================================
 
 
+def _reread_trigger_setup(start):
+    """A GE Cloud mock with a real control monitor, Predbat not in read only, its clock at start"""
+    ge_cloud = MockGECloudDirect()
+    monitor = ControlMonitor()
+    ge_cloud.base.control_monitor = monitor
+    ge_cloud.base.set_read_only = False
+    ge_cloud._now_utc_exact = start
+    return ge_cloud, monitor
+
+
+def _reread_check_at(ge_cloud, when, first=False):
+    """Run the re-read triggers at when and return the reason they set, clearing it as the control read does"""
+    ge_cloud._now_utc_exact = when
+    ge_cloud.check_control_reread_triggers(first)
+    reason = ge_cloud.control_reread_reason
+    ge_cloud.control_reread_reason = None
+    return reason
+
+
+def _confirm_export_failure(monitor, start):
+    """Fail an Exporting slot for inverter 0 from start (epoch seconds) and return when it was confirmed"""
+    monitor.set_expectation(0, MODE_EXPORTING, start, start + 3 * 60 * 60, 15.0, start)
+    confirmed = None
+    for reading in range(CONFIRM_READINGS):
+        confirmed = start + GRACE_S + reading * 60
+        monitor.observe(0, 0, 60.0, 0, 2525, confirmed)
+    return confirmed
+
+
+def _test_control_reread_restored_total_is_not_a_failure(my_predbat):
+    """
+    The lifetime failure total read back after a restart is not a new control failure.
+
+    GE Cloud takes its baseline on its first run, which comes before the plan cycle restores the
+    total. Counting the jump to the restored total as a failure started the 4 hour hold-off at
+    start-up, so a real failure 2.5 hours later was never re-read and a reverted reserve stayed wrong
+    for hours.
+    """
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    if _reread_check_at(ge_cloud, start, first=True) is not None:
+        print("ERROR: start-up asked for a control re-read")
+        return 1
+    monitor.restore([], 36)
+    reason = _reread_check_at(ge_cloud, start + timedelta(minutes=1))
+    if reason is not None or ge_cloud.control_failure_reread_stamp is not None:
+        print("ERROR: the restored total was taken as a control failure: reason {} stamp {}".format(reason, ge_cloud.control_failure_reread_stamp))
+        return 1
+    # A real failure that afternoon is re-read straight away
+    monitor.total += 1
+    reason = _reread_check_at(ge_cloud, start + timedelta(hours=2, minutes=33))
+    if reason != "control failure":
+        print("ERROR: a control failure after the restore was not re-read, reason {}".format(reason))
+        return 1
+    return 0
+
+
+def _test_control_reread_unrestored_total_still_a_failure(my_predbat):
+    """
+    A first failure on a fresh install is re-read, though the publish then marks the monitor restored.
+
+    publish_control_failures() sets restored when it first writes a total it never read back, so
+    restored flipping is not a sign of a restore; only what restore() added is.
+    """
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    # The total entity read unknown, so nothing was restored, and a real failure is counted
+    monitor.restore([], None)
+    monitor.total += 1
+    # As publish_control_failures() does once it writes a total above zero
+    monitor.restored = True
+    reason = _reread_check_at(ge_cloud, start + timedelta(minutes=10))
+    if reason != "control failure" or ge_cloud.control_failure_follow_up_at is None:
+        print("ERROR: a first failure on a fresh install was not re-read: reason {} follow-up {}".format(reason, ge_cloud.control_failure_follow_up_at))
+        return 1
+    return 0
+
+
+def _test_control_reread_follow_up_not_pushed_back(my_predbat):
+    """Failures counted while a follow-up is pending do not push it back - a stream of new slots must not postpone it forever."""
+    start = datetime(2026, 11, 27, 16, 20, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    confirmed = _confirm_export_failure(monitor, start.timestamp())
+    seen = datetime.fromtimestamp(confirmed, timezone.utc)
+    _reread_check_at(ge_cloud, seen)
+    # New failures every 10 minutes, as a mode flip between Exporting and Freeze exporting makes
+    for minutes in (10, 20):
+        monitor.total += 1
+        _reread_check_at(ge_cloud, seen + timedelta(minutes=minutes))
+    monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 25 * 60)
+    reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+    if reason != "control failure follow-up":
+        print("ERROR: later failures pushed the follow-up back: reason at 30 minutes {}".format(reason))
+        return 1
+    return 0
+
+
+def _test_control_reread_reason_kept_on_leaving_read_only(my_predbat):
+    """A control failure seen as Predbat leaves read only keeps its reason in the log, and the eco check still runs."""
+    start = datetime(2026, 11, 27, 13, 55, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    ge_cloud.base.set_read_only = True
+    _reread_check_at(ge_cloud, start, first=True)
+    _reread_check_at(ge_cloud, start + timedelta(minutes=1))
+    monitor.total += 1
+    ge_cloud.base.set_read_only = False
+    ge_cloud._now_utc_exact = start + timedelta(minutes=2)
+    ge_cloud.check_control_reread_triggers(False)
+    if ge_cloud.control_reread_reason != "control failure, left read only" or not ge_cloud.control_reread_left_read_only:
+        print("ERROR: leaving read only replaced the control failure reason: reason {} left read only {}".format(ge_cloud.control_reread_reason, ge_cloud.control_reread_left_read_only))
+        return 1
+    return 0
+
+
+def _test_control_reread_follow_up(my_predbat):
+    """A control failure still failing 30 minutes after it was first seen is re-read once more; one that cleared is not."""
+    for cleared in (False, True):
+        start = datetime(2026, 11, 27, 16, 20, tzinfo=timezone.utc)
+        ge_cloud, monitor = _reread_trigger_setup(start)
+        _reread_check_at(ge_cloud, start, first=True)
+        confirmed = _confirm_export_failure(monitor, start.timestamp())
+        seen = datetime.fromtimestamp(confirmed, timezone.utc)
+        if _reread_check_at(ge_cloud, seen) != "control failure":
+            print("ERROR: the control failure was not re-read")
+            return 1
+        # Clears, or goes on failing, before the follow-up is due
+        monitor.observe(0, 2525 if cleared else 0, 60.0, 0, 2525, confirmed + 10 * 60)
+        if _reread_check_at(ge_cloud, seen + timedelta(minutes=29)) is not None:
+            print("ERROR: a follow-up re-read came before 30 minutes (cleared {})".format(cleared))
+            return 1
+        reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+        expected = None if cleared else "control failure follow-up"
+        if reason != expected:
+            print("ERROR: 30 minutes after a failure that {} the re-read reason was {}, expected {}".format("cleared" if cleared else "kept failing", reason, expected))
+            return 1
+        # Once only - the 12 hour cadence and later failures take it from there
+        monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 60 * 60)
+        reason = _reread_check_at(ge_cloud, seen + timedelta(hours=1, minutes=1))
+        if reason is not None:
+            print("ERROR: a second follow-up re-read, reason {} (cleared {})".format(reason, cleared))
+            return 1
+    return 0
+
+
+def _test_control_reread_follow_up_ignores_hold_off(my_predbat):
+    """A new failure inside the 4 hour hold-off is not re-read at once, but is followed up if still failing 30 minutes later."""
+    start = datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)
+    ge_cloud, monitor = _reread_trigger_setup(start)
+    _reread_check_at(ge_cloud, start, first=True)
+    # An earlier failure, long cleared, started the hold-off
+    monitor.total += 1
+    if _reread_check_at(ge_cloud, start + timedelta(minutes=1)) != "control failure":
+        print("ERROR: the first control failure was not re-read")
+        return 1
+    # Its follow-up falls due with nothing failing, so it reads nothing
+    if _reread_check_at(ge_cloud, start + timedelta(minutes=31)) is not None:
+        print("ERROR: a follow-up re-read with nothing failing")
+        return 1
+    # The real one, two hours later, inside the hold-off
+    later = start + timedelta(hours=2)
+    confirmed = _confirm_export_failure(monitor, later.timestamp())
+    seen = datetime.fromtimestamp(confirmed, timezone.utc)
+    if _reread_check_at(ge_cloud, seen) is not None:
+        print("ERROR: a failure inside the hold-off was re-read at once")
+        return 1
+    monitor.observe(0, 0, 60.0, 0, 2525, confirmed + 20 * 60)
+    reason = _reread_check_at(ge_cloud, seen + timedelta(minutes=30))
+    if reason != "control failure follow-up":
+        print("ERROR: a failure inside the hold-off still failing after 30 minutes was not followed up, reason {}".format(reason))
+        return 1
+    return 0
+
+
 def _test_switch_event(my_predbat):
     """Test switch event handler"""
 
@@ -4859,6 +5441,64 @@ def _test_switch_event(my_predbat):
                 return 1
             if write_calls[1]["value"] is not False:
                 print("ERROR: Expected value=False for turn_off, got {}".format(write_calls[1]["value"]))
+                return 1
+
+        return 0
+
+    return run_async(test())
+
+
+def _test_switch_event_writeonly_action(my_predbat):
+    """A write-only action register (Restart Inverter) writes its exact value on turn_on and nothing on turn_off"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+
+        # As GivEnergy lists it: {"id": 83, "name": "Restart Inverter", "validation": "Value can only be 100", "validation_rules": ["writeonly", "exact:100"]}
+        restart_entity = "switch.predbat_gecloud_test123_restart_inverter"
+        ge_cloud.register_entity_map[restart_entity] = {"key": 83, "device": "test123"}
+        # A write-only register without an exact value, to check it still writes True
+        action_entity = "switch.predbat_gecloud_test123_some_action"
+        ge_cloud.register_entity_map[action_entity] = {"key": 99, "device": "test123"}
+        ge_cloud.settings["test123"] = {
+            83: {"name": "Restart Inverter", "value": None, "validation": "Value can only be 100", "validation_rules": ["writeonly", "exact:100"]},
+            99: {"name": "Some Action", "value": None, "validation_rules": ["writeonly"]},
+        }
+
+        write_calls = []
+
+        async def mock_write(serial, setting_id, value):
+            write_calls.append({"serial": serial, "id": setting_id, "value": value})
+            # What the API answers for a successful write-only write
+            return {"value": "Set"}
+
+        async def mock_publish(*args, **kwargs):
+            pass
+
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            ge_cloud.async_write_inverter_setting = mock_write
+            ge_cloud.publish_registers = mock_publish
+
+            await ge_cloud.switch_event(restart_entity, "turn_on")
+            if write_calls != [{"serial": "test123", "id": 83, "value": "100"}]:
+                print("ERROR: Expected one write of '100' to setting 83 on turn_on, got {}".format(write_calls))
+                return 1
+
+            # A write-only register has no state to turn off, so nothing is written
+            await ge_cloud.switch_event(restart_entity, "turn_off")
+            if len(write_calls) != 1:
+                print("ERROR: Expected no write on turn_off of a write-only register, got {}".format(write_calls))
+                return 1
+
+            # Toggle fires the action again, however the last write left the stored value
+            await ge_cloud.switch_event(restart_entity, "toggle")
+            if len(write_calls) != 2 or write_calls[1]["value"] != "100":
+                print("ERROR: Expected toggle to write '100' to setting 83, got {}".format(write_calls))
+                return 1
+
+            await ge_cloud.switch_event(action_entity, "turn_on")
+            if len(write_calls) != 3 or write_calls[2]["value"] is not True:
+                print("ERROR: Expected a write-only register without an exact value to write True, got {}".format(write_calls))
                 return 1
 
         return 0
@@ -5430,6 +6070,75 @@ def _test_publish_registers_bracketed_options(my_predbat):
     return 0
 
 
+def _test_evc_data_stale(my_predbat):
+    """
+    A charger that stops returning data points (offline mid-charge) must not keep its last import power.
+
+    async_get_evc_device_data() returns the previous reading when GE Cloud has no data point, and the import power is
+    car_charging_now: left as it was, a charger that dropped off Wi-Fi at 7 kW held the house battery until it came back.
+    """
+
+    async def test():
+        ge = MockGECloudDirect()
+        uuid = "evc-001"
+        start = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+        ge._now_utc_exact = start
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A charger with no fresh data point yet should read as stale")
+            return 1
+
+        ge.evc_data_fresh[uuid] = start
+        ge._now_utc_exact = start + timedelta(minutes=19)
+        if ge.evc_data_stale(uuid):
+            print("ERROR: A data point 19 minutes old should not be stale")
+            return 1
+        ge._now_utc_exact = start + timedelta(minutes=21)
+        if not ge.evc_data_stale(uuid):
+            print("ERROR: A data point 21 minutes old should be stale")
+            return 1
+
+        # A data point stamped ahead of the clock (clock skew) is taken as now, never as fresh into the future
+        async def future_point(*args, **kwargs):
+            return {"data": [{"meter_id": 0, "timestamp": "2099-01-01T00:00:00Z", "measurements": [{"measurand": 13, "value": 7.2}]}]}
+
+        ge.async_get_inverter_data_retry = future_point
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge.async_get_evc_device_data(uuid, {})
+        if ge.evc_data_fresh.get(uuid) != ge.now_utc_exact:
+            print("ERROR: A future-stamped data point should be capped at now, got {}".format(ge.evc_data_fresh.get(uuid)))
+            return 1
+
+        # Stale: the import power is published unknown (no evidence - the charger has not said), the other readings are left as they were
+        await ge.publish_evc_data("EVC-001", {4: 150500, 13: 7.2}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale import power should be unknown, got {}".format(power))
+            return 1
+        energy = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_energy_active_import_register", {}).get("state")
+        if energy != 150.5:
+            print("ERROR: The energy register should still publish when stale, got {}".format(energy))
+            return 1
+
+        # Stale, and the last data point carried no import power at all: the entity is still cleared to unknown
+        ge.dashboard_items.pop("sensor.predbat_gecloud_evc-001_evc_power_active_import", None)
+        await ge.publish_evc_data("EVC-001", {4: 150500}, stale=True)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != "unknown":
+            print("ERROR: Stale with no import measurand, the import power should still be unknown, got {}".format(power))
+            return 1
+
+        # Fresh again: the reading is back
+        await ge.publish_evc_data("EVC-001", {13: 7.2}, stale=False)
+        power = ge.dashboard_items.get("sensor.predbat_gecloud_evc-001_evc_power_active_import", {}).get("state")
+        if power != 7200:
+            print("ERROR: Fresh import power should be 7200, got {}".format(power))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
 def _test_publish_evc_data(my_predbat):
     """Test publishing EV charger data"""
 
@@ -5513,7 +6222,7 @@ def _test_publish_evc_data(my_predbat):
 
 
 def _test_async_automatic_config(my_predbat):
-    """Test automatic configuration of Predbat based on GE Cloud devices"""
+    """What the previous automatic configuration binds for each GE Cloud layout (the plan check_automatic_config() compares against), and the live settings async_automatic_config() still writes itself"""
 
     async def test():
         ge = MockGECloudDirect()
@@ -5538,49 +6247,50 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         # Verify basic configuration
-        assert ge.config_args.get("inverter_type") == ["GEC"], "inverter_type should be set to GEC"
-        assert ge.config_args.get("num_inverters") == 1, "num_inverters should be 1"
-        assert ge.config_args.get("ge_cloud_serial") == "battery001", "ge_cloud_serial should be first battery"
-        assert ge.config_args.get("givtcp_rest") is None, "givtcp_rest should be None"
+        assert bound.get("inverter_type") == ["GEC"], "inverter_type should be set to GEC"
+        assert bound.get("num_inverters") == 1, "num_inverters should be 1"
+        assert "ge_cloud_serial" not in ge.config_args, "ge_cloud_serial is not written: GE Cloud Data takes its serial from discovery"
+        assert bound.get("givtcp_rest") is None, "givtcp_rest should be None"
 
         # Verify eco mode toggle is configured as inverter_mode
-        assert ge.config_args.get("inverter_mode") == ["switch.predbat_gecloud_battery001_enable_eco_mode"], "inverter_mode should point to eco toggle switch"
+        assert bound.get("inverter_mode") == ["switch.predbat_gecloud_battery001_enable_eco_mode"], "inverter_mode should point to eco toggle switch"
 
         # Verify sensor entities
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total"]
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"]
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total"]
-        assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total"]
-        assert ge.config_args.get("battery_power") == ["sensor.predbat_gecloud_battery001_battery_power"]
-        assert ge.config_args.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power"]
-        assert ge.config_args.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power"]
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power"]
-        assert ge.config_args.get("soc_percent") == ["sensor.predbat_gecloud_battery001_battery_percent"]
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total"]
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"]
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total"]
+        assert bound.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total"]
+        assert bound.get("battery_power") == ["sensor.predbat_gecloud_battery001_battery_power"]
+        assert bound.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power"]
+        assert bound.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power"]
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power"]
+        assert bound.get("soc_percent") == ["sensor.predbat_gecloud_battery001_battery_percent"]
 
         # Verify control entities
-        assert ge.config_args.get("charge_rate") == ["number.predbat_gecloud_battery001_battery_charge_power"]
-        assert ge.config_args.get("discharge_rate") == ["number.predbat_gecloud_battery001_battery_discharge_power"]
-        assert ge.config_args.get("reserve") == ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"]
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"]
-        assert ge.config_args.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
+        assert bound.get("charge_rate") == ["number.predbat_gecloud_battery001_battery_charge_power"]
+        assert bound.get("discharge_rate") == ["number.predbat_gecloud_battery001_battery_discharge_power"]
+        assert bound.get("reserve") == ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"]
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"]
+        assert bound.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
 
         # Verify time controls
-        assert ge.config_args.get("charge_start_time") == ["select.predbat_gecloud_battery001_ac_charge_1_start_time"]
-        assert ge.config_args.get("charge_end_time") == ["select.predbat_gecloud_battery001_ac_charge_1_end_time"]
-        assert ge.config_args.get("discharge_start_time") == ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"]
-        assert ge.config_args.get("discharge_end_time") == ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"]
+        assert bound.get("charge_start_time") == ["select.predbat_gecloud_battery001_ac_charge_1_start_time"]
+        assert bound.get("charge_end_time") == ["select.predbat_gecloud_battery001_ac_charge_1_end_time"]
+        assert bound.get("discharge_start_time") == ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"]
+        assert bound.get("discharge_end_time") == ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"]
 
         # Verify feature flags
-        assert ge.config_args.get("pause_mode") == ["select.predbat_gecloud_battery001_pause_battery"], "pause_mode should be set"
-        assert ge.config_args.get("pause_start_time") == ["select.predbat_gecloud_battery001_pause_battery_start_time"], "pause_start_time should be set"
-        assert ge.config_args.get("pause_end_time") == ["select.predbat_gecloud_battery001_pause_battery_end_time"], "pause_end_time should be set"
-        assert ge.config_args.get("discharge_target_soc") == ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"], "discharge_target_soc should be set"
+        assert bound.get("pause_mode") == ["select.predbat_gecloud_battery001_pause_battery"], "pause_mode should be set"
+        assert bound.get("pause_start_time") == ["select.predbat_gecloud_battery001_pause_battery_start_time"], "pause_start_time should be set"
+        assert bound.get("pause_end_time") == ["select.predbat_gecloud_battery001_pause_battery_end_time"], "pause_end_time should be set"
+        assert bound.get("discharge_target_soc") == ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"], "discharge_target_soc should be set"
         # When both the direct power register and the percentage register exist, the power register
         # is the control and the percentage must not be configured (it would clamp the power setting).
-        assert ge.config_args.get("charge_rate_percent") is None, "charge_rate_percent should be None when battery_charge_power is present"
-        assert ge.config_args.get("discharge_rate_percent") is None, "discharge_rate_percent should be None when battery_discharge_power is present"
+        assert bound.get("charge_rate_percent") is None, "charge_rate_percent should be None when battery_charge_power is present"
+        assert bound.get("discharge_rate_percent") is None, "discharge_rate_percent should be None when battery_discharge_power is present"
 
         # Test 2: Battery without optional features
         ge.config_args = {}
@@ -5589,14 +6299,15 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": None, "battery": ["battery002"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("pause_mode") is None, "pause_mode should be None when feature not detected"
-        assert ge.config_args.get("pause_start_time") is None, "pause_start_time should be None"
-        assert ge.config_args.get("pause_end_time") is None, "pause_end_time should be None"
-        assert ge.config_args.get("discharge_target_soc") is None, "discharge_target_soc should be None"
-        assert ge.config_args.get("charge_rate_percent") is None, "charge_rate_percent should be None"
-        assert ge.config_args.get("discharge_rate_percent") is None, "discharge_rate_percent should be None"
-        assert ge.config_args.get("inverter_mode") is None, "inverter_mode should be None when eco toggle switch is not available"
+        assert bound.get("pause_mode") is None, "pause_mode should be None when feature not detected"
+        assert bound.get("pause_start_time") is None, "pause_start_time should be None"
+        assert bound.get("pause_end_time") is None, "pause_end_time should be None"
+        assert bound.get("discharge_target_soc") is None, "discharge_target_soc should be None"
+        assert bound.get("charge_rate_percent") is None, "charge_rate_percent should be None"
+        assert bound.get("discharge_rate_percent") is None, "discharge_rate_percent should be None"
+        assert bound.get("inverter_mode") is None, "inverter_mode should be None when eco toggle switch is not available"
 
         # Test 3: Multiple batteries with no battery_meters (default: split CT — no duplicate serials detected)
         # When battery_meters is absent, there are no duplicate serials, so has_shared_ct stays False
@@ -5607,19 +6318,20 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("num_inverters") == 2, "num_inverters should be 2"
-        assert ge.config_args.get("inverter_type") == ["GEC", "GEC"], "inverter_type should have 2 entries"
+        assert bound.get("num_inverters") == 2, "num_inverters should be 2"
+        assert bound.get("inverter_type") == ["GEC", "GEC"], "inverter_type should have 2 entries"
         # Split CT: all batteries used for grid and load sensors
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"], "load_today should use all batteries (split CT)"
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries (split CT)"
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use all batteries (split CT)"
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use all batteries (split CT)"
-        assert ge.config_args.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"], "load_power should use all batteries (split CT)"
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"], "load_today should use all batteries (split CT)"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries (split CT)"
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use all batteries (split CT)"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use all batteries (split CT)"
+        assert bound.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"], "load_power should use all batteries (split CT)"
         # Per-inverter sensors should also use all batteries
-        assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"], "pv_today should use all batteries"
-        assert ge.config_args.get("battery_power") == ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"], "battery_power should use all batteries"
-        assert ge.config_args.get("inverter_mode") == ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"], "inverter_mode should have 2 eco toggle entries"
+        assert bound.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"], "pv_today should use all batteries"
+        assert bound.get("battery_power") == ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"], "battery_power should use all batteries"
+        assert bound.get("inverter_mode") == ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"], "inverter_mode should have 2 eco toggle entries"
 
         # Test 3b: Multiple batteries with unique dedicated meters (independent CT clamps)
         # When each battery has a distinct dedicated meter serial, per-inverter readings are used.
@@ -5634,12 +6346,13 @@ def _test_async_automatic_config(my_predbat):
         }
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("num_inverters") == 2, "num_inverters should be 2 with unique meters"
+        assert bound.get("num_inverters") == 2, "num_inverters should be 2 with unique meters"
         # Unique meters: all sensors use both batteries (no shared-CT fixup applied)
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use both batteries when meters are unique"
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use both batteries when meters are unique"
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use both batteries when meters are unique"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use both batteries when meters are unique"
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use both batteries when meters are unique"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use both batteries when meters are unique"
 
         # Test 3c: Multiple batteries with shared/duplicate meter serial (same CT clamp explicitly detected)
         ge.config_args = {}
@@ -5653,9 +6366,10 @@ def _test_async_automatic_config(my_predbat):
         }
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", 0], "grid_power should use first battery + zero when meter serial is shared"
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"], "import_today should use first battery only when meter serial is shared"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", 0], "grid_power should use first battery + zero when meter serial is shared"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"], "import_today should use first battery only when meter serial is shared"
 
         # Test 3e: ge_cloud_automatic_shared_ct=True forces shared CT even with no duplicate meter serials
         ge.config_args = {"ge_cloud_automatic_shared_ct": True}
@@ -5669,12 +6383,13 @@ def _test_async_automatic_config(my_predbat):
         }
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", 0], "grid_power should use first battery + zero when ge_cloud_automatic_shared_ct overrides"
-        assert ge.config_args.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power", 0], "load_power should use first battery + zero when ge_cloud_automatic_shared_ct overrides"
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"], "import_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total"], "export_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total"], "load_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", 0], "grid_power should use first battery + zero when ge_cloud_automatic_shared_ct overrides"
+        assert bound.get("load_power") == ["sensor.predbat_gecloud_battery001_consumption_power", 0], "load_power should use first battery + zero when ge_cloud_automatic_shared_ct overrides"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total"], "import_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total"], "export_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total"], "load_today should use first battery only when ge_cloud_automatic_shared_ct overrides"
 
         # Test 3f: ge_cloud_automatic_split_ct=True forces split CT even with duplicate meter serials
         ge.config_args = {"ge_cloud_automatic_split_ct": True}
@@ -5688,11 +6403,12 @@ def _test_async_automatic_config(my_predbat):
         }
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use all batteries when ge_cloud_automatic_split_ct overrides"
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries when ge_cloud_automatic_split_ct overrides"
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use all batteries when ge_cloud_automatic_split_ct overrides"
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"], "load_today should use all batteries when ge_cloud_automatic_split_ct overrides"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "grid_power should use all batteries when ge_cloud_automatic_split_ct overrides"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries when ge_cloud_automatic_split_ct overrides"
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"], "export_today should use all batteries when ge_cloud_automatic_split_ct overrides"
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"], "load_today should use all batteries when ge_cloud_automatic_split_ct overrides"
 
         # Test 3g: both override flags set — ge_cloud_automatic_split_ct takes priority
         ge.config_args = {"ge_cloud_automatic_shared_ct": True, "ge_cloud_automatic_split_ct": True}
@@ -5706,9 +6422,10 @@ def _test_async_automatic_config(my_predbat):
         }
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "split CT should win when both overrides are set"
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries when split CT wins"
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"], "split CT should win when both overrides are set"
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"], "import_today should use all batteries when split CT wins"
 
         # Test 3h: standalone PV inverter present, ge_cloud_automatic_split_pv unset (default False) — PV inverter excluded
         ge.config_args = {}
@@ -5717,9 +6434,10 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": ["pv001"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total"], "pv_today should exclude standalone PV inverters by default"
-        assert ge.config_args.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power"], "pv_power should exclude standalone PV inverters by default"
+        assert bound.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total"], "pv_today should exclude standalone PV inverters by default"
+        assert bound.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power"], "pv_power should exclude standalone PV inverters by default"
 
         # Test 3i: standalone PV inverter present, ge_cloud_automatic_split_pv=True — PV inverter included
         ge.config_args = {"ge_cloud_automatic_split_pv": True}
@@ -5728,9 +6446,10 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": ["pv001"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_pv001_solar_total"], "pv_today should include standalone PV inverters when ge_cloud_automatic_split_pv is set"
-        assert ge.config_args.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_pv001_solar_power"], "pv_power should include standalone PV inverters when ge_cloud_automatic_split_pv is set"
+        assert bound.get("pv_today") == ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_pv001_solar_total"], "pv_today should include standalone PV inverters when ge_cloud_automatic_split_pv is set"
+        assert bound.get("pv_power") == ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_pv001_solar_power"], "pv_power should include standalone PV inverters when ge_cloud_automatic_split_pv is set"
 
         # Test 3j: Three-phase alternative names should be auto-selected when default names do not exist
         ge.config_args = {}
@@ -5746,17 +6465,18 @@ def _test_async_automatic_config(my_predbat):
         }
         devices = {"ems": None, "gateway": None, "battery": ["battery003"]}
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("charge_rate") is None
-        assert ge.config_args.get("discharge_rate") is None
-        assert ge.config_args.get("charge_rate_percent") == ["number.predbat_gecloud_battery003_charge_power_rate"]
-        assert ge.config_args.get("discharge_rate_percent") == ["number.predbat_gecloud_battery003_discharge_power_rate"]
-        assert ge.config_args.get("reserve") == ["number.predbat_gecloud_battery003_battery_reserve_percent"]
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_battery003_ac_charge_1_upper_soc_percent_limit"]
-        assert ge.config_args.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
-        assert ge.config_args.get("scheduled_charge_enable") == ["switch.predbat_gecloud_battery003_enable_ac_charge"]
-        assert ge.config_args.get("scheduled_discharge_enable") == ["switch.predbat_gecloud_battery003_enable_force_discharge"]
-        assert ge.config_args.get("inverter_mode") is None, "inverter_mode should be None when eco toggle is not available"
+        assert bound.get("charge_rate") is None
+        assert bound.get("discharge_rate") is None
+        assert bound.get("charge_rate_percent") == ["number.predbat_gecloud_battery003_charge_power_rate"]
+        assert bound.get("discharge_rate_percent") == ["number.predbat_gecloud_battery003_discharge_power_rate"]
+        assert bound.get("reserve") == ["number.predbat_gecloud_battery003_battery_reserve_percent"]
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_battery003_ac_charge_1_upper_soc_percent_limit"]
+        assert bound.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
+        assert bound.get("scheduled_charge_enable") == ["switch.predbat_gecloud_battery003_enable_ac_charge"]
+        assert bound.get("scheduled_discharge_enable") == ["switch.predbat_gecloud_battery003_enable_force_discharge"]
+        assert bound.get("inverter_mode") is None, "inverter_mode should be None when eco toggle is not available"
 
         # Test 4: EMS configuration
         ge.config_args = {}
@@ -5765,29 +6485,30 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": "ems001", "gateway": None, "battery": ["battery001"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("inverter_type") == ["GEE"], "inverter_type should be GEE for EMS"
-        assert ge.config_args.get("ge_cloud_serial") == "ems001", "ge_cloud_serial should be EMS"
-        assert ge.config_args.get("ge_cloud_data") is False, "ge_cloud_data should be False for EMS"
+        assert bound.get("inverter_type") == ["GEE"], "inverter_type should be GEE for EMS"
+        assert "ge_cloud_serial" not in ge.config_args and "ge_cloud_data" not in ge.config_args, "neither is written for an EMS: GE Cloud Data declines behind it from discovery"
+        assert "GECloud: EMS detected, using EMS for control" in ge.log_messages, "the EMS is still logged"
 
         # EMS-specific controls
-        assert ge.config_args.get("charge_start_time") == ["select.predbat_gecloud_ems001_charge_start_time_slot_1"]
-        assert ge.config_args.get("charge_end_time") == ["select.predbat_gecloud_ems001_charge_end_time_slot_1"]
-        assert ge.config_args.get("idle_start_time") == ["select.predbat_gecloud_ems001_discharge_start_time_slot_1"]
-        assert ge.config_args.get("idle_end_time") == ["select.predbat_gecloud_ems001_discharge_end_time_slot_1"]
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1"]
-        assert ge.config_args.get("discharge_start_time") == ["select.predbat_gecloud_ems001_export_start_time_slot_1"]
-        assert ge.config_args.get("discharge_end_time") == ["select.predbat_gecloud_ems001_export_end_time_slot_1"]
+        assert bound.get("charge_start_time") == ["select.predbat_gecloud_ems001_charge_start_time_slot_1"]
+        assert bound.get("charge_end_time") == ["select.predbat_gecloud_ems001_charge_end_time_slot_1"]
+        assert bound.get("idle_start_time") == ["select.predbat_gecloud_ems001_discharge_start_time_slot_1"]
+        assert bound.get("idle_end_time") == ["select.predbat_gecloud_ems001_discharge_end_time_slot_1"]
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1"]
+        assert bound.get("discharge_start_time") == ["select.predbat_gecloud_ems001_export_start_time_slot_1"]
+        assert bound.get("discharge_end_time") == ["select.predbat_gecloud_ems001_export_end_time_slot_1"]
 
         # EMS-specific sensors
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_ems001_consumption_derived_today"], "EMS load_today is the energy balance, not consumption_total which counts battery grid charging as load"
-        assert ge.config_args.get("pv_today") == ["sensor.predbat_gecloud_ems001_solar_total"]
-        assert ge.config_args.get("import_today") == ["sensor.predbat_gecloud_ems001_grid_import_total"]
-        assert ge.config_args.get("export_today") == ["sensor.predbat_gecloud_ems001_grid_export_total"]
-        assert ge.config_args.get("battery_power") == ["sensor.predbat_gecloud_ems001_battery_power"]
-        assert ge.config_args.get("pv_power") == ["sensor.predbat_gecloud_ems001_solar_power"]
-        assert ge.config_args.get("load_power") == ["sensor.predbat_gecloud_ems001_consumption_power"]
-        assert ge.config_args.get("grid_power") == ["sensor.predbat_gecloud_ems001_grid_power"]
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_ems001_consumption_derived_today"], "EMS load_today is the energy balance, not consumption_total which counts battery grid charging as load"
+        assert bound.get("pv_today") == ["sensor.predbat_gecloud_ems001_solar_total"]
+        assert bound.get("import_today") == ["sensor.predbat_gecloud_ems001_grid_import_total"]
+        assert bound.get("export_today") == ["sensor.predbat_gecloud_ems001_grid_export_total"]
+        assert bound.get("battery_power") == ["sensor.predbat_gecloud_ems001_battery_power"]
+        assert bound.get("pv_power") == ["sensor.predbat_gecloud_ems001_solar_power"]
+        assert bound.get("load_power") == ["sensor.predbat_gecloud_ems001_consumption_power"]
+        assert bound.get("grid_power") == ["sensor.predbat_gecloud_ems001_grid_power"]
 
         # Test 5: Multiple batteries with gateway (should use gateway as control)
         ge.config_args = {}
@@ -5796,15 +6517,17 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": None, "gateway": "gateway001", "battery": ["battery001", "battery002"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("num_inverters") == 1, "num_inverters should be 1 when using gateway"
-        assert ge.config_args.get("load_today") == ["sensor.predbat_gecloud_gateway001_consumption_total"], "Should use gateway for control"
+        assert bound.get("num_inverters") == 1, "num_inverters should be 1 when using gateway"
+        assert bound.get("load_today") == ["sensor.predbat_gecloud_gateway001_consumption_total"], "Should use gateway for control"
 
         # Test 6: No battery devices (should log error and return)
         ge.config_args = {}
         devices = {"ems": None, "gateway": None, "battery": []}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         assert len(ge.config_args) == 0, "config_args should be empty when no batteries"
 
@@ -5814,6 +6537,10 @@ def _test_async_automatic_config(my_predbat):
 
         assert len(ge.config_args) == 0, "config_args should be empty when devices is None"
 
+        # GE Cloud configures only through discovery: with no coordinator here it bound nothing itself, and said so once
+        _assert_no_binding_written(ge)
+        assert ge.log_messages.count(NO_COORDINATOR_WARNING) == 1, ge.log_messages
+
         # Test 8: EMS with multiple inverters
         ge.config_args = {}
         ge.settings = {"ems001": {}, "battery001": {}, "battery002": {}}
@@ -5821,12 +6548,13 @@ def _test_async_automatic_config(my_predbat):
         devices = {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"]}
 
         await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
-        assert ge.config_args.get("num_inverters") == 2, "num_inverters should be 2 for EMS with multiple batteries"
-        assert ge.config_args.get("inverter_type") == ["GEE", "GEE"], "inverter_type should have 2 GEE entries"
+        assert bound.get("num_inverters") == 2, "num_inverters should be 2 for EMS with multiple batteries"
+        assert bound.get("inverter_type") == ["GEE", "GEE"], "inverter_type should have 2 GEE entries"
         # EMS produces data for all inverters, so additional inverters get 0
-        assert ge.config_args.get("battery_power") == ["sensor.predbat_gecloud_ems001_battery_power", 0], "Second inverter should get 0 for battery_power"
-        assert ge.config_args.get("pv_power") == ["sensor.predbat_gecloud_ems001_solar_power", 0], "Second inverter should get 0 for pv_power"
+        assert bound.get("battery_power") == ["sensor.predbat_gecloud_ems001_battery_power", 0], "Second inverter should get 0 for battery_power"
+        assert bound.get("pv_power") == ["sensor.predbat_gecloud_ems001_solar_power", 0], "Second inverter should get 0 for pv_power"
 
         # Test 9: charge_limit_enable entity configuration
         # Test 9a: battery with Enable_AC_Charge_Upper_Percent_Limit register -> primary switch entity
@@ -5839,8 +6567,9 @@ def _test_async_automatic_config(my_predbat):
         }
         devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
         await ge.async_automatic_config(devices)
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"], "charge_limit should use primary register"
-        assert ge.config_args.get("charge_limit_enable") == ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"], "charge_limit_enable should use primary enable switch"
+        bound = _legacy_args(ge, devices)
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"], "charge_limit should use primary register"
+        assert bound.get("charge_limit_enable") == ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"], "charge_limit_enable should use primary enable switch"
 
         # Test 9b: battery with Enable_AC_Charge_1_Upper_SOC_Percent_Limit (alternative) -> fallback entity
         ge.config_args = {}
@@ -5852,8 +6581,9 @@ def _test_async_automatic_config(my_predbat):
         }
         devices = {"ems": None, "gateway": None, "battery": ["battery002"]}
         await ge.async_automatic_config(devices)
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_battery002_ac_charge_1_upper_soc_percent_limit"], "charge_limit should use alternative register"
-        assert ge.config_args.get("charge_limit_enable") == ["switch.predbat_gecloud_battery002_enable_ac_charge_1_upper_soc_percent_limit"], "charge_limit_enable should use alternative enable switch"
+        bound = _legacy_args(ge, devices)
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_battery002_ac_charge_1_upper_soc_percent_limit"], "charge_limit should use alternative register"
+        assert bound.get("charge_limit_enable") == ["switch.predbat_gecloud_battery002_enable_ac_charge_1_upper_soc_percent_limit"], "charge_limit_enable should use alternative enable switch"
 
         # Test 9c: multi-battery system where each battery uses the primary enable switch
         ge.config_args = {}
@@ -5869,7 +6599,8 @@ def _test_async_automatic_config(my_predbat):
         }
         devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"]}
         await ge.async_automatic_config(devices)
-        assert ge.config_args.get("charge_limit_enable") == [
+        bound = _legacy_args(ge, devices)
+        assert bound.get("charge_limit_enable") == [
             "switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit",
             "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit",
         ], "charge_limit_enable should have one entry per battery"
@@ -5883,8 +6614,9 @@ def _test_async_automatic_config(my_predbat):
         }
         devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
         await ge.async_automatic_config(devices)
-        assert ge.config_args.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"]
-        assert ge.config_args.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
+        bound = _legacy_args(ge, devices)
+        assert bound.get("charge_limit") == ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"]
+        assert bound.get("charge_limit_enable") is None, "charge_limit_enable should be None when enable register is absent"
 
         # Test 10: a manually-configured inverter_mode in apps.yaml must survive auto-config when no
         # eco-mode register exists to auto-discover (GH#5056). inverter_mode is bound via
@@ -5898,7 +6630,9 @@ def _test_async_automatic_config(my_predbat):
         ge.settings = {"battery001": {}}
         devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
         await ge.async_automatic_config(devices)
-        assert ge.config_args.get("inverter_mode") == manual_inverter_mode, "manually configured inverter_mode should survive auto-config when no eco toggle switch is discovered"
+        bound = _legacy_args(ge, devices)
+        assert bound.get("inverter_mode") == manual_inverter_mode, "manually configured inverter_mode should survive auto-config when no eco toggle switch is discovered"
+        _assert_no_binding_written(ge)
 
         return 0
 
@@ -6436,13 +7170,12 @@ FLEET_GATED = ("pause_mode", "pause_start_time", "pause_end_time", "discharge_ta
 
 
 def _record_component(devices, settings, info=None, config=None):
-    """A test-local GE Cloud component holding a discovered install, ready for build_discovery() and a captured async_automatic_config()."""
+    """A test-local GE Cloud component holding a discovered install, ready for build_discovery() and _capture_legacy()."""
     ge = MockGECloudDirect()
     ge.devices_dict = devices
     ge.settings = settings
     ge.info = info or {}
     ge.config_args = dict(config or {})
-    ge.automatic_config = lambda: ge.async_automatic_config(devices)
     return ge
 
 
@@ -6532,7 +7265,7 @@ def _test_discovery_record_agrees_gec(my_predbat):
     devices = {"ems": None, "gateway": None, "battery": [serial], "pv": [], "battery_meters": {serial: [1001]}}
     ge = _record_component(devices, {serial: dict(GEC_FULL_REGISTERS)}, info={serial: GEC_INFO})
     record = validated_inverters(ge.build_discovery())[0]
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     assert captured["scheduled_charge_enable"] == ["switch.predbat_gecloud_SA2243G277_enable_force_charge"], "fixture should exercise the multi-candidate choice"
     assert_record_agrees(record, captured, index=0)
     assert_record_binds_nothing_extra(record, captured, index=0)
@@ -6565,7 +7298,7 @@ def _test_discovery_record_two_devices(my_predbat):
     records = validated_inverters(ge.build_discovery())
     assert [record["device_id"] for record in records] == ["gecloud:battery001", "gecloud:battery002"]
     assert not (_entity_ids(records[0]) & _entity_ids(records[1])), "the two records must not share an entity"
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     _agree_at(records[0], captured, 0)
     _agree_at(records[1], captured, 1, missing=("pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"))
     assert captured["pause_mode"][1] == "select.predbat_gecloud_battery002_pause_battery", "automatic_config's fleet gate binds pause on the second device"
@@ -6590,7 +7323,7 @@ def _test_discovery_record_shared_ct(my_predbat):
     settings = {"battery001": dict(GEC_FULL_REGISTERS), "battery002": dict(GEC_FULL_REGISTERS)}
     ge = _record_component(devices, settings)
     records = validated_inverters(ge.build_discovery())
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     for index, record in enumerate(records):
         _agree_at(record, captured, index)
     second = records[1]["entities"]
@@ -6612,7 +7345,7 @@ def _test_discovery_record_ems(my_predbat):
     for record in records:
         assert record["inverter_type"] == "GEE"
         assert_definition_complete(record, GECloudDirect.WRITE_AND_POLL_SLEEP, except_fields=CLOCK_EXCEPTION)
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     for index, record in enumerate(records):
         _agree_at(record, captured, index)
     first, second = records[0]["entities"], records[1]["entities"]
@@ -6634,7 +7367,7 @@ def _test_discovery_record_gateway(my_predbat):
     records = validated_inverters(ge.build_discovery())
     assert len(records) == 1
     assert_definition_complete(records[0], GECloudDirect.WRITE_AND_POLL_SLEEP, except_fields=CLOCK_EXCEPTION)
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     assert_record_agrees(records[0], captured, index=0)
     assert_record_binds_nothing_extra(records[0], captured, index=0)
     assert records[0]["entities"]["charge_limit"]["entity_id"] == "number.predbat_gecloud_gateway001_ac_charge_upper_percent_limit"
@@ -6650,7 +7383,7 @@ def _test_discovery_record_percentage_rate(my_predbat):
     registers["reg14"] = {"name": "Inverter_Discharge_Power_Percentage"}
     ge = _record_component(devices, {"battery001": registers})
     record = validated_inverters(ge.build_discovery())[0]
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     assert_record_agrees(record, captured, index=0)
     assert_record_binds_nothing_extra(record, captured, index=0)
     entities = record["entities"]
@@ -6676,7 +7409,7 @@ def _test_discovery_record_export_limit_share(my_predbat):
     assert records[0]["ratings"]["export_limit"] == published == 2500, (records[0]["ratings"], published)
     assert records[1]["ratings"]["export_limit"] == 2500
     assert records[0]["entities"]["export_limit"] == {"entity_id": "sensor.predbat_gecloud_battery001_export_limit", "access": "r"}
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     assert_record_agrees(records[0], captured, index=0)
     assert_record_binds_nothing_extra(records[0], captured, index=0)
     print("PASS: export_limit rating is the published per-inverter share")
@@ -6689,7 +7422,7 @@ def _test_discovery_record_load_today_ignored(my_predbat):
     ge = _record_component(devices, {"battery001": {}}, config={"ge_cloud_load_today_ignore": True})
     record = validated_inverters(ge.build_discovery())[0]
     assert record["entities"]["load_today"] == {"entity_id": "sensor.predbat_gecloud_battery001_consumption_total", "access": "r"}
-    captured = capture_automatic_config(ge)
+    captured = _capture_legacy(ge)
     assert "load_today" not in captured
     assert_record_agrees(record, captured, index=0)
     assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=("load_today",))
@@ -6713,7 +7446,7 @@ def _test_discovery_record_pv_only_carries_generation(my_predbat):
             "pv_power": {"entity_id": "sensor.predbat_gecloud_pv001_solar_power", "access": "r"},
             "pv_today": {"entity_id": "sensor.predbat_gecloud_pv001_solar_total", "access": "r"},
         }, pv_record["entities"]
-        captured = capture_automatic_config(ge)
+        captured = _capture_legacy(ge)
         if split_pv:
             assert captured["pv_power"][1] == pv_record["entities"]["pv_power"]["entity_id"]
             assert captured["pv_today"][1] == pv_record["entities"]["pv_today"]["entity_id"]
@@ -6721,6 +7454,1776 @@ def _test_discovery_record_pv_only_carries_generation(my_predbat):
             assert len(captured["pv_power"]) == 1, "without split PV automatic_config binds the battery inverter only"
     print("PASS: PV-only record carries pv_power and pv_today, no inverter_type or capabilities")
     return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# The automatic configuration, pinned before it was split into _legacy_bindings() and the live
+# remainder: the golden values now pin that plan, the live writes and the log order
+# ---------------------------------------------------------------------------------------------
+
+# A battery without the power-rate, pause and discharge-target registers: it has only the percentage rates
+GEC_MIXED_REGISTERS = dict(
+    {key: register for key, register in GEC_FULL_REGISTERS.items() if register["name"] not in ("Battery_Charge_Power", "Battery_Discharge_Power", "Pause_Battery", "Pause_Battery_Start_Time", "DC_Discharge_1_Lower_SOC_Percent_Limit")},
+    reg13={"name": "Inverter_Charge_Power_Percentage"},
+    reg14={"name": "Inverter_Discharge_Power_Percentage"},
+)
+
+GEC_AC_INFO = {"info": {"model": "GIV-AC3.0", "max_charge_rate": 3000}}
+
+
+def _automatic_config_layouts():
+    """{name: (devices, settings, info, config, apps_yaml, site)}: the device layouts the automatic configuration golden test pins."""
+    full = dict(GEC_FULL_REGISTERS)
+
+    def two(meters, b1=None, b2=None, serials=("battery001", "battery002")):
+        """Two batteries with the given meter serial lists."""
+        first, second = serials
+        devices = {"ems": None, "gateway": None, "battery": [first, second], "pv": [], "battery_meters": {first: meters[0], second: meters[1]} if meters is not None else {}}
+        return devices, {first: dict(b1 or full), second: dict(b2 or full)}, {first: GEC_INFO, second: GEC_INFO}
+
+    single = ({"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {"battery001": [1001]}}, {"battery001": dict(full)}, {"battery001": GEC_INFO})
+    pv_only = ({"ems": None, "gateway": None, "battery": ["battery001"], "pv": ["pv001"], "battery_meters": {"battery001": [1001]}}, {"battery001": dict(full)}, {"battery001": GEC_INFO, "pv001": {"info": {"model": "GIV-PV"}}})
+    gateway = ({"ems": None, "gateway": "gateway001", "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}, {"gateway001": dict(full)}, {"battery001": GEC_AC_INFO, "battery002": GEC_AC_INFO})
+    ems = ({"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}, {"battery001": dict(full), "battery002": dict(full)}, {"battery001": GEC_INFO, "battery002": GEC_INFO})
+    full_power_eco = (single[0], single[1], {"battery001": dict(GEC_INFO, flags=["full-power-discharge-in-eco-mode"])})
+    site = (5000, ["battery001", "battery002"])
+    kept = {"inverter_mode": "switch.my_inverter_mode", "export_limit": 3600}
+    return {
+        "single": single + ({}, {}, None),
+        "two_meters": two(([1001], [1002])) + ({}, {}, None),
+        "mixed_registers": two(([1001], [1002]), b2=GEC_MIXED_REGISTERS) + ({}, {}, None),
+        "pv_only_split_off": pv_only + ({"ge_cloud_automatic_split_pv": False}, {}, None),
+        "pv_only_split_on": pv_only + ({"ge_cloud_automatic_split_pv": True}, {}, None),
+        "shared_meter": two(([9999], [9999])) + ({}, {}, None),
+        "different_serials": two(([1001], [1002]), serials=("SA2243G277", "SA2243G278")) + ({}, {}, None),
+        "no_meter_data": two(None) + ({}, {}, None),
+        "shared_ct_override": two(([1001], [1002])) + ({"ge_cloud_automatic_shared_ct": True}, {}, None),
+        "split_ct_override": two(([9999], [9999])) + ({"ge_cloud_automatic_split_ct": True}, {}, None),
+        "both_ct_overrides": two(([9999], [9999])) + ({"ge_cloud_automatic_split_ct": True, "ge_cloud_automatic_shared_ct": True}, {}, None),
+        "gateway": gateway + ({}, {}, None),
+        "ems": ems + ({}, {}, None),
+        "load_today_ignore": single + ({"ge_cloud_load_today_ignore": True}, {}, None),
+        "load_today_ignore_shared_ct": two(([9999], [9999])) + ({"ge_cloud_load_today_ignore": True}, {}, None),
+        "load_today_ignore_ems": ems + ({"ge_cloud_load_today_ignore": True}, {}, None),
+        "site_export_limit": two(([1001], [1002])) + ({}, {}, site),
+        "full_power_eco": full_power_eco + ({}, {}, None),
+        "apps_yaml_kept": single + (dict(kept), dict(kept), (5000, ["battery001"])),
+    }
+
+
+def _layout_component(layout):
+    """A test-local GE Cloud component holding one of _automatic_config_layouts()'s installs, with args and get_arg one dict as in Predbat."""
+    devices, settings, info, config, apps_yaml, site = layout
+    ge = _record_component(copy.deepcopy(devices), copy.deepcopy(settings), info=copy.deepcopy(info), config=copy.deepcopy(config))
+    ge.args = ge.config_args
+    ge.base.args_from_apps_yaml = copy.deepcopy(apps_yaml)
+    if site is not None:
+        ge.site_id = "site001"
+        ge.site_export_limit, ge.site_inverters = site[0], list(site[1])
+    return ge
+
+
+def _automatic_config_outcome(layout):
+    """
+    What the automatic configuration does with one layout, on a base with no discovery coordinator.
+
+    "captured": the previous automatic configuration's {setting: value} (_legacy_bindings(), which this
+    golden test now pins) with any setting the run still writes itself at the value it was left at - none now:
+    the golden's ge_cloud_serial and ge_cloud_data are no longer GE Cloud's to write (GOLDEN_RETIRED_SETTINGS). "auto": {setting: False} for each bound setting the old rules gave the
+    user's apps.yaml value priority over (GE_CLOUD_KEEP_USER_SETTINGS, set_arg_auto(..., overwrite=False)).
+    "kept": each arg that differs from the captured value once the bindings are applied by those rules to
+    what the live run left (apply_legacy_bindings()), including the user's own kept ones and the config the
+    layout started with. "logs" are the live run's. "hybrid" is the inverter_hybrid value the report's records
+    decide (_records_hybrid()), which the golden switch value pins now that discovery, not GE Cloud, writes the
+    switch. The run must write no inverter binding and no switch itself.
+    """
+    ge = _layout_component(layout)
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    _assert_no_binding_written(ge)
+    assert ge.base.ha_interface.external_states == {}, "GE Cloud wrote {} itself".format(ge.base.ha_interface.external_states)
+    retired = [name for name in ge.set_arg_names if name in GOLDEN_RETIRED_SETTINGS]
+    assert not retired, "GE Cloud Data reads these from discovery; GE Cloud wrote {}".format(retired)
+    bound = ge._legacy_bindings(ge.devices_dict)
+    captured = dict(bound)
+    captured.update({name: ge.config_args.get(name) for name in ge.set_arg_names})
+    auto = {setting: False for setting in bound if setting in GE_CLOUD_KEEP_USER_SETTINGS}
+    final = apply_legacy_bindings(bound, ge.config_args, ge.base.args_from_apps_yaml)
+    kept = {key: value for key, value in final.items() if key not in captured or captured[key] != value}
+    return {"captured": captured, "auto": auto, "kept": kept, "logs": list(ge.log_messages), "hybrid": _records_hybrid(ge)}
+
+
+def _records_hybrid(ge):
+    """
+    The inverter_hybrid value GE Cloud's records decide, through the real Coordinator's rule (hybrid_decision()).
+
+    The report is filed as automatic on a thin coordinator (a log only, so it configures and writes nothing): the
+    value is what discovery would set the switch to from these records, None when they leave it alone.
+    """
+
+    class _ThinBase:
+        """A base with a log, no apps.yaml settings and no HA interface yet: the coordinator stores reports and writes nothing."""
+
+        ha_interface = None
+
+        def log(self, message):
+            """Discard the coordinator's log."""
+
+        def get_arg(self, name, default=None, **kwargs):
+            """No apps.yaml settings: every read gives its default."""
+            return default
+
+    coordinator = Coordinator(_ThinBase())
+    coordinator.report("GECloud", dict(ge.build_discovery(), automatic=True))
+    return coordinator.hybrid_decision()[0]
+
+
+# The golden logs' first line, and the line async_automatic_config() logs in its place now that discovery configures the inverters
+GOLDEN_HEADER_BEFORE = "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control"
+GOLDEN_HEADER_NOW = "GECloud: Discovery configures the inverters from this component's report; apps.yaml inverter entries are replaced"
+
+# set_arg_auto's note that the user's own apps.yaml value is kept
+KEPT_NOTE_PREFIX = "Info: apps.yaml sets '"
+
+# The golden logs' line for GE Cloud's own inverter_hybrid write, which discovery now makes instead
+GOLDEN_HYBRID_LOG_PREFIX = "GECloud: Detected inverter model "
+
+# The settings the golden "captured" holds that are not bindings and that GE Cloud no longer writes: GE Cloud Data
+# takes its serial, and whether the site is behind an EMS, from GE Cloud's discovery records
+GOLDEN_RETIRED_SETTINGS = ("ge_cloud_serial", "ge_cloud_data")
+
+
+def _live_captured(golden_captured):
+    """The golden "captured" as the live run gives it now: without GOLDEN_RETIRED_SETTINGS, which GE Cloud no longer writes; every binding is the golden one."""
+    return {key: value for key, value in golden_captured.items() if key not in GOLDEN_RETIRED_SETTINGS}
+
+
+def _live_logs(golden_logs):
+    """
+    The golden log lines as the live run on a base with no coordinator gives them now.
+
+    Exactly four changes, each following from GE Cloud configuring only through discovery (maintainer's
+    decision, 14 Nov 2026): the first line is reworded, the no-coordinator warning follows the detected-features
+    line, set_arg_auto's "keeping your apps.yaml setting" notes are left out - with no coordinator nothing
+    is configured, so nothing is kept - and the "Detected inverter model" line is gone, since discovery sets the
+    inverter_hybrid switch from the records and logs that itself. The kept notes are still pinned, word for word,
+    on a coordinator run (_test_automatic_config_golden). Every other line, and the order, is the golden one.
+    """
+    lines = []
+    for line in golden_logs:
+        if line.startswith(KEPT_NOTE_PREFIX) or line.startswith(GOLDEN_HYBRID_LOG_PREFIX):
+            continue
+        lines.append(GOLDEN_HEADER_NOW if line == GOLDEN_HEADER_BEFORE else line)
+        if line.startswith("GECloud: detected features - "):
+            lines.append(NO_COORDINATOR_WARNING)
+    return lines
+
+
+def _test_automatic_config_golden(my_predbat):
+    """The previous automatic configuration's bindings, log order and (from its records) switch value are unchanged for every layout; GE Cloud itself writes no binding, nor ge_cloud_serial or ge_cloud_data."""
+    failed = 0
+    layouts = _automatic_config_layouts()
+    assert sorted(layouts) == sorted(AUTOMATIC_CONFIG_GOLDEN), "every layout has a golden outcome"
+    for name, layout in layouts.items():
+        outcome = _automatic_config_outcome(layout)
+        expected = dict(AUTOMATIC_CONFIG_GOLDEN[name], captured=_live_captured(AUTOMATIC_CONFIG_GOLDEN[name]["captured"]), logs=_live_logs(AUTOMATIC_CONFIG_GOLDEN[name]["logs"]))
+        for part in ("captured", "auto", "kept", "logs", "hybrid"):
+            if outcome[part] != expected[part]:
+                print("ERROR: layout {} {} differs:\n  got      {}\n  expected {}".format(name, part, outcome[part], expected[part]))
+                failed = 1
+        # The golden "keeping your apps.yaml setting" notes, none included, are logged as they were once the coordinator keeps the value
+        notes = [line for line in AUTOMATIC_CONFIG_GOLDEN[name]["logs"] if line.startswith(KEPT_NOTE_PREFIX)]
+        ge, _ = _switch_on_component(layout)
+        run_async(ge.async_automatic_config(ge.devices_dict))
+        logged = [line for line in ge.log_messages if line.startswith(KEPT_NOTE_PREFIX)]
+        if logged != notes:
+            print("ERROR: layout {} with a coordinator logged kept notes {}, expected {}".format(name, logged, notes))
+            failed = 1
+    if not failed:
+        print("PASS: the automatic configuration is unchanged for {} layouts".format(len(layouts)))
+    return failed
+
+
+# Generated from the unmodified async_automatic_config() for each layout, before the split, when it still wrote its own bindings;
+# "logs" is compared through _live_logs()
+AUTOMATIC_CONFIG_GOLDEN = {
+    "single": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "two_meters": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (meters are not duplicated)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "mixed_registers": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", None],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", None],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": [None, "number.predbat_gecloud_battery002_inverter_charge_power_percentage"],
+            "discharge_rate_percent": [None, "number.predbat_gecloud_battery002_inverter_discharge_power_percentage"],
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: True, discharge power percent: True, pause battery: True, pause start time: True, discharge target soc: True, force charge: " "True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (meters are not duplicated)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "pv_only_split_off": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_automatic_split_pv": False},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "pv_only_split_on": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_pv001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_pv001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_automatic_split_pv": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "shared_meter": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", 0],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", 0],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: " "True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters sharing a single CT clamp detected (duplicate meter serials) — using first inverter only for grid and load measurements",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "different_serials": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_SA2243G277_enable_eco_mode", "switch.predbat_gecloud_SA2243G278_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_SA2243G277_consumption_total", "sensor.predbat_gecloud_SA2243G278_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_SA2243G277_grid_import_total", "sensor.predbat_gecloud_SA2243G278_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_SA2243G277_grid_export_total", "sensor.predbat_gecloud_SA2243G278_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_SA2243G277_battery_charge_power", "number.predbat_gecloud_SA2243G278_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_SA2243G277_max_charge_rate", "sensor.predbat_gecloud_SA2243G278_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_SA2243G277_battery_discharge_power", "number.predbat_gecloud_SA2243G278_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_SA2243G277_battery_power", "sensor.predbat_gecloud_SA2243G278_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_SA2243G277_consumption_power", "sensor.predbat_gecloud_SA2243G278_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_SA2243G277_grid_power", "sensor.predbat_gecloud_SA2243G278_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_SA2243G277_battery_percent", "sensor.predbat_gecloud_SA2243G278_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_SA2243G277_battery_size", "sensor.predbat_gecloud_SA2243G278_battery_size"],
+            "reserve": ["number.predbat_gecloud_SA2243G277_battery_reserve_percent_limit", "number.predbat_gecloud_SA2243G278_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_SA2243G277_time", "sensor.predbat_gecloud_SA2243G278_time"],
+            "charge_start_time": ["select.predbat_gecloud_SA2243G277_ac_charge_1_start_time", "select.predbat_gecloud_SA2243G278_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_SA2243G277_ac_charge_1_end_time", "select.predbat_gecloud_SA2243G278_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_SA2243G277_ac_charge_upper_percent_limit", "number.predbat_gecloud_SA2243G278_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_SA2243G277_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_SA2243G278_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_SA2243G277_dc_discharge_1_start_time", "select.predbat_gecloud_SA2243G278_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_SA2243G277_dc_discharge_1_end_time", "select.predbat_gecloud_SA2243G278_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_SA2243G277_enable_force_charge", "switch.predbat_gecloud_SA2243G278_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_SA2243G277_enable_dc_discharge", "switch.predbat_gecloud_SA2243G278_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_SA2243G277_battery_temperature", "sensor.predbat_gecloud_SA2243G278_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_SA2243G277_battery_dod_soh", "sensor.predbat_gecloud_SA2243G278_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_SA2243G277_max_inverter_rate", "sensor.predbat_gecloud_SA2243G278_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_SA2243G277_solar_total", "sensor.predbat_gecloud_SA2243G278_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_SA2243G277_solar_power", "sensor.predbat_gecloud_SA2243G278_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_SA2243G277_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_SA2243G277_pause_battery", "select.predbat_gecloud_SA2243G278_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_SA2243G277_pause_battery_start_time", "select.predbat_gecloud_SA2243G278_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_SA2243G277_pause_battery_end_time", "select.predbat_gecloud_SA2243G278_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_SA2243G277_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_SA2243G278_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "SA2243G277",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (meters are not duplicated)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "no_meter_data": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: " "True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (meters are not duplicated)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "shared_ct_override": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", 0],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", 0],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_automatic_shared_ct": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters sharing a single CT clamp detected (shared CT override) — using first inverter only for grid and load measurements",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "split_ct_override": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_automatic_split_ct": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (split CT override)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "both_ct_overrides": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_automatic_split_ct": True, "ge_cloud_automatic_shared_ct": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (split CT override)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "gateway": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_gateway001_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_gateway001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_gateway001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_gateway001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_gateway001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_gateway001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_gateway001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_gateway001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_gateway001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_gateway001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_gateway001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_gateway001_battery_size"],
+            "reserve": ["number.predbat_gecloud_gateway001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_gateway001_time"],
+            "charge_start_time": ["select.predbat_gecloud_gateway001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_gateway001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_gateway001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_gateway001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_gateway001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_gateway001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_gateway001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_gateway001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_gateway001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_gateway001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_gateway001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_gateway001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_gateway001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_gateway001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_gateway001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_gateway001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_gateway001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_gateway001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-AC3.0 indicates ac_coupled=True, setting switch.predbat_inverter_hybrid to off",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": False,
+    },
+    "ems": {
+        "captured": {
+            "inverter_type": ["GEE", "GEE"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_ems001_consumption_derived_today"],
+            "import_today": ["sensor.predbat_gecloud_ems001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_ems001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_ems001_battery_power", 0],
+            "load_power": ["sensor.predbat_gecloud_ems001_consumption_power", 0],
+            "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
+            "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
+            "charge_limit": ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1", "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_ems001_export_start_time_slot_1", "select.predbat_gecloud_ems001_export_start_time_slot_1"],
+            "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_ems001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_ems001_solar_power", 0],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "ems001",
+            "ge_cloud_data": False,
+            "idle_start_time": ["select.predbat_gecloud_ems001_discharge_start_time_slot_1", "select.predbat_gecloud_ems001_discharge_start_time_slot_1"],
+            "idle_end_time": ["select.predbat_gecloud_ems001_discharge_end_time_slot_1", "select.predbat_gecloud_ems001_discharge_end_time_slot_1"],
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: EMS detected, using EMS for control",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
+    },
+    "load_today_ignore": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_load_today_ignore": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "load_today_ignore_shared_ct": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", 0],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", 0],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_load_today_ignore": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, " "force charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Multiple inverters sharing a single CT clamp detected (duplicate meter serials) — using first inverter only for grid and load measurements",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "load_today_ignore_ems": {
+        "captured": {
+            "inverter_type": ["GEE", "GEE"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "import_today": ["sensor.predbat_gecloud_ems001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_ems001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_ems001_battery_power", 0],
+            "load_power": ["sensor.predbat_gecloud_ems001_consumption_power", 0],
+            "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
+            "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
+            "charge_limit": ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1", "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_ems001_export_start_time_slot_1", "select.predbat_gecloud_ems001_export_start_time_slot_1"],
+            "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_ems001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_ems001_solar_power", 0],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "ems001",
+            "ge_cloud_data": False,
+            "idle_start_time": ["select.predbat_gecloud_ems001_discharge_start_time_slot_1", "select.predbat_gecloud_ems001_discharge_start_time_slot_1"],
+            "idle_end_time": ["select.predbat_gecloud_ems001_discharge_end_time_slot_1", "select.predbat_gecloud_ems001_discharge_end_time_slot_1"],
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {"ge_cloud_load_today_ignore": True},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: EMS detected, using EMS for control",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        # Deliberately changed from the generated True: an EMS record is never hybrid (an EMS fronts AC-coupled
+        # inverters), whatever the models behind it say - this layout puts hybrid models behind the EMS
+        "hybrid": False,
+    },
+    "site_export_limit": {
+        "captured": {
+            "inverter_type": ["GEC", "GEC"],
+            "num_inverters": 2,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total", "sensor.predbat_gecloud_battery002_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total", "sensor.predbat_gecloud_battery002_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total", "sensor.predbat_gecloud_battery002_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power", "number.predbat_gecloud_battery002_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate", "sensor.predbat_gecloud_battery002_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power", "number.predbat_gecloud_battery002_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power", "sensor.predbat_gecloud_battery002_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power", "sensor.predbat_gecloud_battery002_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power", "sensor.predbat_gecloud_battery002_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time", "select.predbat_gecloud_battery002_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time", "select.predbat_gecloud_battery002_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit", "number.predbat_gecloud_battery002_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time", "select.predbat_gecloud_battery002_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time", "select.predbat_gecloud_battery002_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge", "switch.predbat_gecloud_battery002_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature", "sensor.predbat_gecloud_battery002_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh", "sensor.predbat_gecloud_battery002_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate", "sensor.predbat_gecloud_battery002_max_inverter_rate"],
+            "export_limit": ["sensor.predbat_gecloud_battery001_export_limit", "sensor.predbat_gecloud_battery002_export_limit"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total", "sensor.predbat_gecloud_battery002_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power", "sensor.predbat_gecloud_battery002_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False, "export_limit": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force " "charge: True",
+            "GECloud: Auto-configured export_limit from site site001: 5000W shared across 2 logical inverter(s)",
+            "GECloud: Multiple inverters detected, using all inverters for grid and load measurements (meters are not duplicated)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "full_power_eco": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": [None],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False},
+        "kept": {},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: " "True",
+            "GECloud: No site grid export limit found and none configured; set export_limit explicitly if your grid connection is capped below the inverter rating",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+    "apps_yaml_kept": {
+        "captured": {
+            "inverter_type": ["GEC"],
+            "num_inverters": 1,
+            "inverter_mode": ["switch.predbat_gecloud_battery001_enable_eco_mode"],
+            "load_today": ["sensor.predbat_gecloud_battery001_consumption_total"],
+            "import_today": ["sensor.predbat_gecloud_battery001_grid_import_total"],
+            "export_today": ["sensor.predbat_gecloud_battery001_grid_export_total"],
+            "charge_rate": ["number.predbat_gecloud_battery001_battery_charge_power"],
+            "battery_rate_max": ["sensor.predbat_gecloud_battery001_max_charge_rate"],
+            "discharge_rate": ["number.predbat_gecloud_battery001_battery_discharge_power"],
+            "battery_power": ["sensor.predbat_gecloud_battery001_battery_power"],
+            "load_power": ["sensor.predbat_gecloud_battery001_consumption_power"],
+            "grid_power": ["sensor.predbat_gecloud_battery001_grid_power"],
+            "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent"],
+            "soc_max": ["sensor.predbat_gecloud_battery001_battery_size"],
+            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit"],
+            "inverter_time": ["sensor.predbat_gecloud_battery001_time"],
+            "charge_start_time": ["select.predbat_gecloud_battery001_ac_charge_1_start_time"],
+            "charge_end_time": ["select.predbat_gecloud_battery001_ac_charge_1_end_time"],
+            "charge_limit": ["number.predbat_gecloud_battery001_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit"],
+            "discharge_start_time": ["select.predbat_gecloud_battery001_dc_discharge_1_start_time"],
+            "discharge_end_time": ["select.predbat_gecloud_battery001_dc_discharge_1_end_time"],
+            "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge"],
+            "scheduled_discharge_enable": ["switch.predbat_gecloud_battery001_enable_dc_discharge"],
+            "battery_temperature": ["sensor.predbat_gecloud_battery001_battery_temperature"],
+            "battery_scaling": ["sensor.predbat_gecloud_battery001_battery_dod_soh"],
+            "inverter_limit": ["sensor.predbat_gecloud_battery001_max_inverter_rate"],
+            "export_limit": ["sensor.predbat_gecloud_battery001_export_limit"],
+            "pv_today": ["sensor.predbat_gecloud_battery001_solar_total"],
+            "pv_power": ["sensor.predbat_gecloud_battery001_solar_power"],
+            "battery_temperature_history": "sensor.predbat_gecloud_battery001_battery_temperature",
+            "pause_mode": ["select.predbat_gecloud_battery001_pause_battery"],
+            "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time"],
+            "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time"],
+            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit"],
+            "charge_rate_percent": None,
+            "discharge_rate_percent": None,
+            "givtcp_rest": None,
+            "ge_cloud_serial": "battery001",
+        },
+        "auto": {"inverter_mode": False, "export_limit": False},
+        "kept": {"inverter_mode": "switch.my_inverter_mode", "export_limit": 3600},
+        "logs": [
+            "GECloud: Auto-configuring Predbat and not using apps.yaml entries for control",
+            "GECloud: detected features - charge rate: True, discharge rate: True, charge power percent: False, discharge power percent: False, pause battery: True, pause start time: True, discharge target soc: True, force charge: " "True",
+            "Info: apps.yaml sets 'inverter_mode: switch.my_inverter_mode' - keeping your apps.yaml setting rather than auto-discovering '['switch.predbat_gecloud_battery001_enable_eco_mode']'",
+            "Info: apps.yaml sets 'export_limit: 3600' - keeping your apps.yaml setting rather than auto-discovering '['sensor.predbat_gecloud_battery001_export_limit']'",
+            "GECloud: Auto-configured export_limit from site site001: 5000W shared across 1 logical inverter(s)",
+            "GECloud: Detected inverter model GIV-HY5.0 indicates ac_coupled=False, setting switch.predbat_inverter_hybrid to on",
+            "GECloud: Automatic configuration complete",
+        ],
+        "hybrid": True,
+    },
+}
+
+
+# ---------------------------------------------------------------------------------------------
+# GE Cloud opts in, the coordinator configures, check_automatic_config() compares
+# ---------------------------------------------------------------------------------------------
+
+
+def _switch_on_component(layout, apps_yaml=None):
+    """
+    (ge, base) for one layout through a real coordinator: the component on a stub base carrying the real
+    Coordinator, registered as "GECloud", with args, get_arg and the component's own set_arg one dict.
+    apps_yaml, when given, is the snapshot and the starting args; otherwise both start as the layout's config.
+    """
+    ge = _layout_component(layout)
+    start = dict(ge.config_args)
+    start.update(apps_yaml or layout[4] or {})
+    return ge, _attach_coordinator(ge, start)
+
+
+def _attach_coordinator(ge, start):
+    """Move a MockGECloudDirect onto a stub base holding the real Coordinator, with args and the apps.yaml snapshot both `start`; returns the base."""
+    from tests.test_discovery_automatic import _Base, _Components
+
+    ha_interface = ge.base.ha_interface
+    base = _Base(args=start, apps_yaml=dict(start))
+    base.ha_interface = ha_interface
+    ge.base = base
+    ge.config_args = base.args
+    ge.args = base.args
+    ge.component_name = "GECloud"
+    _Components(base, {"GECloud": ge})
+    return base
+
+
+def _map_register_entities(ge):
+    """Fill register_entity_map as publish_registers() would, for every domain a register's entity could have."""
+    for device, registers in ge.settings.items():
+        for key, register in registers.items():
+            for domain in ("number", "switch", "select"):
+                ge.register_entity_map["{}.{}_gecloud_{}_{}".format(domain, ge.prefix, device, regname_to_ha(register["name"])).lower()] = {"device": device, "key": key}
+
+
+def _apply_legacy(ge, bound, manual=None):
+    """
+    Write _legacy_bindings() output into args as the coordinator would place it behind `manual` slots.
+
+    manual: {setting: value} for one manual slot 0 ahead of this component, or None for none. Per-slot
+    lists are shifted one slot along; summed lists get the manual entry first; scalars are written as they are.
+    """
+    from bindings import SUMMED_SETTINGS
+
+    for setting, value in bound.items():
+        if setting == "num_inverters":
+            continue
+        if manual is not None and isinstance(value, list):
+            value = [manual.get(setting)] + value if setting not in SUMMED_SETTINGS else ([manual[setting]] if setting in manual else []) + value
+        if value is None:
+            ge.config_args.pop(setting, None)
+        else:
+            ge.config_args[setting] = value
+
+
+def _checker_lines(ge, level):
+    """The checker's log lines at one level ("Warn" or "Info")."""
+    return [line for line in ge.log_messages if line.startswith("{}: GECloud: discovery".format(level))]
+
+
+def _test_legacy_bindings_is_pure(my_predbat):
+    """_legacy_bindings() returns what the automatic configuration binds, less the live settings, and writes, logs and switches nothing."""
+    failed = 0
+    for name, layout in _automatic_config_layouts().items():
+        ge = _layout_component(layout)
+        # The golden capture of the previous automatic configuration's writes, less the settings that are not bindings
+        expected = _live_captured(AUTOMATIC_CONFIG_GOLDEN[name]["captured"])
+        ge = _layout_component(layout)
+        before = copy.deepcopy(ge.config_args)
+
+        def refuse(*args, **kwargs):
+            """A pure function must not write."""
+            raise AssertionError("_legacy_bindings() wrote {}".format(args))
+
+        ge.set_arg = refuse
+        ge.set_arg_auto = refuse
+        bound = ge._legacy_bindings(ge.devices_dict)
+        if bound != expected:
+            print("ERROR: layout {} _legacy_bindings() differs:\n  got      {}\n  expected {}".format(name, bound, expected))
+            failed = 1
+        if ge.config_args != before or ge.log_messages or ge.base.ha_interface.external_states:
+            print("ERROR: layout {} _legacy_bindings() changed args, logged or switched: {} {} {}".format(name, ge.config_args, ge.log_messages, ge.base.ha_interface.external_states))
+            failed = 1
+    if _layout_component(_automatic_config_layouts()["single"])._legacy_bindings(None) != {}:
+        print("ERROR: no devices binds nothing")
+        failed = 1
+    if not failed:
+        print("PASS: _legacy_bindings() is pure and matches the automatic configuration")
+    return failed
+
+
+def _switch_on_stubbed(layout):
+    """
+    Run async_automatic_config() with allow_automatic_config() stubbed to opt in.
+
+    Returns (ge, written, calls): written is each setting set through set_arg or set_arg_auto, calls the
+    order of the allow_automatic_config / refresh_discovery calls with the options passed.
+    """
+    ge = _layout_component(layout)
+    written = []
+    calls = []
+    real_set_arg = ge.set_arg
+
+    def recording_set_arg(arg, value, *args, **kwargs):
+        """Note the setting, then apply it."""
+        written.append(arg)
+        return real_set_arg(arg, value)
+
+    def allow(**kwargs):
+        """Opt in, recording the options."""
+        calls.append(("allow", kwargs))
+        return True
+
+    def refresh():
+        """Record the report being filed."""
+        calls.append(("refresh", None))
+
+    ge.set_arg = recording_set_arg
+    ge.set_arg_auto = recording_set_arg
+    ge.allow_automatic_config = allow
+    ge.refresh_discovery = refresh
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    return ge, written, calls
+
+
+def _test_switch_on_opts_in_and_writes_no_binding(my_predbat):
+    """GE Cloud opts in, files its report at once and writes no binding, nor ge_cloud_serial or ge_cloud_data, but still logs."""
+    from bindings import BINDING_SETTINGS
+
+    failed = 0
+    layouts = _automatic_config_layouts()
+    ge, written, calls = _switch_on_stubbed(layouts["single"])
+    bindings_written = [arg for arg in written if arg in BINDING_SETTINGS or arg in ("inverter_type", "num_inverters", "battery_temperature_history")]
+    if bindings_written:
+        print("ERROR: the opt-in path wrote bindings {}".format(bindings_written))
+        failed = 1
+    if "ge_cloud_serial" in ge.config_args or "ge_cloud_serial" in written:
+        print("ERROR: GE Cloud Data takes its serial from discovery, so ge_cloud_serial should not be written, got {}".format(ge.config_args.get("ge_cloud_serial")))
+        failed = 1
+    if calls != [("allow", {"skip_settings": (), "keep_user_settings": ("inverter_mode", "export_limit"), "include_pv_only": False, "reset_settings": GE_CLOUD_RESET_SETTINGS}), ("refresh", None)]:
+        print("ERROR: expected an opt-in with the default options and then the report filed, got {}".format(calls))
+        failed = 1
+    if ge.base.ha_interface.external_states or "GECloud: Automatic configuration complete" not in ge.log_messages:
+        print("ERROR: the log lines are live and GE Cloud writes no inverter_hybrid switch (discovery does): {} {}".format(ge.base.ha_interface.external_states, ge.log_messages))
+        failed = 1
+
+    ge, written, calls = _switch_on_stubbed(layouts["ems"])
+    if [arg for arg in written if arg in BINDING_SETTINGS or arg in ("inverter_type", "num_inverters")]:
+        print("ERROR: the opt-in EMS path wrote bindings {}".format(written))
+        failed = 1
+    if [arg for arg in written if arg in ("ge_cloud_serial", "ge_cloud_data")] or "ge_cloud_serial" in ge.config_args or "ge_cloud_data" in ge.config_args:
+        print("ERROR: behind an EMS GE Cloud Data declines from discovery, so neither ge_cloud_serial nor ge_cloud_data should be written, got {} {}".format(written, ge.config_args))
+        failed = 1
+    if "GECloud: EMS detected, using EMS for control" not in ge.log_messages:
+        print("ERROR: the EMS should still be logged, got {}".format(ge.log_messages))
+        failed = 1
+    if not failed:
+        print("PASS: GE Cloud opts in, files its report and writes no binding")
+    return failed
+
+
+def _test_no_coordinator_configures_nothing(my_predbat):
+    """With no coordinator to opt in to, GE Cloud warns once, binds nothing itself, writes neither ge_cloud_serial nor ge_cloud_data and still logs."""
+    layouts = _automatic_config_layouts()
+    ge = _layout_component(layouts["ems"])
+    assert ge.allow_automatic_config() is False, "a bare mock base has no coordinator"
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    _assert_no_binding_written(ge)
+    assert ge.log_messages.count(NO_COORDINATOR_WARNING) == 1, ge.log_messages
+    assert "ge_cloud_serial" not in ge.config_args and "ge_cloud_data" not in ge.config_args, ge.config_args
+    assert ge.log_messages.count("GECloud: EMS detected, using EMS for control") == 2, ge.log_messages
+    assert ge.base.ha_interface.external_states == {}, "the inverter_hybrid switch is discovery's to write: {}".format(ge.base.ha_interface.external_states)
+    assert not [line for line in ge.log_messages if line.startswith(KEPT_NOTE_PREFIX)], ge.log_messages
+    print("PASS: with no coordinator GE Cloud warns once and configures nothing")
+    return 0
+
+
+def _test_discovery_review_lines(my_predbat):
+    """
+    The command-line review of a dummy two-inverter install configured through a real coordinator on the shared
+    MockBase and CoordinatorHarness, as gecloud.py's harness runs it: the slot lines, the configuration lines and
+    an expected difference, plus MockBase.set_arg's per-slot writes.
+    """
+    from gecloud import GE_CLOUD_INVERT_UNSET, GE_CLOUD_KNOWN_DIFFERENCES
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    # MockBase.set_arg follows Fetch.set_arg: an index pads with None, None deletes the whole key even with an index
+    base = SharedMockBase()
+    base.set_arg("charge_rate", "number.b", index=1)
+    assert base.args["charge_rate"] == [None, "number.b"], base.args
+    base.set_arg("charge_rate", "number.a", index=0)
+    assert base.args["charge_rate"] == ["number.a", "number.b"], base.args
+    base.set_arg("charge_rate", None, index=1)
+    assert "charge_rate" not in base.args, base.args
+    assert base.components is None and base.args_from_apps_yaml == {} and base.apps_yaml_override_warned == set()
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    start = copy.deepcopy(base.args)
+    ge = GECloudDirect(base, ge_cloud_direct=True, api_key="test_api_key", automatic=True)
+    ge.component_name = "gecloud"
+    harness.register("gecloud", ge)
+    devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {"battery001": [1001], "battery002": [1002]}}
+    ge.devices_dict = devices
+    ge.settings = {"battery001": dict(GEC_FULL_REGISTERS), "battery002": dict(GEC_MIXED_REGISTERS)}
+    ge.info = {"battery001": GEC_INFO, "battery002": GEC_INFO}
+    run_async(ge.async_automatic_config(devices))
+
+    legacy_args = apply_legacy_bindings(ge._legacy_bindings(devices), start, base.args_from_apps_yaml)
+    checker = [line for line in harness.log_lines if line.startswith(("Info: GECloud: discovery", "Warn: GECloud: discovery"))]
+    lines = discovery_review_lines(ge._discovery_report, harness.coordinator.bindings, base.args, legacy_args, checker, harness.coordinator.hybrid_decision())
+
+    headers = ["GE Cloud inverter records:", "Bindings:", "Inverter configuration:", "Site settings:", "Old against new:", "Checker:"]
+    assert [line for line in lines if not line.startswith(" ")] == headers, lines
+    # Both GIV-HY5.0 records are hybrid, so the site setting is on, naming the records that decide it
+    assert lines[lines.index("Site settings:") + 1] == "  inverter_hybrid: on (gecloud:battery001, gecloud:battery002)", lines
+    assert "  gecloud:battery001 inverter_type=GEC composition=direct serials=battery001" in lines, lines
+    assert "    charge_rate_percent: number.predbat_gecloud_battery002_inverter_charge_power_percentage" in lines, lines
+    assert "  slot 0 origin=discovered source=gecloud device_id=gecloud:battery001 inverter_type=GEC" in lines, lines
+    assert "  slot 1 origin=discovered source=gecloud device_id=gecloud:battery002 inverter_type=GEC" in lines, lines
+    assert "  num_inverters: 2" in lines and "  inverter_type: ['GEC', 'GEC']" in lines, lines
+    assert "  charge_rate_percent: [None, 'number.predbat_gecloud_battery002_inverter_charge_power_percentage']" in lines, lines
+    assert "  battery_temperature_history: sensor.predbat_gecloud_battery001_battery_temperature" in lines, lines
+    pause = "  pause_mode: old ['select.predbat_gecloud_battery001_pause_battery', 'select.predbat_gecloud_battery002_pause_battery'] new ['select.predbat_gecloud_battery001_pause_battery'] (expected: {})".format(GE_CLOUD_KNOWN_DIFFERENCES["pause_mode"])
+    assert pause in lines, lines
+    assert not [line for line in lines if "UNEXPECTED" in line], lines
+    # GE Cloud marks nothing inverted: each invert setting is written False per slot where the old configuration left it unset
+    for setting in ("battery_power_invert", "grid_power_invert", "load_power_invert"):
+        assert "  {}: [False, False]".format(setting) in lines, lines
+        assert "  {}: old None new [False, False] (expected: {})".format(setting, GE_CLOUD_INVERT_UNSET) in lines, lines
+    assert "  Info: GECloud: discovery configuration matches the previous automatic configuration apart from 4 known difference(s)" in lines, lines
+    # The coordinator wrote the slots through MockBase.set_arg's index path
+    assert base.args["charge_rate"] == ["number.predbat_gecloud_battery001_battery_charge_power"], base.args.get("charge_rate")
+
+    # A setting the inverter type dummies is expected, any other difference is not; and the empty cases say so
+    lines = discovery_review_lines({}, None, {"inverter_type": ["GEE"], "soc_percent": ["sensor.new"]}, {"inverter_type": ["GEE"], "soc_percent": ["sensor.old"], "scheduled_charge_enable": ["switch.x"]}, [])
+    assert "  scheduled_charge_enable: old ['switch.x'] new None (expected: inverter.py replaces it with a dummy for GEE)" in lines, lines
+    assert "  soc_percent: old ['sensor.old'] new ['sensor.new'] (UNEXPECTED)" in lines, lines
+    # Only unset against all-False is expected for an invert setting: a True, or a False that was True, is not
+    lines = discovery_review_lines({}, None, {"grid_power_invert": [True], "load_power_invert": [False]}, {"load_power_invert": [True]}, [])
+    assert "  grid_power_invert: old None new [True] (UNEXPECTED)" in lines and "  load_power_invert: old [True] new [False] (UNEXPECTED)" in lines, lines
+    assert lines.count("  (none)") == 2 and "  (no line logged)" in lines, lines
+    assert "  no difference" in discovery_review_lines(None, None, {"num_inverters": 1}, {"num_inverters": 1}), "equal configurations differ in nothing"
+    # The site setting: off names the records that are not hybrid, and with no decision (or none passed) it is unchanged
+    unchanged = "  inverter_hybrid: unchanged (no automatic inverter record says whether it is hybrid)"
+    assert "  inverter_hybrid: off (gecloud:fd2445g166)" in discovery_review_lines({}, None, {}, {}, [], (False, ["gecloud:fd2445g166"])), "a record that is not hybrid turns it off"
+    assert unchanged in discovery_review_lines({}, None, {}, {}, [], (None, [])) and unchanged in lines, "nothing known leaves it unchanged"
+    print("PASS: the discovery review prints the records, slots, configuration, site settings, differences and checker lines")
+    return 0
+
+
+def _test_opt_in_options_follow_config(my_predbat):
+    """ge_cloud_load_today_ignore skips load_today, and ge_cloud_automatic_split_pv lets the PV-only devices contribute."""
+    failed = 0
+    layouts = _automatic_config_layouts()
+    _, _, calls = _switch_on_stubbed(layouts["load_today_ignore"])
+    if calls[0][1]["skip_settings"] != ("load_today",) or calls[0][1]["include_pv_only"] is not False:
+        print("ERROR: ge_cloud_load_today_ignore should skip load_today only, got {}".format(calls[0][1]))
+        failed = 1
+    _, _, calls = _switch_on_stubbed(layouts["pv_only_split_on"])
+    if calls[0][1]["include_pv_only"] is not True or calls[0][1]["skip_settings"] != ():
+        print("ERROR: ge_cloud_automatic_split_pv should include the PV-only devices, got {}".format(calls[0][1]))
+        failed = 1
+    if not failed:
+        print("PASS: the opt-in options follow ge_cloud_load_today_ignore and ge_cloud_automatic_split_pv")
+    return failed
+
+
+def _test_switch_on_configures_before_control_registers(my_predbat):
+    """
+    With a real Coordinator, async_automatic_config() leaves args configured, so control_register_keys() -
+    read later in the same run() cycle - finds the same registers as in args the previous automatic
+    configuration would have left, and the checker the coordinator calls logs no warning.
+    """
+    failed = 0
+    layout = _automatic_config_layouts()["single"]
+    ge_off = _layout_component(layout)
+    _map_register_entities(ge_off)
+    ge_off.config_args = ge_off.args = _legacy_args(ge_off, ge_off.devices_dict)
+    keys_off = ge_off.control_register_keys("battery001")
+
+    ge_on, base = _switch_on_component(layout)
+    _map_register_entities(ge_on)
+    run_async(ge_on.async_automatic_config(ge_on.devices_dict))
+    if base.args.get("charge_rate") != ["number.predbat_gecloud_battery001_battery_charge_power"] or base.args.get("inverter_type") != ["GEC"] or base.args.get("num_inverters") != 1:
+        print("ERROR: the coordinator should have configured args by the end of async_automatic_config(), got {}".format(base.args))
+        failed = 1
+    keys_on = ge_on.control_register_keys("battery001")
+    if not keys_off or keys_on != keys_off:
+        print("ERROR: control registers differ: previous configuration {} discovery {}".format(sorted(keys_off), sorted(keys_on)))
+        failed = 1
+    if _checker_lines(ge_on, "Warn") or not any(line.startswith("Info: GECloud: discovery configuration matches") for line in ge_on.log_messages):
+        print("ERROR: the coordinator's check should match with no warning: {}".format(ge_on.log_messages))
+        failed = 1
+    if not failed:
+        print("PASS: the report is filed on opting in, so the control registers are read from configured args")
+    return failed
+
+
+def _test_status_fresh(my_predbat):
+    """status_fresh(): a status time within ONLINE_MAX_AGE of now is fresh; older, missing or unparsable is not."""
+    from gecloud import status_fresh
+
+    now = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+    assert status_fresh({"time": "2026-12-04T08:55:00Z"}, now) is True
+    assert status_fresh({"time": "2026-12-04T08:49:00Z"}, now) is False
+    assert status_fresh({"time": "garbage"}, now) is False and status_fresh({}, now) is False and status_fresh(None, now) is False
+    print("PASS: status_fresh follows the status time")
+    return 0
+
+
+def _test_discovery_online(my_predbat):
+    """A record's online follows its device's status time."""
+    devices = {"ems": None, "gateway": None, "battery": ["battery001"], "pv": [], "battery_meters": {"battery001": [1001]}}
+    ge = _record_component(devices, {"battery001": dict(GEC_FULL_REGISTERS)}, info={"battery001": GEC_INFO})
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is True
+    ge.status = {"battery001": {"time": (datetime.now(timezone.utc) - timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    assert ge.build_discovery()["inverters"][0]["online"] is False
+    print("PASS: GE Cloud record online follows the status time")
+    return 0
+
+
+def _test_checker_standby_is_info(my_predbat):
+    """An inverter another source configures (standby) is one Info line, not the no-slot warning, and nothing is compared."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    ge.discovery_standby = lambda: [{"source": "gecloud", "device_id": "gecloud:battery001", "active_source": "givtcp"}]
+    result = ge.check_automatic_config([None])
+    assert result == [], result
+    assert "Info: GECloud: inverter 0 (battery001) is configured from givtcp, which reports the same inverter" in ge.log_messages, ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    print("PASS: the checker accepts a standby inverter")
+    return 0
+
+
+def _test_checker_clean(my_predbat):
+    """Args exactly as _legacy_bindings() gives them: no difference, and one Info line saying so."""
+    ge = _layout_component(_automatic_config_layouts()["two_meters"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    result = ge.check_automatic_config([0, 1])
+    assert result == [], result
+    assert len([line for line in ge.log_messages if line.startswith("Info: GECloud: discovery configuration matches")]) == 1, ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    print("PASS: the checker finds nothing to report on matching args")
+    return 0
+
+
+def _test_checker_reports_difference(my_predbat):
+    """A slot value that differs from the old configuration is one Warn line, returned and logged."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.config_args["soc_percent"] = ["sensor.wrong"]
+    line = "Warn: GECloud: discovery set soc_percent[0] to sensor.wrong, the previous automatic configuration would set sensor.predbat_gecloud_battery001_battery_percent"
+    result = ge.check_automatic_config([0])
+    assert result == [line], result
+    assert _checker_lines(ge, "Warn") == [line], ge.log_messages
+    print("PASS: the checker reports a differing slot value")
+    return 0
+
+
+def _test_checker_slot_offset(my_predbat):
+    """The old configuration's inverter 0 is compared with the slot the coordinator gave it, behind a manual slot 0."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    manual = {"inverter_type": "GE", "soc_percent": "sensor.givtcp_soc", "load_today": "sensor.givtcp_load_energy_today_kwh", "pv_power": "sensor.givtcp_pv_power"}
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict), manual=manual)
+    result = ge.check_automatic_config([1])
+    assert result == [], result
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    ge.config_args["soc_percent"][1] = "sensor.wrong"
+    assert ge.check_automatic_config([1]) == ["Warn: GECloud: discovery set soc_percent[1] to sensor.wrong, the previous automatic configuration would set sensor.predbat_gecloud_battery001_battery_percent"]
+    print("PASS: the checker compares at the coordinator's slot")
+    return 0
+
+
+def _test_checker_known_difference_is_info(my_predbat):
+    """A known difference - pause bound only where the device has the register - is Info with its reason, not a warning."""
+    from gecloud import GE_CLOUD_KNOWN_DIFFERENCES
+
+    ge = _layout_component(_automatic_config_layouts()["mixed_registers"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.config_args["pause_mode"] = ["select.predbat_gecloud_battery001_pause_battery", None]
+    result = ge.check_automatic_config([0, 1])
+    assert result == [], result
+    info = [line for line in ge.log_messages if line.startswith("Info: GECloud: discovery differs on pause_mode (")]
+    assert len(info) == 1 and GE_CLOUD_KNOWN_DIFFERENCES["pause_mode"] in info[0], ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    print("PASS: a known difference is logged at Info with its reason")
+    return 0
+
+
+def _test_checker_kept_and_skipped_are_info(my_predbat):
+    """A kept setting is Info only where the user's apps.yaml gives it a value at that slot; with none there, the same difference is a warning. A skipped one is never compared."""
+    ge = _layout_component(_automatic_config_layouts()["site_export_limit"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.base.args_from_apps_yaml = {"inverter_mode": "switch.my_inverter_mode", "export_limit": [3600]}
+    ge.config_args["inverter_mode"] = ["switch.my_inverter_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"]
+    ge.config_args["export_limit"] = [3600, "sensor.predbat_gecloud_battery002_export_limit"]
+    assert ge.check_automatic_config([0, 1]) == [], ge.log_messages
+    for setting in ("inverter_mode", "export_limit"):
+        assert any(line.startswith("Info: GECloud: discovery differs on {} (".format(setting)) for line in ge.log_messages), ge.log_messages
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+
+    # A single apps.yaml value is kept for every inverter, so slot 1 differing is Info too, not a warning
+    ge = _layout_component(_automatic_config_layouts()["site_export_limit"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.base.args_from_apps_yaml = {"inverter_mode": "switch.my_inverter_mode", "export_limit": 3000}
+    ge.config_args["inverter_mode"] = "switch.my_inverter_mode"
+    ge.config_args["export_limit"] = 3000
+    assert ge.check_automatic_config([0, 1]) == [], ge.log_messages
+    for where in ("inverter_mode[1]", "export_limit[1]"):
+        assert any(line.startswith("Info: GECloud: discovery differs on ") and ": {} is None".format(where) in line for line in ge.log_messages), (where, ge.log_messages)
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+
+    # The same differences with no apps.yaml value at the slot are real findings: a Warn line each, returned
+    ge = _layout_component(_automatic_config_layouts()["site_export_limit"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.base.args_from_apps_yaml = {"export_limit": [None, 5000]}
+    ge.config_args["inverter_mode"] = ["switch.my_inverter_mode", "switch.predbat_gecloud_battery002_enable_eco_mode"]
+    ge.config_args["export_limit"] = [3600, "sensor.predbat_gecloud_battery002_export_limit"]
+    expected = [
+        "Warn: GECloud: discovery set inverter_mode[0] to switch.my_inverter_mode, the previous automatic configuration would set switch.predbat_gecloud_battery001_enable_eco_mode",
+        "Warn: GECloud: discovery set export_limit[0] to 3600, the previous automatic configuration would set sensor.predbat_gecloud_battery001_export_limit",
+    ]
+    result = ge.check_automatic_config([0, 1])
+    assert result == expected, result
+    assert _checker_lines(ge, "Warn") == expected, ge.log_messages
+    assert not [line for line in ge.log_messages if line.startswith("Info: GECloud: discovery differs")], ge.log_messages
+
+    # Under ge_cloud_load_today_ignore the old configuration leaves load_today out of its plan altogether, so the
+    # checker has nothing to compare it with: whatever args hold there gives no line at all, Info or Warn
+    ge = _layout_component(_automatic_config_layouts()["load_today_ignore"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    assert "load_today" not in ge._legacy_bindings(ge.devices_dict)
+    ge.config_args["load_today"] = ["sensor.my_load_today"]
+    assert ge.check_automatic_config([0]) == [], ge.log_messages
+    assert not [line for line in ge.log_messages if "load_today" in line], ge.log_messages
+    assert any(line.startswith("Info: GECloud: discovery configuration matches") for line in ge.log_messages), ge.log_messages
+    print("PASS: kept and skipped settings are Info")
+    return 0
+
+
+def _test_checker_warns_once(my_predbat):
+    """The same difference checked twice is returned both times but logged once."""
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    _apply_legacy(ge, ge._legacy_bindings(ge.devices_dict))
+    ge.config_args["soc_percent"] = ["sensor.wrong"]
+    first = ge.check_automatic_config([0])
+    second = ge.check_automatic_config([0])
+    assert first == second and len(first) == 1, (first, second)
+    assert len(_checker_lines(ge, "Warn")) == 1, ge.log_messages
+    print("PASS: a repeated difference is logged once")
+    return 0
+
+
+def _test_checker_never_raises(my_predbat):
+    """No devices gives nothing to compare; devices, settings or slots it cannot read each take the exception path to one Info line. No warning and no exception."""
+    could_not = "Info: GECloud: could not compare the discovery configuration with the previous automatic configuration: "
+
+    def failures(ge):
+        """The checker's could-not-compare lines so far."""
+        return [line for line in ge.log_messages if line.startswith(could_not)]
+
+    ge = _layout_component(_automatic_config_layouts()["single"])
+    ge.devices_dict = None
+    assert ge.check_automatic_config([0]) == [] and failures(ge) == [], ge.log_messages  # nothing to compare is not a failure
+    for case in ("devices", "settings", "slots"):
+        ge = _layout_component(_automatic_config_layouts()["single"])
+        slots = [0]
+        if case == "devices":
+            ge.devices_dict = ["battery001"]
+        elif case == "settings":
+            ge.settings = None
+        else:
+            slots = None
+        assert ge.check_automatic_config(slots) == [], (case, ge.log_messages)
+        assert len(failures(ge)) == 1, (case, ge.log_messages)
+        assert not [line for line in ge.log_messages if line.startswith("Warn")], (case, ge.log_messages)
+    print("PASS: the checker never raises")
+    return 0
+
+
+def _test_checker_inverter_without_slot(my_predbat):
+    """Three manual slots and two GE Cloud batteries: the second gets no slot, and the checker says so once, for inverter 1 only, instead of "matches"."""
+    apps_yaml = {"num_inverters": 3, "inverter_type": ["MINE", "MINE", "MINE"], "charge_rate": ["number.a_charge_rate", "number.b_charge_rate", "number.c_charge_rate"]}
+    ge, base = _switch_on_component(_automatic_config_layouts()["two_meters"], apps_yaml=apps_yaml)
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    assert base.components.coordinator.slot_map == {"gecloud:battery001": 3}, base.components.coordinator.slot_map
+    line = "Warn: GECloud: discovery gave inverter 1 (battery002) no slot, the previous automatic configuration would configure it"
+    no_slot = [entry for entry in ge.log_messages if "no slot, the previous automatic configuration would configure it" in entry]
+    assert no_slot == [line], ge.log_messages
+    assert not any(entry.startswith("Info: GECloud: discovery configuration matches") for entry in ge.log_messages), ge.log_messages
+    # Returned on every check, logged once; a slots list shorter than the legacy inverters counts the same
+    assert line in ge.check_automatic_config([3, None]) and line in ge.check_automatic_config([3])
+    assert ge.log_messages.count(line) == 1, ge.log_messages
+    print("PASS: the checker warns about an inverter given no slot")
+    return 0
+
+
+def _slot_differences(ge, base, slots):
+    """{setting} where a per-slot list _legacy_bindings() gives differs from live args at the record's slot."""
+    from bindings import SUMMED_SETTINGS, slot_value
+
+    differing = set()
+    for setting, value in ge._legacy_bindings(ge.devices_dict).items():
+        if setting in SUMMED_SETTINGS or setting == "num_inverters" or not isinstance(value, list):
+            continue
+        for index, slot in enumerate(slots):
+            if slot_value(value, index) != slot_value(base.args.get(setting), slot):
+                differing.add(setting)
+    return differing
+
+
+def _test_known_differences_are_real(my_predbat):
+    """
+    Every GE_CLOUD_KNOWN_DIFFERENCES entry is a difference a real coordinator run shows: the pause and discharge
+    target settings on a fleet where one device lacks them, givtcp_rest on a manual slot the old code deletes.
+    The percentage rates are bound per device by both, so they are not differences.
+    """
+    from gecloud import GE_CLOUD_KNOWN_DIFFERENCES
+
+    layouts = _automatic_config_layouts()
+    ge, base = _switch_on_component(layouts["mixed_registers"])
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    differing = _slot_differences(ge, base, [0, 1])
+    assert differing == {"pause_mode", "pause_start_time", "pause_end_time", "discharge_target_soc"}, differing
+    assert "charge_rate_percent" not in differing and "discharge_rate_percent" not in differing
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    for setting in sorted(differing):
+        assert any(line.startswith("Info: GECloud: discovery differs on {} ({}".format(setting, GE_CLOUD_KNOWN_DIFFERENCES[setting])) for line in ge.log_messages), (setting, ge.log_messages)
+
+    # A manual GivTCP inverter in slot 0: the old code deletes givtcp_rest outright, the coordinator keeps it for slot 0
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://192.168.1.10:6345"]}
+    ge, base = _switch_on_component(layouts["single"], apps_yaml=apps_yaml)
+    run_async(ge.async_automatic_config(ge.devices_dict))
+    assert ge._legacy_bindings(ge.devices_dict)["givtcp_rest"] is None
+    assert base.args.get("givtcp_rest") in (["http://192.168.1.10:6345"], ["http://192.168.1.10:6345", None]), base.args.get("givtcp_rest")
+    assert base.args.get("inverter_type") == ["GE", "GEC"], base.args.get("inverter_type")
+    assert not _checker_lines(ge, "Warn"), ge.log_messages
+    assert any(line.startswith("Info: GECloud: discovery differs on givtcp_rest ({}".format(GE_CLOUD_KNOWN_DIFFERENCES["givtcp_rest"])) for line in ge.log_messages), ge.log_messages
+    assert sorted(GE_CLOUD_KNOWN_DIFFERENCES) == ["discharge_target_soc", "givtcp_rest", "pause_end_time", "pause_mode", "pause_start_time"], sorted(GE_CLOUD_KNOWN_DIFFERENCES)
+    print("PASS: every known difference is one a coordinator run really shows")
+    return 0
+
+
+def _test_checker_no_warnings_on_layouts(my_predbat):
+    """For every layout, a real coordinator run configures args the checker finds no unexpected difference in."""
+    failed = 0
+    for name, layout in _automatic_config_layouts().items():
+        ge, base = _switch_on_component(layout)
+        run_async(ge.async_automatic_config(ge.devices_dict))
+        warnings = [line for line in ge.log_messages + base.log_messages if line.startswith("Warn")]
+        checked = any(line.startswith("Info: GECloud: discovery configuration matches") for line in ge.log_messages)
+        if warnings or not checked:
+            print("ERROR: layout {} checked={} warnings {}".format(name, checked, warnings))
+            failed = 1
+    if not failed:
+        print("PASS: the checker finds no unexpected difference on any layout")
+    return failed
 
 
 def _test_discovery_write_and_poll_sleep(my_predbat):
@@ -6818,7 +9321,20 @@ def _test_async_automatic_config_evc(my_predbat):
             "sensor.predbat_gecloud_evc100_evc_power_active_import",
             "sensor.predbat_gecloud_evc200_evc_power_active_import",
         ], "car_charging_power should list both chargers in serial order, got {}".format(ge.config_args.get("car_charging_power"))
+        # The charger's import power is the car_charging_now evidence, as for Ohme, Zappi, Wallbox and Hypervolt,
+        # so a car seen charging holds the battery even when Predbat does not plan or start the charger
+        assert ge.config_args.get("car_charging_now") == [
+            "sensor.predbat_gecloud_evc100_evc_power_active_import",
+            "sensor.predbat_gecloud_evc200_evc_power_active_import",
+        ], "car_charging_now should list both chargers' import power in serial order, got {}".format(ge.config_args.get("car_charging_now"))
         assert ge.config_args.get("num_cars") == 2, "num_cars should be raised to the number of chargers"
+
+        # Test 1b: a car_charging_now the user wrote in apps.yaml is kept
+        ge.config_args = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        ge.base.args_from_apps_yaml = {"car_charging_now": ["binary_sensor.my_car_charging"]}
+        await ge.async_automatic_config_evc()
+        assert ge.config_args.get("car_charging_now") == ["binary_sensor.my_car_charging"], "an apps.yaml car_charging_now should win, got {}".format(ge.config_args.get("car_charging_now"))
+        ge.base.args_from_apps_yaml = {}
 
         # Test 2: an existing larger num_cars is left alone - another component may own those cars
         ge.config_args = {"num_cars": 3}
@@ -6833,6 +9349,7 @@ def _test_async_automatic_config_evc(my_predbat):
         assert ge.config_args.get("car_charging_energy") is None, "car_charging_energy should be left alone with no chargers"
         assert ge.config_args.get("car_charging_planned") is None, "car_charging_planned should be left alone with no chargers"
         assert ge.config_args.get("car_charging_power") is None, "car_charging_power should be left alone with no chargers"
+        assert ge.config_args.get("car_charging_now") is None, "car_charging_now should be left alone with no chargers"
         assert ge.config_args.get("num_cars") is None, "num_cars should be left alone with no chargers"
 
         # Test 4: a charger whose serial has not been read yet is skipped rather than
@@ -7118,64 +9635,161 @@ def _test_evc_control(my_predbat):
         await ge.charger_control_apply(inside)
         assert commands == [("evc-001", "start-charge")], "A charge that ended before the window should be started, got {}".format(commands)
 
+        # Test 17: a window that opens on SuspendedEV (the car has paused the session - full, or its own
+        # timer) sends no start-charge, which GE Cloud rejects every cycle, but is held as charging so the
+        # stop at the end of the window is still sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A car that has paused the session needs no start-charge, got {}".format(commands)
+        assert ge.charger_control_state == {"evc-001": True}, "It should be held as charging, got {}".format(ge.charger_control_state)
+        assert any("paused by the car" in message for message in ge.log_messages), "The skip should be logged"
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The end of the window should stop it, got {}".format(commands)
+
+        # The session ends inside the window (Preparing: plugged, no session), so the start is sent after all
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [], "The window should open with the start skipped, got {}".format(commands)
+        ge.evc_device["evc-001"]["status"] = "Preparing"
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger back at Preparing should be started, got {}".format(commands)
+
+        # Test 18: SuspendedEVSE is the session suspended at the charger end, which start-charge is for, so it is still
+        # sent - skipping it could leave a charger Predbat (or its own schedule) paused held as charging all window
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEVSE"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger that paused the session should be started, got {}".format(commands)
+
         return 0
 
     return run_async(test())
+
+
+def _test_givenergy_model_is_hybrid(my_predbat):
+    """utils.givenergy_model_is_hybrid(): True for a model that names a hybrid (including an AIO Hybrid), False for an AC, AIO or All-in-One model, None otherwise."""
+    cases = [
+        ("GIV-HY5.0", True),
+        ("GIV-HY3.6", True),
+        ("Hybrid HV Gen3", True),
+        # GE Cloud device models seen in the field
+        ("GIV-HY-8.0-G3-HV", True),
+        ("GIV-HY-10.0-G3-HV", True),
+        ("GIV-3HY-11", True),
+        ("ALPS HY-6.0-GL", True),
+        ("GIV-AIO-AC-13.5-12.0", False),
+        ("GIV-AIO-GW2", False),
+        ("All-In-One", False),
+        # Gateway hub model classes
+        ("Hybrid Gen1", True),
+        ("Hybrid Gen3+", True),
+        ("Hybrid Gen4", True),
+        ("Hybrid 3ph", True),
+        ("Polar", None),
+        ("AC Gen2+", False),
+        ("AIO Commercial", False),
+        ("AIO Hybrid", True),
+        # Every model string the Gateway hub's network scanner writes into inv.model (network_scanner.cpp): the
+        # GivEnergy ones are scan names, never a model class, and the other brands' only state a range
+        ("Solis Hybrid", True),
+        ("Solis AC-Coupled", False),
+        ("GivEnergy", None),
+        ("GivEnergy (no serial)", None),
+        ("GivEnergy EMS WE2208G123", None),
+        ("GivEnergy Gateway WK2316G484", None),
+        ("Sofar G3", None),
+        ("Growatt SPH", None),
+        ("Deye/Sunsynk", None),
+        ("Unknown Inverter", None),
+        ("Modbus Device", None),
+        # Names that say nothing about the coupling: unknown, so the user's switch is left alone
+        ("GivEnergy WJ2330G027", None),
+        ("Unknown", None),
+        ("PV", None),
+        ("GIV-PV-3.6-G3", None),
+        ("GIV-AC3.0", False),
+        ("GIV-AC3.0-RACK", False),
+        ("AC 3ph", False),
+        ("GIV-AIO", False),
+        ("GIV-AIO3.6", False),
+        ("All-in-One", False),
+        ("All in One", False),
+        ("all_in_one", False),
+        ("AllInOne", False),
+        # A coordinator's own model says nothing about the inverters it fronts: unknown
+        ("Gateway", None),
+        ("GIV-GATEWAY", None),
+        ("Plant EMS", None),
+        ("EMS", None),
+        # "ems" only as a whole word
+        ("Home Systems Hybrid", True),
+        ("", None),
+        (None, None),
+        (5, None),
+    ]
+    for model, expected in cases:
+        got = givenergy_model_is_hybrid(model)
+        assert got is expected, "givenergy_model_is_hybrid({!r}) should be {}, got {}".format(model, expected, got)
+    print("PASS: givenergy_model_is_hybrid")
+    return 0
 
 
 def _test_hybrid_detection(my_predbat):
-    """Test hybrid vs AC-coupled inverter detection in async_automatic_config"""
+    """Each driven record reports hybrid from its own device's model, and async_automatic_config() no longer writes the inverter_hybrid switch itself."""
 
-    async def test():
-        hybrid_entity = "switch.predbat_inverter_hybrid"
+    def records_for(batteries_info, gateway=None, pv=None):
+        """(ge, {device_id: hybrid or "absent"}) for an install of batteries {serial: model}, optionally behind a gateway, with PV-only devices {serial: model}."""
+        info = {serial: {"info": {"model": model}} for serial, model in dict(batteries_info, **(pv or {})).items()}
+        devices = {"ems": None, "gateway": gateway, "battery": list(batteries_info), "pv": list(pv or {}), "battery_meters": {}}
+        settings = {serial: {} for serial in batteries_info}
+        if gateway:
+            settings[gateway] = {}
+        ge = _record_component(devices, settings, info=info)
+        records = validated_inverters(ge.build_discovery())
+        return ge, {record["device_id"]: record.get("hybrid", "absent") for record in records}
 
-        # Helper to run auto_config with given battery info and return the entity state
-        async def run(batteries_info):
-            ge = MockGECloudDirect()
-            ge.settings = {serial: {} for serial in batteries_info}
-            ge.info = {serial: {"info": {"model": model}} for serial, model in batteries_info.items()}
-            devices = {"ems": None, "gateway": None, "battery": list(batteries_info.keys())}
-            await ge.async_automatic_config(devices)
-            return ge.base.ha_interface.external_states.get(hybrid_entity)
+    # Each device's own model decides its own record
+    assert records_for({"INV001": "GIV-HY3.6"})[1] == {"gecloud:INV001": True}
+    assert records_for({"INV001": "GIV-AC3.0"})[1] == {"gecloud:INV001": False}
+    assert records_for({"INV001": "GIV-AIO3.6"})[1] == {"gecloud:INV001": False}
+    assert records_for({"INV001": "GIV-AC3.0-RACK"})[1] == {"gecloud:INV001": False}
+    assert records_for({"INV001": "GIV-HY3.6", "INV002": "GIV-AC3.0"})[1] == {"gecloud:INV001": True, "gecloud:INV002": False}
+    # No model: unknown, so the record leaves hybrid out
+    assert records_for({"INV001": ""})[1] == {"gecloud:INV001": "absent"}
+    # A PV-only record carries no hybrid, whatever its model
+    assert records_for({"INV001": "GIV-HY3.6"}, pv={"PV001": "GIV-PV"})[1] == {"gecloud:INV001": True, "gecloud:PV001": "absent"}
+    # A gateway record is never hybrid - a GivEnergy Gateway fronts All-in-Ones or AC3s - whatever the fronted models say
+    for models in ({"INV001": "GIV-AIO", "INV002": "GIV-AIO"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-AC3.0"}, {"INV001": "GIV-HY5.0", "INV002": "GIV-HY5.0"}, {"INV001": "", "INV002": ""}):
+        assert records_for(models, gateway="GW001")[1] == {"gecloud:GW001": False}, models
 
-        # Standard hybrid inverter (no 'ac' or 'aio') -> switch ON (not ac_coupled)
-        state = await run({"INV001": "GIV-HY3.6"})
-        assert state is True, "Hybrid (GIV-HY3.6) should set inverter_hybrid ON, got {}".format(state)
-
-        # AC-coupled inverter ('ac' in model name) -> switch OFF
-        state = await run({"INV001": "GIV-AC3.0"})
-        assert state is False, "AC-coupled model should set inverter_hybrid OFF, got {}".format(state)
-
-        # All-In-One inverter ('aio' substring in model) -> switch OFF
-        state = await run({"INV001": "GIV-AIO3.6"})
-        assert state is False, "AIO model should set inverter_hybrid OFF, got {}".format(state)
-
-        # Mixed fleet: first is hybrid, second is AC-coupled -> detects AC-coupled (breaks early)
-        state = await run({"INV001": "GIV-HY3.6", "INV002": "GIV-AC3.0"})
-        # INV001 is hybrid (no ac/aio), INV002 has 'ac'. Loop hits INV001 first with no match,
-        # then INV002 triggers ac_coupled=True — result depends on iteration order.
-        # The dict preserves insertion order in Python 3.7+, so INV001 runs first without break,
-        # then INV002 triggers ac_coupled and breaks -> False.
-        assert state is False, "Fleet with an AC model should set inverter_hybrid OFF, got {}".format(state)
-
-        # Unknown/missing model (empty string) -> no match, stays hybrid
-        state = await run({"INV001": ""})
-        assert state is True, "Unknown/empty model should default to hybrid (ON), got {}".format(state)
-
-        # Model string is case-insensitive: uppercase 'AC' should still flag ac_coupled
-        state = await run({"INV001": "GIV-AC3.0-RACK"})
-        assert state is False, "Model with uppercase AC should set inverter_hybrid OFF, got {}".format(state)
-
-        return 0
-
-    return run_async(test())
+    # async_automatic_config() writes no inverter_hybrid switch and logs no model detection: discovery owns the switch
+    for model in ("GIV-HY3.6", "GIV-AC3.0", ""):
+        ge, _ = records_for({"INV001": model})
+        run_async(ge.async_automatic_config(ge.devices_dict))
+        _assert_no_binding_written(ge)
+        assert ge.base.ha_interface.external_states == {}, "GE Cloud wrote {} itself".format(ge.base.ha_interface.external_states)
+        assert not [line for line in ge.log_messages if "Detected inverter model" in line], ge.log_messages
+    print("PASS: records report hybrid from the device model and GE Cloud writes no inverter_hybrid switch")
+    return 0
 
 
 def _test_force_charge_control(my_predbat):
     """GH#5040: on devices exposing both charge switches, Force Charge is the scheduled charge control and AC Charge is held on"""
 
     async def test():
-        # --- Part A: async_automatic_config binds the right switch as scheduled_charge_enable ---
+        # --- Part A: the previous automatic configuration binds the right switch as scheduled_charge_enable ---
 
         ge = MockGECloudDirect()
 
@@ -7183,11 +9797,13 @@ def _test_force_charge_control(my_predbat):
         # enable_force_charge, as that is the switch that actually gates the timed grid charge.
         ge.config_args = {}
         ge.settings = {"battery001": {"reg1": {"name": "Enable_AC_Charge"}, "reg2": {"name": "Enable_Force_Charge"}, "reg3": {"name": "Enable_Force_Discharge"}}}
-        await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery001"]})
+        devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
+        await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         expect = ["switch.predbat_gecloud_battery001_enable_force_charge"]
-        if ge.config_args.get("scheduled_charge_enable") != expect:
-            print("ERROR: Both switches present should bind enable_force_charge, got {}".format(ge.config_args.get("scheduled_charge_enable")))
+        if bound.get("scheduled_charge_enable") != expect:
+            print("ERROR: Both switches present should bind enable_force_charge, got {}".format(bound.get("scheduled_charge_enable")))
             return 1
         if not any("force charge: True" in message for message in ge.log_messages):
             print("ERROR: Expected the detected-features log to report force charge: True")
@@ -7197,7 +9813,9 @@ def _test_force_charge_control(my_predbat):
         ge.config_args = {}
         ge.log_messages = []
         ge.settings = {"battery001": {"reg1": {"name": "Enable_AC_Charge"}, "reg2": {"name": "Enable_Force_Charge_2"}}}
-        await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery001"]})
+        devices = {"ems": None, "gateway": None, "battery": ["battery001"]}
+        await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         if not any("force charge: True" in message for message in ge.log_messages):
             print("ERROR: A suffixed force charge register should still report force charge: True")
@@ -7206,21 +9824,25 @@ def _test_force_charge_control(my_predbat):
         # A standard device with only enable_ac_charge is unchanged by the new precedence.
         ge.config_args = {}
         ge.settings = {"battery002": {"reg1": {"name": "Enable_AC_Charge"}}}
-        await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery002"]})
+        devices = {"ems": None, "gateway": None, "battery": ["battery002"]}
+        await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         expect = ["switch.predbat_gecloud_battery002_enable_ac_charge"]
-        if ge.config_args.get("scheduled_charge_enable") != expect:
-            print("ERROR: enable_ac_charge alone should still bind enable_ac_charge, got {}".format(ge.config_args.get("scheduled_charge_enable")))
+        if bound.get("scheduled_charge_enable") != expect:
+            print("ERROR: enable_ac_charge alone should still bind enable_ac_charge, got {}".format(bound.get("scheduled_charge_enable")))
             return 1
 
         # ac_charge_enable still wins over enable_ac_charge when there is no force charge register.
         ge.config_args = {}
         ge.settings = {"battery003": {"reg1": {"name": "AC_Charge_Enable"}, "reg2": {"name": "Enable_AC_Charge"}}}
-        await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery003"]})
+        devices = {"ems": None, "gateway": None, "battery": ["battery003"]}
+        await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         expect = ["switch.predbat_gecloud_battery003_ac_charge_enable"]
-        if ge.config_args.get("scheduled_charge_enable") != expect:
-            print("ERROR: ac_charge_enable should still take precedence over enable_ac_charge, got {}".format(ge.config_args.get("scheduled_charge_enable")))
+        if bound.get("scheduled_charge_enable") != expect:
+            print("ERROR: ac_charge_enable should still take precedence over enable_ac_charge, got {}".format(bound.get("scheduled_charge_enable")))
             return 1
 
         # Register sets can differ between inverters on one site, so the choice is made per device.
@@ -7229,12 +9851,16 @@ def _test_force_charge_control(my_predbat):
             "battery001": {"reg1": {"name": "Enable_AC_Charge"}, "reg2": {"name": "Enable_Force_Charge"}},
             "battery002": {"reg1": {"name": "Enable_AC_Charge"}},
         }
-        await ge.async_automatic_config({"ems": None, "gateway": None, "battery": ["battery001", "battery002"]})
+        devices = {"ems": None, "gateway": None, "battery": ["battery001", "battery002"]}
+        await ge.async_automatic_config(devices)
+        bound = _legacy_args(ge, devices)
 
         expect = ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_ac_charge"]
-        if ge.config_args.get("scheduled_charge_enable") != expect:
-            print("ERROR: Mixed register sets should bind per device, got {}".format(ge.config_args.get("scheduled_charge_enable")))
+        if bound.get("scheduled_charge_enable") != expect:
+            print("ERROR: Mixed register sets should bind per device, got {}".format(bound.get("scheduled_charge_enable")))
             return 1
+
+        _assert_no_binding_written(ge)
 
         # --- Part B: enable_default_options holds enable_ac_charge on as the static enable ---
 
@@ -8308,6 +10934,224 @@ def _test_run_enables_reset_after_24h(my_predbat):
 
 
 # =============================================================================
+# GECloudData serial from discovery and the EMS
+# =============================================================================
+
+# What GECloudData logs, once per EMS episode, while GE Cloud's records say the site is behind an EMS
+CLOUD_DATA_EMS_SKIP = "GECloud: GE Cloud Data is not used behind a GivEnergy EMS - skipping the history download"
+# What GECloudData logs when it has no serial from apps.yaml and GE Cloud has reported nothing
+CLOUD_DATA_NO_SERIAL = "Error: GECloud: GE Cloud Data has no serial to download history for - set ge_cloud_serial, or enable GivEnergy Cloud Direct so it can report one"
+
+
+class _CloudDataBase:
+    """A base holding only a real Coordinator under components, the way GECloudData reads discovery in Predbat."""
+
+    class _Components:
+        """The components registry, holding the coordinator only."""
+
+        def __init__(self, coordinator):
+            """Hold the coordinator."""
+            self.coordinator = coordinator
+
+    def __init__(self):
+        """A coordinator on this base, logging nowhere, with no HA interface yet: it stores reports and writes nothing."""
+        self.ha_interface = None
+        self.components = self._Components(Coordinator(self))
+
+    def log(self, message):
+        """Discard the coordinator's log."""
+
+
+def _report_gecloud(ge_data, devices):
+    """File GE Cloud's discovery report for `devices` with ge_data's coordinator, as GECloudDirect's run() does; None files an empty report."""
+    ge = _record_component(devices or {}, {serial: dict(GEC_FULL_REGISTERS) for serial in (devices or {}).get("battery", []) + [(devices or {}).get("gateway")] if serial})
+    ge_data.base.components.coordinator.report("gecloud", dict(ge.build_discovery(), automatic=True))
+
+
+def _cloud_data(devices=None, config=None):
+    """A MockGECloudData with no serial of its own, on a base whose coordinator holds GE Cloud's report for `devices` (None: GE Cloud has not reported)."""
+    ge_data = MockGECloudData()
+    ge_data.ge_cloud_serial = None
+    ge_data.config_args = dict(config or {})
+    ge_data.base = _CloudDataBase()
+    if devices is not None:
+        _report_gecloud(ge_data, devices)
+    return ge_data
+
+
+def _record_downloads(ge_data):
+    """Replace ge_data.download_ge_data with a recorder: returns the list of serials each download was asked for."""
+    downloads = []
+
+    async def download(now_utc):
+        """Note the serial this download would fetch."""
+        downloads.append(ge_data.ge_cloud_serial)
+        return True
+
+    ge_data.download_ge_data = download
+    return downloads
+
+
+def _direct_devices(*batteries):
+    """A GE Cloud device list of directly driven batteries, no gateway or EMS."""
+    return {"ems": None, "gateway": None, "battery": list(batteries), "pv": [], "battery_meters": {}}
+
+
+def _test_cloud_data_serial_from_apps_yaml(my_predbat):
+    """The user's ge_cloud_serial wins over what discovery reports, and is the serial downloaded."""
+    ge_data = _cloud_data(_direct_devices("ce1111g111"), config={"ge_cloud_serial": "user001"})
+    downloads = _record_downloads(ge_data)
+    assert ge_data.resolve_serial() == "user001", ge_data.resolve_serial()
+    assert run_async(ge_data.run(0, True)) is True
+    assert downloads == ["user001"], downloads
+    print("PASS: ge_cloud_serial from apps.yaml wins")
+    return 0
+
+
+def _test_cloud_data_serial_from_record(my_predbat):
+    """With no ge_cloud_serial the serial is a direct GE Cloud record's own hardware serial."""
+    ge_data = _cloud_data(_direct_devices("ce1111g111"))
+    records = ge_data.discovery_inverter_records("gecloud")
+    assert [record["device_id"] for record in records] == ["gecloud:ce1111g111"], records
+    assert ge_data.resolve_serial() == "ce1111g111", ge_data.resolve_serial()
+    # No GE Cloud report and no apps.yaml value: no serial
+    assert _cloud_data().resolve_serial() is None
+    print("PASS: serial from a direct GE Cloud record")
+    return 0
+
+
+def _test_cloud_data_serial_from_gateway(my_predbat):
+    """A gateway record gives the first battery it fronts, as the old ge_cloud_serial write did."""
+    ge_data = _cloud_data({"ems": None, "gateway": "gw001", "battery": ["b1", "b2"], "pv": [], "battery_meters": {}})
+    records = ge_data.discovery_inverter_records("gecloud")
+    assert [(record["device_id"], record.get("serials")) for record in records] == [("gecloud:gw001", ["b1", "b2"])], records
+    assert ge_data.resolve_serial() == "b1", ge_data.resolve_serial()
+    print("PASS: serial from a gateway record's first fronted battery")
+    return 0
+
+
+def _test_cloud_data_serial_lowest_slot(my_predbat):
+    """Of several GE Cloud records the one in the lowest slot gives the serial; with no slots, the first reported."""
+    ge_data = _cloud_data(_direct_devices("a1", "b1"))
+    assert ge_data.resolve_serial() == "a1", "no slots yet: report order, got {}".format(ge_data.resolve_serial())
+    ge_data.base.components.coordinator.slot_map = {"gecloud:b1": 0, "gecloud:a1": 1}
+    assert ge_data.resolve_serial() == "b1", ge_data.resolve_serial()
+    # A record the coordinator gave no slot comes after every slotted one
+    ge_data.base.components.coordinator.slot_map = {"gecloud:b1": 1}
+    assert ge_data.resolve_serial() == "b1", ge_data.resolve_serial()
+    print("PASS: serial from the GE Cloud record in the lowest slot")
+    return 0
+
+
+def _test_cloud_data_serial_arrives_late(my_predbat):
+    """A GE Cloud report that lands after GE Cloud Data starts is picked up; until then nothing is downloaded and the error is not logged every cycle."""
+    ge_data = _cloud_data()
+    downloads = _record_downloads(ge_data)
+
+    # The first run, before GE Cloud has reported: no download, no error, and the run still succeeds
+    assert run_async(ge_data.run(0, True)) is True
+    assert downloads == [], downloads
+    assert CLOUD_DATA_NO_SERIAL not in ge_data.log_messages, ge_data.log_messages
+    # Still nothing after the first 10 minutes: the error is logged, once, however many cycles pass
+    for seconds in (600, 1200, 1800):
+        assert run_async(ge_data.run(seconds, False)) is True
+    assert downloads == [], downloads
+    assert ge_data.log_messages.count(CLOUD_DATA_NO_SERIAL) == 1, ge_data.log_messages
+
+    # GE Cloud reports: the next download cycle fetches that serial
+    _report_gecloud(ge_data, _direct_devices("battery001"))
+    assert run_async(ge_data.run(2400, False)) is True
+    assert downloads == ["battery001"], downloads
+    assert ge_data.log_messages.count(CLOUD_DATA_NO_SERIAL) == 1, ge_data.log_messages
+
+    # A report filed within the first 10 minutes: no error at all
+    ge_data = _cloud_data()
+    downloads = _record_downloads(ge_data)
+    run_async(ge_data.run(0, True))
+    _report_gecloud(ge_data, _direct_devices("battery002"))
+    run_async(ge_data.run(600, False))
+    assert downloads == ["battery002"], downloads
+    assert CLOUD_DATA_NO_SERIAL not in ge_data.log_messages, ge_data.log_messages
+
+    # GE Cloud reports, but only a PV-only device, which gives no serial: the error is still logged, once
+    ge_data = _cloud_data({"ems": None, "gateway": None, "battery": [], "pv": ["pv001"], "battery_meters": {}})
+    downloads = _record_downloads(ge_data)
+    assert ge_data.discovery_inverter_records("gecloud") and ge_data.resolve_serial() is None
+    for seconds in (0, 600, 1200):
+        run_async(ge_data.run(seconds, seconds == 0))
+    assert downloads == [], downloads
+    assert ge_data.log_messages.count(CLOUD_DATA_NO_SERIAL) == 1, ge_data.log_messages
+
+    # Found, then lost: the error is re-armed
+    _report_gecloud(ge_data, _direct_devices("battery003"))
+    run_async(ge_data.run(1800, False))
+    _report_gecloud(ge_data, {"ems": None, "gateway": None, "battery": [], "pv": ["pv001"], "battery_meters": {}})
+    run_async(ge_data.run(2400, False))
+    run_async(ge_data.run(3000, False))
+    assert downloads == ["battery003"], downloads
+    assert ge_data.log_messages.count(CLOUD_DATA_NO_SERIAL) == 2, ge_data.log_messages
+    print("PASS: a serial that arrives late is picked up")
+    return 0
+
+
+def _test_cloud_data_ems_comes_and_goes(my_predbat):
+    """Behind an EMS GE Cloud Data skips the download and says so once; it resumes by itself when the EMS goes; ge_cloud_data is never written."""
+    ems = {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}
+    for config in ({"ge_cloud_data": True}, {}):
+        ge_data = _cloud_data(ems, config=config)
+        downloads = _record_downloads(ge_data)
+        assert ge_data.behind_ems() is True and ge_data.active() is False
+        # History downloaded before the EMS appeared is dropped when the episode begins, so it is never served
+        ge_data.mdata = [{"last_updated": "2024-12-17T10:00:00Z", "consumption": 1.5, "import": 0.5, "export": 0.0, "pv": 2.0}]
+        ge_data.oldest_data_time = datetime(2024, 12, 17, 10, 0, 0, tzinfo=timezone.utc)
+        # A partner authorisation failure from before the EMS no longer stands once no download is attempted
+        ge_data.history_auth_error = "needs_reauth"
+
+        for seconds in (0, 600, 1200):
+            assert run_async(ge_data.run(seconds, seconds == 0)) is True
+        assert downloads == [], downloads
+        assert ge_data.history_auth_error is None, ge_data.history_auth_error
+        assert ge_data.log_messages.count(CLOUD_DATA_EMS_SKIP) == 1, ge_data.log_messages
+        assert ge_data.get_data() == ([], None), ge_data.get_data()
+
+        # The EMS leaves the account: downloads resume with the first battery
+        _report_gecloud(ge_data, _direct_devices("battery001", "battery002"))
+        assert ge_data.behind_ems() is False and ge_data.active() is True
+        run_async(ge_data.run(1800, False))
+        assert downloads == ["battery001"], downloads
+
+        # It comes back: a new episode, logged once more
+        _report_gecloud(ge_data, ems)
+        run_async(ge_data.run(2400, False))
+        run_async(ge_data.run(3000, False))
+        assert downloads == ["battery001"], downloads
+        assert ge_data.log_messages.count(CLOUD_DATA_EMS_SKIP) == 2, ge_data.log_messages
+        assert ge_data.config_args == config, "ge_cloud_data is the user's, never written: {}".format(ge_data.config_args)
+
+    # No GE Cloud report is not an EMS
+    assert _cloud_data().behind_ems() is False and _cloud_data().active() is True
+    print("PASS: GE Cloud Data declines behind an EMS and resumes when it goes")
+    return 0
+
+
+def _test_gecloud_sets_neither(my_predbat):
+    """GE Cloud's automatic configuration writes neither ge_cloud_serial nor ge_cloud_data, with or without an EMS; the EMS log line stays."""
+    for devices in (_direct_devices("battery001"), {"ems": "ems001", "gateway": None, "battery": ["battery001", "battery002"], "pv": [], "battery_meters": {}}):
+        for config in ({}, {"ge_cloud_data": True}):
+            ge = MockGECloudDirect()
+            ge.config_args.update(config)
+            ge.settings = {serial: {} for serial in devices["battery"]}
+            run_async(ge.async_automatic_config(devices))
+            written = [name for name in ge.set_arg_names if name in ("ge_cloud_serial", "ge_cloud_data")]
+            assert not written, "GE Cloud wrote {}".format(written)
+            assert ge.config_args.get("ge_cloud_data") == config.get("ge_cloud_data") and "ge_cloud_serial" not in ge.config_args, ge.config_args
+            assert ("GECloud: EMS detected, using EMS for control" in ge.log_messages) == bool(devices["ems"]), ge.log_messages
+            assert not hasattr(ge, "ems_disabled_ge_cloud_data") and not hasattr(ge, "ge_cloud_data_before_ems"), "the EMS ge_cloud_data state is gone"
+    print("PASS: GE Cloud sets neither ge_cloud_serial nor ge_cloud_data")
+    return 0
+
+
+# =============================================================================
 # GECloudData Download and Caching Tests
 # =============================================================================
 
@@ -8427,6 +11271,120 @@ def _test_download_ge_data_pagination(my_predbat):
                     return 1
 
                 return 0
+
+    return run_async(test())
+
+
+_GOOD_HISTORY = [{"last_updated": "2024-12-14T10:00:00Z", "consumption": 1.0, "import": 0.5, "export": 0.0, "pv": 1.5}]
+_GOOD_OLDEST = datetime(2024, 12, 14, 10, 0, 0, tzinfo=timezone.utc)
+
+
+def _history_point(day, consumption):
+    """One GivEnergy data-points item for the given day of December 2024."""
+    return {"time": "2024-12-{:02d}T10:00:00Z".format(day), "total": {"consumption": consumption, "grid": {"import": 0.5, "export": 0.0}, "solar": 1.5}}
+
+
+def _partner_history_component(token, now):
+    """A GECloudData mock on a partner (OAuth) connection holding the last good history, recording success timestamps."""
+    ge_data = MockGECloudData()
+    ge_data._init_oauth("oauth", token, (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(), "givenergy_cloud")
+    ge_data.token_hash = "old-hash"
+    ge_data.mdata = list(_GOOD_HISTORY)
+    ge_data.oldest_data_time = _GOOD_OLDEST
+    ge_data._now_utc_exact = now
+    ge_data.success_stamps = []
+    ge_data.update_success_timestamp = lambda: ge_data.success_stamps.append(True)
+    return ge_data
+
+
+def _test_history_oauth_preflight_failure(my_predbat):
+    """A partner history download with no usable token fails visibly, makes no request and keeps the last good history.
+
+    Only today is downloaded, so the "no GECloud data for today yet" leniency must not swallow it, and run() must neither
+    report success on the download tick nor advance the health timestamp on the ticks between downloads.
+    """
+
+    async def test():
+        now = datetime(2024, 12, 17, 12, 0, 0)
+        ge_data = _partner_history_component(None, now)
+        ge_data.oauth_failed = True
+        ge_data.oauth_failed_reason = "needs_reauth"
+        ge_data.max_days_previous = 0
+        ge_data.api_started = True
+        # run() downloads only for a serial resolve_serial() gives: the user's ge_cloud_serial, with no discovery coordinator
+        ge_data.base = SimpleNamespace(components=None)
+        ge_data.config_args["ge_cloud_serial"] = ge_data.ge_cloud_serial
+
+        with patch("aiohttp.ClientSession") as session_class, patch("gecloud.record_api_call") as record:
+            result = await ge_data.download_ge_data(now)
+            download_tick = await ge_data.run(600, False)
+            between_ticks = await ge_data.run(660, False)
+            startup_retry = await ge_data.run(120, True)
+
+        assert result is False, result
+        assert not session_class.called, "no HTTP request may be made without a usable token"
+        assert ge_data.mdata == _GOOD_HISTORY and ge_data.oldest_data_time == _GOOD_OLDEST, (ge_data.mdata, ge_data.oldest_data_time)
+        assert download_tick is False and between_ticks is True, (download_tick, between_ticks)
+        assert startup_retry is False, "startup retry must try a download even between scheduled ticks"
+        assert not ge_data.is_alive(), "a failed history authorisation must be visible before the last success timestamp goes stale"
+        assert ge_data.success_stamps == [], "an unauthorised download must not mark the component healthy"
+        assert "reconnect" in (ge_data.history_auth_error or ""), ge_data.history_auth_error
+        assert "reconnect GivEnergy" in (ge_data.health_message() or ""), ge_data.health_message()
+        record.assert_any_call("givenergy", False, "auth_error")
+        assert any("history read not authorised" in message for message in ge_data.log_messages), ge_data.log_messages
+        assert not any("No GECloud data available for today" in message for message in ge_data.log_messages), ge_data.log_messages
+        return 0
+
+    return run_async(test())
+
+
+def _test_history_oauth_terminal_after_good_pages(my_predbat):
+    """A partner 401 that one refresh-and-retry cannot clear abandons the batch after cached and fetched pages.
+
+    The good pages stay cached but the partial batch is not published: the last good history, its oldest
+    timestamp and the health timestamp all stand. A later clean download, including a valid empty page for
+    today, recovers as before.
+    """
+
+    async def test():
+        now = datetime(2024, 12, 17, 12, 0, 0)
+        ge_data = _partner_history_component("old-token", now)
+        ge_data.max_days_previous = 2
+        expiry = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        refresh = AsyncMock(return_value={"success": True, "access_token": "new-token", "expires_at": expiry, "token_hash": "new-hash"})
+        ge_data.base = SimpleNamespace(args={"user_id": "test-site"}, oauth_refresh_provider=refresh)
+        storage = _make_async_storage_mock()
+        ge_data._mock_storage = storage
+        url_base = "https://api.givenergy.cloud/v1/inverter/test123/data-points/2024-12-{}?pageSize=8000"
+        cached_point = {"last_updated": "2024-12-15T10:00:00Z", "consumption": 9.0, "import": 0.5, "export": 0.0, "pv": 1.5}
+        storage._data[("gecloud_data", "ge_url_cache")] = {url_base.format(15): {"stamp": now - timedelta(hours=1), "data": [cached_point], "next": None}}
+
+        ok = create_aiohttp_mock_response(status=200, json_data={"data": [_history_point(16, 2.0)]})
+        denied = create_aiohttp_mock_response(status=401, json_data={})
+        session = create_aiohttp_mock_session([ok, denied, denied])
+        with patch("aiohttp.ClientSession", return_value=session), patch("gecloud.record_api_call") as record:
+            result = await ge_data.download_ge_data(now)
+
+        assert result is False, result
+        assert [request.kwargs["headers"]["Authorization"] for request in session.get.call_args_list] == ["Bearer old-token", "Bearer old-token", "Bearer new-token"], "one refresh and a single retry"
+        refresh.assert_awaited_once()
+        assert ge_data.mdata == _GOOD_HISTORY and ge_data.oldest_data_time == _GOOD_OLDEST, "a partial batch must not replace the last good history"
+        assert ge_data.success_stamps == [], "pages read before the failure must not mark the component healthy"
+        assert "HTTP 401, after a token refresh" in (ge_data.history_auth_error or ""), ge_data.history_auth_error
+        record.assert_any_call("givenergy", False, "auth_error")
+        saved = storage._data[("gecloud_data", "ge_url_cache")]
+        assert url_base.format(15) in saved and url_base.format(16) in saved and url_base.format(17) not in saved, sorted(saved)
+        assert not any("new-token" in message or "old-token" in message for message in ge_data.log_messages), "tokens must never be logged"
+
+        # Recovery: today's page is a valid empty page, which is still a successful download
+        empty = create_aiohttp_mock_response(status=200, json_data={"data": []})
+        with patch("aiohttp.ClientSession", return_value=create_aiohttp_mock_session([empty])):
+            result = await ge_data.download_ge_data(now)
+        assert result is True, result
+        assert ge_data.history_auth_error is None and ge_data.health_message() is None, ge_data.history_auth_error
+        assert [item["consumption"] for item in ge_data.mdata] == [9.0, 2.0], ge_data.mdata
+        assert ge_data.success_stamps == [True], ge_data.success_stamps
+        return 0
 
     return run_async(test())
 
@@ -8825,7 +11783,7 @@ def _test_publish_info_soh(my_predbat):
         return 1
     print("OK case6: SOH clamped to 1.0 when full capacity exceeds design capacity")
 
-    # --- Case 7: battery_scaling config uses battery_dod_soh entity after async_automatic_config ---
+    # --- Case 7: the previous automatic configuration's battery_scaling uses the battery_dod_soh entity ---
     ge_cloud.dashboard_items.clear()
     ge_cloud.config_args = {}
     ge_cloud.settings = {"battery001": {}}
@@ -8835,7 +11793,8 @@ def _test_publish_info_soh(my_predbat):
         await ge_cloud.async_automatic_config(devices)
 
     run_async(_check_battery_scaling())
-    battery_scaling = ge_cloud.config_args.get("battery_scaling", [])
+    _assert_no_binding_written(ge_cloud)
+    battery_scaling = _legacy_args(ge_cloud, devices).get("battery_scaling", [])
     if not battery_scaling or "battery_dod_soh" not in battery_scaling[0]:
         print("ERROR case7: expected battery_scaling to use battery_dod_soh entity, got {}".format(battery_scaling))
         return 1
@@ -8984,14 +11943,25 @@ def _test_site_export_limit(my_predbat):
         ge.async_get_inverter_data_retry = fetch
         return ge
 
-    async def configure(ge, first=True):
-        """Run the startup path: discover devices, read the site, publish, then auto-configure."""
+    async def configure(ge, first=True, coordinator=False):
+        """
+        Run the startup path: discover devices, read the site, publish, then auto-configure, through a real coordinator when asked.
+
+        ge.legacy is what the previous automatic configuration would have left in the starting args; GE Cloud
+        itself must write no binding.
+        """
+        start = copy.deepcopy(ge.config_args)
+        snapshot = copy.deepcopy(ge.base.args_from_apps_yaml)
+        if coordinator:
+            _attach_coordinator(ge, start)
         ge.devices_dict = await ge.async_get_devices()
         await ge.update_site(first)
         inverters, _ = ge.logical_inverters(ge.devices_dict)
         for device in inverters + ge.devices_dict["pv"]:
             await ge.publish_site_export_limit(device)
         await ge.async_automatic_config(ge.devices_dict)
+        _assert_no_binding_written(ge)
+        ge.legacy = apply_legacy_bindings(ge._legacy_bindings(ge.devices_dict), start, snapshot)
         return ge
 
     def published(ge, device):
@@ -9052,39 +12022,42 @@ def _test_site_export_limit(my_predbat):
 
         # A single inverter takes the whole site budget
         ge = await configure(make_ge([42], enabled))
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"], ge.config_args["export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"], ge.legacy["export_limit"]
         assert published(ge, "bat0") == 8000, published(ge, "bat0")
         assert ge.site_calls == [42], ge.site_calls
 
         # Two inverters share it, so the sum Predbat forms is still the site limit
         ge = await configure(make_ge([42, 42], enabled))
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit", "sensor.predbat_gecloud_bat1_export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit", "sensor.predbat_gecloud_bat1_export_limit"]
         assert published(ge, "bat0") == 4000 and published(ge, "bat1") == 4000
-        assert ge.config_args["num_inverters"] == 2
+        assert ge.legacy["num_inverters"] == 2
 
         # A Gateway in front of both batteries is one logical inverter, so it takes the whole budget
         ge = await configure(make_ge([42, 42], enabled, gateway=True))
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_gw_export_limit"], ge.config_args["export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_gw_export_limit"], ge.legacy["export_limit"]
         assert published(ge, "gw") == 8000, published(ge, "gw")
         assert published(ge, "bat0") is None
-        assert ge.config_args["num_inverters"] == 1
+        assert ge.legacy["num_inverters"] == 1
 
         # A site that blocks export entirely is applied as zero, not treated as unset
         ge = await configure(make_ge([42], {"limits": {"export": {"enabled": True, "power": {"watts": 0}}}}))
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
         assert published(ge, "bat0") == 0
 
         # An explicit export_limit wins, including a zero one, but the site is still read and published
         for override in [3000, 0, [2000, 3000]]:
-            ge = await configure(make_ge([42, 42], enabled, override=override))
+            ge = await configure(make_ge([42, 42], enabled, override=override), coordinator=True)
+            assert ge.legacy["export_limit"] == override, (override, ge.legacy["export_limit"])
+            # The coordinator keeps the user's whole value, a single one included, for every inverter
             assert ge.config_args["export_limit"] == override, (override, ge.config_args["export_limit"])
+            assert not [line for line in ge.log_messages if line.startswith("Warn: GECloud: discovery")], (override, ge.log_messages)
             assert published(ge, "bat0") == 4000
             assert any("keeping your apps.yaml setting" in message for message in ge.log_messages), override
 
         # A configured limit with a site that reports none of its own is left alone quietly, rather
         # than the log telling the user to set the export_limit they have already set
         ge = await configure(make_ge([42], {"limits": {"export": None}}, override=5000))
-        assert ge.config_args["export_limit"] == 5000
+        assert ge.legacy["export_limit"] == 5000
         assert not any("No site grid export limit" in message for message in ge.log_messages), ge.log_messages
 
         # Nothing is wired or published when the site reports no limit, or cannot be read at all
@@ -9097,14 +12070,14 @@ def _test_site_export_limit(my_predbat):
             {"limits": {"export": {"enabled": False, "power": {"watts": 8000, "amps": 34.8}}}},
         ]:
             ge = await configure(make_ge([42], response))
-            assert "export_limit" not in ge.config_args, response
+            assert "export_limit" not in ge.legacy, response
             assert published(ge, "bat0") is None, response
             assert ge.site_calls == [42], response
 
         # An unknown or split site mapping must not pick a site, so no read is made at all
         for sites in [[None], [42, None], [42, 43]]:
             ge = await configure(make_ge(sites, enabled))
-            assert "export_limit" not in ge.config_args, sites
+            assert "export_limit" not in ge.legacy, sites
             assert ge.site_calls == [], sites
 
         # The site id also comes from the datalog when the device does not carry one directly
@@ -9131,20 +12104,20 @@ def _test_site_export_limit(my_predbat):
         ge = await configure(make_ge([42], enabled, storage=storage))
         assert ge.site_calls == [], ge.site_calls
         assert ge.site_export_limit == 8000
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
 
         # Once the cache passes its retention it is re-read, and a failed re-read keeps the cached limit
         storage.age_overrides[("gecloud", "site")] = SITE_MAX_AGE_MINUTES + 1
         ge = await configure(make_ge([42], None, storage=storage))
         assert ge.site_calls == [42], ge.site_calls
         assert ge.site_export_limit == 8000
-        assert ge.config_args["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
+        assert ge.legacy["export_limit"] == ["sensor.predbat_gecloud_bat0_export_limit"]
 
         # A cache belonging to a different site is not applied to this one
         storage.age_overrides.clear()
         ge = await configure(make_ge([43], None, storage=storage))
         assert ge.site_calls == [43], ge.site_calls
-        assert "export_limit" not in ge.config_args
+        assert "export_limit" not in ge.legacy
         assert ge.site_export_limit is None
 
         # Within the retry window a failed read is not repeated on every tick
@@ -9195,8 +12168,9 @@ def _test_inverter_control_setting(my_predbat):
         print("ERROR: GECloudDirect.initialize should default inverter_control to True, got {}".format(default))
         return 1
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
-    if APPS_SCHEMA.get("ge_cloud_inverter_control") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_inverter_control") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_inverter_control as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_inverter_control")))
         return 1
     return 0
@@ -9207,6 +12181,7 @@ def _test_evc_direct_setting(my_predbat):
     import inspect
     from components import COMPONENT_LIST
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["gecloud"]
     if entry["args"].get("evc_direct") != {"required": False, "default": False, "config": "ge_cloud_evc_direct"}:
@@ -9222,7 +12197,7 @@ def _test_evc_direct_setting(my_predbat):
     if default is None or default.default is not False:
         print("ERROR: GECloudDirect.initialize should default evc_direct to False, got {}".format(default))
         return 1
-    if APPS_SCHEMA.get("ge_cloud_evc_direct") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_evc_direct") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_evc_direct as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_evc_direct")))
         return 1
     return 0
@@ -9429,8 +12404,8 @@ def _test_evc_only_not_inverter_source(my_predbat):
     comps.components = {"gecloud": ge_cloud}
     comps.load_error = lambda name: None
     comps.is_alive = lambda name: True
-    if comps.inverter_source_active() or comps.inverter_source_names() or comps.inverter_source_status():
-        print("ERROR: an EV charger only GE Cloud should not be an inverter source, got {} {} {}".format(comps.inverter_source_active(), comps.inverter_source_names(), comps.inverter_source_status()))
+    if comps.inverter_source_active() or comps.inverter_source_names():
+        print("ERROR: an EV charger only GE Cloud should not be an inverter source, got {} {}".format(comps.inverter_source_active(), comps.inverter_source_names()))
         return 1
     GECloudDirect.initialize(ge_cloud, True, "key", False)
     if not comps.inverter_source_active() or comps.inverter_source_names() != ["GivEnergy Cloud Direct"]:
@@ -9510,6 +12485,322 @@ def _test_inverter_control_off_user_writes(my_predbat):
             return 1
         if any("enable_ac_charge is off" in message for message in ge_cloud.log_messages):
             print("ERROR: the AC charge gate should not be re-asserted with inverter control off, got {}".format(ge_cloud.log_messages))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _stale_read_registers():
+    """A device's register list and cached settings for the stale read tests: eco mode (24) and the battery reserve (71)."""
+    register_list = [
+        {"id": 24, "name": "Enable Eco Mode", "validation_rules": ["boolean"], "validation": None},
+        {"id": 71, "name": "Battery Reserve % Limit", "validation_rules": ["between:4,100"], "validation": None},
+    ]
+    settings = {
+        24: {"name": "Enable Eco Mode", "value": False, "validation_rules": ["boolean"], "validation": None},
+        71: {"name": "Battery Reserve % Limit", "value": 5, "validation_rules": ["between:4,100"], "validation": None},
+    }
+    return register_list, settings
+
+
+def _test_read_keeps_write_made_during_read(my_predbat):
+    """A register read that was sent before a write and answered after it must not rewind the cache to the value from before the write"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": datain["value"] == "True"}
+            if setting_id == 24:
+                # The plan thread turns eco on while this read is in flight, as switch_event does...
+                result = await ge_cloud.async_write_inverter_setting("inv1", 24, True)
+                ge_cloud.settings["inv1"][24]["value"] = result["value"]
+                # ...and the read, sent before that write, still answers with the old value
+                return {"value": False}
+            return {"value": 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+        if results[24]["value"] is not True:
+            print("ERROR: a read sent before the eco write must not rewind it, got {}".format(results[24]))
+            return 1
+        if results[71]["value"] != 5:
+            print("ERROR: the reserve read should be kept, got {}".format(results[71]))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_pending_write_latest_wins(my_predbat):
+    """With two writes to one setting in a cycle, a read answered from pending writes returns the newer one"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.pending_writes = {"inv1": [{"setting_id": 71, "value": 60}, {"setting_id": 71, "value": 5}]}
+
+        async def mock_api(*args, **kwargs):
+            raise AssertionError("a setting with a pending write should not be read from the API")
+
+        ge_cloud.async_get_inverter_data = mock_api
+        result = await ge_cloud.async_read_inverter_setting("inv1", 71)
+        if not result or result.get("value") != 5:
+            print("ERROR: expected the newest pending write (5), got {}".format(result))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_failed_read_marks_unconfirmed(my_predbat):
+    """A failed read keeps the cached value but marks the setting unconfirmed; a good read or a good write confirms it again"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        fail = {71}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                return {"value": int(datain["value"])}
+            if setting_id in fail:
+                return {"value": -1, "success": False}
+            return {"value": False if setting_id == 24 else 5}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            # A failed read: the cached 5 is kept, but no longer trusted
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if results[71]["value"] != 5:
+                print("ERROR: a failed read should keep the cached value, got {}".format(results[71]))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: only the failed setting should be unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # A good read confirms it
+            fail.clear()
+            ge_cloud.settings["inv1"] = results
+            results = await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good read should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # So does a good write
+            ge_cloud.unconfirmed_settings["inv1"] = {71}
+            await ge_cloud.async_write_inverter_setting("inv1", 71, 5)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a good write should confirm the setting, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+
+            # The startup pass that skips the reads (first=True) is not a failure
+            ge_cloud.pending_writes = {"inv1": []}
+            await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71}, first=True)
+            if ge_cloud.unconfirmed_settings.get("inv1"):
+                print("ERROR: a read that was never sent should not mark a setting unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_settings(my_predbat):
+    """An unconfirmed control register is written back once with its cached value; one Predbat does not drive is left alone"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        _, settings = _stale_read_registers()
+        settings[99] = {"name": "Some Other Setting", "value": 3, "validation_rules": [], "validation": None}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+        ge_cloud.unconfirmed_settings = {"inv1": {71, 99}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+        published = []
+        response = {"value": 5}
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            written.append((serial, setting_id, datain.get("value") if datain else None))
+            return dict(response)
+
+        async def mock_publish(device, registers, select_key=None):
+            published.append(device)
+
+        ge_cloud.async_get_inverter_data = mock_api
+        ge_cloud.publish_registers = mock_publish
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if written != [("inv1", 71, "5")]:
+            print("ERROR: only the unconfirmed control register should be rewritten, got {}".format(written))
+            return 1
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: nothing should be left unconfirmed after the rewrite, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if published != ["inv1"]:
+            print("ERROR: the rewritten registers should be published once, got {}".format(published))
+            return 1
+        if not any("Rewriting" in message and "71" in message for message in ge_cloud.log_messages):
+            print("ERROR: the rewrite should be logged, got {}".format(ge_cloud.log_messages))
+            return 1
+
+        # A rewrite that fails is tried once only: the next failed read marks it again
+        written.clear()
+        response["value"] = -1
+        ge_cloud.unconfirmed_settings = {"inv1": {71}}
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+        if not written or any(item[1] != 71 for item in written):
+            print("ERROR: the failed rewrite should have been sent for 71, got {}".format(written))
+            return 1
+        sent = len(written)
+        if ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: a failed rewrite should not be retried every cycle, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        if sent > DEVICE_TIMEOUT_ATTEMPTS:
+            print("ERROR: the second call should not rewrite again, got {} calls".format(sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_concurrent_write(my_predbat):
+    """A plan write that lands during the rewrite wins: a register it wrote first is skipped, and one it wrote mid-request keeps the newer value and is marked again"""
+
+    async def test():
+        def plan_write(ge_cloud, key, value):
+            """What a successful number_event() leaves behind: a pending write, the mark cleared and the cache updated"""
+            ge_cloud.pending_writes["inv1"].append({"setting_id": key, "value": value})
+            ge_cloud.unconfirmed_settings["inv1"].discard(key)
+            ge_cloud.settings["inv1"][key]["value"] = value
+
+        for case in ("before", "in_flight"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {24, 71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                # "before": the plan writes 71 while 24 is being rewritten, before the rewrite reaches 71.
+                # "in_flight": the plan writes 71 while the rewrite's own request for 71 is in flight.
+                if (case == "before" and setting_id == 24) or (case == "in_flight" and setting_id == 71):
+                    plan_write(ge_cloud, 71, 81)
+                return {"value": False if setting_id == 24 else 5}
+
+            async def mock_publish(device, registers, select_key=None):
+                pass
+
+            ge_cloud.async_get_inverter_data = mock_api
+            ge_cloud.publish_registers = mock_publish
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                await ge_cloud.rewrite_unconfirmed_settings("inv1")
+
+            if settings[71]["value"] != 81:
+                print("ERROR: {}: the plan's newer write should be kept in the cache, got {}".format(case, settings[71]["value"]))
+                return 1
+            if case == "before":
+                if written != [24]:
+                    print("ERROR: before: a register the plan wrote should not be rewritten, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1"):
+                    print("ERROR: before: nothing should be left unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+            else:
+                if written != [24, 71]:
+                    print("ERROR: in_flight: both registers should have been sent, got {}".format(written))
+                    return 1
+                if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                    print("ERROR: in_flight: the register written mid-rewrite should be marked again, got {}".format(ge_cloud.unconfirmed_settings))
+                    return 1
+                if not any("during its rewrite" in message for message in ge_cloud.log_messages):
+                    print("ERROR: in_flight: the clash should be logged, got {}".format(ge_cloud.log_messages))
+                    return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_unconfirmed_respects_control(my_predbat):
+    """Nothing is rewritten while read only, with inverter control off or while the device is held; the setting stays unconfirmed for later"""
+
+    async def test():
+        for case in ("read_only", "no_control", "held"):
+            ge_cloud = MockGECloudDirect()
+            _, settings = _stale_read_registers()
+            ge_cloud.settings = {"inv1": settings}
+            ge_cloud.pending_writes = {"inv1": []}
+            ge_cloud.unconfirmed_settings = {"inv1": {71}}
+            ge_cloud.control_register_keys = lambda device: {24, 71}
+            if case == "read_only":
+                ge_cloud._read_only = True
+            elif case == "no_control":
+                ge_cloud.inverter_control = False
+            else:
+                ge_cloud.device_hold["inv1"] = {"until": ge_cloud._now_utc_exact + timedelta(minutes=5), "seconds": 300, "code": -2}
+            written = []
+
+            async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+                written.append(setting_id)
+                return {"value": 5}
+
+            ge_cloud.async_get_inverter_data = mock_api
+            await ge_cloud.rewrite_unconfirmed_settings("inv1")
+            if written:
+                print("ERROR: {}: nothing should be written, got {}".format(case, written))
+                return 1
+            if ge_cloud.unconfirmed_settings.get("inv1") != {71}:
+                print("ERROR: {}: the setting should stay unconfirmed, got {}".format(case, ge_cloud.unconfirmed_settings))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_rewrites_unconfirmed(my_predbat):
+    """The next settings cycle after a failed read writes the cached value back"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        _make_run_mocks(ge_cloud)
+        result = await ge_cloud.run(seconds=0, first=True)
+        if not result:
+            print("ERROR: run() should return True")
+            return 1
+
+        _, settings = _stale_read_registers()
+        ge_cloud.settings = {"inv001": settings}
+        ge_cloud.pending_writes = {"inv001": []}
+        ge_cloud.unconfirmed_settings = {"inv001": {71}}
+        ge_cloud.control_register_keys = lambda device: {24, 71}
+        written = []
+
+        async def mock_api(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if endpoint == GE_API_INVERTER_WRITE_SETTING:
+                written.append((serial, setting_id, datain.get("value")))
+                return {"value": 5}
+            return {}
+
+        ge_cloud.async_get_inverter_data = mock_api
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.run(seconds=60, first=False)
+        if written != [("inv001", 71, "5")]:
+            print("ERROR: the next cycle should rewrite the unconfirmed reserve, got {}".format(written))
             return 1
         return 0
 

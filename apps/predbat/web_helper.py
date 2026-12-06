@@ -865,7 +865,7 @@ let pendingChanges = {{}};
 
 // All Home Assistant states for entity dropdown
 const allStates = """
-        + all_states_json
+        + all_states_json.replace("<", "\\u003c")
         + """;
 function showMessage(message, type) {
     const container = document.getElementById('messageContainer');
@@ -1180,8 +1180,8 @@ function populateEntityDropdown(rowId, currentValue, filterText = '') {
         }
 
         option.innerHTML = `
-            <div class="entity-name">${entityId}</div>
-            <div class="entity-value">${entityValue}${unit_of_measurement}</div>
+            <div class="entity-name">${escapeHtml(entityId)}</div>
+            <div class="entity-value">${escapeHtml(entityValue)}${escapeHtml(unit_of_measurement)}</div>
         `;
 
         option.addEventListener('click', () => {
@@ -1399,8 +1399,8 @@ function populateNestedEntityDropdown(rowId, currentValue, filterText = '') {
         }
 
         option.innerHTML = `
-            <div class="entity-name">${entityId}</div>
-            <div class="entity-value">${entityValue}${unit_of_measurement}</div>
+            <div class="entity-name">${escapeHtml(entityId)}</div>
+            <div class="entity-value">${escapeHtml(entityValue)}${escapeHtml(unit_of_measurement)}</div>
         `;
 
         option.addEventListener('click', () => {
@@ -6366,6 +6366,16 @@ def get_plan_css():
         color: #FFFFFF !important;
     }
 
+    /* Keep the plan table's header row in view while scrolling (#6444). The menu bar is
+       position: fixed, so the header sticks just below it: --plan-sticky-top is set from the
+       menu bar's measured height by updatePlanStickyTop(). The z-index lifts the header over
+       the row cells (z-index 1) but keeps it under an open override dropdown's cell (2000). */
+    .plan-table th {
+        position: sticky;
+        top: var(--plan-sticky-top, 65px);
+        z-index: 10;
+    }
+
     /* Timestamp styling for dark mode */
     body.dark-mode #planTimestamp {
         color: #aaaaaa;
@@ -6623,6 +6633,16 @@ def get_plan_css():
     </style>
 
     <script>
+    // Stick the plan table header directly under the fixed menu bar, whatever height it renders at
+    function updatePlanStickyTop() {
+        const menu = document.querySelector('.menu-bar');
+        const height = menu ? Math.ceil(menu.getBoundingClientRect().height) : 0;
+        document.documentElement.style.setProperty('--plan-sticky-top', height + 'px');
+    }
+    updatePlanStickyTop();
+    window.addEventListener('load', updatePlanStickyTop);
+    window.addEventListener('resize', updatePlanStickyTop);
+
     // Function to darken a hex color for dark mode
     function darkenColor(hex, factor = 0.4) {
         // Remove # if present
@@ -7193,7 +7213,8 @@ def get_plan_renderer_js():
             // the History/Yesterday views publish their own copy alongside their own rows.
             const reasonTemplates = jsonData.reason_templates;
 
-            let html = '<table>';
+            // plan-table scopes the sticky header rule in get_plan_css() to this table only
+            let html = '<table class="plan-table">';
             const cellStyle = 'style="padding: 4px;"';
 
             // Short explanations for each plan-table column header, condensed from the full
@@ -9476,6 +9497,7 @@ setTimeout(function() {
 <button class="menu-dropdown-toggle" type="button" data-menu="advanced-menu" onclick="toggleMenuDropdown(event, 'advanced-menu')">Advanced &#9662;</button>
 </div>
 <a href='https://springfall2008.github.io/batpred/'>Docs</a>
+<a href='./ui/'>Try the new interface</a>
 <div class="dark-mode-toggle">
     """
         + THIS_VERSION

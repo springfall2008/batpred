@@ -16,7 +16,7 @@ import tempfile
 import os
 from dateutil import parser
 
-from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, relu_derivative, huber_loss
+from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, huber_loss
 
 
 def test_load_ml(my_predbat=None):
@@ -34,7 +34,7 @@ def test_load_ml(my_predbat=None):
 
     # Registry of all sub-tests
     sub_tests = [
-        ("relu_functions", _test_relu_functions, "ReLU activation and derivative"),
+        ("relu_functions", _test_relu_functions, "ReLU activation"),
         ("huber_loss_functions", _test_huber_loss_functions, "Huber loss computation"),
         ("forward_pass", _test_forward_pass, "Forward pass computation"),
         ("backward_pass", _test_backward_pass, "Backward pass gradient computation"),
@@ -103,17 +103,12 @@ def test_load_ml(my_predbat=None):
 
 
 def _test_relu_functions():
-    """Test ReLU activation and derivative"""
+    """Test ReLU activation"""
     # Test ReLU
     x = np.array([-2, -1, 0, 1, 2])
     expected = np.array([0, 0, 0, 1, 2])
     result = relu(x)
     assert np.allclose(result, expected), f"ReLU output mismatch: {result} vs {expected}"
-
-    # Test ReLU derivative
-    expected_deriv = np.array([0, 0, 0, 1, 1])
-    result_deriv = relu_derivative(x)
-    assert np.allclose(result_deriv, expected_deriv), f"ReLU derivative mismatch: {result_deriv} vs {expected_deriv}"
 
 
 def _test_huber_loss_functions():
@@ -1217,7 +1212,8 @@ def _test_component_retrain_interval():
 
 def _test_component_run_data_merge():
     """Test LoadMLComponent.run() - mocks _fetch_load_data and verifies:
-    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save).
+    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save) and
+       the run still records a success so the component is not reported as failed.
     2. Run 2 (first=False, last_train_time=None): initial training fires because the model
        has never been trained; old keys are shifted before new data is merged.
     3. Run 3 (first=False, model just trained): only a fetch+predict cycle runs (no retrain),
@@ -1331,8 +1327,12 @@ def _test_component_run_data_merge():
         assert component.initial_training_done is False, "initial_training_done should still be False after first run"
         assert save_call_count[0] == 0, f"save_database_history should NOT be called on first run (deferred), called {save_call_count[0]} times"
         assert training_call_count[0] == 0, f"Training should NOT run on first run, ran {training_call_count[0]} times"
+        # Deferring initial training is a healthy state, not a failure: without a success timestamp
+        # components.is_alive() reads the component as dead and the next plan run reports
+        # "component errors: ML Load Forecaster" until training starts a minute later.
+        assert component.last_updated_time() is not None, "Deferred initial training must still record a success so the component reads as alive"
 
-        print("    PASS: Run 1: data populated, training deferred, no save")
+        print("    PASS: Run 1: data populated, training deferred, no save, success recorded")
 
         # ── Advance time by ELAPSED_MINUTES ─────────────────────────────────────
         mock_base.now_utc = mock_base.now_utc + timedelta(minutes=ELAPSED_MINUTES)

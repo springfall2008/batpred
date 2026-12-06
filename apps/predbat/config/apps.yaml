@@ -419,6 +419,7 @@ pred_bat:
   # When enabled it overrides the 'car_charging_planned' feature and predict the car charging based on the intelligent plan (unless octopus intelligent charging is False)
   # This matches either the intelligent slot from the Octopus Plugin or from the Intelligent plugin
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'
+  octopus_intelligent_smart_control: 're:(switch.octopus_energy([0-9a-z_]+|)_intelligent_smart_charge)'
   octopus_ready_time: 're:((select|time).octopus_energy_([0-9a-z_]+|)_intelligent_target_time)'
   octopus_charge_limit: 're:(number.octopus_energy([0-9a-z_]+|)_intelligent_charge_target)'
 
@@ -534,9 +535,10 @@ pred_bat:
 
   # Battery scaling makes the battery smaller (e.g. 0.9) or bigger than its reported
   # If you have an 80% DoD battery that falsely reports it's kwh then set it to 0.8 to report the real figures
-  # One per inverter
-  battery_scaling:
-    - 1.0
+  # One per inverter. Leave it out to let GivTCP discovery size the battery from its reported health
+  # (and a directly connected All-in-One from its usable 13.5kWh)
+  # battery_scaling:
+  #   - 0.8
 
   # Can be used to scale import and export data, used for workarounds
   import_export_scaling: 1.0

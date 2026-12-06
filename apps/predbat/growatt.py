@@ -10,14 +10,19 @@
 
 """Growatt public OAuth OpenAPI component.
 
-The public API supplies telemetry (polled every two minutes, uploaded about every five minutes)
-and UTC charge/discharge time slots. It does
-not expose writable battery SoC limits. Predbat therefore keeps its charge target and export
-floor in Home Assistant. When the latest telemetry reaches the charge target the charge slot
-is kept at 0% power, so the battery holds; when it reaches the export floor the export slot
-is removed. That is deliberately visible in the logs and documentation because it is software
-enforcement, not a limit stored in the inverter. No reserve is claimed: outside a slot the
-inverter's own self-consumption runs to its local minimum, which Predbat cannot hold above.
+The public API supplies telemetry (polled every two minutes, uploaded about every five minutes),
+UTC charge/discharge time slots and a timed charge/discharge command. Charging uses a time slot.
+Exporting uses the timed command: a negative-percentage slot does not export the battery on a
+live SPH, only surplus, while a dischargeCommand with a power exports at that power (see
+GROWATT_SET_TIMED_COMMAND). The command is relative, so it is sent when an export window starts,
+renewed every few minutes until it ends, and stopped when it ends early.
+
+It does not expose writable battery SoC limits. Predbat therefore keeps its charge target and
+export floor in Home Assistant. When the latest telemetry reaches the charge target the charge
+slot is kept at 0% power, so the battery holds; when it reaches the export floor the export
+command is stopped. That is deliberately visible in the logs and documentation because it is
+software enforcement, not a limit stored in the inverter. No reserve is claimed: outside a slot
+the inverter's own self-consumption runs to its local minimum, which Predbat cannot hold above.
 
 The slot table last written, and whether Predbat holds OpenAPI control, are saved through the
 Storage component so a restart neither forgets slots it left on the device nor a release it
@@ -29,12 +34,14 @@ unknown: the next attempt reads first. A table that could not be confirmed is re
 back-off (GROWATT_WRITE_BACKOFF_MAX), skipped as soon as the planned table changes.
 
 The OpenAPI export limit (export_limit) gates exports Predbat commands: a live SPH read
-{"percentage": 0, "exportLimitEnabled": 1} and its export slots only ever covered the house load,
-while the inverter's own schedule still exported to the grid. So before writing a table that
-exports, Predbat raises the export limit to 100% unless it already reads as open, and leaves it
-there while it is in control. The limit is read every GROWATT_TTL_EXPORT_LIMIT minutes and
-published as a sensor; it is not bound to Predbat's export_limit, which would then stop Predbat
-planning the very export that opens it.
+{"percentage": 0, "exportLimitEnabled": 1}, and while it was enabled - at 0% or 100% - no command
+exported the battery. So before the first export command, Predbat disables the export limit
+unless it already reads as disabled, and leaves it disabled while it is in control. The limit is
+read every GROWATT_TTL_EXPORT_LIMIT minutes. Predbat's export_limit is bound to a sensor of the
+limit to plan with: none while Predbat will disable it (binding its 0 W would stop Predbat
+planning the very export that disables it), the inverter's own once it is locked - still
+enabled after GROWATT_EXPORT_OPEN_ATTEMPTS attempts, when Predbat stops trying until the setting
+changes - or while Predbat is not in control.
 """
 
 # cspell:ignore echarge edischarge
@@ -50,6 +57,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
+from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
 from coordinator import inverter_record
 from oauth_mixin import OAuthMixin
@@ -81,8 +89,14 @@ from growatt_const import (
     GROWATT_SET_TIME_SLOTS,
     GROWATT_SET_ENABLE_CONTROL,
     GROWATT_SET_EXPORT_LIMIT,
+    GROWATT_EXPORT_LIMIT_NONE_W,
     GROWATT_EXPORT_LIMIT_OPEN,
+    GROWATT_EXPORT_OPEN_ATTEMPTS,
     GROWATT_EXPORT_OPEN_RETRY,
+    GROWATT_SET_TIMED_COMMAND,
+    GROWATT_STOP_COMMAND,
+    GROWATT_EXPORT_COMMAND_MINUTES,
+    GROWATT_EXPORT_COMMAND_RENEW,
     GROWATT_PERSISTED_TIERS,
     GROWATT_TTL_EXPORT_LIMIT,
     GROWATT_TTL_EXPORT_LIMIT_RETRY,
@@ -92,12 +106,31 @@ from growatt_const import (
     GROWATT_CAPABILITIES,
     clamp_percent,
     dispatch_slot_payload,
+    export_command_payload,
     export_limit_watts,
+    local_window_minutes_left,
     local_window_to_utc_slots,
     normalize_slots,
     parse_dispatch_slots,
     parse_export_limit,
+    parse_timed_command,
 )
+
+GROWATT_ENERGY_COUNTERS = ("load_today", "import_today", "export_today", "pv_today")  # The energy counters a device reports, bound for the site only when every device reports them
+GROWATT_INVERTER_TYPES = ("growattcloud",)  # inverter_type values of a Growatt slot written by hand in apps.yaml
+
+
+def growatt_model_hybrid(model):
+    """The discovery hybrid value a getDeviceInfo model string states: True for an SPH (hybrid), False for an SPA (AC coupled), else None.
+
+    Any other model - MIN, MIC, MOD and the rest are PV-only or name no coupling - says nothing.
+    """
+    model = str(model or "").strip().upper()
+    if model.startswith("SPH"):
+        return True
+    if model.startswith("SPA"):
+        return False
+    return None
 
 
 class GrowattAPI(ComponentBase, OAuthMixin):
@@ -105,6 +138,12 @@ class GrowattAPI(ComponentBase, OAuthMixin):
 
     api_debug = True
     WRITE_AND_POLL_SLEEP = GROWATT_DISPATCH_INTERVAL
+
+    # Discovery opt-in state, as class defaults so a test double that skips initialize() still has them
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
+    automatic_options_sent = None  # The allow_automatic_config() options last sent, so a change is sent again
 
     def _token_needs_refresh(self):
         """Refresh ten minutes before expiry, not OAuthMixin's generic two hours.
@@ -182,6 +221,20 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         # Serials whose last export limit read failed, so the next read is due sooner even when a
         # setting from an earlier read is still known
         self.export_limit_read_failed = set()
+        # Consecutive attempts to disable the export limit the device read back as still enabled,
+        # and the serials whose limit is taken as locked after GROWATT_EXPORT_OPEN_ATTEMPTS of them:
+        # Predbat no longer tries to disable it, and plans within it (see export_limit_plan_w)
+        self.export_open_failures = {}
+        self.export_limit_locked = set()
+        # The timed export command each device is running, as confirmed by read-back:
+        # {"percentage": 1-100, "until": wall-clock epoch it runs out}. Persisted, so a restart
+        # neither re-sends a running command nor forgets one it must stop.
+        self.export_command = {}
+        # Consecutive export commands (or stops) that could not be confirmed, and (the command's
+        # key, the monotonic time before which that same command is not tried again): a device
+        # refusing them is not sent several requests a minute for the whole window.
+        self.export_failures = {}
+        self.export_retry_at = {}
         self._state_restored = False
         self._tier_refreshed = {}
         self._write_lock = asyncio.Lock()
@@ -444,11 +497,29 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             return None
         return export_limit_watts(setting[0], setting[1], self.inverter_limit(sn))
 
+    def export_limit_plan_w(self, sn):
+        """The export limit in W Predbat plans with, published as the export_limit sensor it is bound to.
+
+        The device's own limit while it holds: when it is locked (Predbat could not disable it), or
+        Predbat is not in control (read-only, or control off), so nothing will change it. Otherwise
+        GROWATT_EXPORT_LIMIT_NONE_W: the limit is disabled, unknown or unusable, or Predbat will
+        disable it before the export - binding the 0 W of a live SPH's limit would stop that export
+        being planned at all.
+        """
+        watts = self.export_limit_w(sn)
+        if watts is None:
+            return GROWATT_EXPORT_LIMIT_NONE_W
+        in_control = self.control_enable and not self._is_read_only()
+        if in_control and sn not in self.export_limit_locked:
+            return GROWATT_EXPORT_LIMIT_NONE_W
+        return watts
+
     async def refresh_export_limit(self, sn):
         """Read the inverter's OpenAPI export limit and log it when it changes.
 
-        A setting found closed again - set back in the Growatt app, say - is opened by the next
-        apply_schedule() that exports.
+        A setting found enabled again - set back in the Growatt app, say - is disabled by the next
+        export command. A setting that has changed since the last read clears a lock (see
+        GROWATT_EXPORT_OPEN_ATTEMPTS), so the next export tries to disable it again.
 
         Shares the dispatch pacing, so it waits for the next run when a write has just gone out,
         and retries a busy device as the slot reads do. A failed read - before or after the first
@@ -472,6 +543,10 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         self.export_limit_read_failed.discard(sn)
         previous = self.export_limit_setting.get(sn)
         self.export_limit_setting[sn] = setting
+        if setting != previous and (sn in self.export_limit_locked or sn in self.export_open_failures):
+            self.export_limit_locked.discard(sn)
+            self.export_open_failures.pop(sn, None)
+            self.log("Info: Growatt {} export limit has changed since Predbat could not disable it; it will try again before the next export".format(sn))
         await self.save_state()
         if setting != previous:
             enabled, percent = setting
@@ -479,9 +554,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             if not enabled:
                 self.log("Info: Growatt {} export limit is disabled".format(sn))
             elif watts is not None:
-                self.log("Info: Growatt {} export limit is enabled at {:g}% ({} W){}".format(sn, percent, watts, "" if self._export_limit_is_open(sn) else "; Predbat raises it to 100% before an export while it is in control"))
+                self.log("Info: Growatt {} export limit is enabled at {:g}% ({} W); Predbat disables it before an export while it is in control".format(sn, percent, watts))
             else:
-                self.log("Info: Growatt {} export limit is enabled at {:g}%; Predbat raises it to 100% before an export while it is in control".format(sn, percent))
+                self.log("Info: Growatt {} export limit is enabled at {:g}%; Predbat disables it before an export while it is in control".format(sn, percent))
         return True
 
     def _export_limit_due(self, sn):
@@ -491,22 +566,26 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         return self.tier_expired("export_limit:{}".format(sn), ttl)
 
     def _export_limit_is_open(self, sn):
-        """True when the export limit is known not to hold back an export: disabled, or enabled at 100%."""
-        setting = self.export_limit_setting.get(sn)
-        return setting is not None and (not setting[0] or setting[1] >= 100)
+        """True when the export limit is known not to hold back an export: disabled.
 
-    def _export_limit_needs_opening(self, sn, slots):
-        """True when slots export and the export limit is not known to be open, outside a failed attempt's back-off."""
-        if not any(slot.get("percentage", 0) < 0 for slot in slots) or self._export_limit_is_open(sn):
+        Enabled at 100% is not open: a live SPH with {"exportLimitEnabled": 1, "percentage": 100}
+        exported nothing from a timed discharge command that exported at full power once disabled.
+        """
+        setting = self.export_limit_setting.get(sn)
+        return setting is not None and not setting[0]
+
+    def _export_limit_needs_opening(self, sn, exporting):
+        """True when an export is wanted and the export limit is not known to be open or locked, outside a failed attempt's back-off."""
+        if not exporting or self._export_limit_is_open(sn) or sn in self.export_limit_locked:
             return False
         return self.tier_expired("export_open:{}".format(sn), GROWATT_EXPORT_OPEN_RETRY)
 
     async def _open_export_limit(self, sn):
-        """Raise the export limit to 100%, confirmed by read-back; called with the write lock held.
+        """Disable the export limit, confirmed by read-back; called with the write lock held.
 
-        It is left at 100%: Predbat's own export_limit, not the inverter's, caps what it plans. A
+        It is left disabled: Predbat's own export_limit, not the inverter's, caps what it plans. A
         change that cannot be confirmed is retried after GROWATT_EXPORT_OPEN_RETRY minutes, and the
-        export slot is written anyway, so the battery at least covers the house load.
+        export command is sent anyway, so the battery at least covers the house load.
         """
         previous = self.export_limit_setting.get(sn)
         if previous is None:
@@ -526,17 +605,42 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             self.export_limit_read_failed.discard(sn)
             if self._export_limit_is_open(sn):
                 return True
-        target = (int(GROWATT_EXPORT_LIMIT_OPEN["exportLimitEnabled"]) == 1, float(GROWATT_EXPORT_LIMIT_OPEN["percentage"]))
-        ok = await self.write_verified(sn, GROWATT_SET_EXPORT_LIMIT, dict(GROWATT_EXPORT_LIMIT_OPEN), lambda data: parse_export_limit(data) == target)
+        held = {}
+
+        def disabled(data):
+            """True when the read-back shows the limit disabled; a disabled limit's percentage means nothing, so it is not compared."""
+            setting = parse_export_limit(data)
+            if setting is None or setting[0]:
+                return False
+            held["setting"] = setting
+            return True
+
+        ok = await self.write_verified(sn, GROWATT_SET_EXPORT_LIMIT, dict(GROWATT_EXPORT_LIMIT_OPEN), disabled)
         if not ok:
             self.mark_refreshed("export_open:{}".format(sn))
             # A device that dropped enable_control refuses this too: re-claim it on the retry
             self.control_enabled.discard(sn)
-            self.log("Warn: Growatt {} could not confirm the export limit was raised to 100% ({}), retrying in {} minutes; until then an export may only cover the house load".format(sn, self.last_write_outcome, GROWATT_EXPORT_OPEN_RETRY))
+            if self.last_write_outcome == GROWATT_WRITE_MISMATCH:
+                # The device answered, still enabled: evidence it is locked, unlike a failed read
+                self.export_open_failures[sn] = self.export_open_failures.get(sn, 0) + 1
+            if self.export_open_failures.get(sn, 0) >= GROWATT_EXPORT_OPEN_ATTEMPTS:
+                self.export_limit_locked.add(sn)
+                self.log(
+                    "Warn: Growatt {} export limit stayed enabled at {:g}% after {} attempts to disable it, so it looks locked (by the installer, say); Predbat now plans exports within it and stops trying, until the setting changes".format(
+                        sn, previous[1], GROWATT_EXPORT_OPEN_ATTEMPTS
+                    )
+                )
+            else:
+                self.log("Warn: Growatt {} could not confirm the export limit was disabled ({}), retrying in {} minutes; until then an export may only cover the house load".format(sn, self.last_write_outcome, GROWATT_EXPORT_OPEN_RETRY))
             return False
-        self.export_limit_setting[sn] = target
+        self.export_open_failures.pop(sn, None)
+        self.export_limit_setting[sn] = held["setting"]
         self.export_limit_read_failed.discard(sn)
-        self.log("Info: Growatt {} export limit raised from {} to 100% before exporting; it is left at 100% while Predbat is in control".format(sn, "unknown" if previous is None else ("disabled" if not previous[0] else "{:g}%".format(previous[1]))))
+        self.log(
+            "Warn: Growatt {} export limit disabled before exporting (it was {}); it is left disabled while Predbat is in control. If your grid connection has an export cap, set export_limit in apps.yaml".format(
+                sn, "unknown" if previous is None else "enabled at {:g}%".format(previous[1])
+            )
+        )
         return True
 
     def battery_rate_max(self, sn):
@@ -581,16 +685,24 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             ):
                 if value > 0:
                     self.dashboard_item(self._sensor_name(sn, leaf), state=round(value, 3), attributes={"unit_of_measurement": unit, "friendly_name": "Growatt {} {}".format(sn, leaf.replace("_", " ").title())}, app="growatt")
-            # Published even at 0 W, which is a real limit: no export at all
-            export_w = self.export_limit_w(sn)
-            if export_w is not None:
-                enabled, percent = self.export_limit_setting[sn]
-                self.dashboard_item(
-                    self._sensor_name(sn, "export_limit"),
-                    state=export_w,
-                    attributes={"unit_of_measurement": "W", "device_class": "power", "percentage": percent, "friendly_name": "Growatt {} Export Limit".format(sn), "icon": "mdi:transmission-tower-export"},
-                    app="growatt",
-                )
+            # The limit Predbat plans with, which export_limit is bound to (export_limit_plan_w),
+            # always published; the device's own setting is in the attributes
+            setting = self.export_limit_setting.get(sn)
+            self.dashboard_item(
+                self._sensor_name(sn, "export_limit"),
+                state=self.export_limit_plan_w(sn),
+                attributes={
+                    "unit_of_measurement": "W",
+                    "device_class": "power",
+                    "enabled": None if setting is None else bool(setting[0]),
+                    "percentage": None if setting is None else setting[1],
+                    "device_limit_w": self.export_limit_w(sn),
+                    "locked": sn in self.export_limit_locked,
+                    "friendly_name": "Growatt {} Export Limit".format(sn),
+                    "icon": "mdi:transmission-tower-export",
+                },
+                app="growatt",
+            )
             detail = self.device_detail.get(sn, {})
             # The inverter's own SoC floors (getDeviceInfo, read-only through the OpenAPI).
             # dischargeCutOffSOC is the floor for forced export, not a reserve: a live SPH reading
@@ -606,47 +718,229 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                     self.dashboard_item(self._sensor_name(sn, leaf), state=detail[field], attributes={"friendly_name": "Growatt {} {}".format(sn, leaf.replace("_", " ").title())}, app="growatt")
 
     async def automatic_config(self):
+        """Hand the Growatt devices to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        Growatt writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what each
+        device's record names into an inverter slot after any configured by hand. growatt_automatic_ignore_pv leaves
+        pv_today and pv_power to apps.yaml, and an export_limit apps.yaml gives is kept, as before. The records bind an
+        energy counter only when every device reports it, and a rating per device: a device that reports none falls back
+        to the user's value at its slot. The previous configuration's Info line about an unknown battery size is logged
+        once, on opting in.
+
+        Returns True once opted in, so run() asks only once; a device found later is configured from that later report.
+        False with no device yet (not an error, as before), or with no coordinator (a bare base), with one Warn. Never raises.
+        """
+        if not self.automatic or not self.device_list:
+            return False
+        options = self._automatic_options()
+        if self.allow_automatic_config(**options):
+            self.automatic_options_sent = options
+            self._legacy_bindings(log=self.log)
+            self.log("Growatt: discovery configures the inverters from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Growatt: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _automatic_options(self):
+        """The options Growatt opts in to the discovery coordinator with, as allow_automatic_config() keywords.
+
+        skip_settings holds pv_today and pv_power under growatt_automatic_ignore_pv, and every energy counter not every
+        device reports: the records bind such a counter for no device, and a skipped setting is left as args hold it -
+        the user's own value, or the counter last bound for every device while one poll omits it - where an unbound
+        summed setting would otherwise be cleared and leave Predbat with no load data.
+        """
+        skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
+        complete = self._counters_every_device_reports()
+        skip |= {leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf not in complete}
+        return {"skip_settings": self._skip_order(skip), "keep_user_settings": ("export_limit",)}
+
+    @staticmethod
+    def _skip_order(skip):
+        """skip_settings as a tuple in one fixed order (pv_today, pv_power, then the energy counters), so equal sets compare equal."""
+        order = ["pv_today", "pv_power"] + [leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf != "pv_today"]
+        return tuple(setting for setting in order if setting in skip)
+
+    def _refresh_automatic_options(self, before_report=False):
+        """Once opted in, send the coordinator new options when they have changed (an energy counter joining or leaving skip_settings).
+
+        run() calls it twice around refresh_discovery(). Before the report (before_report) it only adds skips: a
+        report that stops binding a counter never reaches the coordinator before the counter is skipped. After the
+        report it sends the options as they are, so a skip is removed only once the report that binds the counter
+        again is filed: removed first, Coordinator.allow_automatic() would run a pass on the previous report, which
+        binds the counter for no device, and delete the total in between.
+        """
+        if self.automatic_options_sent is None:
+            return
+        options = self._automatic_options()
+        if before_report:
+            options = dict(options, skip_settings=self._skip_order(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))
+        if options != self.automatic_options_sent:
+            if self.allow_automatic_config(**options):
+                self.automatic_options_sent = options
+
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, one entry per device in device_list order.
+
+        Pure: it writes nothing. {} with no device. An energy counter is bound only when every device reports it, and a
+        rating only when every device reports one above zero; export_limit is included (the previous configuration bound
+        it with overwrite=False, so an apps.yaml value won). With log (a callable) it logs the line the previous
+        automatic_config() logged for a device with no battery size.
+        """
+        log = log if callable(log) else (lambda message: None)
         devices = list(self.device_list)
         if not devices:
-            return
-        self.set_arg_auto("inverter_type", ["GrowattCloud" for _ in devices])
-        self.set_arg_auto("num_inverters", len(devices))
+            return {}
+        bindings = {"inverter_type": ["GrowattCloud" for _ in devices], "num_inverters": len(devices)}
         for arg, leaf in (("soc_percent", "soc"), ("battery_power", "battery_power"), ("grid_power", "grid_power"), ("load_power", "load_power")):
-            self.set_arg_auto(arg, [self._sensor_name(sn, leaf) for sn in devices])
+            bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
         if not self.automatic_ignore_pv:
-            self.set_arg_auto("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
         for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg_auto(flag, [False for _ in devices])
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
+            bindings[flag] = [False for _ in devices]
+        for leaf in self._counters_every_device_reports():
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
-            if all(leaf in self.device_energy.get(sn, {}) for sn in devices):
-                self.set_arg_auto(leaf, [self._sensor_name(sn, leaf) for sn in devices])
-        # A rating is bound only when every device reports it. A live SPH reports batteryCapacity 0
-        # (top level and batteryList alike), so soc_max is then left unset and Predbat estimates
-        # the battery size from charge history (battery_scaling_auto / find_battery_size).
+            bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
+        # A rating is bound only when every device reports it. A live SPH reports batteryCapacity 0 (top level and
+        # batteryList alike), so soc_max is then left unset and Predbat estimates the battery size from charge history
         for arg, leaf, getter in (("soc_max", "battery_capacity", self.battery_capacity), ("inverter_limit", "inverter_limit", self.inverter_limit), ("battery_rate_max", "battery_rate_max", self.battery_rate_max)):
             if all(getter(sn) > 0 for sn in devices):
-                self.set_arg_auto(arg, [self._sensor_name(sn, leaf) for sn in devices])
+                bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
             elif arg == "soc_max":
-                self.log("Info: Growatt does not report a battery capacity for {}; soc_max is left unset so Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
-        # export_limit is not bound to the inverter's export limit: Predbat raises that to 100%
-        # before an export, so binding it would stop the export being planned at all. A site whose
-        # grid connection is capped sets export_limit in apps.yaml.
+                log("Info: Growatt does not report a battery capacity for {}; its soc_max is your apps.yaml value if you set one, otherwise Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
+        # export_limit is bound to the limit Predbat plans with (export_limit_plan_w); an export_limit in apps.yaml wins
+        bindings["export_limit"] = [self._sensor_name(sn, "export_limit") for sn in devices]
+        # No reserve is bound: GrowattCloud does not claim has_reserve_soc, so inverter.py gives it a Predbat-owned reserve entity
+        for arg, domain, leaf in (
+            ("charge_start_time", "select", "battery_schedule_charge_start_time"),
+            ("charge_end_time", "select", "battery_schedule_charge_end_time"),
+            ("charge_limit", "number", "battery_schedule_charge_soc"),
+            ("charge_rate", "number", "battery_schedule_charge_power"),
+            ("scheduled_charge_enable", "switch", "battery_schedule_charge_enable"),
+            ("discharge_start_time", "select", "battery_schedule_export_start_time"),
+            ("discharge_end_time", "select", "battery_schedule_export_end_time"),
+            ("discharge_target_soc", "number", "battery_schedule_export_soc"),
+            ("discharge_rate", "number", "battery_schedule_export_power"),
+            ("scheduled_discharge_enable", "switch", "battery_schedule_export_enable"),
+            ("schedule_write_button", "switch", "battery_schedule_charge_write"),
+        ):
+            bindings[arg] = [self._control_name(domain, sn, leaf) for sn in devices]
+        return bindings
 
-        # No reserve is bound: GrowattCloud does not claim has_reserve_soc, so inverter.py gives
-        # it a Predbat-owned reserve entity instead (see INVERTER_DEF["GrowattCloud"]).
-        self.set_arg_auto("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg_auto("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg_auto("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg_auto("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg_auto("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg_auto("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg_auto("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg_auto("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg_auto("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg_auto("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+    def _counters_every_device_reports(self):
+        """The energy counters (load_today, import_today, export_today, pv_today) every device in device_list reports, in that order.
+
+        The records and the previous configuration both bind a counter only when every device has it: the coordinator sums
+        the devices' counters, so one bound for some devices only would be a partial total that under-counts the site.
+        """
+        devices = list(self.device_list)
+        return [leaf for leaf in GROWATT_ENERGY_COUNTERS if devices and all(leaf in self.device_energy.get(sn, {}) for sn in devices)]
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave Growatt's devices; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th device in device_list, found in discovery_slot_map() by its device_id (slots, the coordinator's per-record
+        list, is accepted for the interface and not needed); a device with no slot, when not on standby, is one Warn.
+        Per-device settings are compared at that slot, invert flags as bools; num_inverters not at all, as
+        hand-configured slots now keep their place. export_limit is the user's where apps.yaml gives that slot a value
+        (one Info line), as the previous configuration bound it with overwrite=False. A summed setting is compared by
+        content: each entity the legacy list counts must be in the live list, once. A slot configured by hand as
+        GrowattCloud is a Warn (_check_manual_growatt_slots()). With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Growatt: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_growatt_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as GrowattCloud beside the Growatt devices discovery configures.
+
+        A hand-written slot whose entities name a device's serial is taken over by discovery (bindings._matches()), so a
+        slot still here names none: it may still be the same inverter under other entities, and if it is, it is counted
+        twice and driven twice and needs removing from apps.yaml; the previous automatic configuration overwrote it.
+        Keep this warning when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in GROWATT_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Growatt: inverter slot {} is configured by hand as {} beside the Growatt inverters discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, sn in enumerate(self.device_list):
+            device_id = "growatt:{}".format(sn)
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: Growatt: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(sn))
+        if slots:
+            self._check_manual_growatt_slots(warnings, set(slot_of.values()), args)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Growatt: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Growatt: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+                continue
+            for index, slot in sorted(slots.items()):
+                expected = slot_value(value, index)
+                actual = slot_value(live, slot)
+                if setting == "export_limit":
+                    user_value = self.apps_yaml_value(setting)
+                    # A single value is the user's for every inverter, kept whole as overwrite=False kept it
+                    user = user_value if user_value is not None and not isinstance(user_value, (list, tuple)) else slot_value(user_value, slot)
+                    if user is not None:
+                        self._log_check_once("Info: Growatt: export_limit[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(slot, user))
+                        continue
+                if setting in INVERT_SETTINGS:
+                    expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                if actual != expected:
+                    self._warn_check(warnings, "Warn: Growatt: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Growatt: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     @staticmethod
     def _empty_schedule():
@@ -820,40 +1114,64 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             self._charge_hold.discard(sn)
         return at_target
 
+    def _now_local(self):
+        """Return the current local time, as a method so tests can fix the clock."""
+        return datetime.now(self.local_tz)
+
+    def _gate_open(self, sn, direction, window, what):
+        """Apply the software SoC gate to one window, logging when it closes or reopens; True when the window may run."""
+        reason = self._gate_reason(sn, direction, window)
+        gate_key = (sn, direction)
+        if reason:
+            if self._soc_gate_state.get(gate_key) != reason:
+                self.log("Info: Growatt {} withholding {} {} because {}. The public API has no writable SoC limit, so Predbat enforces this from telemetry, which Growatt updates about every five minutes.".format(sn, direction, what, reason))
+            self._soc_gate_state[gate_key] = reason
+            return False
+        if gate_key in self._soc_gate_state:
+            self.log("Info: Growatt {} restoring {} {} after its software SoC gate cleared".format(sn, direction, what))
+            self._soc_gate_state.pop(gate_key, None)
+        return True
+
     def build_time_slots(self, sn, schedule):
-        """Build Growatt's UTC slot array, applying software SoC gates."""
-        slots = []
+        """Build Growatt's UTC slot array for the charge window, applying the software SoC gate.
+
+        Exports are not slots: a negative-percentage slot does not export the battery (see
+        GROWATT_SET_TIMED_COMMAND), so they go out as a timed command, see export_command_target().
+        """
         rate_max = self.battery_rate_max(sn)
         if rate_max <= 0:
             self.log("Warn: Growatt {} has no battery power rating, so no control slots can be built".format(sn))
             return []
-        now_local = datetime.now(self.local_tz)
-        for direction, sign in (("charge", 1), ("export", -1)):
-            window = schedule.get(direction, {})
-            if not window.get("enable"):
-                if direction == "charge":
-                    self._charge_hold.discard(sn)
-                continue
-            reason = self._gate_reason(sn, direction, window)
-            gate_key = (sn, direction)
-            if reason:
-                if self._soc_gate_state.get(gate_key) != reason:
-                    self.log("Info: Growatt {} withholding {} slot because {}. The public API has no writable SoC limit, so Predbat enforces this from telemetry, which Growatt updates about every five minutes.".format(sn, direction, reason))
-                self._soc_gate_state[gate_key] = reason
-                if direction == "charge":
-                    self._charge_hold.discard(sn)
-                continue
-            if gate_key in self._soc_gate_state:
-                self.log("Info: Growatt {} restoring {} slot after its software SoC gate cleared".format(sn, direction))
-                self._soc_gate_state.pop(gate_key, None)
-            percentage = sign * clamp_percent(self._as_float(window.get("power"), 0) / rate_max * 100.0)
-            # At the charge target the slot is kept, at 0% power, so the battery holds and the
-            # house runs from the grid - as the plan expects - instead of self-consumption
-            # draining it in the gap a removed slot would leave.
-            if direction == "charge" and self._charge_at_target(sn, window):
-                percentage = 0
-            slots.extend(local_window_to_utc_slots(window.get("start"), window.get("end"), percentage, now_local))
-        return normalize_slots(slots)[:16]
+        window = schedule.get("charge", {})
+        if not window.get("enable") or not self._gate_open(sn, "charge", window, "slot"):
+            self._charge_hold.discard(sn)
+            return []
+        percentage = clamp_percent(self._as_float(window.get("power"), 0) / rate_max * 100.0)
+        # At the charge target the slot is kept, at 0% power, so the battery holds and the
+        # house runs from the grid - as the plan expects - instead of self-consumption
+        # draining it in the gap a removed slot would leave.
+        if self._charge_at_target(sn, window):
+            percentage = 0
+        return normalize_slots(local_window_to_utc_slots(window.get("start"), window.get("end"), percentage, self._now_local()))[:16]
+
+    def export_command_target(self, sn, schedule):
+        """Return (percentage, minutes_left) for the export the device should be running now, or None.
+
+        An export runs while its window is enabled, the local time is inside it, and the software
+        SoC gate (export floor, inverter dischargeCutOffSOC, stale telemetry) allows it. The
+        percentage is the window's power as a share of the battery rating, at least 1%.
+        """
+        window = (schedule or {}).get("export", {})
+        if not window.get("enable"):
+            return None
+        rate_max = self.battery_rate_max(sn)
+        if rate_max <= 0:
+            return None
+        minutes_left = local_window_minutes_left(window.get("start"), window.get("end"), self._now_local())
+        if minutes_left <= 0 or not self._gate_open(sn, "export", window, "command"):
+            return None
+        percentage = max(1, clamp_percent(self._as_float(window.get("power"), 0) / rate_max * 100.0))
+        return percentage, minutes_left
 
     @staticmethod
     def request_id():
@@ -985,6 +1303,138 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         return await self.write_verified(sn, GROWATT_SET_ENABLE_CONTROL, value, lambda data: data == value)
 
     async def apply_schedule(self, sn, force=False):
+        """Bring the device in line with the schedule: the charge slot table, then the export command.
+
+        Returns True only when both are in place (or needed nothing).
+        """
+        table_ok = await self._apply_slot_table(sn, force=force)
+        export_ok = await self.apply_export_command(sn)
+        return table_ok and export_ok
+
+    async def _claim_control(self, sn):
+        """Set enable_control 1 unless it is already confirmed; called with the write lock held. True once it is."""
+        if sn in self.control_enabled:
+            return True
+        if not await self.set_control_verified(sn, GROWATT_CONTROL_ON):
+            return False
+        self.control_enabled.add(sn)
+        self.control_claimed.add(sn)
+        return True
+
+    def _export_command_due(self, sn, target):
+        """True when the device's export command must change: start, renew, re-power or stop it."""
+        running = self.export_command.get(sn)
+        if running is not None and running.get("until", 0) <= time.time():
+            # It has run out on its own; nothing to stop
+            self.export_command.pop(sn, None)
+            running = None
+        if target is None:
+            return running is not None
+        if running is None or running.get("percentage") != target[0]:
+            return True
+        # Renew before it runs out, unless the window ends first anyway
+        left = running["until"] - time.time()
+        return left <= GROWATT_EXPORT_COMMAND_RENEW * 60 and target[1] * 60 > left
+
+    @staticmethod
+    def _export_key(target):
+        """What an export back-off is keyed on: the command's power, or None for a stop."""
+        return None if target is None else target[0]
+
+    def _export_backing_off(self, sn, target):
+        """True while the same export command (or stop) that last failed is waiting out its back-off; a changed one never waits."""
+        retry = self.export_retry_at.get(sn)
+        if retry is None or retry[0] != self._export_key(target):
+            return False
+        return time.monotonic() < retry[1]
+
+    def _note_export_failure(self, sn, target):
+        """Count an unconfirmed export command (or stop) and schedule its retry: 1, 2, 4, 8, then GROWATT_WRITE_BACKOFF_MAX minutes."""
+        failures = self.export_failures.get(sn, 0) + 1
+        self.export_failures[sn] = failures
+        minutes = min(GROWATT_WRITE_BACKOFF_MAX, 2 ** (failures - 1))
+        self.export_retry_at[sn] = (self._export_key(target), time.monotonic() + minutes * 60)
+        return minutes
+
+    def _clear_export_failure(self, sn):
+        """Forget the export command back-off once a command (or stop) is confirmed."""
+        self.export_failures.pop(sn, None)
+        self.export_retry_at.pop(sn, None)
+
+    async def _send_timed_command(self, sn, value, active):
+        """Send a timed charge/discharge command and confirm it by read-back; called with the write lock held."""
+
+        def matches(data):
+            """True when the read-back shows this command running, or (for a stop) none running."""
+            parsed = parse_timed_command(data)
+            if parsed is None:
+                return False
+            if not active:
+                return not parsed[0]
+            return parsed[0] and parsed[1] == value["duration"] and abs(parsed[2]) == value["percentage"]
+
+        return await self.write_verified(sn, GROWATT_SET_TIMED_COMMAND, value, matches)
+
+    async def apply_export_command(self, sn):
+        """Start, renew or stop the timed export command the schedule calls for now.
+
+        An export window is sent as a GROWATT_EXPORT_COMMAND_MINUTES-minute dischargeCommand at the
+        window's power (shorter when the window ends sooner), renewed GROWATT_EXPORT_COMMAND_RENEW
+        minutes before it runs out, and stopped with GROWATT_STOP_COMMAND when the window ends early
+        or its SoC gate closes. Before the first command the export limit is disabled, as an enabled
+        one stops the battery exporting (see GROWATT_EXPORT_LIMIT_OPEN). A command (or stop) that cannot be
+        confirmed is retried after a back-off that doubles with each consecutive failure, as the
+        table's does, unless the command wanted changes; it runs out on its own regardless.
+        """
+        if not self.control_enable or self._is_read_only():
+            return False
+        target = self.export_command_target(sn, self.local_schedule.get(sn))
+        open_export = self._export_limit_needs_opening(sn, target is not None)
+        if not self._export_command_due(sn, target) and not open_export:
+            return True
+        if self._export_backing_off(sn, target):
+            return False
+        async with self._write_lock:
+            if not await self._claim_control(sn):
+                minutes = self._note_export_failure(sn, target)
+                self.log("Warn: Growatt {} could not confirm enable_control 1 for the export command ({}), retrying in {} minute(s)".format(sn, self.last_api_error or self.last_write_outcome, minutes))
+                await self.save_state()
+                return False
+            if open_export:
+                await self._open_export_limit(sn)
+            if not self._export_command_due(sn, target):
+                await self.save_state()
+                return True
+            if target is None:
+                ok = await self._send_timed_command(sn, dict(GROWATT_STOP_COMMAND), active=False)
+                if ok:
+                    self.export_command.pop(sn, None)
+                    self._clear_export_failure(sn)
+                    self.log("Info: Growatt {} export command stopped, confirmed by read-back".format(sn))
+                else:
+                    minutes = self._note_export_failure(sn, target)
+                    self.log("Warn: Growatt {} export command stop not confirmed ({}), retrying in {} minute(s); it runs out on its own within {} minutes".format(sn, self.last_write_outcome, minutes, GROWATT_EXPORT_COMMAND_MINUTES))
+            else:
+                percentage, minutes_left = target
+                minutes = max(1, min(GROWATT_EXPORT_COMMAND_MINUTES, minutes_left))
+                value = export_command_payload(minutes, percentage)
+                ok = await self._send_timed_command(sn, value, active=True)
+                if ok:
+                    self.export_command[sn] = {"percentage": percentage, "until": time.time() + minutes * 60}
+                    self.control_claimed.add(sn)
+                    self._clear_export_failure(sn)
+                    self.log("Info: Growatt {} export command sent: discharge at {}% for {} minute(s), confirmed by read-back".format(sn, percentage, minutes))
+                else:
+                    # What the device runs is unknown: the next run sends it again
+                    self.export_command.pop(sn, None)
+                    if self.last_write_outcome == GROWATT_WRITE_MISMATCH:
+                        self.control_enabled.discard(sn)
+                    minutes = self._note_export_failure(sn, target)
+                    self.log("Warn: Growatt {} export command not confirmed ({}), retrying in {} minute(s)".format(sn, self.last_write_outcome, minutes))
+        await self.save_state()
+        return ok
+
+    async def _apply_slot_table(self, sn, force=False):
         """Write one complete slot table, with change detection and endpoint pacing.
 
         The write is skipped only when the table matches the one the device is known to hold.
@@ -1003,10 +1453,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             return False
         slots = self.build_time_slots(sn, schedule)
         unchanged = not force and sn in self.applied_slots and normalize_slots(self.applied_slots[sn]) == slots
-        open_export = self._export_limit_needs_opening(sn, slots)
-        if unchanged and not open_export:
+        if unchanged:
             return True
-        if not unchanged and not force and self._write_backing_off(sn, slots):
+        if not force and self._write_backing_off(sn, slots):
             return False
 
         async with self._write_lock:
@@ -1014,29 +1463,15 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             if wait > 0:
                 self.log("Info: Growatt {} schedule update deferred for {:.1f}s by the documented dispatch rate limit".format(sn, wait))
                 return False
-            confirmed = not unchanged and self.unverified_slots.get(sn) == slots and await self._confirm_unverified(sn, slots)
-            write_table = not unchanged and not confirmed
-            # Control first: a device at enable_control 0 refuses the export limit and the table
-            # alike, and does not act on a table it holds. So it is claimed whenever it is not
-            # confirmed - including when the read-back shows an earlier write applied after all.
-            if sn not in self.control_enabled:
-                if not await self.set_control_verified(sn, GROWATT_CONTROL_ON):
-                    if write_table or confirmed:
-                        minutes = self._note_write_failure(sn, slots)
-                    else:
-                        self.mark_refreshed("export_open:{}".format(sn))
-                        minutes = GROWATT_EXPORT_OPEN_RETRY
-                    self.log("Warn: Growatt {} could not confirm enable_control 1 ({}), retrying in {} minute(s)".format(sn, self.last_api_error or self.last_write_outcome, minutes))
-                    await self.save_state()
-                    return False
-                self.control_enabled.add(sn)
-                self.control_claimed.add(sn)
-            if open_export:
-                await self._open_export_limit(sn)
-            if unchanged:
-                # The table is already on the device; only the export limit needed opening
+            confirmed = self.unverified_slots.get(sn) == slots and await self._confirm_unverified(sn, slots)
+            # Control first: a device at enable_control 0 refuses the table, and does not act on
+            # one it holds. So it is claimed whenever it is not confirmed - including when the
+            # read-back shows an earlier write applied after all.
+            if not await self._claim_control(sn):
+                minutes = self._note_write_failure(sn, slots)
+                self.log("Warn: Growatt {} could not confirm enable_control 1 ({}), retrying in {} minute(s)".format(sn, self.last_api_error or self.last_write_outcome, minutes))
                 await self.save_state()
-                return True
+                return False
             ok = confirmed or await self.write_slots_verified(sn, slots)
             if ok:
                 self.applied_slots[sn] = list(slots)
@@ -1045,7 +1480,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 # Predbat's table is live again, so an earlier failed release's back-off no longer
                 # applies: the next read-only run must release straight away
                 self._tier_refreshed.pop("release:{}".format(sn), None)
-                self.log("Info: Growatt wrote {} UTC charge/discharge slot(s) for {}, confirmed by read-back".format(len(slots), sn))
+                self.log("Info: Growatt wrote {} UTC charge slot(s) for {}, confirmed by read-back".format(len(slots), sn))
             else:
                 # What the device holds is now unknown, so the known table is dropped
                 self.applied_slots.pop(sn, None)
@@ -1106,8 +1541,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         still holds OpenAPI control of. The release clears the slot table, confirmed by read-back:
         enable_control 0 is not sent, as a live SPH refused slot commands while it was 0 and
         reverted to 1 by itself within minutes, so it neither releases nor stays released. With no
-        slots the inverter follows its own settings. Paced like any dispatch; a release that cannot
-        be confirmed is retried after GROWATT_RELEASE_RETRY minutes rather than every run.
+        slots the inverter follows its own settings. A running export command is stopped first, as it
+        outlives enable_control 0 and the slot table alike. Paced like any dispatch; a release that
+        cannot be confirmed is retried after GROWATT_RELEASE_RETRY minutes rather than every run.
         """
         if sn not in self.control_claimed:
             return True
@@ -1116,6 +1552,15 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         async with self._write_lock:
             if self._pacing_wait(sn) > 0:
                 return False
+            running = self.export_command.get(sn)
+            if running is not None and running.get("until", 0) > time.time():
+                if not await self._send_timed_command(sn, dict(GROWATT_STOP_COMMAND), active=False):
+                    self.mark_refreshed("release:{}".format(sn))
+                    self.log("Warn: Growatt {} could not confirm its export command was stopped to release control ({}), retrying in {} minutes".format(sn, self.last_write_outcome, GROWATT_RELEASE_RETRY))
+                    await self.save_state()
+                    return False
+                self.log("Info: Growatt {} export command stopped to release control".format(sn))
+            self.export_command.pop(sn, None)
             ok = await self.write_slots_verified(sn, [])
         if not ok:
             self.mark_refreshed("release:{}".format(sn))
@@ -1135,8 +1580,8 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         """Persist the control state a restart must not forget.
 
         The known slot tables and who holds control; whether enable_control is confirmed; a table
-        whose write is unconfirmed and any write back-off; the export limit last read; the charge
-        hold; and the release, export-limit and export-limit-raise clocks. Without them a restart
+        whose write is unconfirmed and any write back-off; the export limit last read; the running
+        export command; the export limit's failed disables and lock; the charge hold; and the release, export-limit and export-limit-raise clocks. Without them a restart
         would write the export limit blind, re-send enable_control, and restart every back-off.
         The back-off deadline is monotonic, so it is saved as wall-clock time, and time spent
         restarting counts towards it.
@@ -1156,6 +1601,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             "write_retry_until": {sn: time.time() + max(0.0, at - now) for sn, at in self.write_retry_at.items()},
             "export_limit_setting": {sn: [bool(enabled), percent] for sn, (enabled, percent) in self.export_limit_setting.items()},
             "export_limit_read_failed": sorted(self.export_limit_read_failed),
+            "export_open_failures": self.export_open_failures,
+            "export_limit_locked": sorted(self.export_limit_locked),
+            "export_command": self.export_command,
             "charge_hold": sorted(self._charge_hold),
             "tiers": {tier: at for tier, at in self._tier_refreshed.items() if tier.split(":")[0] in GROWATT_PERSISTED_TIERS},
         }
@@ -1200,6 +1648,10 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         self.control_claimed |= as_serials(data.get("control_claimed"))
         self.control_enabled |= as_serials(data.get("control_enabled"))
         self.export_limit_read_failed |= as_serials(data.get("export_limit_read_failed"))
+        self.export_limit_locked |= as_serials(data.get("export_limit_locked"))
+        for sn, failures in as_dict(data.get("export_open_failures")).items():
+            if sn not in self.export_open_failures and isinstance(failures, int) and not isinstance(failures, bool) and failures > 0:
+                self.export_open_failures[str(sn)] = failures
         self._charge_hold |= as_serials(data.get("charge_hold"))
         for name, target in (("unverified_slots", self.unverified_slots), ("failed_slots", self.failed_slots)):
             for sn, slots in as_dict(data.get(name)).items():
@@ -1219,6 +1671,13 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 percent = self._as_float(setting[1], None)
                 if percent is not None and percent == percent:
                     self.export_limit_setting[str(sn)] = (bool(setting[0]), percent)
+        for sn, command in as_dict(data.get("export_command")).items():
+            if sn in self.export_command or not isinstance(command, dict):
+                continue
+            percentage = self._as_float(command.get("percentage"), None)
+            until = self._as_float(command.get("until"), None)
+            if percentage is not None and until is not None and percentage == percentage and until == until:
+                self.export_command[str(sn)] = {"percentage": int(percentage), "until": until}
         for tier, at in as_dict(data.get("tiers")).items():
             if isinstance(tier, str) and tier.split(":")[0] in GROWATT_PERSISTED_TIERS and tier not in self._tier_refreshed:
                 stamp = self._as_float(at, None)
@@ -1233,7 +1692,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         except Exception as error:
             self.log("Warn: Growatt schedule apply failed for {}: {}".format(sn, error))
 
-    def _discovery_entities(self, sn):
+    def _discovery_entities(self, sn, counters):
         entities = {
             "soc_percent": {"entity_id": self._sensor_name(sn, "soc"), "access": "r", "unit": "%"},
             "battery_power": {"entity_id": self._sensor_name(sn, "battery_power"), "access": "r", "unit": "W"},
@@ -1252,21 +1711,30 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             "scheduled_discharge_enable": {"entity_id": self._control_name("switch", sn, "battery_schedule_export_enable"), "access": "rw", "domain": "switch"},
             "schedule_write_button": {"entity_id": self._control_name("switch", sn, "battery_schedule_charge_write"), "access": "rw", "domain": "switch"},
         }
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
-            if leaf in self.device_energy.get(sn, {}):
-                entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
+        # counters: the energy counters every device reports (_counters_every_device_reports()); one only some devices report
+        # is left out of every record, so the coordinator never sums a partial total
+        for leaf in counters:
+            entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
         if self.battery_capacity(sn) > 0:
             entities["soc_max"] = {"entity_id": self._sensor_name(sn, "battery_capacity"), "access": "r", "unit": "kWh"}
         if self.inverter_limit(sn) > 0:
             entities["inverter_limit"] = {"entity_id": self._sensor_name(sn, "inverter_limit"), "access": "r", "unit": "W"}
         if self.battery_rate_max(sn) > 0:
             entities["battery_rate_max"] = {"entity_id": self._sensor_name(sn, "battery_rate_max"), "access": "r", "unit": "W"}
+        entities["export_limit"] = {"entity_id": self._sensor_name(sn, "export_limit"), "access": "r", "unit": "W"}
         return entities
 
     def build_discovery(self):
+        """Describe the authorised Growatt battery inverters for the discovery catalogue, or None before any is found.
+
+        hybrid comes from getDeviceInfo's model (growatt_model_hybrid()): True for SPH, False for SPA, left out
+        otherwise. The model is static device info, refreshed on the static tier and kept through a failed
+        refresh, so the value does not move between polls. The discovery coordinator sets inverter_hybrid from it.
+        """
         if not self.device_list:
             return None
         inverters = []
+        counters = self._counters_every_device_reports()
         for sn in self.device_list:
             detail = self.device_detail.get(sn, {})
             ratings = {}
@@ -1280,15 +1748,17 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             inverters.append(
                 inverter_record(
                     "growatt:{}".format(sn),
+                    connection="cloud",
                     inverter_type="GrowattCloud",
                     control=self.control_enable,
                     composition="direct",
+                    hybrid=growatt_model_hybrid(detail.get("model")),
                     functions=["solar", "battery"],
                     capabilities=dict(GROWATT_CAPABILITIES),
                     hardware_ids={"serial": sn},
                     info=info,
                     ratings=ratings,
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, counters),
                 )
             )
         return {"automatic": self.automatic, "inverters": inverters}
@@ -1338,12 +1808,17 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 self.log("Warn: Growatt control update failed for {}: {}".format(sn, error))
             await self.publish_schedule_settings_ha(sn)
         await self.publish_data()
+        # A counter one device stopped reporting is skipped before the report stops binding it, and one every device
+        # reports again stops being skipped only after the report that binds it is filed
+        self._refresh_automatic_options(before_report=True)
         self.refresh_discovery()
+        self._refresh_automatic_options()
         if first and not live_ok:
             self.log("Warn: Growatt first telemetry poll returned nothing, deferring startup")
             return False
-        if first and self.automatic:
-            await self.automatic_config()
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery coordinator
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
         self.update_success_timestamp()
         return True
 
@@ -1455,13 +1930,13 @@ GROWATT_CLI_SAMPLE_SECONDS = 60
 
 
 def _build_cli_client(key=None, auth_method="oauth", token_expires_at=None, token_hash=None, inverter_sn=None, base_url=None, battery_rate_max=None, user_id=None, supabase_url=None, supabase_key=None, trace=True):
-    """Construct a GrowattAPI on a MockBase for a standalone run, with control off.
+    """Construct a GrowattAPI on a MockBase with a real discovery coordinator for a standalone run, with control off.
 
     supabase_url/supabase_key go into the environment, where OAuthMixin's refresh reads them;
     user_id goes into the base args, where it reads the instance id. Control stays off so run()
     and the reconcile loop never write: the write tests below write directly, after asking.
     """
-    from mock_base import MockBase
+    from mock_base import CoordinatorHarness, MockBase
 
     if supabase_url:
         os.environ["SUPABASE_URL"] = supabase_url
@@ -1473,7 +1948,12 @@ def _build_cli_client(key=None, auth_method="oauth", token_expires_at=None, toke
         kwargs["base_url"] = base_url
     if battery_rate_max:
         kwargs["battery_rate_max"] = battery_rate_max
-    client = GrowattAPI(MockBase(user_id=user_id), **kwargs)
+    # A real discovery coordinator: Growatt configures the inverters only through it
+    base = MockBase(user_id=user_id)
+    harness = CoordinatorHarness(base)
+    client = GrowattAPI(base, **kwargs)
+    client.component_name = "growatt"
+    harness.register("growatt", client)
     client.api_debug = trace
     return client
 
