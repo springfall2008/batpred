@@ -427,6 +427,16 @@ def _backdate_storage_meta(storage_backend, module, filename, hours_ago):
         json.dump(meta, f)
 
 
+def _set_storage_created(storage_backend, module, filename, created):
+    """Set the created timestamp in a storage meta file to an exact time, so a test can check how a stale copy is dated."""
+    meta_path = storage_backend._meta_path(module, filename)
+    with open(meta_path, "r") as f:
+        meta = json.load(f)
+    meta["created"] = created.isoformat()
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
+
+
 def test_cache_get_url_stale(my_predbat):
     """
     Test cache_get_url when cached data is older than max_age - should re-fetch and return fresh data.
@@ -6707,6 +6717,145 @@ def test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_p
     return failed
 
 
+def test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat):
+    """
+    A forecast download that fails and falls back to an expired cached copy must not refresh the
+    component's success stamp, and health_message() must name the failing source (#6551). A valid
+    cache hit (no download needed) and a fresh download must both still count as success.
+    """
+    print("  - test_fetch_pv_forecast_stale_cache_is_not_success")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        solar.forecast_solar = [{"latitude": 51.5, "longitude": -0.1, "declination": 30, "azimuth": 0, "kwp": 3.0, "efficiency": 0.9}]
+        forecast_response = {
+            "result": {"watts": {"2025-06-15T12:00:00+0000": 500, "2025-06-15T12:30:00+0000": 600}},
+            "message": {"info": {"time": "2025-06-15T11:30:00+0000"}},
+        }
+        pv_today = f"sensor.{test_api.mock_base.prefix}_pv_today"
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            # 1. Fresh download - a success
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a fresh download must stamp success with no health message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+            forecast_urls = [r["url"] for r in test_api.request_log if "forecast.solar" in r["url"]]
+            if not forecast_urls:
+                print("ERROR: expected a Forecast.Solar download")
+                return True
+
+            # 2. Valid cache hit, download now failing - still a success, as nothing needed downloading
+            test_api.mock_responses.clear()
+            solar.last_success_timestamp = None
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp is None or solar.health_message() is not None:
+                print(f"ERROR: a valid cache hit must count as success, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+            # 3. Cache expired and the download fails - stale data still feeds the plan, but no success stamp.
+            # The valid cache hit above advanced the success stamp without downloading anything, so the
+            # message must date the cached copy itself (Sat 07:12:30 UTC = 08:12 BST), not that stamp.
+            for url in set(forecast_urls):
+                _set_storage_created(solar.storage, "solar", solar.solar_cache_key(url, {}), datetime(2025, 6, 14, 7, 12, 30, tzinfo=timezone.utc))
+            stamp_from_cache_hit = solar.last_success_timestamp
+            test_api.dashboard_items.clear()
+            run_async(solar.fetch_pv_forecast())
+            if pv_today not in test_api.dashboard_items:
+                print("ERROR: the stale cached forecast must still be published")
+                failed = True
+            if solar.last_success_timestamp != stamp_from_cache_hit:
+                print(f"ERROR: a stale cache fallback must not stamp success, got {solar.last_success_timestamp}")
+                failed = True
+            message = solar.health_message()
+            if message != "Forecast.Solar forecast not refreshed since Sat 08:12, using cached data":
+                print(f"ERROR: unexpected health message {message}")
+                failed = True
+
+            # 4. Download recovers - success again and the message clears
+            old_stamp = datetime(2025, 6, 15, 7, 12, 0, tzinfo=timezone.utc)
+            solar.last_success_timestamp = old_stamp
+            test_api.set_mock_response("forecast.solar", forecast_response, 200)
+            run_async(solar.fetch_pv_forecast())
+            if solar.last_success_timestamp == old_stamp or solar.health_message() is not None:
+                print(f"ERROR: a recovered download must stamp success and clear the message, got {solar.last_success_timestamp} / {solar.health_message()}")
+                failed = True
+
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_note_stale_forecast_sources(my_predbat):
+    """
+    A stale fallback in cache_get_url() names each forecast source once, with the download time of its
+    oldest cached copy, tells the Open-Meteo ensemble apart, and ignores URLs that are not a forecast:
+    the postcode lookup and the Solcast site list (#6551).
+    """
+    print("  - test_note_stale_forecast_sources")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        # (url, when its cached copy was downloaded), in call order; every download fails (no mock response)
+        cached = [
+            ("https://api.postcodes.io/postcodes/SW1A1AA", datetime(2025, 6, 15, 1, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.solcast.com.au/rooftop_sites", datetime(2025, 6, 15, 1, 0, 30, tzinfo=timezone.utc)),
+            ("https://ensemble-api.open-meteo.com/v1/ensemble?latitude=1", datetime(2025, 6, 15, 4, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.open-meteo.com/v1/forecast?latitude=1", datetime(2025, 6, 15, 6, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.open-meteo.com/v1/forecast?latitude=2", datetime(2025, 6, 15, 5, 0, 30, tzinfo=timezone.utc)),
+            ("https://api.solcast.com.au/rooftop_sites/abc/forecasts", datetime(2025, 6, 15, 3, 0, 30, tzinfo=timezone.utc)),
+        ]
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            for url, created in cached:
+                hash_key = solar.solar_cache_key(url, {})
+                run_async(solar.storage.save("solar", hash_key, {"cached": url}, format="json", expiry=datetime.now(timezone.utc) + timedelta(days=7)))
+                _set_storage_created(solar.storage, "solar", hash_key, created)
+                if run_async(solar.cache_get_url(url, {}, max_age=60)) != {"cached": url}:
+                    print(f"ERROR: expected the stale cached copy of {url} to be served")
+                    failed = True
+
+        if list(solar.stale_forecast_sources) != ["Open-Meteo ensemble", "Open-Meteo", "Solcast"]:
+            print(f"ERROR: unexpected stale sources {solar.stale_forecast_sources}")
+            failed = True
+        # Times are BST; Open-Meteo keeps its older copy (05:00 UTC) although it was served second
+        message = solar.health_message()
+        expected = "Open-Meteo ensemble forecast not refreshed since Sun 05:00 and Open-Meteo forecast not refreshed since Sun 06:00 and Solcast forecast not refreshed since Sun 04:00, using cached data"
+        if message != expected:
+            print(f"ERROR: unexpected health message {message}")
+            failed = True
+
+        # A cached copy of unknown age still names the source, and a later dated copy supplies the time
+        solar.stale_forecast_sources = {}
+        solar.note_stale_forecast("Forecast.Solar", None)
+        if solar.health_message() != "Forecast.Solar forecast not refreshed, using cached data":
+            print(f"ERROR: unexpected health message for an undated copy {solar.health_message()}")
+            failed = True
+        solar.note_stale_forecast("Forecast.Solar", datetime(2025, 6, 15, 2, 0, 30, tzinfo=timezone.utc))
+        solar.note_stale_forecast("Forecast.Solar", None)
+        if solar.health_message() != "Forecast.Solar forecast not refreshed since Sun 03:00, using cached data":
+            print(f"ERROR: unexpected health message once dated {solar.health_message()}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
 def test_discovered_sites_append_only_and_deduplicated(my_predbat):
     """
     self.discovered_sites accumulates across repeated site-fetch cycles without duplicating an
@@ -7197,6 +7346,8 @@ def run_solcast_tests(my_predbat):
     failed |= test_build_discovery_no_active_marker_before_first_successful_fetch(my_predbat)
     failed |= test_fetch_pv_forecast_sets_active_forecast_source_only_on_success(my_predbat)
     failed |= test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_primary(my_predbat)
+    failed |= test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat)
+    failed |= test_note_stale_forecast_sources(my_predbat)
     failed |= test_discovered_sites_append_only_and_deduplicated(my_predbat)
     failed |= test_refresh_discovery_skips_repeat_calls_when_unchanged(my_predbat)
     failed |= test_refresh_discovery_failure_contained_and_retried(my_predbat)
