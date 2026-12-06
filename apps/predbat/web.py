@@ -846,29 +846,62 @@ class WebInterface(ComponentBase):
         self.registered_pages[page_id] = page
         self.log(f"Registered plugin page: {title} ({route_path})")
 
-    async def html_plugin_page(self, request, page):
-        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+    async def plugin_page_fragment(self, request, page):
+        """Call a plugin page handler and check its result is an HTML fragment.
+
+        Returns (fragment, None) on success, or (None, response) when the handler's own non-200
+        response should be passed through or its result breaks the fragment contract. Shared by
+        the classic page shell and the modern interface's fragment API so both enforce one contract.
+        """
         result = await page["handler"](request)
 
         if isinstance(result, web.Response):
             if result.status != 200:
-                return result
+                return None, result
             if result.content_type != "text/html":
-                return web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
+                return None, web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
             fragment = result.text
         elif isinstance(result, str):
             fragment = result
         else:
-            return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
+            return None, web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
 
         lowered = fragment.lower()
         if re.search(r"<!doctype\b|<\s*(?:html|head|body)\b", lowered):
-            return web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+            return None, web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+
+        return fragment, None
+
+    async def html_plugin_page(self, request, page):
+        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
 
         return web.Response(
             text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
+
+    async def html_api_plugin_page(self, request):
+        """Return a plugin page's bare HTML fragment for the modern interface to place in its own shell.
+
+        The page is chosen by ?id=<page_id>; the whole request, query string included, is passed to the
+        plugin's handler, so a plugin page reads its own query parameters the same way in either interface.
+        """
+        page = self.registered_pages.get(request.query.get("id", ""))
+        if page is None:
+            return web.Response(status=404, text="Plugin page not found")
+
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
+
+        return web.Response(text=fragment, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    def plugin_page_summaries(self):
+        """Return the registered plugin pages for the modern navigation, without their handlers."""
+        return [{"id": page["id"], "title": page["title"], "icon": page["icon"]} for page in self.registered_pages.values()]
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -3043,6 +3076,7 @@ chart.render();
                 "read_only": read_only,
                 "active": predbat_active,
                 "chat_enabled": self.chat_enabled(),
+                "plugin_pages": self.plugin_page_summaries(),
                 "load_ml_enabled": bool(self.base.get_arg("load_ml_enable", False)),
                 "predheat_enabled": bool(getattr(self.base, "predheat", None) and self.base.get_arg("predheat_enable", False)),
                 # Configuration health
@@ -3977,6 +4011,9 @@ chart.render();
         app.router.add_get("/ui/", self.html_modern_ui)
         for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
+        # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
+        app.router.add_get("/ui/plugin", self.html_modern_ui)
+        app.router.add_get("/api/plugin_page", self.html_api_plugin_page)
         app.router.add_get("/ui/{filename:predbat_ui[^/]*}", self.html_modern_ui_asset)
 
     async def html_modern_ui_redirect(self, request):

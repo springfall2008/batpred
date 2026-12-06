@@ -26,6 +26,7 @@ import {
   faKey,
   faList,
   faMicrochip,
+  faPuzzlePiece,
   faRightLeft,
   faScroll,
   faSitemap,
@@ -43,6 +44,7 @@ import {
 } from '@fortawesome/free-brands-svg-icons'
 
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
+import type { PluginPageSummary } from '../types/status'
 
 import batLogoLight from '../assets/bat_logo_light.png'
 import batLogoDark from '../assets/bat_logo_dark.png'
@@ -61,6 +63,7 @@ type AppNavigationProps = {
   batteryStale?: boolean
   socBoundaries: { low: number; medium: number }
   chatEnabled: boolean
+  pluginPages?: PluginPageSummary[]
 
   version: string
 }
@@ -211,6 +214,31 @@ const navigationGroups: NavigationGroup[] = [
 
 const horizontalShortcuts = navigationGroups[0].items.slice(0, 3)
 
+/*
+ * Pages registered by plugins, as a group placed before Support.
+ *
+ * A plugin page is served at ./plugin?id=<page_id> rather than under its
+ * classic /plugin/<path>, so it stays one level under /ui/ like every other
+ * page. Plugin icons are Material Design Icons names, which this interface
+ * does not load, so every plugin page shares one icon.
+ */
+function withPluginPages(groups: NavigationGroup[], pluginPages: PluginPageSummary[]): NavigationGroup[] {
+  if (pluginPages.length === 0) {
+    return groups
+  }
+
+  const plugins: NavigationGroup = {
+    label: 'Plugins',
+    items: pluginPages.map((page) => ({
+      label: page.title,
+      href: './plugin?id=' + encodeURIComponent(page.id),
+      icon: faPuzzlePiece
+    }))
+  }
+
+  return [...groups.slice(0, -1), plugins, ...groups.slice(-1)]
+}
+
 function getBatteryIcon(soc: number) {
   if (soc >= 88) {
     return faBatteryFull
@@ -241,6 +269,7 @@ export default function AppNavigation({
   batteryStale = false,
   socBoundaries,
   chatEnabled,
+  pluginPages = [],
   version
 }: AppNavigationProps) {
   /*
@@ -330,6 +359,8 @@ export default function AppNavigation({
 
   const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
   const currentPage = new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
+  const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
 
   return (
@@ -478,7 +509,7 @@ export default function AppNavigation({
             })}
           </div>
 
-          {navigationGroups.map((group) => (
+          {groups.map((group) => (
             <details
               className="navigation-group"
               key={group.label}
@@ -489,7 +520,7 @@ export default function AppNavigation({
 
               <div className="navigation-group-items">
                 {group.items.filter((item) => item.label !== 'Chat' || chatEnabled).map((item) => {
-                  const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`)
+                  const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`) || item.href === currentPluginHref
 
                   return (
                     <a

@@ -92,3 +92,26 @@ numbers, underscores or hyphens. The optional `icon` is a Material Design
 Icons name without the `mdi-` prefix. Omit it for a text-only menu entry.
 
 A plugin may call `register_page()` more than once to add multiple screens.
+
+### Plugin pages in the modern web interface
+
+Registered pages also appear under **Plugins** in the modern web interface
+(`/ui/`), with no extra code in the plugin. There, a page is shown at
+`/ui/plugin?id=<page_id>` inside the modern interface's own navigation, and
+its fragment is fetched from `/api/plugin_page?id=<page_id>`. The same handler
+serves both interfaces and the same fragment rules apply.
+
+- **Query parameters** are passed through to the handler, so
+  `request.query` works the same way in both interfaces. The modern interface
+  also adds its own `id` parameter.
+- **Scripts** in the fragment are run in document order, as on the classic page.
+- **Relative URLs:** `/plugin/<path>` with a single-segment path and
+  `/ui/plugin` both sit one level below Predbat's root, so a link such as
+  `../api/example_page` reaches the same endpoint from either page. Avoid
+  multi-segment page paths if the fragment uses relative links.
+- **Styling:** the modern interface does not load the classic stylesheet or the
+  Material Design Icons font. The menu shows a generic plugin icon, and a
+  fragment that relies on classic CSS classes or `mdi` icons should bring its
+  own styles. For dark mode the classic page sets `body.dark-mode`, while the
+  modern interface sets `data-theme="dark"` on `<html>` and provides theme
+  variables such as `--color-text`, `--color-surface` and `--color-border`.
