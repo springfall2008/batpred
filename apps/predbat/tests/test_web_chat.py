@@ -79,6 +79,11 @@ def _make_web(my_predbat, agent=None):
     interface.default_page = "./dash"
     interface.chat_page = WebChat(interface)
     interface.chat_page.agent_override = agent
+    if hasattr(agent, "__dict__"):
+        # Stands in for the component's first run(), which loads the conversation index; until
+        # then the conversation routes answer 503 (see test_unknown_conversation_waits_for_the_index_to_load).
+        # A bare object() sentinel has no attributes to set and never reaches those routes.
+        agent.index_loaded = True
     return interface
 
 
@@ -3661,6 +3666,7 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
         """An agent on one provider, holding a conversation whose model was chosen on another."""
 
         active = None
+        index_loaded = True
         active_provider = "ollama"
         system_context = ""
 
@@ -4249,6 +4255,57 @@ def test_own_message_is_shown_without_waiting_for_the_server_echo(my_predbat):
     return failed
 
 
+def test_unknown_conversation_waits_for_the_index_to_load(my_predbat):
+    """Before the conversation index has loaded, a conversation the store cannot find is 503, not 404.
+
+    The web server is up (phase 0) before the chat component's first run() loads the index, so a
+    page opened during boot would otherwise be told its saved conversation is unknown - and the page
+    forgets an unknown conversation. 503 is the answer the page keeps the id on and retries later.
+    """
+    failed = False
+    print("**** Testing chat routes answer 503, not 404, until the conversation index has loaded ****")
+
+    class BootingAgent:
+        """An agent whose store has nothing in it yet because load_index() has not run."""
+
+        index_loaded = False
+        active = None
+
+        def submit_turn(self, conversation, message):
+            """Fail the test - nothing should reach the agent for an unchecked conversation."""
+            raise AssertionError("submit_turn ran for a conversation the store does not know")
+
+        class store:
+            """A store with an empty index."""
+
+            @staticmethod
+            def get_meta(cid):
+                """Know nothing, as an unloaded index does."""
+                return None
+
+    agent = BootingAgent()
+    page = _make_web(my_predbat, agent=agent).chat_page
+    agent.index_loaded = False
+
+    calls = {
+        "history": lambda: page.html_chat_history(FakeRequest(query={"conversation": "aaaabbbbccccdddd"})),
+        "send": lambda: page.html_chat_send(FakeRequest(body={"conversation": "aaaabbbbccccdddd", "message": "hello"})),
+    }
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 503:
+            print("ERROR: {} before the index loaded returned {}, expected 503: {}".format(name, response.status, response.text))
+            failed = True
+
+    agent.index_loaded = True
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 404 or "Unknown conversation" not in response.text:
+            print("ERROR: {} after the index loaded returned {} {}, expected 404 Unknown conversation".format(name, response.status, response.text))
+            failed = True
+    return failed
+
+
 def _extract_function_source(script, name):
     """Return a top-level JS function's full source, signature included, or None if it is absent."""
     match = re.search(r"function\s+{}\s*\(".format(re.escape(name)), script)
@@ -4306,6 +4363,14 @@ function bubble() { pendingUserBubble = { remove: function () { removed += 1; } 
     doSend('gone', 'hello');
     await settle();
     out.send_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), created: created, removed: removed };
+
+    open('left');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('left', 'moved on');
+    state.conversation = 'other';
+    await settle();
+    out.send_unknown_after_switch = { conversation: state.conversation, created: created, removed: removed };
 
     open('fresh');
     created = []; removed = 0; bubble();
@@ -4366,6 +4431,7 @@ def test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat):
         "history_unknown": {"conversation": None, "stored": None, "transcript": ""},
         "history_not_configured": {"conversation": "kept", "stored": "kept"},
         "send_unknown": {"conversation": None, "stored": None, "created": ["hello"], "removed": 1},
+        "send_unknown_after_switch": {"conversation": "other", "created": [], "removed": 1},
         "send_unknown_fresh": {"created": [], "removed": 1},
     }
     for case, want in expected.items():
@@ -4454,4 +4520,5 @@ def run_web_chat_tests(my_predbat):
     failed |= test_provider_selector_sits_in_the_footer_beside_the_model_picker(my_predbat)
     failed |= test_nothing_is_revealed_by_clearing_an_inline_display(my_predbat)
     failed |= test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat)
+    failed |= test_unknown_conversation_waits_for_the_index_to_load(my_predbat)
     return failed

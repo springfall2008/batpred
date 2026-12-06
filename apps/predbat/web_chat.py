@@ -115,7 +115,15 @@ class WebChat:
             return None, web.json_response({"error": "The chat component is still starting"}, status=503)
 
     def _conversation_or_404(self, agent, conversation_id):
-        """Return a conversation's metadata, or a 404 response to return instead."""
+        """Return a conversation's metadata, or a 404 response to return instead.
+
+        Until the component's first run() has loaded the conversation index the store knows
+        nothing, yet the web server (phase 0) is already serving the page. A 404 then would tell
+        the page its saved conversation is gone, and the page forgets an unknown conversation, so
+        that window answers 503 instead - the reply the page keeps the id on.
+        """
+        if not agent.index_loaded:
+            return None, web.json_response({"error": "The chat component is still starting"}, status=503)
         meta = agent.store.get_meta(conversation_id) if conversation_id else None
         if meta is None:
             return None, web.json_response({"error": "Unknown conversation"}, status=404)
@@ -3890,10 +3898,10 @@ function isUnknownConversation(response) {
 // new one. Kept, a stale id is restored on every visit and every send to it is refused with a 404 -
 // the message flashes up and is taken straight back down, with nothing on screen to say why. Only
 // acts when id is still the one being viewed, so a late reply for a conversation the user has
-// already left cannot clear the one they are now in.
+// already left cannot clear the one they are now in. Returns whether it acted.
 function forgetConversation(id) {
     if (!id || id !== state.conversation) {
-        return;
+        return false;
     }
     state.conversation = null;
     try {
@@ -3909,6 +3917,7 @@ function forgetConversation(id) {
         state.source.close();
         state.source = null;
     }
+    return true;
 }
 
 function loadConversationData(id) {
@@ -4229,10 +4238,11 @@ function doSend(conversationId, text, fresh) {
                 pendingUserBubble.remove();
                 pendingUserBubble = null;
             }
-            if (error && error.unknownConversation && !fresh) {
+            if (error && error.unknownConversation && !fresh && forgetConversation(conversationId)) {
                 // The conversation is gone from the server, so send the message into a new one
-                // rather than dropping what the user just typed.
-                forgetConversation(conversationId);
+                // rather than dropping what the user just typed. Only while the page is still on
+                // it: a reply arriving after the user moved to another conversation (or after a
+                // second quick send already restarted this one) must not pull them out of it.
                 createAndSend(text);
                 return;
             }
