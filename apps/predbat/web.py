@@ -238,6 +238,10 @@ def _apps_schema_case_insensitive(word):
 # which get_arg() resolves first. Accept those words and their opposites; other text is most likely a typo.
 APPS_SCHEMA_BOOLEAN_TEXT = "^(?:{}|[a-z_]+\\.[a-z0-9_{{}}]+)$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "yes", "no", "enable", "enabled", "disable", "disabled", "connected", "disconnected"]))
 
+# A CONFIG_ITEMS switch set in apps.yaml becomes the item's default, which the config loader reads as on only
+# for "on", "true" or "enable" and as off for any other text: so accept those and their opposites alone.
+APPS_SCHEMA_SWITCH_TEXT = "^(?:{})$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "enable", "disable"]))
+
 
 def _apps_schema_value(spec):
     """Convert one Predbat validation spec to JSON Schema."""
@@ -542,7 +546,7 @@ def build_apps_json_schema():
             "description": "Prefix added to every Home Assistant entity Predbat creates. Change it only when running multiple instances; use lowercase letters, numbers and underscores.",
         },
         "timezone": {"type": "string", "default": "Europe/London", "description": "IANA timezone used to align tariffs, forecasts and plan times, for example Europe/London."},
-        "template": {"type": "boolean", "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
+        "template": {**_apps_schema_value({"type": "boolean"}), "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
         "grid_power": {
             **_apps_schema_value({"type": "sensor|sensor_list"}),
             "description": "Live grid power entity or list of entities, normally in watts. Predbat uses the sign to distinguish import from export and sums multiple meters.",
@@ -616,7 +620,7 @@ def build_apps_json_schema():
             if value_schema is None:
                 item_type = item.get("type")
                 if item_type == "switch":
-                    value_schema = {"type": "boolean"}
+                    value_schema = {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_SWITCH_TEXT}
                 elif item_type == "input_number":
                     value_schema = {"type": "number"}
                 elif item_type == "select":

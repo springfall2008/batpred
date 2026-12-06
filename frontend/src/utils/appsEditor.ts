@@ -109,12 +109,14 @@ export function createAppsYamlLinter() {
       return validate(view).map(diagnostic => {
         const key = blockKeys.get(`${diagnostic.from}:${diagnostic.to}`)
         if (key) diagnostic = { ...diagnostic, ...key }
-        // A boolean setting's text pattern (APPS_SCHEMA_BOOLEAN_TEXT in web.py) is unreadable in a message.
-        const text = /should match `\^\(\?:\[oO\]\[nN\].*but received `(.*)`$/s.exec(diagnostic.message)
+        // A boolean setting's text pattern (APPS_SCHEMA_BOOLEAN_TEXT or, for a config switch, the narrower
+        // APPS_SCHEMA_SWITCH_TEXT in web.py) is unreadable in a message.
+        const text = /should match `(\^\(\?:\[oO\]\[nN\].*)`, but received `(.*)`$/s.exec(diagnostic.message)
         if (text) {
+          const forms = text[1].includes('[yY][eE][sS]') ? 'on/off, yes/no, enabled/disabled, or an entity id' : 'on/off or enable/disable'
           return {
             ...diagnostic,
-            message: `Expected true or false (or on/off, yes/no, enabled/disabled, or an entity id), but received \`${text[1]}\`.`,
+            message: `Expected true or false (or ${forms}), but received \`${text[2]}\`.`,
             renderMessage: undefined,
           }
         }
