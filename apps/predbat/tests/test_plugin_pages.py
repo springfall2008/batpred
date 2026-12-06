@@ -20,49 +20,54 @@ def make_web():
 
 def test_register_plugin_page_requires_registered_get_endpoint():
     web = make_web()
-    web.register_endpoint("/example_page", lambda request: None)
-    web.register_page("example_page", "Example Plugin Page", "/example_page", "view-dashboard")
+    async def page_handler(request):
+        return "<h1>Plugin content</h1>"
 
-    assert web.registered_pages == {
-        "example_page": {
-            "id": "example_page",
-            "title": "Example Plugin Page",
-            "path": "/example_page",
-            "icon": "view-dashboard",
-        }
+    web.register_page("example_page", "Example Plugin Page", "/example_page", "view-dashboard", handler=page_handler)
+
+    assert web.registered_pages["example_page"] == {
+        "id": "example_page",
+        "title": "Example Plugin Page",
+        "path": "/example_page",
+        "icon": "view-dashboard",
+        "handler": page_handler,
     }
 
 
 def test_register_plugin_page_rejects_api_endpoint():
     web = make_web()
-    web.register_endpoint("/api/example_page", lambda request: None)
+    async def page_handler(request):
+        return "<p>content</p>"
 
     with pytest.raises(ValueError, match="API endpoints"):
-        web.register_page("example_api", "Example API", "/api/example_page")
+        web.register_page("example_api", "Example API", "/api/example_page", handler=page_handler)
 
 
 def test_register_plugin_page_rejects_unregistered_path_and_duplicates():
     web = make_web()
 
-    with pytest.raises(ValueError, match="GET endpoint"):
+    async def page_handler(request):
+        return "<p>content</p>"
+
+    with pytest.raises(ValueError, match="callable"):
         web.register_page("missing", "Missing", "/missing")
 
-    web.register_endpoint("/example_page", lambda request: None)
-    web.register_page("example_page", "Example Plugin Page", "/example_page")
+    web.register_page("example_page", "Example Plugin Page", "/example_page", handler=page_handler)
 
     with pytest.raises(ValueError, match="unique"):
-        web.register_page("example_page", "Duplicate", "/example_page")
+        web.register_page("example_page", "Duplicate", "/another", handler=page_handler)
 
 
 def test_register_plugin_page_rejects_unsafe_paths_and_icons():
     web = make_web()
-    web.register_endpoint("/example_page", lambda request: None)
+    async def page_handler(request):
+        return "<p>content</p>"
 
     with pytest.raises(ValueError, match="safe absolute local path"):
-        web.register_page("unsafe", "Unsafe", "/\\\\example.com")
+        web.register_page("unsafe", "Unsafe", "/\\\\example.com", handler=page_handler)
 
     with pytest.raises(ValueError, match="Material Design Icons"):
-        web.register_page("bad_icon", "Bad icon", "/example_page", "mdi mdi-home")
+        web.register_page("bad_icon", "Bad icon", "/example_page", "mdi mdi-home", handler=page_handler)
 
 
 def test_plugin_pages_appear_in_navigation_with_optional_icon():
