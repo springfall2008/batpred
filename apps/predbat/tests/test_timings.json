@@ -379,6 +379,7 @@
  "record_status_under_warning": 0.0,
  "replay_forward": 0.1,
  "replay_manual_times": 0.2,
+ "replay_pv_outcome": 31.0,
  "replay_roundtrip": 11.0,
  "run_parallel": 2.5,
  "save_restore_options_per_engine": 0.0,
