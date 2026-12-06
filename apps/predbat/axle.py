@@ -29,6 +29,8 @@ from mock_base import MockBase as SharedMockBase
 from predbat_metrics import record_api_call
 from utils import str2time, minutes_to_time, TIME_FORMAT
 
+AXLE_HISTORY_DAYS = 9
+
 
 class AxleAPI(ComponentBase):
     """Axle Energy VPP client with managed mode support."""
@@ -165,15 +167,17 @@ class AxleAPI(ComponentBase):
 
     def cleanup_event_history(self):
         """
-        Remove events older than 7 days from history
+        Remove events that ended more than AXLE_HISTORY_DAYS days ago from history
         """
         if not self.event_history:
             return
 
-        cutoff_time = self.now_utc - timedelta(days=7)
+        # Two days longer than a week, so the History view's billing comparison, which reaches back 7 whole local days (one of
+        # them maybe 25 hours long, and kept until the next billing read prunes it), still has every Axle event on its oldest day
+        cutoff_time = self.now_utc - timedelta(days=AXLE_HISTORY_DAYS)
         original_count = len(self.event_history)
 
-        # Keep only events that ended within the last 7 days
+        # Keep only events that ended within the last AXLE_HISTORY_DAYS days
         cleaned_history = []
         for event in self.event_history:
             end_time_str = event.get("end_time")
@@ -189,7 +193,7 @@ class AxleAPI(ComponentBase):
         self.event_history = cleaned_history
         removed = original_count - len(self.event_history)
         if removed > 0:
-            self.log(f"AxleAPI: Cleaned up {removed} events older than 7 days")
+            self.log(f"AxleAPI: Cleaned up {removed} events older than {AXLE_HISTORY_DAYS} days")
 
     def add_event_to_history(self, event_data, allow_future=False):
         """Add an event to history.
@@ -535,16 +539,10 @@ class AxleAPI(ComponentBase):
         end_time_str = self.current_event.get("end_time")
 
         # Determine if event is currently active
-        state = "off"
-        if start_time_str and end_time_str:
-            try:
-                start_time = str2time(start_time_str)
-                end_time = str2time(end_time_str)
-                now = self.now_utc
-                if now >= start_time and now < end_time:
-                    state = "on"
-            except (ValueError, TypeError):
-                self.log("Warn: Unable to parse event times for state determination")
+        active = axle_event_in_window(self.current_event, self.now_utc)
+        if active is None and start_time_str and end_time_str:
+            self.log("Warn: Unable to parse event times for state determination")
+        state = "on" if active else "off"
 
         # Create event_current as a list containing the current event (if valid)
         event_current = []
@@ -719,18 +717,55 @@ def fetch_axle_active(base):
     """
     Check if an Axle VPP event is currently active
 
+    The decision is made from the event window in the sensor's event_current attribute, compared with
+    base.now_utc, by the same rule publish_axle_event() uses. The sensor's on/off state is only
+    republished by the Axle component's own 60-second loop, which is not aligned to the plan cycle,
+    so at an event's start the plan cycle would read "off" and write to the inverter while Axle was
+    taking it over, and at the end it would stay read-only for one cycle too many (GH#6522). The
+    window is published well before the event starts, so it is current when the cycle runs.
+
+    The state is used only when the sensor carries no event_current list, or its times cannot be read.
+
     Args:
-        base: PredBat instance with access to get_arg and get_state_wrapper
+        base: PredBat instance with access to get_arg, get_state_wrapper and now_utc
 
     Returns:
-        bool: True if an Axle event is currently active (sensor state is "on"), False otherwise
+        bool: True if an Axle event is currently active, False otherwise
     """
     entity_id = base.get_arg("axle_session", indirect=False)
     if not entity_id:
         return False
 
+    event_current = base.get_state_wrapper(entity_id=entity_id, attribute="event_current")
+    if isinstance(event_current, list):
+        if not event_current:
+            return False
+        active = axle_event_in_window(event_current[0], base.now_utc)
+        if active is not None:
+            return active
+
     state = base.get_state_wrapper(entity_id=entity_id, default="off")
     return str(state).lower() == "on"
+
+
+def axle_event_in_window(event, now):
+    """
+    Return True if now falls in the event's [start_time, end_time) window, False if it falls outside,
+    or None when the event has no window or its times cannot be parsed.
+
+    Shared by publish_axle_event(), which sets the sensor's on/off state, and fetch_axle_active(), which
+    reads the same window at the plan cycle's clock, so the two cannot disagree about what "active" means.
+    """
+    if not isinstance(event, dict):
+        return None
+    start_time_str = event.get("start_time")
+    end_time_str = event.get("end_time")
+    if not start_time_str or not end_time_str:
+        return None
+    try:
+        return str2time(start_time_str) <= now < str2time(end_time_str)
+    except (ValueError, TypeError):
+        return None
 
 
 class MockBase(SharedMockBase):  # pragma: no cover

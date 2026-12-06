@@ -246,6 +246,64 @@ def test_hainterface_update_state_item_db_mirror_no_offset(my_predbat=None):
     return failed
 
 
+def test_hainterface_update_state_item_shares_long_lists(my_predbat=None):
+    """
+    Entities whose attributes carry the same long string list (GivTCP's 1440-entry time-slot
+    'options') share one stored copy instead of one decoded copy each, without aliasing the
+    caller's list or changing the caller's attributes dict.
+    """
+    print("\n=== Testing HAInterface update_state_item() shares identical long lists ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key=None, db_enable=False, db_mirror_ha=False, db_primary=False)
+
+    times = ["{:02d}:{:02d}:00".format(hour, minute) for hour in range(24) for minute in range(60)]
+    attrs_a = {"options": list(times), "friendly_name": "Slot A"}
+    attrs_b = {"options": list(times), "friendly_name": "Slot B"}
+    caller_list_a = attrs_a["options"]
+    short = {"options": ["on", "off"], "friendly_name": "Short"}
+    nested = {"results": [{"minute": minute} for minute in range(200)]}
+
+    ha_interface.update_state_item({"state": "00:00:00", "attributes": attrs_a}, "select.slot_a", nodb=True)
+    ha_interface.update_state_item({"state": "00:30:00", "attributes": attrs_b}, "select.slot_b", nodb=True)
+    ha_interface.update_state_item({"state": "on", "attributes": short}, "select.short", nodb=True)
+    ha_interface.update_state_item({"state": "1", "attributes": nested}, "sensor.nested", nodb=True)
+
+    stored_a = ha_interface.state_data["select.slot_a"]["attributes"]
+    stored_b = ha_interface.state_data["select.slot_b"]["attributes"]
+
+    if stored_a["options"] is not stored_b["options"]:
+        print("ERROR: identical long option lists should share one stored list")
+        failed += 1
+    if stored_a["options"] != times or stored_b["options"] != times:
+        print("ERROR: shared option list content changed")
+        failed += 1
+    if stored_a["friendly_name"] != "Slot A" or stored_b["friendly_name"] != "Slot B":
+        print("ERROR: other attributes should be kept per entity, got {} / {}".format(stored_a.get("friendly_name"), stored_b.get("friendly_name")))
+        failed += 1
+    if attrs_a["options"] is not caller_list_a:
+        print("ERROR: the caller's attributes dict should not be modified")
+        failed += 1
+    caller_list_a.append("extra")
+    if "extra" in stored_a["options"]:
+        print("ERROR: the stored list should not alias the caller's list")
+        failed += 1
+    if ha_interface.get_state("select.slot_b", attribute="options") != times:
+        print("ERROR: get_state should return the shared options")
+        failed += 1
+    if ha_interface.state_data["select.short"]["attributes"]["options"] != ["on", "off"]:
+        print("ERROR: short lists should be stored unchanged")
+        failed += 1
+    if ha_interface.state_data["sensor.nested"]["attributes"]["results"] != nested["results"]:
+        print("ERROR: non-string lists should be stored unchanged")
+        failed += 1
+
+    if not failed:
+        print("✓ Identical long lists stored once, caller data untouched")
+    return failed
+
+
 def test_hainterface_update_state_with_api(my_predbat=None):
     """Test update_state() fetches from API"""
     print("\n=== Testing HAInterface update_state() with API ===")
@@ -258,7 +316,7 @@ def test_hainterface_update_state_with_api(my_predbat=None):
 
     mock_response_data = {"state": "50", "attributes": {"unit": "kWh"}, "entity_id": "sensor.battery"}
 
-    with patch("ha.requests.get") as mock_get:
+    with patch("ha.http_get") as mock_get:
         mock_get.return_value = create_mock_requests_response(200, mock_response_data)
 
         ha_interface.update_state("sensor.battery")
@@ -337,7 +395,7 @@ def test_hainterface_update_states_bulk(my_predbat=None):
         {"entity_id": "sensor.solar", "state": "100", "attributes": {"unit": "W"}},
     ]
 
-    with patch("ha.requests.get") as mock_get:
+    with patch("ha.http_get") as mock_get:
         mock_get.return_value = create_mock_requests_response(200, mock_response_data)
 
         ha_interface.update_states()
@@ -358,6 +416,16 @@ def test_hainterface_update_states_bulk(my_predbat=None):
             failed += 1
         else:
             print("✓ All entities cached")
+
+    # A failed read reports it, so a reconnect's refresh can be retried (#6355)
+    with patch("ha.http_get") as mock_get:
+        mock_get.return_value = create_mock_requests_response(502, None)
+        result = ha_interface.update_states()
+    if result is not False:
+        print("ERROR: a failed update_states() should return False, got {}".format(result))
+        failed += 1
+    else:
+        print("✓ failed read reported")
 
     return failed
 
@@ -412,7 +480,7 @@ def test_hainterface_set_state_basic(my_predbat=None):
     ha_interface.db_mirror_ha = False
     ha_interface.state_data = {}
 
-    with patch("ha.requests.post") as mock_post, patch("ha.requests.get") as mock_get:
+    with patch("ha.http_post") as mock_post, patch("ha.http_get") as mock_get:
         mock_post.return_value = create_mock_requests_response(200, {})
         mock_get.return_value = create_mock_requests_response(200, {"state": "75", "attributes": {"unit": "kWh"}, "entity_id": "sensor.battery"})
 
@@ -451,7 +519,7 @@ def test_hainterface_set_state_db_mirror(my_predbat=None):
     # Add entity to db_mirror_list so it will be mirrored
     ha_interface.db_mirror_list["sensor.battery"] = True
 
-    with patch("ha.requests.post") as mock_post, patch("ha.requests.get") as mock_get:
+    with patch("ha.http_post") as mock_post, patch("ha.http_get") as mock_get:
         mock_post.return_value = create_mock_requests_response(200, {})
         mock_get.return_value = create_mock_requests_response(200, {"state": "80", "attributes": {"unit": "kWh"}})
 
@@ -495,7 +563,7 @@ def test_hainterface_set_state_db_primary(my_predbat=None):
     ha_interface.db_manager = mock_db
     ha_interface.state_data = {}
 
-    with patch("ha.requests.post") as mock_post:
+    with patch("ha.http_post") as mock_post:
         ha_interface.set_state("sensor.battery", "90", {})
 
         # Verify NO API call
@@ -512,6 +580,46 @@ def test_hainterface_set_state_db_primary(my_predbat=None):
     else:
         print("✓ DatabaseManager called")
 
+    return failed
+
+
+def test_hainterface_delete_state_db_primary(my_predbat=None):
+    """Test delete_state() prevents a DB-primary state from being restored."""
+    print("\n=== Testing HAInterface delete_state() DB primary ===")
+    failed = 0
+
+    mock_base = MockBase()
+    mock_db = MockDatabaseManager()
+    mock_db.state_data["sensor.battery"] = {"state": "90", "attributes": {}, "last_changed": "2025-12-25T10:00:00Z"}
+
+    ha_interface = create_ha_interface(mock_base, ha_key=None, db_enable=True, db_mirror_ha=False, db_primary=True)
+    ha_interface.db_manager = mock_db
+    ha_interface.state_data = {"sensor.battery": {"state": "90", "attributes": {}}}
+    ha_interface.db_mirror_list = {"Sensor.Battery": True, "sensor.battery": True}
+
+    result = ha_interface.delete_state("Sensor.Battery")
+    ha_interface.update_states()
+
+    if result is not True:
+        print("ERROR: Successful state deletion should return True")
+        failed += 1
+    if mock_db.delete_state_calls != ["sensor.battery"]:
+        print("ERROR: DatabaseManager delete_state_db should receive the canonical entity ID")
+        failed += 1
+    if "sensor.battery" in mock_db.state_data or "sensor.battery" in ha_interface.state_data:
+        print("ERROR: Deleted DB-primary state should not be restored")
+        failed += 1
+    if ha_interface.db_mirror_list:
+        print("ERROR: Delete should clear mixed-case and canonical mirror tracking")
+        failed += 1
+    ha_interface.db_manager.delete_state_db = lambda entity_id: None
+    if ha_interface.delete_state("sensor.missing"):
+        print("ERROR: Failed persistent deletion should return False")
+        failed += 1
+    ha_interface.db_manager = None
+    if ha_interface.delete_state("sensor.missing"):
+        print("ERROR: Missing enabled DatabaseManager should return False")
+        failed += 1
     return failed
 
 
@@ -538,7 +646,7 @@ def test_hainterface_db_mirror_list_tracking(my_predbat=None):
 
     # Test update_state adds to list
     ha_interface.db_mirror_list = {}
-    with patch("ha.requests.get"):
+    with patch("ha.http_get"):
         ha_interface.update_state("sensor.solar")
     if "sensor.solar" not in ha_interface.db_mirror_list:
         print("ERROR: update_state should add to db_mirror_list")
@@ -550,7 +658,7 @@ def test_hainterface_db_mirror_list_tracking(my_predbat=None):
     ha_interface.db_mirror_list = {}
     mock_db = MockDatabaseManager()
     ha_interface.db_manager = mock_db
-    with patch("ha.requests.post") as mock_post, patch("ha.requests.get") as mock_get:
+    with patch("ha.http_post") as mock_post, patch("ha.http_get") as mock_get:
         mock_post.return_value = create_mock_requests_response(200, {})
         mock_get.return_value = create_mock_requests_response(200, {"state": "100", "attributes": {}})
         ha_interface.set_state("sensor.grid", "100", {})
@@ -582,6 +690,7 @@ def run_hainterface_state_tests(my_predbat):
     failed += test_hainterface_update_state_item_basic(my_predbat)
     failed += test_hainterface_update_state_item_db_mirror(my_predbat)
     failed += test_hainterface_update_state_item_db_mirror_no_offset(my_predbat)
+    failed += test_hainterface_update_state_item_shares_long_lists(my_predbat)
 
     # update_state tests
     failed += test_hainterface_update_state_with_api(my_predbat)
@@ -595,6 +704,7 @@ def run_hainterface_state_tests(my_predbat):
     failed += test_hainterface_set_state_basic(my_predbat)
     failed += test_hainterface_set_state_db_mirror(my_predbat)
     failed += test_hainterface_set_state_db_primary(my_predbat)
+    failed += test_hainterface_delete_state_db_primary(my_predbat)
 
     # db_mirror_list tracking
     failed += test_hainterface_db_mirror_list_tracking(my_predbat)

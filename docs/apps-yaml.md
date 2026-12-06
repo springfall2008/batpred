@@ -113,10 +113,10 @@ sets the configuration item **template** to the value `true` and **load_filter_t
 - Entries where the Predbat configuration item is set to point to a Home Assistant sensor name, e.g.:
 
 ```yaml
-  battery_temperature_history: sensor.givtcp_battery_stack_1_bms_temperature
+  battery_temperature_history: sensor.givtcp_battery_stack_1_battery_temperature
 ```
 
-sets the configuration item **battery_temperature_history** to the Home Assistant sensor name `sensor.givtcp_battery_stack_1_bms_temperature`.  You should verify that the sensor name is correct and matches your HA setup.
+sets the configuration item **battery_temperature_history** to the Home Assistant sensor name `sensor.givtcp_battery_stack_1_battery_temperature`.  You should verify that the sensor name is correct and matches your HA setup.
 
 - Entries where the Predbat configuration item is a list of values, e.g.:
 
@@ -135,8 +135,8 @@ note the list items appear on separate lines beneath the configuration item name
   compare_list:
     - id: 'igo_fixed'
       name: 'Intelligent GO import/Fixed export'
-      rates_import_octopus_url: 'https://api.octopus.energy/v1/products/INTELLI-VAR-24-10-29/electricity-tariffs/E-1R-INTELLI-VAR-24-10-29-{dno_region}/standard-unit-rates/'
-      rates_export_octopus_url: 'https://api.octopus.energy/v1/products/OUTGOING-VAR-24-10-26/electricity-tariffs/E-1R-OUTGOING-VAR-24-10-26-{dno_region}/standard-unit-rates/'
+      rates_import_octopus_url: 'https://api.oegb-kraken.energy/v1/products/INTELLI-VAR-24-10-29/electricity-tariffs/E-1R-INTELLI-VAR-24-10-29-{dno_region}/standard-unit-rates/'
+      rates_export_octopus_url: 'https://api.oegb-kraken.energy/v1/products/OUTGOING-VAR-24-10-26/electricity-tariffs/E-1R-OUTGOING-VAR-24-10-26-{dno_region}/standard-unit-rates/'
 ```
 
 the configuration item **dno_region** is firstly set to `A` and then that region name is expanded in the configuration of the Octopus URL's.
@@ -314,6 +314,24 @@ Sets your symbol to use for your main currency e.g. £, € or $ and for 1/100th
     - 'p'
 ```
 
+### currency_scale
+
+Optional, default 1. Predbat plans in your minor currency unit (pence, cents, øre, haléř...), and the ranges of its money settings,
+such as **input_number.predbat_metric_min_improvement_export**, were chosen in pence.
+If your minor unit is worth much less than a penny the top of those ranges can be too small to be a useful threshold,
+e.g. the 50 limit on the metric_min_improvement settings is only 0.50 CZK.
+
+Set `currency_scale` to roughly how many of your minor units make one penny, and the minimum and maximum of every setting measured in your minor unit
+(the `p`, `p/kWh` and `p/kg` settings) is multiplied by it when Predbat starts, e.g. for Czech koruna (about 29 haléř to the penny):
+
+```yaml
+  currency_scale: 29
+```
+
+Only the ranges change. The defaults and the values you have already set stay as they are, so you still need to raise the thresholds yourself
+to what suits you - multiplying the defaults by the same factor is a good starting point.
+Values below 1 are ignored, as they would narrow the ranges and cut back settings you have already made.
+
 ### template
 
 Initially set to `true`, this is used to stop Predbat from operating until you have finished configuring your `apps.yaml`.
@@ -430,6 +448,36 @@ Docker users can change the web port for the Predbat web interface by setting **
 ```yaml
   web_port: 5052
 ```
+
+If you do not use the web interface you can turn it off entirely by setting **web_enable** to `false`. Predbat then does not start the web server or open its port, so nothing on your network can reach it.
+
+```yaml
+  web_enable: false
+```
+
+- The default is `true`, and leaving it out keeps the web interface on.
+- With the web interface off the Predbat app's **Open Web UI** button and its Home Assistant sidebar panel stop working, as they open this same web interface. Remove the setting (or set it back to `true`) and restart Predbat to turn it on again.
+- The MCP server (`mcp_enable`) is separate and is not affected.
+
+To stop accidental changes to your settings from the web interface (for example from other devices on your network) you can set a username and password with **web_username** and **web_password**.
+It is best to keep the password in `secrets.yaml`:
+
+```yaml
+  web_username: admin
+  web_password: !secret web_password
+```
+
+When both are set the browser asks for a login before it will open the WhatIf, Chat, Settings (Apps, Config, Components, Editor) and Advanced (Discovery, Browse, Internals, Kraken API Key) pages, the debug and download pages, or save any change (plan and rate overrides, restarts and so on).
+The views that only show data (Dash, Metrics, Plan, Charts, Entities, Compare and Log) can still be opened without a login.
+There is a single login with no different levels of access.
+
+- The login is HTTP Basic authentication, which is not encrypted, so on a network you do not trust put the web interface behind an HTTPS reverse proxy.
+- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, so a malicious web page you visit in the same browser could still submit a change (cross-site request forgery). Only a proxy with token-based authentication, or not exposing the web interface at all, closes that.
+- If only one of the two is set then every protected page is refused until you set the other.
+- Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.
+- The `/api/ping`, `/api/status`, `/api/state` (read), `/api/log`, `/api/entities` and `/metrics` data endpoints are not protected, nor is the `/images` route.
+- The `/api/login` request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.
+- Pages added by plugins are only protected for changes (POST), not for viewing.
 
 ### notify_devices
 
@@ -587,6 +635,29 @@ such as 30 or 36 if you have a small battery and thus don't need to forecast 2 d
   forecast_hours: 48
 ```
 
+### marginal_forecast_hours
+
+How many hours ahead the [marginal energy cost](output-data.md#marginal-energy-cost-data) matrix looks. After each plan Predbat works out what extra load would cost
+by re-running the plan with load added in one-hour windows that start every 2 hours from now, up to and including this many hours ahead.
+The default is 12, which gives 7 windows (now, +2h, ... +12h); an odd value rounds down to the window before it, so 13 gives the same 7 windows.
+
+The maximum is 23 hours (windows up to +22h), and larger values are reduced to 23. The matrix and the `grid_import`/`grid_export` attributes are keyed on the
+window's start time as HH:MM, so a window 24 hours ahead would have the same key as the window starting now and would replace it.
+
+The windows also stop at the end of the plan: a window is only calculated if its hour of extra load ends inside the period the plan is costed over, which is at least
+[forecast_plan_hours](customisation.md#calculation-options) (24 by default). If you have lowered `forecast_plan_hours` below the marginal horizon, the later windows are left out
+of the matrix rather than shown as free, and the log says how far the matrix reaches.
+
+Each window is run at four load levels, and each run is a full plan prediction, so the work grows with the number of windows: the default runs 28 what-if predictions
+every time the plan is calculated, and 23 runs 48. On low-powered hardware a larger value makes each plan calculation take longer. If you don't use the
+marginal cost sensors, setting 0 cuts the work to the 4 runs for the "now" window, which still drives the `rate_now_*` attributes and the cheap/moderate binary sensors.
+
+A Predbat gateway hub's live display carries the matrix only while its data packet fits the 1400-byte limit, so more windows make it more likely the display drops the matrix.
+
+```yaml
+  marginal_forecast_hours: 12
+```
+
 ### plan_random_delay
 
 Can set the maximum number of seconds of delay when recalculating the plan after it expires. The exact delay will be between 0 and this value.
@@ -594,6 +665,7 @@ The default is 0.
 
 When set above 0 it also spreads out the Octopus/Kraken billing reads shown in the History view: the first read after Predbat starts waits a random 0-30 minutes,
 and each day's billing query waits a further random 0-60 seconds, so many installations restarted together don't all query the supplier at once.
+Each wait between billing reads is also three hours give or take a random amount of up to 27 minutes, so installations whose reads once lined up drift apart again.
 
 ```yaml
   plan_random_delay: 30
@@ -654,7 +726,11 @@ Predbat now supports direct communication with the GivEnergy cloud services inst
 Log into the GivEnergy Portal web site and [create an API key](#givenergy-cloud-data) and copy it into the **ge_cloud_key** setting in `apps.yaml`.
 
 If you set **ge_cloud_automatic** to true, the number of inverters and their settings will be configured automatically and any inverter/battery configuration in `apps.yaml` will be ignored.
-Or, if you set **ge_cloud_automatic** to false then you need to manually configure **ge_cloud_serial** to your inverter serial number for Predbat to use on the GivEnergy Cloud.
+Or, if you set **ge_cloud_automatic** to false then you configure your inverters in `apps.yaml` yourself.
+**ge_cloud_serial** is now optional while GivEnergy Cloud Direct is running: GE Cloud Data takes the serial of the inverter GE Cloud finds (see [GivEnergy Cloud Data](#givenergy-cloud-data)).
+Set it only to choose a different serial for the cloud data. A **ge_cloud_serial** you set in `apps.yaml` is also one of the ways discovery
+recognises that the inverter you configured by hand in slot 0 is the one GE Cloud found, so with **ge_cloud_automatic** on it takes that slot over
+rather than configuring the inverter twice (see [Takeover](discovery-catalogue.md#takeover)).
 
 If you set **ge_cloud_data** to false then Predbat will use the local Home Assistant data for history rather than the cloud data;
 you will need to wait until you have a few days of history established (at least **days_previous** days) before this will work correctly.
@@ -704,6 +780,9 @@ solar + import - export + battery discharge - battery charge. Solar still comes 
 With **gateway_shared_ct** the grid power of the first inverter is used; without it the grid power of every inverter is added together.
 These figures return to zero at midnight and also restart from zero if Predbat is restarted during the day.
 
+The Predbat Gateway used to move only the displayed **switch.predbat_inverter_hybrid**; Predbat's discovery now sets the value the planner uses from the models the Gateway reports
+(for example an All-in-One behind a hub turns it off) - see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting). A value you set by hand is put back on the next changed report (including after every restart).
+
 - **ge_cloud_automatic_split_pv** - Optional, defaults to false. When set to `true`, Predbat will also include any standalone PV-only inverters (e.g. a GivEnergy AC-coupled PV inverter with no battery attached) in **pv_today** and **pv_power**, in addition to the battery inverters.
 Use this if you have a separate PV-only inverter alongside your battery inverter(s) and want its solar generation included in Predbat's totals. Leave this off (the default) if your battery inverters already report all of your solar generation, to avoid duplicating or including unwanted readings.
 
@@ -731,12 +810,21 @@ daily pass that sets the inverter's default options (SoC limits, power percentag
 skipped. A change you make to one of the inverter's `_gecloud_` entities is still sent to the inverter.
 The EV charger settings above are not affected.
 
-- **ge_cloud_poll_settings** - Optional, defaults to false. GivEnergy limits how many API calls an account can make each month, and
+- **ge_cloud_poll_settings** - Optional, defaults to false. GivEnergy limits how many API calls an account can make each day, and
 reading the inverter's settings is done one register at a time, so Predbat reads them sparingly: the registers it controls at
 startup and every 12 hours, and all the others only when it has no stored copy from the last 7 days. They are also re-read
 straight away when Predbat leaves read only mode, and when a control failure shows the inverter is not doing what Predbat asked
-(at most once every 4 hours). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
+(at most once every 4 hours, plus once more 30 minutes later if a slot is still failing). A setting you change in the GivEnergy app can therefore take up to 12 hours to be noticed. Set this
 to `true` to read every register every 10 minutes instead, as older versions did, at the cost of many more API calls.
+
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often, in minutes, Predbat reads the inverter's live status
+(SoC, battery, grid, load and solar power), its meter and the EV charger: one of 5, 10, 15 or 30, so that a reading is taken one
+minute before every half-hour slot starts. GivEnergy gives each account a daily API allowance (see
+[GivEnergy API allowance](components.md#givenergy-api-allowance-gecloud)) for personal API keys. **With a personal API key, set
+this**: the default of 5 minutes (about 700 calls a day for one inverter) is about twice the paid allowance. Use 15 for a single
+inverter (about 260-300 calls a day), or 30 (about 160-200) with **ge_cloud_data** (about 50 calls a day more), a GivEnergy EV
+charger (three calls a poll, about 290 a day at 15 minutes), an EMS, more than one inverter, or other tools calling the
+GivEnergy API with your key. A partner connection set up by Predbat.com does not use a personal key.
 
 - **ge_cloud_evc_direct** - Optional, defaults to false. Set it to `true`, in place of **ge_cloud_direct**, when your inverter is
 controlled by something else, such as GivTCP or the GivEnergy app, and you only want GE Cloud for your EV charger.
@@ -795,9 +883,9 @@ If not specified, Predbat will control all plants found in your account.
 When **solax_automatic** is set to `true`, Predbat will:
 
 1. Discover all plants with inverters and batteries in your SolaX Cloud account
-2. Automatically configure `num_inverters` based on the number of plants found
-3. Set `inverter_type` to `SolaxCloud` for each plant
-4. Create and configure all required entities including:
+2. Give each plant an inverter slot of its own, with `inverter_type` `SolaxCloud`, after any inverters you configured by hand
+   in `apps.yaml` (those keep their slots, and `num_inverters` counts both)
+3. Create and configure all required entities including:
    - Battery power, SOC, capacity, and temperature sensors
    - Inverter and PV power sensors
    - Energy totals (yield, charged, discharged, imported, exported, load)
@@ -805,7 +893,13 @@ When **solax_automatic** is set to `true`, Predbat will:
    - Enable/disable switches for charge and export schedules
    - Reserve SOC setting
 
-No manual entity configuration is required when using automatic mode.
+No manual entity configuration is required when using automatic mode. The configuration is done by Predbat's discovery
+from what SolaX reports (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), so a plant that
+appears later is configured without a restart. A hand-written `SolaxCloud` inverter whose entities name the plant id is
+taken over, with a warning. Do not keep any other hand-written SolaX inverter (`SX4`, `SOLAX` or `SolaxCloud`) in
+`apps.yaml` as well: it would be counted and controlled twice, and Predbat logs a warning naming that slot.
+If no plant has both an inverter and a battery, SolaX reports an error and retries, waiting longer each time (up to about
+two hours) until one does.
 
 When SolaX Cloud is configured, Predbat creates the following entities for each plant ID:
 
@@ -854,7 +948,7 @@ Then manually configure all required entities following the standard Predbat inv
 
 #### Multi-inverter / Multi-plant setup
 
-If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration.
+If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration, in the order SolaX lists them.
 
 #### Supported inverter types (SolaX cloud)
 
@@ -913,7 +1007,8 @@ Keep `solis_api_key` and `solis_api_secret` in `secrets.yaml` rather than in `ap
 - `solis_cloud_pv_load_ignore` - Optional, defaults to false. When set to `true`, Predbat will override the **solis_automatic** setting and use the **load_today**, **load_power**, **pv_today** and **pv_load** sensors configured in `apps.yaml`.<BR>
 This can be useful if the Solis cloud data in the does not accurately reflect your house PV and load (e.g. multiple inverters that share load or PV inverter and micro-inverters) and you want to use a custom sensors.  All other sensors will use either the `apps.yaml` entries or the Solis Cloud entities depending upon **solis_automatic**.
 - `solis_nominal_voltage` - Optional, your battery's nominal pack voltage (e.g. cell count x nominal cell voltage per cell - **not** the live/resting battery voltage reported by the inverter, which varies with charge state). The inverter stores its charge and discharge limits as currents, so this is the voltage Predbat uses to convert them to watts: it sets the `battery_capacity` sensor, the max charge/discharge power and slot power sensors, and hence `battery_rate_max`. Without it, Predbat infers the voltage instead: on an LV pack it classifies the pack from the BMS-requested charge voltage the inverter reports (48V below 55V, 51.2V at or above it), and on an HV pack it continues to use the live reading. The LV result is fixed across polls, so nothing drifts as the battery charges and discharges, but it is an inference rather than a stated figure, so `battery_capacity` is flagged unreliable (a `reliable: false` attribute, plus a log warning). Set this option for an accurate figure - and note that on an HV pack it is the only way to stop the derived watt values moving with state of charge. `soc_max` must still be set manually either way (see below), the `battery_capacity` sensor is informational only and is not auto-bound to it.
-- `solis_parallel_slaves` - Optional, for inverters wired in parallel (master and slave) on one battery bank. Maps each master's serial number to its slave's serial number, or a list of them; quote serial numbers that are all digits. On such a pair the master's charge and discharge slot current is the whole group's, shared between the inverters, so when Predbat sets the master's slots it adds each slave's planned current for the same slot to the master's own. Each inverter is still planned at its own rate. Every slave must also be one of the inverters Predbat controls (see `solis_inverter_sn`), and this only applies in TOU V2 mode (inverters with six charge and discharge slots).
+- `solis_parallel_slaves` - Optional, for inverters wired in parallel (master and slave) on one battery bank. Maps each master's serial number to its slave's serial number, or a list of them; quote serial numbers that are all digits. On such a pair the master's charge and discharge slot current is the whole group's, shared between the inverters, so when Predbat sets the master's slots it adds each slave's planned current for the same slot to the master's own. Every slave must also be one of the inverters Predbat controls (see `solis_inverter_sn`), and the shared slot current only applies in TOU V2 mode (inverters with six charge and discharge slots).<BR>
+With `solis_automatic`, both inverters of a pair report the shared battery, so counting both would add the slave's partial battery power on top of the master's (which is already the whole group's) and count the bank's size and charge twice. Predbat therefore configures the **master alone** for the group: the slave is left out of every battery, grid, load, import/export and control setting and is never written to, and the master is planned at the group's slot current and sized with the group's combined inverter power. The slave's PV still counts towards the PV totals, and a slave with no battery of its own is not folded or added to the group's power. Set `soc_max` to the **whole shared bank** (one value, on the master). A slave whose master is not one of the inverters, or has no battery Predbat configures, keeps its own battery, and this is logged as a warning. In a hand-written `apps.yaml` (without `solis_automatic`) nothing is left out for you and each inverter you list is planned at its own rate.
 - `solis_parallel_slot_current_max` - Optional, used with `solis_parallel_slaves`: the most, in amps, that the master's slot current may be set to for the whole group. Without it the master's slots stay capped at its own battery limit (CID 7224/7226), however many inverters share them, and without `solis_parallel_slaves` it does nothing. Set it from your **battery bank's** rated maximum continuous charge and discharge current, never from the sum of the inverters' ratings: two inverters can draw more than a shared bank can safely take. Predbat also checks the slot accepts it by probing, as it does for every inverter's slot current, and uses the lower figure.
 
 ```yaml
@@ -990,7 +1085,7 @@ Then manually configure all required entities following the standard Predbat inv
 The Solis Cloud API supports various Solis hybrid inverter models with battery storage, including:
 
 - RHI series (single-phase hybrid)
-- RAI series (three-phase hybrid)
+- RAI series (AC-coupled retrofit storage inverter)
 - S5 series hybrid inverters
 - Other Solis cloud-connected hybrid inverters
 
@@ -1146,7 +1241,7 @@ Charge/discharge rate handling differs by system entitlement. Systems entitled t
 
 The API does not report a grid export limit either, and Predbat defaults `export_limit` to 99999W in its absence. If your site's grid connection is capped below the inverter's rating (a G98/G99 limitation notice), you **must** set `export_limit` by hand in `apps.yaml` - otherwise Predbat will plan exports your connection cannot actually deliver.
 
-`switch.predbat_inverter_hybrid` is only ever moved towards AC-coupled (off) on positive evidence - no DC PV strings reported alongside PV energy with no PV nameplate rating - and Predbat defaults it on and leaves it alone whenever the evidence is inconclusive, since most AlphaESS units are DC-coupled hybrids. If you have retrofitted an AC-coupled AlphaESS battery onto an existing PV system, check this switch by hand rather than relying on automatic detection.
+With `alphaess_automatic` on, discovery sets `switch.predbat_inverter_hybrid` from what each system reports (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A system is reported as AC-coupled (switch off) only on agreeing evidence - no DC PV strings reported alongside PV energy with no PV nameplate rating - and as a hybrid (switch on) when it reports DC PV strings. Until either has been seen it reports neither, since most AlphaESS units are DC-coupled hybrids; once decided, the answer is kept (across restarts too) rather than dropped each night or on a reading that leaves the strings out. If you have retrofitted an AC-coupled AlphaESS battery onto an existing PV system, check this switch by hand rather than relying on automatic detection.
 
 AlphaESS also sells plug-in solar products with no battery (the VT1000 family, for example). Systems that report no battery capacity are skipped by design during discovery - there is nothing for Predbat to control on them, and they will not appear as an inverter.
 
@@ -1158,6 +1253,57 @@ When **alphaess_automatic** is set to `true`, Predbat will discover every batter
 
 See [AlphaESS Cloud setup](inverter-setup.md#alphaess-cloud) for the diagnostics CLI walkthrough.
 
+### Growatt Cloud OpenAPI
+
+Predbat.com completes Growatt's OAuth flow and injects the short-lived access token, its expiry, the refresh handle, regional API base and the customer's selected inverter serial. The normal SaaS configuration is therefore generated for the instance rather than copied into a user's `apps.yaml`:
+
+```yaml
+  growatt_key: !secret growatt_key
+  growatt_auth_method: oauth
+  growatt_token_expires_at: '2026-10-20T23:00:00Z'
+  growatt_token_hash: !secret growatt_token_hash
+  growatt_inverter_sn: SPH123456
+  growatt_base_url: https://opencloud.growatt.com/prod-api
+  growatt_automatic: true
+  growatt_control_enable: true
+```
+
+The token and token hash are credentials and must stay in `secrets.yaml` on a self-hosted installation. A raw access token without the Predbat.com refresh route will stop working when it expires.
+
+Configuration keys:
+
+- `growatt_key`, `growatt_token_expires_at`, `growatt_token_hash` and `growatt_auth_method`: the OAuth state supplied by Predbat.com
+- `growatt_inverter_sn`: one serial or a list of serials authorised for this token
+- `growatt_base_url`: the OpenAPI base URL for the Growatt application registration, default `https://opencloud.growatt.com/prod-api`. It must include the `/prod-api` path, not just the host, because the endpoint paths (such as `/oauth2/getDeviceInfo`) are appended to it. A trailing slash is ignored
+- `growatt_automatic`: automatically bind all monitoring and schedule entities (recommended)
+- `growatt_automatic_ignore_pv`: preserve a manually configured `pv_power` and `pv_today` source
+- `growatt_control_enable`: allow dispatch writes, default `true`; set false for monitoring only
+- `growatt_battery_rate_max`: optional W override when the reported battery rating is wrong or absent
+- `growatt_api_delay`: delay between different-device calls, default `0.2` seconds
+- `growatt_min_write_interval`: dispatch pacing, default and minimum `6` seconds (Growatt's five-second limit plus a second of margin)
+
+Growatt's public time-slot dispatch has no SoC field. Predbat still exposes its usual charge target and export floor entities, but enforces them from telemetry, which Growatt updates about every five minutes. When the charge target is reached the charge slot stays in place at 0% power, so the battery holds until the window ends (full power resumes if the charge level falls more than 1% below the target); when the export floor is reached the export command is stopped. The local inverter `dischargeCutOffSOC` is also included in the discharge floor. Expect up to one telemetry interval (about five minutes) of overshoot and confirm the behaviour on the target model before relying on it.
+
+Growatt has no reserve Predbat can hold the battery with, so the reserve functions (`switch.predbat_set_reserve_enable` and the reserve-based holds) are turned off for this inverter. Outside a slot the inverter runs its own self-consumption down to its local minimum.
+
+The slot table Predbat last wrote is saved across restarts, and the table the device actually holds is read back every 10 minutes into `sensor.predbat_growatt_<serial>_dispatch_slots` (UTC times, in its `slots` attribute). When **switch.predbat_set_read_only** is turned on, or `growatt_control_enable` is false, Predbat clears the slot table it wrote, handing control back to the inverter's own settings. The slot table only carries the charge window. An export is sent as Growatt's timed discharge command (`duration_and_power_charge_discharge`, `dischargeCommand` at the planned power), because an export time slot on a live SPH only let surplus out, while the timed command exported the battery at full power. The command runs for 10 minutes at a time and is renewed while the export window lasts, so if Predbat stops running the inverter stops exporting by itself within 10 minutes. It is stopped (`selfConsumptionCommand`) when the window ends early, and on read-only or `growatt_control_enable: false`, as it keeps running even after `enable_control` is turned off. Before the first export command, Predbat disables the inverter's OpenAPI export limit if it reads as enabled (see below).
+
+The API times are UTC. Predbat converts the local planned windows on every apply, including the current daylight-saving offset, and splits a window that crosses UTC midnight.
+
+Predbat reads the inverter's OpenAPI export limit (`readDeviceDispatch` `export_limit`) every eight hours. Growatt gives it as a percentage; Predbat takes that as a percentage of the inverter's rated output (`nominalPower`). On a live SPH, while the limit was enabled - at 0%, and again at 100% - no OpenAPI command exported the battery; once it was disabled the timed discharge command exported at full power. So, while it is in control, Predbat disables the limit before an export unless it already reads as disabled (reading it first if it has not been read yet), and leaves it disabled - it is not set back on release. Predbat does not change it while it is read-only. If the limit still reads as enabled after three attempts to disable it, Predbat takes it as locked (by your installer, say): it stops trying, logs a warning, and plans exports within it. A limit that only could not be read back is never taken as locked. The lock is saved across restarts and cleared when a later read finds the setting changed, so changing it in the Growatt app makes Predbat try again.
+
+`export_limit` is bound to `sensor.predbat_growatt_<serial>_export_limit`, the limit Predbat plans with, in W: 99999 (no limit) while the inverter's limit is disabled, unknown, or about to be disabled before an export; the inverter's own limit once it is locked, or while Predbat is read-only or not in control, as nothing will change it then. The inverter's own setting is in the sensor's `enabled`, `percentage`, `device_limit_w` and `locked` attributes. If your grid connection is capped below the inverter's rating, set `export_limit` in `apps.yaml`: your value is kept rather than replaced.
+
+The inverter's own SoC floors from the device information are published as `sensor.predbat_growatt_<serial>_discharge_cutoff_soc` (`dischargeCutOffSOC`) and `sensor.predbat_growatt_<serial>_backup_cutoff_soc` (`backupCutOffSOC`, the off-grid minimum). The discharge cut-off acts as the floor for forced export, not as a reserve. Predbat's export commands stop at it, so at 100% Predbat's exports do nothing. Neither value is used as Predbat's minimum reserve, and the OpenAPI cannot change either, so set them in the Growatt app.
+
+See [Components - Growatt OpenAPI](components.md#growatt-openapi-growatt) and [Growatt Cloud setup](inverter-setup.md#growatt-cloud-openapi).
+
+### Fox Cloud API
+
+Predbat can talk to Fox ESS inverters directly through the Fox Cloud API, configured with `fox_key` and the other `fox_` settings in `apps.yaml`.
+These include `fox_poll_seconds`, which sets how often the live data such as battery SoC is fetched (default `300`).
+See [Components - Fox ESS API](components.md#fox-ess-api-fox) for the full list of settings and what each one does.
+
 ### num_inverters
 
 The number of inverters you have. If you increase this above 1 you must provide multiple of each of the inverter entities
@@ -1168,7 +1314,11 @@ The number of inverters you have. If you increase this above 1 you must provide 
 
 ### inverter_type
 
-inverter_type defaults to 'GE' (GivEnergy) if not set in `apps.yaml`, or should be set to one of the inverter types that are already pre-programmed into Predbat:
+inverter_type must be set to one of the inverter types that are already pre-programmed into Predbat (or to your own custom type).
+It has no default: it may be left out only when a component configures the inverter automatically (any `*_automatic` option, such as `ge_cloud_automatic`, or `givtcp_automatic`, which is on by default with `givtcp_rest`). With `givtcp_automatic: false` you configure the inverter yourself, `inverter_type` included.
+Otherwise Predbat stops with the error `inverter_type is not set in apps.yaml`.
+
+The pre-programmed types are:
 
   DeyeCloud: DEYE Cloud API integration (EXPERIMENTAL)
   EnphaseCloud: Enphase Cloud integration (EXPERIMENTAL)
@@ -1177,6 +1327,7 @@ inverter_type defaults to 'GE' (GivEnergy) if not set in `apps.yaml`, or should 
   GE: GivEnergy via GivTCP
   GEC: GivEnergy Cloud integration
   GEE: GivEnergy EMC
+  GrowattCloud: Growatt public OpenAPI integration (EXPERIMENTAL)
   GS: Ginlong Solis
   HU: Huawei Solar
   SA: Solar Assistant
@@ -1192,6 +1343,36 @@ inverter_type defaults to 'GE' (GivEnergy) if not set in `apps.yaml`, or should 
 If you have multiple inverters, then set inverter_type to a list of the inverter types.
 
 If you have created a [custom inverter type](inverter-setup.md#i-want-to-add-an-unsupported-inverter-to-predbat) in `apps.yaml` then inverter_type **must** be set to the same code as has been used in the custom inverter definition.
+
+### inverter_hybrid_override
+
+`inverter_hybrid_override` sets **switch.predbat_inverter_hybrid** from `apps.yaml`, above what discovery reads from your inverters
+(see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). Without it, an inverter component with automatic configuration
+on sets the switch from what the inverter reports, and a value you set by hand is put back on the next changed report (including after
+every restart). It has two forms:
+
+- **A single value** holds the switch at that value whatever the inverters report. Predbat writes it whenever the switch differs - at
+  startup and on any changed report - and logs `Coordinator: inverter_hybrid set on - inverter_hybrid_override in apps.yaml` (or `off`):
+
+```yaml
+  inverter_hybrid_override: False   # AC coupled, whatever the inverters say
+```
+
+- **A list, one entry per inverter**, in the same order as `inverter_type`. A `True` or `False` entry replaces what discovery reports
+  for that inverter, or, for an inverter you configured by hand in `apps.yaml`, gives it a say it would not otherwise have. A `null` (or
+  `None`, or a missing) entry leaves that inverter to what it reports. The entries then go through the usual rule: any inverter not hybrid turns the
+  switch off, otherwise any hybrid turns it on, otherwise it is left as it is:
+
+```yaml
+  inverter_hybrid_override:
+    - True    # inverter 0 is a hybrid, whatever it reports
+    - null    # inverter 1: as discovery reports it
+```
+
+The list follows Predbat's inverter slots, which discovery assigns only for components that hand their inverters to it (GE Cloud
+with `ge_cloud_automatic`); an inverter from another component that configures itself is not matched to an entry, so for those use
+the single value. A value that is not `True`, `False` (or `on`/`off`, `yes`/`no`), or a list of them and `null`, is ignored with a warning.
+Teslemetry's own `teslemetry_hybrid` still sets what Teslemetry reports; `inverter_hybrid_override` sits above it.
 
 ### geserial
 
@@ -1219,6 +1400,9 @@ Also, delete the [appropriate givtcp_rest inverter control line](#rest-interface
 *TIP2:* If you have multiple GivEnergy AIO's, all the AIO's are controlled by the AIO gateway and not controlled individually.<BR>
 geserial should be manually configured to be your AIO gateway serial number 'gwNNNNgZZZ' and all the geserial2 lines should be commented out in `apps.yaml`.
 You should also delete the [second givtcp_rest inverter control line](#rest-interface-inverter-control) so that Predbat controls the AIOs via the gateway.
+
+With [`givtcp_automatic`](#rest-interface-inverter-control) on (the default) Predbat does both of these for you: an AIO behind a gateway
+that fronts several AIOs is left to the gateway, and a gateway in front of a single AIO is left out in favour of the AIO's own endpoint.
 
 GivTCP version 3 is required for multiple AIOs or a 3-phase inverter, but it should be noted that GivTCP there are still compatibility issues between GivTCP and the 3-phase inverters.
 
@@ -1315,8 +1499,13 @@ If you have an issue with the GivTCP data, Predbat can get the required historic
 Connecting to the cloud is less efficient and means that Predbat will be dependent upon your internet connection and the GivEnergy cloud to operate.
 
 - **ge_cloud_data** - When true Predbat will connect to the GivEnergy cloud rather than GivTCP sensors for historical load_today, import_today and export_today inverter data
-- **ge_cloud_serial** - Set the inverter serial number to use for the cloud data
-- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string)
+- **ge_cloud_serial** - Set the inverter serial number to use for the cloud data. Optional while GivEnergy Cloud Direct (`ge_cloud_direct`) is running, which supplies the serial of its first inverter (the first battery behind a Gateway)
+- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string). With a Predbat.com partner connection (**ge_cloud_auth_method**: `oauth`) it instead holds the partner access token supplied by Predbat.com, and may be left out when **ge_cloud_token_hash** is set
+- **ge_cloud_auth_method**, **ge_cloud_token_expires_at** and **ge_cloud_token_hash** - the partner connection state supplied by Predbat.com, shared with GivEnergy Cloud Direct - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom). **ge_cloud_token_hash** is a credential, keep it in `secrets.yaml`
+
+If the partner connection cannot be authorised, Predbat keeps the last good cloud history rather than replacing it, marks GivEnergy Cloud Data as unhealthy and asks you to reconnect GivEnergy in Predbat.com.
+
+When GivEnergy Cloud Direct reports a GivEnergy EMS the cloud data is not used: Predbat takes its load history from **load_today**, exactly as if **ge_cloud_data** were false, and goes back to the cloud data by itself if the EMS is no longer reported.
 
 If you need to create a **ge_cloud_key**, in the GivEnergy cloud portal:
 
@@ -1342,10 +1531,32 @@ the controls of your inverter inside home assistant.
 *Note:* You will still have to configure `apps.yaml` to point to these controls.
 
 - **ge_cloud_direct** - Set to true to enable GE Cloud direct access
-- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string)
+- **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set to false to monitor the inverter without Predbat controlling it
 - **ge_cloud_poll_settings** - Optional, defaults to false. Set to true to read every inverter register every 10 minutes instead of only as needed
+- **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often the inverter's live status and meter are read: 5, 10, 15 or 30 minutes. With a personal API key use 15, or 30 with an EV charger, an EMS, more than one inverter or `ge_cloud_data`, to stay within GivEnergy's daily allowance
 - **ge_cloud_evc_direct** - Set to true instead of **ge_cloud_direct** to use GE Cloud for a GivEnergy EV charger only, leaving the inverter alone
+
+#### GivEnergy partner connection (Predbat.com)
+
+On Predbat.com, GivEnergy can instead be connected through GivEnergy's partner OAuth flow. Predbat.com then supplies the connection itself, so there is no personal API key and these settings are generated for the instance rather than copied into a user's `apps.yaml`:
+
+```yaml
+  ge_cloud_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_auth_method: oauth
+  ge_cloud_token_expires_at: '2026-12-01T23:00:00Z'
+  ge_cloud_token_hash: !secret ge_cloud_token_hash
+```
+
+- **ge_cloud_auth_method** - `oauth` for a Predbat.com partner connection; leave unset (or `api_key`) to use a personal API key
+- **ge_cloud_key** - in OAuth mode this holds the short-lived partner access token supplied by Predbat.com, not a personal API key. If it is unavailable, Predbat requests an access token for the site from Predbat.com
+- **ge_cloud_token_expires_at** - when the supplied access token expires, so Predbat can refresh it before then
+- **ge_cloud_token_hash** - identifies the token version so Predbat.com can avoid refreshing the same rejected token twice. It is used in `oauth` mode
+
+Predbat.com manages all four values. Treat **ge_cloud_key** and **ge_cloud_token_hash** as sensitive. GivEnergy Cloud Direct still needs **ge_cloud_direct** or **ge_cloud_evc_direct**, and GivEnergy Cloud Data still needs **ge_cloud_data**, to start.
+
+If GivEnergy refuses the partner connection, the Predbat status asks you to reconnect GivEnergy in Predbat.com rather than to check an API key.
 
 ## Load filtering
 
@@ -1414,6 +1625,7 @@ Example:
 ```
 
 NB: inverter_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **pv_ac_limit**
 
@@ -1436,6 +1648,7 @@ Example:
 ```
 
 NB: pv_ac_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **export_limit**
 
@@ -1450,6 +1663,8 @@ approval was lower than your maximum inverter power (check your install informat
 If you do not set an export limit then it is assumed to be unlimited (and thus limited by your inverter or PV system).
 
 With **givtcp_rest**, **ge_cloud** and some other integrations, Predbat reads the limit from the inverter itself when you do not set one - see the section for your integration.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
 ### **battery_export_permitted**
 
@@ -1501,6 +1716,9 @@ When set in Watts, caps the maximum discharge rate used specifically during forc
 
 This is useful when you want to limit how fast the battery discharges to the grid during forced export periods (e.g. to reduce battery wear or meet grid export limits)
 while still allowing the battery to discharge at full rate during ECO mode to cover house load.
+
+The discharge [rate grid](#battery-rate-grids) is learned from forced exports, so Predbat measures them against this cap. A minute where the battery reached the cap records no battery limit, as the cap rather than the battery held it back.
+A minute where the battery stayed below the cap is recorded as a battery limit: it also caps the ECO mode discharge Predbat plans at that SoC, and it shows on the Curves page. If this is set to 0 there are no forced exports, so no discharge evidence is gathered.
 
 If not set, the value defaults to `inverter_limit_discharge` (or the inverter maximum if that is also not set).
 Predbat will also use this rate when modelling the plan so the prediction accurately reflects the capped export rate.
@@ -1601,26 +1819,29 @@ or
 
 - **battery_voltage** - Nominal maximum battery voltage (not current battery voltage) - only needed for inverters controlled via Amps and used internally by Predbat to convert Watts to Amps to control the inverter.
 - **battery_rate_max** - Sets the maximum battery charge/discharge rate in watts (e.g. 6000).  For GivEnergy inverters this can be determined from the inverter, but must be set for non-GivEnergy inverters or Predbat will default to 2600W.
-Predbat also uses **battery_rate_max** when creating [charge and discharge curves](#battery-chargedischarge-curves), looking for charging or discharging at 95% of the max rate.
-Be careful of setting the rate at a value higher than your inverter can handle for grid charging in order for Predbat to be able to find the historical 'full rate' charging/discharging needed to correctly calculate the curves.
+Predbat also uses **battery_rate_max** when learning the [rate grids](#battery-rate-grids), looking for charging at 95% of the max charge rate (**inverter_limit_charge** when that is lower) and forced exports at 95% of the max export rate (**inverter_limit_export**, else **inverter_limit_discharge**, when lower).
+Be careful of setting the rate at a value higher than your inverter can handle for grid charging in order for Predbat to be able to find the historical 'full rate' charging/discharging needed to learn them.
 - **soc_max** - Entity name for the maximum charge level for the battery in kWh.
 If not set or set to 0, Predbat will attempt to automatically determine the battery size by analyzing historical charging data from `soc_percent` and `battery_power` sensors.
 This requires at least several days of historical data with charging periods of 15% or more SoC change. If automatic detection fails, you must manually set this value.
 - **soc_max_fallback** - Optional. The battery size in kWh (or an entity giving it) to plan with while `soc_max` is unset and Predbat has not yet estimated the size from charge history - without it Predbat uses 8 kWh. Unlike `soc_max` it is never treated as the battery's nominal size, so it does not constrain the estimate: once one exists it is used instead, however far it is from the fallback.
 Some inverter integrations (e.g. Sunsynk) set this automatically from a capacity the inverter reports but cannot be trusted.
 - **battery_size_power** - Optional. A battery power sensor (W, same sign convention and `battery_power_invert` as `battery_power`) used only for estimating the battery size from charge history, in place of `battery_power`. Set it when a more accurate battery-side reading exists for sustained charging than the one used for live power - Sunsynk sets it automatically to the battery management system's own power.
-- **battery_min_soc** - When set limits the target SoC% setting for charge and discharge to a minimum percentage value
+- **battery_min_soc** - When set limits the target SoC% setting for charge and discharge to a minimum percentage value. Don't point it at the same entity as **reserve**: that entity holds whatever reserve Predbat last wrote, so Predbat ignores `battery_min_soc` in that case and logs a warning
 - **reserve** - sensor name for the reserve SoC % setting. The reserve SoC is the lower limit target % to discharge the battery down to.
 Can also be set to a fixed percentage rather than an entity name for inverters that have no reserve register to point at -
 the supplied Huawei and Sofar templates do this. A fixed value tells Predbat what the inverter is set to so it can be modelled,
 but Predbat cannot then change the reserve, so `switch.predbat_set_reserve_enable` has nothing to write to and Predbat logs a
 warning if something tries. This is true of any setting given a fixed value in place of an entity name.
 - **battery_temperature** - Defined the temperature of the battery in degrees C (default is 20 if not set).
-- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter, default 1.0.
+- **givtcp_battery_dod** - Optional depth of discharge for a GivTCP (REST) battery, one per inverter.
 GivTCP does not report DoD, so set this if your battery cannot use its full nameplate capacity (e.g. 0.8 for an 80% DoD
-battery). Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
+battery). It defaults to 1.0, except for a directly connected All-in-One (device type code 80xx), where it defaults to
+13.5 divided by the capacity GivTCP reports, because GivTCP reports the AIO's gross capacity. Predbat publishes `battery_soh` (measured capacity / design capacity) and combines it with this value into
 `battery_dod_soh`, which `battery_scaling` is pointed at - so the planned battery size is design capacity x SoH x DoD.
 SoH comes from the per-module `Battery_Capacity` vs `Battery_Design_Capacity` the BMS reports under `Battery_Details`.
+A `battery_scaling` you set in `apps.yaml` wins over this: Predbat then plans with your value and ignores the reported SoH and `givtcp_battery_dod`.
+A `battery_scaling` of 1.0 (as older templates shipped) counts as not set, so discovery still applies.
 - **battery_calibration** - Optional sensor name reporting whether the battery is currently being calibrated (`on`/`off`).
 A calibration cycle deliberately drives the battery outside its normal SoC range, so while one is running any plan would be
 wrong and Predbat disables itself for that inverter. Leave unset if your inverter does not report this - an absent sensor
@@ -1725,6 +1946,19 @@ If you have multiple inverters then you need to configure both battery and PV po
     - sensor.givtcp2_{geserial2)_pv_power
 ```
 
+If a single sensor reports the battery power for the whole site (for example an EMS in front of several inverters, which GE Cloud configures for you),
+put it on the first inverter and a dummy `0` on the others. Predbat then treats the first sensor as the total for every inverter, and the rate grids
+learn it against the combined battery (every inverter's SoC and rated rate together) rather than against the first inverter alone:
+
+```yaml
+  battery_power:
+    - sensor.ems_battery_power
+    - 0
+```
+
+With that set up, the rate grids are only learned while every inverter's SoC and charge/discharge rate sensors have history; if one is missing they
+keep the curves they have rather than learn from the first inverter alone.
+
 #### Battery SoC
 
 - **soc_kw** - Entity name of the battery SoC in kWh, should be the inverter one not an individual battery
@@ -1764,6 +1998,22 @@ or
 - **idle_end_time** - end time for idle (Eco) mode - for GivEnergy EMS
 
 If you are using REST control the configuration items should still be kept as not all controls work with REST.
+
+**Warning - window times are set to 00:00:00 on inverters with no enable switch:** if your inverter type has
+[has_discharge_enable_time](inverter-setup.md#has_discharge_enable_time) set to False, Predbat has no switch to turn timed discharge off,
+so it disables the discharge window by writing 00:00:00 to both **discharge_start_time** and **discharge_end_time** instead.
+In Control charge & discharge mode it sets them back to 00:00:00 whenever no export is planned or running, and in any mode it also does it
+when the Predbat mode or the read-only switch is changed. Predbat also keeps writing its planned charge window to **charge_start_time** and **charge_end_time**,
+and if [has_charge_enable_time](inverter-setup.md#has_charge_enable_time) is also False it turns the charge window off the same way, by writing 00:00:00 to both:
+in Control charge and Control charge & discharge modes whenever no charge is planned or running (for example while it waits for the next planned charge),
+and in any mode when the Predbat mode or the read-only switch is changed.
+
+If your inverter is controlled through services or a script and its **charge_time_format** is not "HH:MM:SS" (for example the SolaX Gen4+ Mode 8
+template), leave **charge_start_time**, **charge_end_time**, **discharge_start_time** and **discharge_end_time** out of `apps.yaml`.
+Predbat then creates its own `sensor.predbat_<inverter type>_<inverter number>_...` entities for them, e.g. `sensor.predbat_SOLAX_0_discharge_end_time`, and
+writes the window times there. If you point them at your inverter's real time entities, Predbat overwrites those instead, and the 00:00:00 write
+closes any window you set on the inverter yourself - for example a SolaX discharge window kept at 00:00-23:59 so the battery supplies the house.
+Adding `set_charge_window: false` or `set_discharge_window: false` to `apps.yaml` does not stop these writes, see [has_time_window](inverter-setup.md#has_time_window).
 
 Some inverters require a "button press" to be triggered by Predbat to update the charge/discharge schedules in the inverter after the appropriate HA entities have been set.
 
@@ -1832,6 +2082,13 @@ planning with no load model until the days build back up. This applies per setti
 the four by hand leaves the other three auto-configured. Everything else Predbat auto-configures here
 is read as a current value rather than as history, and anything you set for those is still overridden.
 
+**battery_temperature_history** is the exception to that exception: it is read as history, but it is
+still pointed at the first answering inverter's `sensor.predbat_givtcp_<n>_battery_temperature`, the same sensor
+**battery_temperature** reads. Predbat predicts the battery temperature forward from it, and a different
+sensor - such as a GivTCP battery stack sensor that always reads 0 - would make it plan every charge at
+your **battery_temperature_charge_curve**'s coldest rate. Only the last 24 hours are used, so switching
+sensor costs at most a day of temperature trend.
+
 **export_limit** is also left to you if you set it. Predbat publishes the inverter's own export limit
 as `sensor.predbat_givtcp_<n>_export_limit` (from GivTCP's `Export_Limit`, which is 0 for a
 zero-export site) and points **export_limit** at it only when `apps.yaml` does not set one. If your
@@ -1851,6 +2108,27 @@ in/out, solar and battery in/out are the set its Energy Dashboard asks for.
 - **givtcp_automatic** - Optional, defaults to `true`. Set to `false` to stop Predbat pointing its settings
 at those entities, so you can configure `apps.yaml` yourself. The entities are still published either way,
 so you can name them by hand - or point an individual setting at a sensor of your own.
+With `givtcp_automatic` on (the default) Predbat's discovery also sets **switch.predbat_inverter_hybrid** from each inverter's
+`Invertor_Type`: off for an AC-coupled or All-in-One model, on for a hybrid, and left alone when the type is unknown (see
+[The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). GivTCP did not set this switch before. A value you set by hand is put
+back on the next changed report (including after every restart); set [`inverter_hybrid_override`](#inverter_hybrid_override) to manage the switch yourself.
+
+With `givtcp_automatic` on, Predbat's discovery configures the inverters from what GivTCP reports, as it does for GivEnergy
+Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)):
+
+- Each GivTCP endpoint that answers becomes a Predbat inverter, numbered in the order the endpoints answer. An endpoint that has
+  not answered yet is not configured until it does, and Predbat says so once in the log.
+- An inverter you configured by hand with a `givtcp_rest` entry (for example from the GivTCP template) is taken over by the GivTCP
+  inverter at that URL, so it is not configured twice. `givtcp_rest` itself is never changed.
+- `load_today`, `import_today`, `export_today`, `pv_today` and `export_limit` keep a value you set in `apps.yaml`.
+- A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
+  inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
+- If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
+  GE Cloud running for its own data. Behind a GivEnergy EMS, GE Cloud configures the inverters instead, because GivTCP cannot drive an
+  EMS yet; the log says so.
+- A GivEnergy Gateway in front of two or more AIOs is configured as one inverter, through the Gateway, and an AIO endpoint behind it
+  is left alone. A Gateway in front of a single AIO cannot control it: the AIO's own endpoint is used, and if you have not listed one
+  in `givtcp_rest` Predbat warns you to add it.
 
 Note that Predbat will always retrieve inverter information via REST, this configuration only applies to how Predbat controls the inverter.
 
@@ -1945,6 +2223,11 @@ As described in the [Predbat installation instructions](install.md#solar-forecas
 in order to predict solar generation and battery charging.
 
 The Solar forecast configuration in `apps.yaml` should be configured for either for the [Solcast integration](#solcast-solar-forecast), [Forecast.solar](#forecastsolar-solar-forecast) or [Open-Meteo](#open-meteo-solar-forecast).
+
+When Predbat downloads the forecast directly (Solcast API, Forecast.solar or Open-Meteo) and a refresh fails, it carries on planning with the last forecast it cached.
+If the refresh keeps failing, then within about an hour `binary_sensor.predbat_components_healthy` turns off and `predbat.status` reports the Solar API component error with the reason,
+e.g. `Open-Meteo forecast not refreshed since Sun 08:12, using cached data`, where the time is when the cached forecast in use was downloaded. Serving a cached forecast that is not yet due for a refresh is normal and does not count as a failure.
+A cached forecast is kept for 7 days after its last successful download. Once it is gone the reason reads e.g. `Open-Meteo forecast download failing with no cached copy to use` instead, and there is no solar forecast for the plan until a download succeeds.
 
 ### Solcast Solar Forecast
 
@@ -2253,23 +2536,25 @@ Details of configuring `apps.yaml` for EV charging are described in [Configure a
 
 - **num_cars** number of cars you want Predbat to plan for
 - **car_charging_exclusive** for multiple EV's to indicate if they can be charged independently or not
+- **car_charging_plan_enable** - Set to False to stop Predbat planning car charging (see [car charging documentation](car-charging.md#turning-off-predbats-car-planning))
 - **car_energy_reported_load** - Set to False if your EV charger is wired outside the inverter's CT clamp (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))
 - **car_charging_energy** - Energy consumed by your EV charger
 - **car_charging_power** - Live power drawn by your EV charger, used for display only
 - **octopus_intelligent_slot** - Octopus Energy integration 'intelligent dispatching' sensor that indicates
 whether you are within an Octopus Energy "smart charge" slot
+- **octopus_intelligent_smart_control** - Octopus Energy integration 'intelligent smart charge' switch, planned Octopus slots are ignored while it is off (see [car charging](car-charging.md#planned-car-charging))
 - **octopus_intelligent_planned_slot** - Optional second sensor to take the planned charging slots from, leaving **octopus_intelligent_slot** to supply the completed ones
 (see [car charging documentation](car-charging.md#taking-planned-slots-from-another-sensor))
 - **octopus_ready_time** - Octopus Energy integration sensor for when the car charging will be completed by
 - **octopus_charge_limit** - Octopus Energy integration sensor for car charging limit
 - **octopus_slot_low_rate** - Whether Octopus Intelligent Slots reported will be at the lowest rate if at home
-- **octopus_slot_max** - Maximum cheap rate dispatch time per 24-hour period, set in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch, so a 10-minute dispatch uses 10 minutes of it. It is per Octopus account, so with more than one car it is shared between all the cars with an `octopus_intelligent_slot` entry, in clock time (see [Multiple cars with Octopus Intelligent Go](car-charging.md#multiple-cars-with-octopus-intelligent-go-iog))
+- **octopus_slot_max** - Maximum cheap rate dispatch time per 24-hour period, set in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch, so a 10-minute dispatch uses 10 minutes of it, and a minute that has passed in which Predbat saw no car charging (from `car_charging_now`) uses none of it. It is per Octopus account, so with more than one car it is shared between all the cars with an `octopus_intelligent_slot` entry, in clock time (see [Multiple cars with Octopus Intelligent Go](car-charging.md#multiple-cars-with-octopus-intelligent-go-iog))
 - **intelligent_dispatch_billing** - `auto` (default), `octopus` or `window`: whether a planned dispatch half hour is billed cheap only when the car charges in it (`octopus`) or whenever the dispatch was in force (`window`, E.ON Next Drive Smart). `auto` picks `window` for the Kraken component on `kraken_provider: eon`
 (see [car charging documentation](car-charging.md))
 - **car_charging_planned** - Indicates when your EV is plugged in and planned to charge during low-rate slots.
 - **car_charging_planned_response** - Values for the car_charging_planned sensor that indicate that the car is plugged in and will charge in the next low rate slot.
 - **car_charging_plugged** - Optional, indicates only whether your EV is plugged in, even after its charge has finished. Used to reset the manual car SoC when the car is unplugged; **car_charging_planned** is not used for this, as many chargers turn it off when a charge finishes.
-- **car_charging_now** - Sensor to indicate when the EV is charging, used to hold the house battery for the car. Either an on/off sensor or a charging power sensor (W or kW, 200W or more counts as charging)
+- **car_charging_now** - Sensor to indicate when the EV is charging, used to hold the house battery for the car. Either an on/off sensor or a charging power sensor (W or kW, 500W or more counts as charging)
 - **car_charging_now_response** - Responses for car_charging_now to indicate that the car is charging (default `yes`, `on`, `enable`, `true` and `charging`). The sensor state must match one of them, ignoring case
 - **car_charging_battery_size** - Car battery size in kWh
 - **car_charging_limit** - Percentage limit the car is set to charge to
@@ -2435,11 +2720,36 @@ A hosted endpoint needs an **api_key**; a local one needs only a **url** and no 
     turn_timeout: 1800
 ```
 
+### System context
+
+The model answers more usefully when it knows what your installation actually is - which inverter, how big the battery is, what the solar array faces, whether a car charger is involved - because it can then make sense of the sensor and entity names in your configuration instead of guessing from their labels alone.
+
+Describe that once in **system_context**, either by hand or in the Chat tab's **Settings** dialog:
+
+```yaml
+  chat:
+    providers:
+      openrouter:
+        type: openrouter
+        api_key: !secret openrouter_api_key
+    system_context: |
+      Solar: 8 kWp array, 4 kWp east and 4 kWp west, on a GivEnergy hybrid inverter.
+      Battery: 9.5 kWh, reserve normally 1.5 kWh.
+      Car: Zappi charger on the drive, 7 kW, controlled by Octopus Intelligent Go.
+      Tariff: Octopus Flux; import sensor is sensor.octopus_flux_import_rate.
+```
+
+Keep it to a few lines of plain text. Naming the hardware and the sensors or integrations that matter is usually enough; it is reference information for the model, not a place for instructions or long configuration dumps. **Do not put API keys, passwords or other secrets here** - unlike a provider's `api_key`, this text is sent to the model provider on every turn that includes it.
+
+The context is optional per conversation. A **System context** checkbox in the Chat tab footer includes it in the chat you are reading and leaves it out of the others, and new chats default to including it. Changing the checkbox takes effect from your next message and rebuilds that conversation's cached prompt once, which is why it is worth setting before a long conversation rather than after. Editing the text itself takes effect from the first message after Predbat restarts to pick up the saved `apps.yaml`, and a conversation that has the context switched off ignores the edit.
+
 Everything else the agent takes sits alongside **providers** in the same block, without the `chat_` prefix those settings used to carry.
 
 **type** is only needed when the name does not already say which kind of endpoint it is. Left out, Predbat uses the entry's name if that is a provider it knows (`openrouter`, `ollama`, `openai`), and otherwise works it out from the URL - a `localhost` or private-network address needs no key, anything else does. Set it explicitly if the guess is wrong for your setup; `local` is the generic keyless option for an OpenAI-compatible server that is not Ollama.
 
 An entry missing what it needs - a hosted endpoint with no key - still appears in the Chat tab's Settings dialog, marked as needing a key before it can answer, rather than silently vanishing.
+
+The Settings dialog never shows a saved key, and keeps it when you edit an entry's other fields. If you change an entry's URL, type the key in again: Predbat only sends a saved key to the URL it was saved with, so listing models or saving with a new URL and a blank key is refused.
 
 There is no separate enable switch: configuring an endpoint is what enables the feature, and the model is chosen in the Chat tab rather than here.
 
@@ -2450,9 +2760,10 @@ Before enabling this, read the [chat component's security note](components.md#se
 All of these live inside the **chat** block:
 
 - **providers** - The named endpoints described above. Each takes **url**, **api_key**, **type** and **model**, all optional individually but needing enough between them to reach something
+- **system_context** - Free text describing your installation, sent as part of the prompt in conversations where the Chat tab's **System context** toggle is on. Leave it out or empty to turn the feature off (default: none)
 - **max_tokens** - Maximum tokens per completion; `0` leaves it to the model/provider's own default (default: `0`)
 - **max_tool_rounds** - Maximum model round trips (completions) allowed within one turn before Predbat stops and asks you to continue. Every tool call the model makes inside one round trip still runs - this bounds round trips, not tool calls (default: `32`)
-- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn (default: `0`)
+- **max_history** - Maximum recent messages sent to the model each turn, trimmed at a user-message boundary so a tool call and its reply are never split apart - bounds cost, not how much of the conversation is stored. `0` (the default) means unlimited - the whole conversation is sent every turn. A non-zero limit makes the request's starting point move as the conversation grows, which defeats prompt caching for the history, so leave it at `0` unless you specifically need to cap the request size (default: `0`)
 - **max_conversations** - Maximum conversations kept; the least recently updated are pruned once you go over this (default: `20`)
 - **expiry_days** - Days of inactivity before a conversation's stored copy expires (default: `30`)
 - **turn_timeout** - Seconds a whole turn is allowed to run, across every round trip, before Predbat stops it (default: `1800`)
@@ -2480,15 +2791,17 @@ In `apps.yaml`, uncomment (or add) the following lines, customising to the list 
     - '{octopus_intelligent_slot}'
     - '{octopus_ready_time}'
     - '{octopus_charge_limit}'
-    - '{octopus_saving_session}'
     - '+[car_charging_planned]'
-    - '+[car_charging_soc]'
 ```
 
 Note the notation for watch_list, a single value `apps.yaml` configuration item such as **octopus_intelligent_slot** is surrounded by curly bracket parenthesis {},
-but for `apps.yaml` configuration items that can be a list such as **car_charging_soc** they are surrounded by +[ and ].
+but for `apps.yaml` configuration items that can be a list such as **car_charging_planned** they are surrounded by +[ and ].
 
 **car_charging_now** does not need to be in the watch list: Predbat already checks it every 15 seconds and re-plans as soon as the car starts or stops charging.
+
+**octopus_saving_session** should not be in the watch list either: Predbat reads it on every update anyway, so watching it only adds extra re-plans that fall between the normal plan times.
+
+**car_charging_soc** is best left out of the watch list too: Predbat reads it to plan the car's charge on every update, and a car SoC from a cloud integration changes while the car is out driving, so watching it re-plans for changes that do not matter.
 
 ## Load Forecast
 
@@ -2527,6 +2840,107 @@ Set **load_forecast_only** to `true` if you do not wish to use the Predbat forec
   load_forecast:
     - sensor.givtcp_{geserial}_load_energy_today_kwh_prediction$results
 ```
+
+## Additional House Load Forecast
+
+In addition to the normal historical or ML load forecast, Predbat can add named future load deltas to the forward plan. This is intended for known loads that may not be represented well by history, such as a dishwasher, cooking, hot water, or heating demand.
+
+Each item in **house_load_additional_forecast** is labelled by **name** and can be updated later from a Home Assistant automation using **select.predbat_load_forecast_delta_api**.
+
+The **energy**, **slot_energy**, **duration**, **start_time**, **end_time**, **enabled**, and **weighting** fields are resolved using the standard Predbat argument resolution, so as well as literal values they may reference a Home Assistant entity (for example `energy: sensor.dishwasher_last_cycle_kwh`).
+
+For appliances where you know the total cycle energy, use **energy** in kWh. Predbat will divide the total across the generated plan slots:
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+```
+
+With a 15-minute plan interval this adds 0.15kWh to each of the eight slots from 20:00 to 22:00, for a total of 1.2kWh.
+
+For advanced cases, use **slot_energy** when you want to set the kWh for each Predbat plan slot directly:
+
+```yaml
+  house_load_additional_forecast:
+    - name: heating
+      start_time: "20:00"
+      duration: 2.0
+      slot_energy: 0.5
+```
+
+The **slot_energy** value is kWh per Predbat plan slot, not the total energy for the full duration. With the default 30-minute plan interval, the example above adds 0.5kWh to each of the four slots from 20:00 to 22:00, for a total of 2.0kWh. With a 15-minute plan interval it would add 0.5kWh to each of eight slots, for a total of 4.0kWh.
+
+Set **enabled** to `false` to leave a named load configured but disabled by default. Predbat will still publish the binary sensor, but it will not add any load to the plan until the API sends `enabled=true`.
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher_eco
+      enabled: false
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+```
+
+Set **duration** to `0` to disable an entry completely.
+
+You can optionally set **end_time** instead of **duration**:
+
+```yaml
+  house_load_additional_forecast:
+    - name: cooking
+      start_time: "18:00"
+      end_time: "19:30"
+      energy: 1.2
+```
+
+If both are set, **end_time** sets the window and **duration** is ignored. A `load_forecast_delta_api` command that sends only one of them replaces the other one from `apps.yaml`.
+
+You can optionally set **weighting** to change the load profile across the duration. A `*` means normal weight `1.0`; if fewer weights are supplied than slots, the final weight is repeated. With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. The weights can be written as a string, as below, or as a YAML list such as `[2, 2, "*"]`.
+
+```yaml
+  house_load_additional_forecast:
+    - name: heating
+      start_time: "20:00"
+      duration: 2.0
+      slot_energy: 0.5
+      weighting: "2,2,*"
+```
+
+With a 30-minute plan interval this adds 1.0kWh, 1.0kWh, 0.5kWh, and 0.5kWh over the four slots.
+
+Using total **energy** with weighting:
+
+```yaml
+  house_load_additional_forecast:
+    - name: dishwasher
+      start_time: "20:00"
+      duration: 2.0
+      energy: 1.2
+      weighting: "2,2,*"
+```
+
+With a 30-minute plan interval this redistributes 1.2kWh as 0.4kWh, 0.4kWh, 0.2kWh, and 0.2kWh.
+
+These entries describe fixed future demand; Predbat does not choose their start time. YAML entries need a **start_time** and repeat every day, so a load is added on each day the plan covers. An API request may omit it to use the plan slot at which the request is received.
+
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with a **target_times** attribute showing the generated slots, across every day the plan covers, and **total_energy** their sum. Attributes include **enabled**, **energy**, **slot_energy**, **load_mode**, **plan_interval_minutes**, **slots**, **total_energy**, **source**, **auto_expire**, **expires_at**, **requested_start**, and **requested_end**.
+
+Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes them after their finish time. YAML entries are static load injections and do not get delete buttons; remove or edit them in `apps.yaml` instead.
+
+To update a named load from a Home Assistant automation, call **select.select_option** on **select.predbat_load_forecast_delta_api** with the format `name?start_time=HH:MM&duration=hours&energy=kWh`:
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.predbat_load_forecast_delta_api
+data:
+  option: "dishwasher?start_time=20:00&duration=2.0&energy=1.2"
+```
+
+For one-shot API forecasts, an omitted **start_time** is frozen when the request is received. Sending an active command again preserves that request time; delete it first to create a fresh window.
 
 ## Balance Inverters
 
@@ -2633,6 +3047,9 @@ so set battery_scaling to 0.8 to report the correct usable capacity figure to Pr
 
 *TIP:* Likewise, if you have one or multiple GivEnergy All-in-Ones (AIOs),
 it will incorrectly report the 13.5kWh usable capacity of each AIO as 15.9kWh, so set battery_scaling to 0.85 to correct this.
+Divide 13.5 by the capacity your AIO actually reports, as some report a larger figure (around 16.8kWh, which needs 0.8).
+If Predbat talks to GivTCP over REST, it recognises a directly connected AIO and scales it to 13.5kWh usable by itself
+(see **givtcp_battery_dod**), so you can leave battery_scaling out or at 1.0. Any other battery_scaling you set is kept.
 
 If you are going to chart your battery SoC in Home Assistant then you may want to use **predbat.soc_kw_h0** as your current SoC (as this will be scaled)
 rather than the usual *givtcp_SERIAL_NUMBER_soc* GivTCP entity so everything lines up.
@@ -2653,6 +3070,12 @@ The calculation is performed at most once per calendar day to avoid wasting comp
 On subsequent Predbat cycles in the same day the stored sensor state is used instead.
 If the day's calculation finds no usable charge (it runs just after midnight UTC, before an overnight charge), it is retried hourly
 until it does, so that night's charge is used the same morning. The time of the last attempt is kept on the sensor as `last_attempt`.
+
+Charge periods are found from the sign of `battery_power` (negative while charging). If that sensor reads the other way round,
+discharges are mistaken for charges and every one is rejected because the SoC fell (`soc_change_too_small`); when the
+SoC fell by 3% or more in most of the rejected periods (a point or two is treated as sensor jitter), the
+`Unable to find any suitable charge periods` warning then says the sensor probably has the wrong sign and which
+`battery_power_invert` value to try.
 
 The resulting `battery_scaling` is clamped to the range [0.8, 1.0] if `soc_max` is configured.
 If `soc_max` is not set the estimate is used directly and stays an estimate: it is never written back as `soc_max`,
@@ -2675,9 +3098,18 @@ Default value 1.0. Used to scale the import & export kWh data from GivTCP if the
   inverter_battery_rate_min: watts
 ```
 
-One per inverter (optional), set in Watts, when set models a "bug" in the inverter firmware
+Optional, set in Watts, when set models a "bug" in the inverter firmware
 in some models where if charge or discharge rates are set to 0 you actually get a small amount of charge or discharge.
 The recommended setting is 200 for Gen 1 hybrids with this issue.
+
+The value is per inverter, and Predbat adds them up across inverters. A single value applies to each inverter. With more than one
+inverter you can instead give one value per inverter as a list, which must have an entry for each inverter:
+
+```yaml
+  inverter_battery_rate_min:
+    - 200
+    - 100
+```
 
 ### Inverter reserve maximum
 
@@ -2687,6 +3119,15 @@ The recommended setting is 200 for Gen 1 hybrids with this issue.
 
 Global, sets the maximum reserve % that may be set to the inverter, the default is 98, as some Gen 2 & Gen 3 inverters and
 AIO firmware versions refuse to be set to 100.  Comment the line out or set it to 100 if your inverter allows setting it to 100%.
+
+A single value applies to every inverter. With more than one inverter you can instead give one value per inverter as a list,
+which must have an entry for each inverter:
+
+```yaml
+  inverter_reserve_max:
+    - 100
+    - 98
+```
 
 ### Savings Max Charge Slots
 
@@ -2727,67 +3168,96 @@ The auto_restart itself is a list of commands to run to trigger a restart.
 NB: If you are running GivTCP v2 then the line '533ea71a_givtcp' must be replaced with 'a6a2857d_givtcp'
 as the slug-id (Home Assistant App identifier) is different between GivTCP v2 and v3.
 
-## Battery charge/discharge curves
+## PV calibration
 
-Some batteries tail off their charge rate at high SoC% or their discharge rate at low SoC%, and these optional configuration items enable you to model this tail-off in Predbat.
-Note that the charge/discharge curves *only* affect the accuracy of the charging/discharging model Predbat applies in the forward battery plan,
-Predbat will still instruct the inverter to charge/discharge at full rate regardless of the charging curve so not having these curves only has an impact on plan accuracy.
+When **switch.predbat_metric_pv_calibration_enable** is On (the default) Predbat calibrates your solar forecast from your own generation history - see [PV calibration](customisation.md) for how it works. These optional settings tune it; the defaults suit most systems:
 
-If you know the battery charge or discharge curves (e.g. manufacturer info or your own testing) then you can manually configure this in `apps.yaml`,
-or Predbat can calculate the curves based on historical inverter charging/discharging data in Home Assistant. Note the battery curves cannot be calculated if Predbat is in Read Only mode.
-
-If the battery has not recently been fully charged or fully discharged *at a charge/discharge rate that is at least 95% of your maximum charge/discharge rate* then Predbat will not be able to calculate the curves and you'll get a warning in the logfile.
-For some inverters you may not be able to practically charge/discharge at full rates so you'll keep getting the curve warning every time Predbat starts. Simply create dummy curves to stop this warning, e.g:
+- **pv_calibration_history_days** - how many days of evidence are kept, and how many days the first scan reads (default 28). Home Assistant's recorder keeps 10 days unless you change `purge_keep_days`, so the evidence builds up to this over the following weeks. A long first read bypasses Predbat's history cache. Calibration needs at least 3 days.
+- **pv_calibration_scan_days** - how many days each daily scan reads (default 2), more if it has not scanned for longer. A scan whose history read fails is tried again an hour later.
+- **pv_calibration_half_life** - how quickly older evidence counts for less, in days (default 3.5): a day's weight halves every this many days. Shorter follows a change in your system faster; longer is steadier.
+- **pv_calibration_shrink** - how readily the day factor moves away from 1 (default 0.20). Smaller leaves a forecast that is already accurate for your site more alone; larger follows a real, consistent difference faster.
+- **pv_calibration_shrink_slot** - the same for the half-hour shape (default 0.20).
 
 ```yaml
-  battery_charge_power_curve:
-    100 : 1.0
-  battery_discharge_power_curve:
-    1 : 1.0
+  pv_calibration_history_days: 28
+  pv_calibration_scan_days: 2
+  pv_calibration_half_life: 3.5
+  pv_calibration_shrink: 0.20
+  pv_calibration_shrink_slot: 0.20
 ```
 
-- **battery_charge_power_curve** - This optional configuration item enables you to model in Predbat a tail-off in charging at high SoC%.
+## Battery rate grids
+
+Batteries do not always charge or discharge at their full rated rate: most tail off their charge rate near full and their discharge rate near empty, and many limit charging (and sometimes discharging) when cold.
+Predbat models this with two **rate grids**, one for charging and one for discharging: the rate the battery reaches, as a fraction of its rated rate, at each SoC (0-100%) and each battery temperature.
+The grids only affect the accuracy of the plan - Predbat still instructs the inverter to charge or discharge at the rate the plan chooses.
+
+Predbat learns both grids from your battery's own history, automatically, and falls back to the curves you set in `apps.yaml` (below) where it has no evidence. Learning is on by default:
+
+- **battery_rate_grid_auto** - set to `False` to plan with your `apps.yaml` curves only. The evidence is still gathered, so you can compare your curves with it on the Curves page.
+- **battery_rate_grid_history_days** - how many days of history the first scan reads (default 28). A long first read bypasses Predbat's history cache, so it does not keep that much history in memory afterwards.
+- **battery_rate_grid_scan_days** - how many days each daily scan reads (default 2).
+
+How the grids are learned:
+
+- When Predbat starts it scans up to **battery_rate_grid_history_days** (default 28) days of your history - as much as Home Assistant has kept, as its recorder keeps 10 days unless you change `purge_keep_days` - then once a day the last **battery_rate_grid_scan_days** (default 2) days, more if it has not scanned for longer. A scan whose history read fails is tried again an hour later. Each scan looks for runs of 15 minutes or more where it was **Charging** (or, for the discharge grid, in a forced **Export**) with the rate set to its maximum - for charging the max charge rate (**inverter_limit_charge** when set), for a forced export the max export rate (**inverter_limit_export** when set).
+  The first and last 5 minutes of each run are dropped (ramping up and down) and the rest is cut into 5-minute segments, each giving one point: SoC, battery temperature and the rate the battery reached.
+- A minute where the battery did not actually charge (or discharge), or a forced export that did not reach the grid (from **grid_power**, when it has history), breaks the run: that is a control failure or the house using the power, not a battery limit.
+  An export held back by **export_limit** (the grid export reached it) is still evidence: it shows the battery was not limited by its SoC or temperature, so it records no battery limit. The same goes for a forced export where the battery reached **inverter_limit_export**, which Predbat writes as its discharge rate. Discharge evidence needs **grid_power** history to tell these apart, so without it none is gathered.
+  Whether the battery charged or discharged is read from the sign of **battery_power** (negative while charging). If a scan finds no segments, but in 15 or more full-rate minutes, more than it saw going the right way, **battery_power** showed the battery going the other way (discharging during a full-rate charge that drew from the grid, or charging during a forced export that reached it), the log warns that **battery_power** probably has the wrong sign: check **battery_power_invert**.
+- A battery temperature reading of exactly 0 is treated as missing (several integrations report a missing reading as 0) and also breaks the run. If your temperature sensor only ever reads 0, or **battery_temperature_history** is not set, the grid has no temperature and is learned as a single SoC curve.
+- The points are kept in Predbat's cache for a year, so last winter's cold-weather evidence is still there when the next cold spell arrives. Recent evidence counts for more: a point's weight halves every 90 days.
+- The grid is fitted so the rate never rises as SoC rises (charge) or as SoC falls (discharge), and never rises as the temperature falls. A one-off reading that breaks that rule is averaged against its neighbours rather than followed.
+  Values are capped at 1.2, as some systems run a little above their rated rate.
+- A learned grid is used once it has at least 20 SoC x temperature cells from at least 3 different days. Until then the curves from `apps.yaml` are used, as they are wherever the evidence does not reach.
+  Colder than any evidence, the coldest learned row is used, capped by your `battery_temperature_charge_curve` (or discharge curve) if you set one; Predbat never guesses a slower rate than it has seen.
+  A grid learned without temperature (no **battery_temperature_history**) is capped by your temperature curve at every temperature.
+- With more than one inverter the combined battery is learned from, as Predbat plans them as one.
+- If you have set **input_number.battery_rate_max_scaling** (or **_discharge**), it is divided out of the evidence, as Predbat applies it on top of the grid.
+
+How the plan uses them:
+
+- For each step of the plan the grid row for that step's forecast battery temperature gives the battery's ceiling at each SoC, in kW (the grid value times your rated rate). A forecast temperature of exactly 0 is treated as missing and uses the 20 degree row of a learned grid.
+- On a path whose maximum is at or below your rated rate (AC charging, forced export) the ceiling is the same number of kW whichever path is used, so a cold battery limited to 1 kW is planned at 1 kW whether charging or exporting.
+  On a path above your rated rate (a hybrid inverter's DC charging from PV) a learned grid scales with that path instead, as Predbat only ever sees the battery up to its rated rate; a temperature curve you set in `apps.yaml` stays an absolute limit there too.
+  Before the rate grids, a `battery_charge_power_curve` or `battery_discharge_power_curve` was always a fraction of whichever maximum the path used, so on a path whose maximum differs from the rated rate the planned rate can now differ slightly.
+- A rate below the ceiling is never scaled down.
+
+### Checking the grids
+
+Predbat publishes one binary sensor per grid:
+
+- **binary_sensor.predbat_battery_charge_rate_grid**
+- **binary_sensor.predbat_battery_discharge_rate_grid**
+
+Each is **on** while a grid learned from your battery's history is in use, and **off** while your `apps.yaml` curves (or the full rated rate) are used. The attributes give:
+
+- **source** - `learned`, `manual` (from your `apps.yaml` curves) or `default` (no curve set)
+- **auto** - whether learning is on (**battery_rate_grid_auto**)
+- **cells**, **segments** and **days** - how much evidence the learned grid has
+- **temperature_range** - the coldest and warmest degree with evidence
+- **updated** - when the learned grid last changed, and **last_scan** - when the history was last scanned
+- **table** - the grid in use at every 10% SoC and 5 degrees
+
+The **Curves** page in the web interface (Charts, then Curves) shows the status of both grids, each grid in 3D with the evidence from the last 90 days as dots, and a short table of each.
+
+## Battery charge/discharge curves
+
+These optional curves describe your battery in `apps.yaml`. With **battery_rate_grid_auto** on (the default) they are the fallback where the learned grids have no evidence;
+with it off they are what Predbat plans with. Setting a curve no longer turns learning off.
+
+- **battery_charge_power_curve** - a tail-off in charging at high SoC%.
 
 Enter the charging curve as a series of steps of % of max charge rate for each SoC percentage.
 The percentage steps can either be expressed as an integer number (e.g. 97) or as a string (e.g. "97"); the Percent symbol is not required (see example curve below).
-
-The default is 1.0 (full power) charge to 100%.
+A SoC percentage the curve does not set is full rate. **auto** (or leaving it unset) means no curve.
 
 Modelling the charge curve becomes important if you have limited charging slots (e.g. only a few hours a night) or you wish to make accurate use of the
 [low power charging mode](customisation.md#inverter-control-options) (**switch.predbat_set_charge_low_power**).
+The YouTube video [charging curve and low power charging](https://youtu.be/L2vY_Vj6pQg) explains how the curve works.
 
-If the battery_charge_power_curve option is *not* set in `apps.yaml` and Predbat performs an initial run (e.g. due to restarting the Predbat/AppDaemon app,
-or an edit being made to `apps.yaml`), then Predbat will automatically calculate the charging curve for you from historical battery charging information.
-
-You should look at the [Predbat logfile](output-data.md#predbat-logfile) to find the predicted battery charging curve and copy/paste it into your `apps.yaml` file.
-
-The logfile *may* also include an Info recommendation for how to set your **input_number.battery_rate_max_scaling**/**_scaling_discharge** setting in HA if Predbat detects that your inverter is charging/discharging at a different maximum rate than is configured in `apps.yaml`.<BR>
-If you don't get such a message then Predbat didn't detect any charge/discharge rate discrepancy.
-
-The YouTube video [charging curve and low power charging](https://youtu.be/L2vY_Vj6pQg) explains how the curve works and shows how Predbat automatically creates it.
-
-Setting this option to **auto** will cause the computed curve to be stored and used automatically. This is not recommended if you use low power charging mode as your
-history will eventually not contain any full power charging data to compute the curve, so in this case it's best to manually configure the charge curve in `apps.yaml`.
-
-NB: For Predbat to calculate your charging curve it needs to have access to historical Home Assistant data for **status**, **battery_charge_rate**, **battery_power** and **soc_percent** or **soc_kw**.
-These must be configured in `apps.yaml` to point to Home Assistant entities that have appropriate history data for your inverter/battery.
-
-Either **soc_percent** or **soc_kw** from `apps.yaml` can be used to generate the charge curve. If both are defined then **soc_percent** is used in preference.
-
-Predbat will search through the charge history of your inverter, looking for periods of where Predbat status is Charging, battery_charge_rate is at least 95% of the maximum inverter battery charge rate, and the battery charges to above 85% SoC.
-From the corresponding battery_power readings, Predbat determines the charge curve and reports it as 'Info' messages in the Predbat logfile. If suitable charge history cannot be found then Predbat will report that it cannot create the charge curve.
-
-If you have a GivEnergy inverter and are using the recommended default [REST mode to control your inverter](#inverter-control-configurations)
-then you will need to uncomment out the following entries in `apps.yaml`:
-
-```yaml
-  charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
-  battery_power:
-    - sensor.givtcp_{geserial}_battery_power
-  soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
-```
+If you pasted a curve logged by a Predbat version before the fix for [#6183](https://github.com/springfall2008/batpred/issues/6183) and you use **soc_percent** with a **battery_scaling** below 1.0,
+it tapers too early (at battery_scaling 0.95, a taper that really starts at 91% was logged from about 87%): remove it and let the charge grid be learned.
 
 Example charging curve from a GivEnergy 9.5kWh battery with the latest firmware and Gen 1 inverter:
 
@@ -2805,81 +3275,9 @@ Example charging curve from a GivEnergy 9.5kWh battery with the latest firmware 
     100 : 0.24
 ```
 
-- **battery_discharge_power_curve** - This optional configuration item enables you to model in Predbat a tail-off in discharging at low SoC%.
+- **battery_discharge_power_curve** - a tail-off in discharging at low SoC%, entered the same way as a series of steps of % of max discharge rate for each SoC percentage.
 
-Enter the discharging curve as a series of steps of % of max discharge rate for each SoC percentage.
-
-The default is 1.0 (full power) discharge to 0%.
-
-If the battery_discharge_power_curve option is *not* set in `apps.yaml` and Predbat performs an initial run (e.g. due to restarting the Predbat/AppDaemon app,
-or an edit being made to `apps.yaml`), then Predbat will automatically calculate the discharging curve for you from historical battery discharging information.
-
-You should look at the [Predbat logfile](output-data.md#predbat-logfile) to find the predicted battery discharging curve and copy/paste it into your `apps.yaml` file.
-
-Setting This option to **auto** will cause the computed curve to be stored and used automatically. This may not work very well if you don't do regular discharges to empty the battery.
-
-In the same way, as for the battery charge curve above, Predbat needs to have access to historical Home Assistant data for **status**, **battery_discharge_rate**, **battery_power** and **soc_percent** or **soc_kw**.
-These must be configured in `apps.yaml` to point to Home Assistant entities that have appropriate history data for your inverter/battery.
-
-Either **soc_percent** or **soc_kw** from `apps.yaml` can be used to generate the discharge curve. If both are defined then **soc_percent** is used in preference.
-
-Predbat will search through the discharge history of your inverter, looking for periods of where Predbat status is Exporting or Discharging, battery_discharge_rate is at least 95% of the maximum inverter battery discharge rate,
-and the battery discharges down below 20% SoC.
-From the corresponding battery_power readings, Predbat determines the discharge curve and reports it as 'Info' messages in the Predbat logfile. If suitable discharge history cannot be found then Predbat will report that it cannot create the discharge curve.
-
-If you are using REST mode to control your GivEnergy inverter then the following entries in `apps.yaml` will need to be uncommented :
-
-```yaml
-  discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
-  battery_power:
-    - sensor.givtcp_{geserial}_battery_power
-  soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
-```
-
-- **battery_charge_power_curve_default** - This optional configuration item provides a fallback charging curve when Predbat cannot auto-detect the curve from your inverter.
-
-This is useful when:
-
-- Your inverter doesn't provide historical charging data needed for auto-detection
-- You've recently installed Predbat and don't have sufficient historical data yet
-- Auto-detection fails but you know your battery's charging characteristics
-
-The default curve is only used if:
-
-- You have not manually configured `battery_charge_power_curve` (i.e., it is not set, or is set to `"auto"`)
-- Auto-detection from inverter history fails or returns no curve
-
-**Precedence:** If you manually configure `battery_charge_power_curve` (with any value other than `"auto"`),
-it will be used exclusively and neither auto-detection nor the default will be considered.
-Only if `battery_charge_power_curve` is set to `"auto"` or not configured at all will the system attempt auto-detection,
-with the default as a fallback if auto-detection fails.
-
-Example:
-
-```yaml
-  battery_charge_power_curve_default:
-    91 : 0.91
-    92 : 0.81
-    93 : 0.71
-    94 : 0.62
-    95 : 0.52
-    96 : 0.43
-    97 : 0.33
-    98 : 0.24
-    99 : 0.24
-    100 : 0.24
-```
-
-- **battery_discharge_power_curve_default** - This optional configuration item provides a fallback discharging curve when Predbat cannot auto-detect the curve from your inverter.
-
-Similar to the charge curve default above, this is used as a fallback, but only if you have not manually configured
-`battery_discharge_power_curve` (or have set it to `"auto"`).
-
-**Precedence:** If you manually configure `battery_discharge_power_curve`, it takes absolute precedence and is always used.
-Only if `battery_discharge_power_curve` is set to `"auto"` or not configured at all will Predbat attempt to auto-detect
-the curve from inverter history; if that fails, the default `battery_discharge_power_curve_default` is used as a fallback.
+- **battery_charge_power_curve_default** / **battery_discharge_power_curve_default** - used in place of the curve above when that curve is not set.
 
 Example:
 
@@ -2897,26 +3295,58 @@ Example:
     1 : 0.05
 ```
 
+For Predbat to learn the grids it needs historical Home Assistant data for **status**, **battery_charge_rate** (and **battery_discharge_rate**), **battery_power** (one per inverter, or a [site-wide sensor on the first](#power-data)) and **soc_percent** or **soc_kw**,
+plus **battery_temperature_history** for the temperature dimension and **grid_power** to spot exports that did not reach the grid.
+If you have a GivEnergy inverter and are using the recommended default [REST mode to control your inverter](#inverter-control-configurations)
+then you will need to uncomment out the following entries in `apps.yaml`:
+
+```yaml
+  charge_rate:
+    - number.givtcp_{geserial}_battery_charge_rate
+  discharge_rate:
+    - number.givtcp_{geserial}_battery_discharge_rate
+  battery_power:
+    - sensor.givtcp_{geserial}_battery_power
+  soc_kw:
+    - sensor.givtcp_{geserial}_soc_kwh
+```
+
 ## Battery temperature curves
 
-Your battery's maximum charge and discharge rate can be impacted by cold weather, Predbat can predict this if you provide a temperature sensor and define a curve.
+Your battery's maximum charge and discharge rate can be impacted by cold weather. The rate grids learn this from your history when **battery_temperature_history** is set;
+you can also describe it in `apps.yaml`, as the fallback where there is no evidence (or what Predbat plans with when **battery_rate_grid_auto** is off).
 
 - You must make sure battery_temperature is defined (one per inverter).
-- Set **battery_temperature_history** to a sensor with history, this will be used to predict future temperatures based on past changes
+- Set **battery_temperature_history** to a sensor with history, this will be used to predict future temperatures based on past changes.
+  With more than one inverter you can give a list of sensors, one per battery: Predbat plans with their average, minute by minute,
+  leaving out any that read exactly 0 (a missing reading), and the rate grids learn from the same average
 - Set **battery_temperature_charge_curve** to define the maximum charge rate in C which is a percentage of your battery capacity.
 - Set **battery_temperature_discharge_curve** to define the maximum discharge rate in C which is a percentage of your battery capacity.
+
+**GivTCP users:** GivTCP 3.6.13 renamed the battery stack temperature sensor from `sensor.givtcp_battery_stack_1_bms_temperature`
+to `sensor.givtcp_battery_stack_1_battery_temperature`, and the old sensor now reads 0. If your `apps.yaml` still uses the old name,
+Predbat predicts your battery at 0 °C and plans charging and discharging at the 0 °C rates in your temperature curves.
+Check the sensor in Home Assistant and update **battery_temperature** and **battery_temperature_history** to the new name.
+Predbat warns once (in the log and on its status) when the temperature history has read 0 for the last 24 hours.
+
+If you control your inverter through Predbat's [GivTCP REST interface](#rest-interface-inverter-control) with **givtcp_automatic**
+left on, you do not need to set either: Predbat points **battery_temperature** and **battery_temperature_history** at its own
+`sensor.predbat_givtcp_<n>_battery_temperature`, read straight from GivTCP, and overrides any sensor you name for them.
 
 An example for GivEnergy Gen2 battery is below.
 
 *Note* You must adjust the curve for your system.
-gaps in the curve above 20 will use 20 degrees, and gaps below 0 will use 0 degrees. Do not leave gaps in the curve between 20 and 0.
+Degrees from -20 to 30 can be set; a reading warmer than 30 uses 30. A positive degree the curve does not set uses the 20 entry (or full rate if there is no 20 entry),
+and gaps below 0 will use 0 degrees, or the coldest degree the curve sets if it has no 0 entry. Do not leave gaps in the curve between 20 and 0.
+A reading of exactly 0 is treated as possibly missing (several integrations report a missing temperature as 0) and uses the 0 entry, or full rate if there is none;
+any other reading between -1 and 1 degrees uses the 1 (or -1) degree entry, and if that is not set, the 0 entry (or the coldest degree set) as for any reading below 1 degree.
 
 ```yaml
   # Battery temperature charge adjustment curve
   # Specific in C which is a multiple of the battery capacity
   # e.g. 0.33 C is 33% of the battery capacity
   # values unspecified will be assumed to be 1.0 hence rate is capped by the max charge rate
-  battery_temperature_history: sensor.givtcp_battery_stack_1_bms_temperature
+  battery_temperature_history: sensor.givtcp_battery_stack_1_battery_temperature
   battery_temperature_charge_curve:
     20: 0.50
     19: 0.33
@@ -2940,6 +3370,8 @@ gaps in the curve above 20 will use 20 degrees, and gaps below 0 will use 0 degr
     1: 0.15
     0: 0.00
 ```
+
+`battery_temperature_charge_curve_auto` has been replaced by the rate grids, which learn the charge and discharge rate by SoC and temperature together; remove it from `apps.yaml`.
 
 ## Weather Alert System
 
@@ -3092,3 +3524,7 @@ If you want to set days_previous to take an average of the house load over all t
     - 7
     - 8
 ```
+
+## Use the modern interface
+
+Both web interfaces are always available. Use **Try the new interface** or **Classic interface** in the menu to switch; your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and ASHP entities used by Overview.

@@ -62,6 +62,7 @@ import asyncio
 import base64
 import json
 import math
+import random
 import ssl
 import tempfile
 import traceback
@@ -86,6 +87,7 @@ from axle import fetch_axle_active
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
+from oauth_mixin import OAuthMixin, TOKEN_REFRESH_THRESHOLD
 from predbat_metrics import record_api_call
 
 
@@ -143,6 +145,12 @@ SIGENERGY_MQTT_FRESH_SECONDS = 450
 SIGENERGY_VPP_RECLAIM_INTERVAL = 60   # re-assert VPP ownership every minute (see _manage_vpp_registration)
 SIGENERGY_DEVICE_POLL_INTERVAL = 1800  # device list refresh every 30 minutes
 SIGENERGY_RATE_LIMIT_BACKOFF = [15, 30, 60, 120, 480]  # seconds to wait after code 1201
+# Seconds before the login endpoint is tried again after it rejects the key (1201 Access restriction,
+# 2036 requested too frequently, bad credentials). Every request, MQTT command and broker login needs a
+# token, so without this each one re-posted the login at once - several times a minute per client, which
+# keeps a throttled key throttled. Escalates per consecutive rejection, capped at the last step.
+SIGENERGY_AUTH_REJECT_BACKOFF = [60, 120, 300]  # the cap bounds how long control stays lost after the key is accepted again
+SIGENERGY_AUTH_REJECT_JITTER = 0.2  # up to this fraction added to each cooldown so many clients do not retry in lockstep
 SIGENERGY_BATTERY_NOMINAL_VOLTAGE_V = 28.8  # 8S LiFePO4 pack: 8 × 3.6V; used to convert ratedEnergy (Ah) → kWh
 SIGENERGY_RATED_ENERGY_AH_THRESHOLD = 100.0  # a ratedEnergy above this is Ah (e.g. 314), below it kWh (e.g. 9.04) - see _get_battery_capacity_kwh
 SIGENERGY_MQTT_PORT = 8883             # TLS MQTT port on the Sigenergy broker
@@ -248,7 +256,17 @@ SIGENERGY_HISTORY_NODES = [
     ("FROM_BATTERY", "battery_discharge_lifetime", "Battery Discharge Lifetime"),
     ("TO_EVDC", "ev_charge_lifetime", "EV Charge Lifetime"),
     ("FROM_EVDC", "ev_discharge_lifetime", "EV Discharge Lifetime"),
+    # The Sigen EV AC charger (EVAC). Published as 0 when a system's history has no such node.
+    ("TO_EVAC", "ac_ev_charge_lifetime", "AC EV Charge Lifetime"),
 ]
+
+# Sankey nodes summed into the published load_lifetime. TO_LOAD leaves the AC charger out - a
+# lifetime sankey balanced only with TO_EVAC beside it, and an hour holding an 8-minute 22kW charge
+# showed import 6.48 = TO_LOAD 2.43 + battery charge 1.33 + 2.72 kWh that the charger's own meter
+# recorded. But grid import and the live load power (MQTT derives it as pv + battery - grid) both
+# include the charger, so it is added back: load history then agrees with them, and
+# car_charging_energy (bound to TO_EVAC by bind_car_charging_energy()) subtracts the car exactly once.
+SIGENERGY_LOAD_NODES = ("TO_LOAD", "TO_EVAC")
 
 # Lifetime kWh a PV source (FROM_SOLAR or FROM_THIRD_PARTY_INV) must have produced to count as
 # fitted. Keeps a few stray Wh of native PV on an AC-coupled install (seen: 0.08kWh) from reading
@@ -258,12 +276,34 @@ SIGENERGY_PV_PRESENT_KWH = 1.0
 # Storage cache keys for poll-interval system state persisted between restarts (see
 # load_cached_data()). System/device discovery is deliberately excluded — it is always
 # re-fetched fresh on startup.
-SIGENERGY_CACHE_KEYS = ["energy_flow", "daily_summary", "history_totals", "onboard_status", "grid_export", "device_cutoffs"]
+SIGENERGY_CACHE_KEYS = ["energy_flow", "daily_summary", "history_totals", "onboard_status", "grid_export", "device_cutoffs", "inverter_ceilings"]
 SIGENERGY_CACHE_EXPIRY_DAYS = 1
 # Plant settings that only an openapi/change snapshot reports - kept for longer so a missed snapshot
-# doesn't silently drop the export limit and SoC cut-offs back to their defaults
-SIGENERGY_SETTINGS_CACHE_KEYS = ["grid_export", "device_cutoffs"]
+# doesn't silently drop the export limit and SoC cut-offs back to their defaults. The inverter's
+# reported power ceilings come in period messages, which carry only the fields that changed, so a
+# fixed ceiling may not be sent again after a restart: they are kept the same way.
+SIGENERGY_SETTINGS_CACHE_KEYS = ["grid_export", "device_cutoffs", "inverter_ceilings"]
 SIGENERGY_SETTINGS_CACHE_EXPIRY_DAYS = 28
+
+# MQTT period fields holding the inverter's own maximum active power, by Predbat's direction name (#5784)
+SIGENERGY_INVERTER_CEILING_FIELDS = {"charge": "inverterMaxAbsorptionActivePowerW", "discharge": "inverterMaxFeedInActivePowerW"}
+# A reported ceiling more than this many times the inverters' rating is taken as a bad reading and ignored
+SIGENERGY_INVERTER_CEILING_MAX_RATIO = 1.5
+
+# Inverter args automatic_config() binds to the component's control entities. With sigenergy_automatic
+# off, the component sends commands only if at least one of these names one of them (GH#4894).
+SIGENERGY_CONTROL_ARGS = (
+    "charge_start_time",
+    "charge_end_time",
+    "charge_limit",
+    "scheduled_charge_enable",
+    "charge_rate",
+    "discharge_start_time",
+    "discharge_end_time",
+    "discharge_target_soc",
+    "scheduled_discharge_enable",
+    "discharge_rate",
+)
 
 # Sentinel returned by _request() when the API responds with code=0 but an empty/null data field.
 # Distinguishes "success with no payload" from None which always means "request failed".
@@ -444,7 +484,7 @@ def command_probe_verdict(report):
     return ok, lines
 
 
-class SigenergyAPI(ComponentBase):
+class SigenergyAPI(ComponentBase, OAuthMixin):
     """Sigenergy Cloud API component for Predbat.
 
     Polls the Sigenergy OpenAPI for realtime energy-flow data and battery
@@ -452,12 +492,13 @@ class SigenergyAPI(ComponentBase):
     control commands on behalf of Predbat's planner.
     """
 
-    def initialize(self, app_key, app_secret, base_url=None, mqtt_host=None, ca_cert=None, client_cert=None, client_key=None, system_id=None, automatic=False, enable_controls=True, **kwargs):
+    def initialize(self, app_key, app_secret=None, base_url=None, mqtt_host=None, ca_cert=None, client_cert=None, client_key=None, system_id=None, automatic=False, enable_controls=True, auth_method=None, **kwargs):
         """Initialise the Sigenergy API component.
 
         Args:
             app_key: Sigenergy Application Key (from Control Center → Settings).
-            app_secret: Sigenergy Application Secret.
+            app_secret: Sigenergy Application Secret. Required for the default
+                        "api_key" auth method, unused with "oauth".
             base_url: Override the API base URL (default: SIGENERGY_DEFAULT_BASE_URL).
             mqtt_host: Override the MQTT broker hostname (default: derived from SIGENERGY_DEFAULT_MQTT_HOST
                        by replacing the regional prefix to match *base_url*).
@@ -470,6 +511,11 @@ class SigenergyAPI(ComponentBase):
             automatic: When True, call set_arg() to wire Predbat config to the
                        published entity IDs on first run.
             enable_controls: When True, apply charge/discharge commands.
+            auth_method: "api_key" (default) logs in with app_key + app_secret.
+                         "oauth" never logs in: the access token comes from the
+                         oauth-refresh service (see OAuthMixin), which can share
+                         one token between many clients of the same app key.
+                         The first token is fetched on first use.
         """
 
         if not HAS_AIOHTTP:
@@ -494,6 +540,8 @@ class SigenergyAPI(ComponentBase):
         self.client_key = client_key or self.get_arg("sigenergy_client_key", None)
         self.automatic = automatic
         self.enable_controls = enable_controls
+        # Systems already warned that no inverter control arg points at their control entities
+        self._unbound_controls_warned = set()
 
         # Normalise system_id filter to a set (empty = all systems)
         if system_id is None:
@@ -503,9 +551,16 @@ class SigenergyAPI(ComponentBase):
         else:
             self.system_id_filter = {str(system_id)}
 
-        # Token state
+        # Token state. With auth_method "oauth" OAuthMixin owns both, and token_expires_at is then
+        # UNIX time (the refresh service's expiry), not monotonic.
         self.access_token = None
         self.token_expires_at = 0.0  # monotonic time (see monotonic()), not a UNIX timestamp
+        self._init_oauth(auth_method, None, None, "sigenergy")
+        self._oauth_rejected_token = None  # oauth: the token last refused with 401, never handed out again
+        if self.auth_method != "oauth":
+            self.token_expires_at = 0.0
+            if not app_secret:
+                self.log("Warn: SigenergyAPI: sigenergy_app_secret is not set, logins will fail (set it, or use sigenergy_auth_method: oauth)")
 
         # Data stores keyed by systemId
         self.systems = {}         # systemId → system info dict
@@ -517,6 +572,7 @@ class SigenergyAPI(ComponentBase):
         self.system_status = {}   # systemId → latest systemStatus dict
         self.daily_summary = {}   # systemId → latest summary dict
         self.history_totals = {}  # systemId → {sankey node id: lifetime kWh total}
+        self.car_energy_slugs = None  # system slugs whose AC EV charger car_charging_energy was last bound to (None until first checked)
         self.mqtt_period_raw = {}  # systemId → merged raw 'period' fields (MQTT only sends fields that changed)
         self.current_mode = {}    # systemId → energyStorageOperationMode int
         self.last_contended_by = {}  # systemId → mode name of the controller that last displaced Predbat
@@ -526,6 +582,7 @@ class SigenergyAPI(ComponentBase):
         self.onboard_status = {}  # systemId → onboarding status string (published for the SaaS UI)
         self.grid_export = {}     # systemId → {"antiReflux": "on"/"off", "gridMaxBackfeedPowerW": W} from openapi/change, cached
         self.device_cutoffs = {}  # systemId → {"backup": %, "discharge": %} from openapi/change, cached - the plant's own SoC floors
+        self.inverter_ceilings = {}  # systemId → {"charge": W, "discharge": W} reported in openapi/period, cached
 
         # Age (datetime of last update) of each SIGENERGY_CACHE_KEYS category, used to avoid an
         # unnecessary API refresh on restart when the persisted cache is still fresh
@@ -543,6 +600,11 @@ class SigenergyAPI(ComponentBase):
 
         # Rate-limit tracking
         self._last_request_time = 0.0
+
+        # Login cooldown after the auth endpoint rejects the key (see SIGENERGY_AUTH_REJECT_BACKOFF)
+        self._auth_retry_at = 0.0  # monotonic time before which no login is attempted
+        self._auth_failures = 0  # consecutive rejections, indexes the backoff schedule
+        self._auth_lock = asyncio.Lock()  # one login in flight at a time
 
         # Delay between mode-switch and battery command (seconds); set to 0 in tests
         self._command_delay = 1.0
@@ -570,17 +632,112 @@ class SigenergyAPI(ComponentBase):
         of expiry (default 12 h lifetime).
 
         Transient network errors (timeout, connection error, bad HTTP status)
-        are retried up to SIGENERGY_MAX_RETRIES times.  API-level rejections
-        (wrong credentials, code != 0) are not retried as they are permanent.
+        are retried up to SIGENERGY_MAX_RETRIES times.  An API-level rejection
+        (code != 0, e.g. 1201 Access restriction or wrong credentials) is not
+        retried in-call; instead no login is attempted again until a cooldown
+        from SIGENERGY_AUTH_REJECT_BACKOFF has passed, and calls made in the
+        meantime return None without touching the network.
+
+        With auth_method "oauth" no login is made here: the token is fetched
+        from the oauth-refresh service (see _get_oauth_token).
 
         Returns:
             Access token string on success, None on failure.
         """
+        if self.auth_method == "oauth":
+            return await self._get_oauth_token()
         now = self.monotonic()
         if self.access_token and now < self.token_expires_at - SIGENERGY_TOKEN_EXPIRY_BUFFER:
             return self.access_token
+        if now < self._auth_retry_at:
+            return None
 
-        raw_key = "{}:{}".format(self.app_key, self.app_secret)
+        # Single-flight: the MQTT listener and the REST paths run as separate tasks, so without the
+        # lock both could post a login when the token lapses and double-count one rejection.
+        async with self._auth_lock:
+            now = self.monotonic()
+            if self.access_token and now < self.token_expires_at - SIGENERGY_TOKEN_EXPIRY_BUFFER:
+                return self.access_token
+            if now < self._auth_retry_at:
+                return None
+            return await self._login_with_key(now)
+
+    def _hold_off_oauth(self):
+        """Wait one cooldown before asking the refresh service again after it gave no fresh token."""
+        wait = SIGENERGY_AUTH_REJECT_BACKOFF[0]
+        wait += wait * SIGENERGY_AUTH_REJECT_JITTER * random.random()
+        self._auth_retry_at = self.monotonic() + wait
+        self.log("Warn: SigenergyAPI: The OAuth refresh service gave no fresh token - asking again in {:.0f}s".format(wait))
+
+    def _oauth_token_usable(self):
+        """The held oauth token, unless it was refused with 401 or has reached its expiry (UNIX time in oauth mode)."""
+        token = self.access_token
+        if token and token != self._oauth_rejected_token and self.token_expires_at and self.wall_time() < self.token_expires_at:
+            return token
+        return None
+
+    def _oauth_needs_renewal(self):
+        """True once the held oauth token is inside the refresh window, on the component clock."""
+        return not self.token_expires_at or self.wall_time() > self.token_expires_at - TOKEN_REFRESH_THRESHOLD
+
+    def _oauth_needs_reauth(self):
+        """True once the refresh service answered needs_reauth: only a reconnect fixes that, so stop asking."""
+        return self.oauth_failed and self.oauth_failed_reason == "needs_reauth"
+
+    async def _oauth_refresh(self, force):
+        """One refresh through the refresh service; True if it produced a fresh token.
+
+        Fresh means usable (not the token that was refused, not expired) and outside the refresh
+        window. Anything else - a failure, no token, the refused token handed back, or one about to
+        expire - holds off further refreshes for a cooldown. A needs_reauth answer is terminal
+        and stops refreshes altogether (see _oauth_needs_reauth). That cooldown is the only backoff in
+        oauth mode, so the refresh service is asked at most once per cooldown however many requests,
+        401s and MQTT reconnects want a token. force names the refused token to the service (its
+        token_hash), so it logs in again rather than serving it back.
+        """
+        await self._do_refresh(reason="401" if force else None)
+        if self._oauth_needs_reauth():
+            return False
+        if self._oauth_token_usable() and not self._oauth_needs_renewal():
+            self._oauth_rejected_token = None
+            return True
+        self._hold_off_oauth()
+        return False
+
+    async def _get_oauth_token(self):
+        """The access token in oauth mode, refreshed through the refresh service when needed.
+
+        While a cooldown runs, a held token that is still usable is handed out and nothing is asked.
+        """
+        if self._oauth_needs_reauth() or self.monotonic() < self._auth_retry_at:
+            return self._oauth_token_usable()
+        async with self._auth_lock:
+            if self._oauth_needs_reauth() or self.monotonic() < self._auth_retry_at:
+                return self._oauth_token_usable()
+            if self._oauth_token_usable() and not self._oauth_needs_renewal():
+                return self.access_token
+            # Still holding the refused token: keep asking for a replacement, not for the same one.
+            await self._oauth_refresh(force=bool(self.access_token) and self.access_token == self._oauth_rejected_token)
+            return self._oauth_token_usable()
+
+    async def _oauth_after_401(self, rejected_token):
+        """A request was refused with 401 in oauth mode. Returns the token to retry with, or None."""
+        async with self._auth_lock:
+            if self.access_token and self.access_token != rejected_token:
+                # Another task already replaced the refused token while this one waited for the lock;
+                # forcing again would report the new token as refused. Use it only if it is not itself
+                # refused or expired since.
+                return self._oauth_token_usable()
+            self._oauth_rejected_token = rejected_token
+            if self._oauth_needs_reauth() or self.monotonic() < self._auth_retry_at:
+                return None
+            if await self._oauth_refresh(force=True):
+                return self.access_token
+            return None
+
+    async def _login_with_key(self, now):
+        """POST the key to the login endpoint and cache the token; the retry loop for get_access_token."""
+        raw_key ="{}:{}".format(self.app_key, self.app_secret)
         encoded_key = base64.b64encode(raw_key.encode()).decode()
         url = "{}/openapi/auth/login/key".format(self.base_url)
         payload = {"key": encoded_key}
@@ -609,8 +766,12 @@ class SigenergyAPI(ComponentBase):
 
                 code = data.get("code", -1)
                 if code != 0:
-                    # Permanent API-level failure (e.g. wrong credentials) — do not retry
-                    self.log("Warn: SigenergyAPI: Auth failed, code={}, msg={}".format(code, data.get("msg", "unknown")))
+                    # API-level rejection — do not retry now; hold off further logins on an escalating cooldown
+                    self._auth_failures += 1
+                    wait = SIGENERGY_AUTH_REJECT_BACKOFF[min(self._auth_failures, len(SIGENERGY_AUTH_REJECT_BACKOFF)) - 1]
+                    wait += wait * SIGENERGY_AUTH_REJECT_JITTER * random.random()
+                    self._auth_retry_at = self.monotonic() + wait
+                    self.log("Warn: SigenergyAPI: Auth failed, code={}, msg={} - next login attempt in {:.0f}s".format(code, data.get("msg", "unknown"), wait))
                     self.access_token = None
                     return None
 
@@ -624,6 +785,7 @@ class SigenergyAPI(ComponentBase):
                 self.access_token = token_data.get("accessToken")
                 expires_in = _safe_int(token_data.get("expiresIn", 43200), 43200)
                 self.token_expires_at = now + expires_in
+                self._auth_failures = 0
                 self.log("SigenergyAPI: Token obtained, expires in {} s".format(expires_in))
                 return self.access_token
 
@@ -698,8 +860,11 @@ class SigenergyAPI(ComponentBase):
                         if response.status == 401:
                             self.log("Warn: SigenergyAPI: 401 Unauthorised — refreshing token")
                             record_api_call("sigenergy", False, "auth_error")
-                            self.access_token = None
-                            token = await self.get_access_token()
+                            if self.auth_method == "oauth":
+                                token = await self._oauth_after_401(token)
+                            else:
+                                self.access_token = None
+                                token = await self.get_access_token()
                             if not token:
                                 return None
                             headers["Authorization"] = "Bearer {}".format(token)
@@ -1114,27 +1279,19 @@ class SigenergyAPI(ComponentBase):
             return True
         return None
 
-    async def apply_hybrid_verdict(self):
-        """Move switch.predbat_inverter_hybrid only on positive evidence of AC coupling.
+    async def log_undecided_hybrid(self):
+        """Say when the hybrid-versus-AC-coupled verdict is still undecided for some system.
 
-        inverter_hybrid is one of Predbat's OWN CONFIG_ITEMS switches rather than an apps.yaml
-        arg, so it is written with set_state_external. Predbat defaults it on, which suits the
-        DC-coupled SigenStor, and the errors are not symmetric: off on a real hybrid lets PV and
-        battery charge plan past inverter_limit, on for an AC-coupled site merely skips the
-        PV->battery conversion loss. So the switch only moves off, and only when every system
-        is AC-coupled.
+        Sigenergy no longer writes switch.predbat_inverter_hybrid: each record reports hybrid as
+        the inverse of detect_ac_coupled() (build_discovery()) and the discovery coordinator sets
+        the switch from the records. While a system is undecided its record says nothing, which
+        this logs. The errors are not symmetric - off on a real hybrid lets PV and battery charge
+        plan past inverter_limit, on for an AC-coupled site merely skips the PV->battery
+        conversion loss - which is why AC coupling needs third-party PV with no native PV.
         """
-        system_ids = list(self.systems.keys())
-        if not system_ids:
-            return
-        verdicts = [self.detect_ac_coupled(sid) for sid in system_ids]
-        entity = "switch.{}_inverter_hybrid".format(self.prefix)
-        if all(verdict is True for verdict in verdicts):
-            self.log("Info: SigenergyAPI: detected AC coupling (third-party PV inverter, no native PV) for system(s) {}; setting {} off".format(", ".join(system_ids), entity))
-            await self.set_state_external(entity, False)
-            return
-        if any(verdict is None for verdict in verdicts):
-            self.log("Info: SigenergyAPI: could not determine hybrid versus AC coupling for system(s) {} yet; leaving {} at its current value".format(", ".join(system_ids), entity))
+        undecided = [str(sid) for sid in self.systems if self.detect_ac_coupled(sid) is None]
+        if undecided:
+            self.log("Info: SigenergyAPI: could not yet tell hybrid from AC coupling for system(s) {}, so their records do not say whether they are hybrid".format(", ".join(undecided)))
 
     async def fetch_daily_summary(self, system_id):
         """Fetch daily/lifetime generation summary for a system.
@@ -1159,7 +1316,8 @@ class SigenergyAPI(ComponentBase):
         The Sigenergy Cloud API has no native "today" load/import/export sensor,
         so this polls the history endpoint at level=Lifetime for the ever-growing
         Sankey node totals (TO_LOAD, FROM_GRID, TO_GRID, FROM_SOLAR,
-        FROM_THIRD_PARTY_INV, TO_BATTERY, FROM_BATTERY, TO_EVDC, FROM_EVDC).
+        FROM_THIRD_PARTY_INV, TO_BATTERY, FROM_BATTERY, TO_EVDC, FROM_EVDC,
+        TO_EVAC).
         Predbat derives "today" energy from these by diffing against midnight —
         the same pattern already used for lifetime energy counters on other
         inverter brands.
@@ -1854,7 +2012,9 @@ class SigenergyAPI(ComponentBase):
         return "Unknown"
 
     def _get_battery_max_power_kw(self, system_id, direction=None):
-        """Return the combined rated battery power in kW for a system, capped at the inverter rating.
+        """Return the combined rated battery power in kW for a system, capped at the inverter's maximum.
+
+        Each direction is capped at the inverter's maximum in that direction (_get_inverter_max_power_kw).
 
         direction "charge" sums the modules' ratedChargePower and "discharge" their ratedDischargePower,
         which can be higher (a Sigenergy 8 kWh module is rated 4.2 kW charge, 4.8 kW discharge). A module
@@ -1864,7 +2024,7 @@ class SigenergyAPI(ComponentBase):
         if direction is None:
             return max(self._get_battery_max_power_kw(system_id, "charge"), self._get_battery_max_power_kw(system_id, "discharge"))
         power = 0.0
-        inverter_power = self._get_inverter_max_power_kw(system_id)
+        inverter_power = self._get_inverter_max_power_kw(system_id, direction)
         for device in self.devices.get(system_id, []):
             if device.get("deviceType") == SIGENERGY_DEVICE_BATTERY:
                 attr = device.get("attrMap", {})
@@ -1881,14 +2041,37 @@ class SigenergyAPI(ComponentBase):
         else:
             return inverter_power
 
-    def _get_inverter_max_power_kw(self, system_id):
-        """Return the combined inverter rated active power in kW."""
+    def _get_inverter_max_power_kw(self, system_id, direction=None):
+        """Return the inverter's maximum active power in kW for a system.
+
+        The base is the device list's nameplate, the inverters' summed ratedActivePower. The plant's MQTT
+        period message also reports its own ceilings, inverterMaxFeedInActivePowerW (exporting, so the
+        "discharge" direction) and inverterMaxAbsorptionActivePowerW (importing, "charge"), which can be
+        higher: an EC 6.0 SP is rated 6.0 kW but reports, and delivers, 6.6 kW (#5784). They are kept in
+        self.inverter_ceilings, which is cached across restarts (see _store_inverter_ceilings). The higher of
+        the nameplate and the reported ceiling is used, so a reported figure only ever raises the limit, and a
+        figure more than SIGENERGY_INVERTER_CEILING_MAX_RATIO times the rating is taken as a bad reading.
+        A system with no rating to compare against (no Inverter device in its list) ignores the reports.
+
+        With no direction this is inverter_limit, which takes the feed-in ceiling. The plan applies
+        inverter_limit to the inverter's AC output (PV plus battery), so the absorption figure, if higher,
+        would let it plan exports the plant cannot make. The cost falls on charging: the plan also clips
+        grid charging at inverter_limit (Prediction.run_prediction), so on a plant whose absorption ceiling
+        is above its feed-in ceiling the plan charges at the feed-in figure, even though the charge rate
+        published for inverter_limit_charge and the charge rate control's range use the absorption figure.
+        """
         power = 0.0
         for device in self.devices.get(system_id, []):
             if device.get("deviceType") == SIGENERGY_DEVICE_INVERTER:
                 attr = device.get("attrMap", {})
                 power += _safe_float(attr.get("ratedActivePower", 0))
-        return power
+        ceilings = self.inverter_ceilings.get(system_id)
+        if not isinstance(ceilings, dict):
+            return power
+        reported_kw = _safe_float(ceilings.get("charge" if direction == "charge" else "discharge", 0)) / 1000.0
+        if power <= 0 or not math.isfinite(reported_kw) or reported_kw > power * SIGENERGY_INVERTER_CEILING_MAX_RATIO:
+            return power
+        return max(power, reported_kw)
 
     def _get_export_limit_w(self, system_id):
         """Return the grid export limit in W, or 99999 (no limit) when the system is not limiting export.
@@ -1961,11 +2144,17 @@ class SigenergyAPI(ComponentBase):
         Args:
             system_id: Sigenergy system identifier extracted from the MQTT topic.
             value_dict: ``value`` sub-dict from the parsed MQTT payload (string→string).
+
+        Returns:
+            True when the message changed the inverter's stored power ceilings (see _store_inverter_ceilings),
+            so the caller knows the rate controls' range has moved and must be republished.
         """
         # The broker only sends fields that changed, so merge onto the last known
         # raw values rather than treating an absent field as 0.
         raw = self.mqtt_period_raw.setdefault(system_id, {})
         raw.update(value_dict)
+
+        ceilings_changed = self._store_inverter_ceilings(system_id)
 
         # A field the broker has *never* sent is still absent from the merged state, and defaulting
         # it to 0 here would overwrite a good value the REST poll already put in energy_flow with a
@@ -2017,6 +2206,30 @@ class SigenergyAPI(ComponentBase):
                 system_id, flow["batterySoc"], bat_power_kw, pv_power_kw, grid_power_kw, flow["loadPower"]
             )
         )
+        return ceilings_changed
+
+    def _store_inverter_ceilings(self, system_id):
+        """Copy the inverter's reported power ceilings from the merged period state into self.inverter_ceilings.
+
+        They are kept apart from the raw fields so they can be cached: a fixed ceiling is not necessarily sent
+        again after a restart. They are read from the merged state, and are taken from a period message too
+        stale for its live readings to be used, because a ceiling is a fixed plant figure rather than a reading.
+        Only a usable (finite, positive) figure is kept; the plausibility check against the rating is left to
+        _get_inverter_max_power_kw, which also has to apply it to a figure restored from the cache.
+
+        Returns:
+            True when a stored figure was added or changed.
+        """
+        raw = self.mqtt_period_raw.get(system_id, {})
+        changed = False
+        for name, field in SIGENERGY_INVERTER_CEILING_FIELDS.items():
+            ceiling_w = _safe_float(raw.get(field, None), None)
+            if ceiling_w is not None and math.isfinite(ceiling_w) and ceiling_w > 0:
+                stored = self.inverter_ceilings.setdefault(system_id, {})
+                if stored.get(name) != ceiling_w:
+                    stored[name] = ceiling_w
+                    changed = True
+        return changed
 
     def _handle_mqtt_change(self, system_id, value_dict):
         """Handle a Sigenergy ``openapi/change`` MQTT message.
@@ -2184,8 +2397,10 @@ class SigenergyAPI(ComponentBase):
             try:
                 token = await self.get_access_token()
                 if not token:
-                    self.log("Warn: SigenergyAPI: MQTT token refresh failed; retrying in {}s".format(reconnect_delay))
-                    await self.sleep(reconnect_delay)
+                    # Wait out any login cooldown rather than re-asking every few seconds for a token that cannot come yet
+                    wait = max(reconnect_delay, self._auth_retry_at - self.monotonic())
+                    self.log("Warn: SigenergyAPI: MQTT token refresh failed; retrying in {:.0f}s".format(wait))
+                    await self.sleep(wait)
                     continue
 
                 # Refresh system list for subscription if not yet known
@@ -2276,9 +2491,15 @@ class SigenergyAPI(ComponentBase):
                                             entry_sid, lag / 60, datetime.fromtimestamp(statistics_time, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
                                         )
                                     )
+                                    # The power ceiling is a fixed figure, not a reading, so a stale message's still counts
+                                    if self._store_inverter_ceilings(entry_sid) and self.api_started:
+                                        await self.publish_controls(entry_sid)
                                     continue
-                                self._handle_mqtt_period(entry_sid, value_dict)
+                                ceilings_changed = self._handle_mqtt_period(entry_sid, value_dict)
                                 if self.api_started:
+                                    # The rate controls' max follows the ceiling, and publish_controls() is not on the poll cadence
+                                    if ceilings_changed:
+                                        await self.publish_controls(entry_sid)
                                     await self.publish_system_entities(entry_sid)
                             elif msg_type == "change":
                                 self._handle_mqtt_change(entry_sid, value_dict)
@@ -2448,9 +2669,14 @@ class SigenergyAPI(ComponentBase):
         # --- Lifetime energy totals (kWh, from /v1/history level=Lifetime) ---
         history = self.history_totals.get(system_id, {})
         for node_id, node_slug, friendly in SIGENERGY_HISTORY_NODES:
+            if node_id == "TO_LOAD":
+                # House load plus the AC EV charger, see SIGENERGY_LOAD_NODES
+                value = sum(_safe_float(history.get(load_node, 0)) for load_node in SIGENERGY_LOAD_NODES)
+            else:
+                value = _safe_float(history.get(node_id, 0))
             self.dashboard_item(
                 "sensor.{}_sigenergy_{}_{}".format(self.prefix, slug, node_slug),
-                state=round(_safe_float(history.get(node_id, 0)), 3),
+                state=round(value, 3),
                 attributes={
                     "friendly_name": "Sigenergy {} {}".format(system_name, friendly),
                     "unit_of_measurement": "kWh",
@@ -2668,8 +2894,8 @@ class SigenergyAPI(ComponentBase):
         """The figures the system reports, under Predbat's setting names (spec D14).
 
         soc_max is the system's own batteryCapacity, never the module sum that may be converted from Ah.
-        battery_rate_max is left out: _get_battery_max_power_kw() caps it at the inverter rating, so it is
-        derived. export_limit is given only when the plant has reported one (not the 99999 sentinel).
+        battery_rate_max is left out: _get_battery_max_power_kw() caps it at the inverter's maximum, so it
+        is derived. export_limit is given only when the plant has reported one (not the 99999 sentinel).
         """
         ratings = {}
         inverter_kw = self._get_inverter_max_power_kw(system_id)
@@ -2696,6 +2922,11 @@ class SigenergyAPI(ComponentBase):
         entity ids built from it. A system detect_ac_coupled() has found to be AC coupled - third-party PV,
         no native PV - is battery only; otherwise it is a hybrid with solar and battery.
 
+        hybrid is the inverse of detect_ac_coupled(): False when AC coupled, True when the lifetime totals
+        show native PV, left out while undecided (no totals, or no PV yet). The totals are read before the
+        report is filed each cycle, so it is set from the first report once they exist. The discovery
+        coordinator sets inverter_hybrid from it; Sigenergy no longer writes that switch itself.
+
         Never reported: the system name and the API credentials.
 
         Returns None when no system has been discovered.
@@ -2708,19 +2939,22 @@ class SigenergyAPI(ComponentBase):
             hardware_ids = {"system_id": str(system_id)}
             if serials:
                 hardware_ids = {"serial": serials[0], "system_id": str(system_id)}
+            ac_coupled = self.detect_ac_coupled(system_id)
             inverters.append(
                 inverter_record(
                     "sigenergy:{}".format(serials[0]) if serials else "sigenergy:system:{}".format(system_id),
+                    connection="cloud",
                     inverter_type="SIGCLOUD",
                     composition="direct",
                     serials=serials if len(serials) > 1 else None,
-                    functions=["battery"] if self.detect_ac_coupled(system_id) is True else ["solar", "battery"],
+                    functions=["battery"] if ac_coupled is True else ["solar", "battery"],
                     capabilities=dict(SIGENERGY_CAPABILITIES),
                     flags=["third_party_gen"],
                     hardware_ids=hardware_ids,
                     info={"vendor": "Sigenergy"},
                     ratings=self._discovery_ratings(system_id),
                     entities=self._discovery_entities(system_id),
+                    hybrid=None if ac_coupled is None else not ac_coupled,
                 )
             )
         return {"automatic": self.automatic, "inverters": inverters}
@@ -2776,6 +3010,8 @@ class SigenergyAPI(ComponentBase):
         self.set_arg("export_today", ["sensor.{}_sigenergy_{}_grid_export_lifetime".format(self.prefix, s) for s in slugs])
         self.set_arg("inverter_time", ["sensor.{}_sigenergy_{}_time".format(self.prefix, s) for s in slugs])
 
+        self.bind_car_charging_energy()
+
         # Control entities
         self.set_arg("charge_start_time", ["select.{}_sigenergy_{}_charge_start_time".format(self.prefix, s) for s in slugs])
         self.set_arg("charge_end_time", ["select.{}_sigenergy_{}_charge_end_time".format(self.prefix, s) for s in slugs])
@@ -2789,9 +3025,44 @@ class SigenergyAPI(ComponentBase):
         self.set_arg("discharge_rate", ["number.{}_sigenergy_{}_export_rate".format(self.prefix, s) for s in slugs])
         self.set_arg("reserve", ["number.{}_sigenergy_{}_reserve".format(self.prefix, s) for s in slugs])
 
-        await self.apply_hybrid_verdict()
+        await self.log_undecided_hybrid()
 
         self.log("SigenergyAPI: automatic_config complete")
+
+    def bind_car_charging_energy(self):
+        """Bind car_charging_energy to the AC EV charger lifetime of each system whose charger has recorded energy.
+
+        Called by automatic_config() and again whenever a history refresh lands, because the first run
+        can see a restored cache from before the charger was read or a failed fetch. Only a TO_EVAC
+        above 0 counts: whether the API omits the node on a system with no AC charger or returns it at
+        0 is not established, and a permanently-zero sensor would read as a charger that is never used,
+        which stops the car_charging_threshold heuristic covering any charger Predbat cannot read. A
+        fitted charger that has never charged has nothing to subtract yet; it is bound once its first
+        charge reaches the totals, and its recorder history then covers that charge too. The lifetime
+        totals only grow, so the set of systems never shrinks. A list is right here:
+        minute_data_import_export() sums however many entities it is given. The user's own
+        car_charging_energy, such as a charger integration's, is kept (overwrite=False).
+        """
+        ev_slugs = [self._system_slug(sid) for sid in self.systems if _safe_float(self.history_totals.get(sid, {}).get("TO_EVAC", 0)) > 0]
+        if ev_slugs == self.car_energy_slugs:
+            return
+        self.car_energy_slugs = ev_slugs
+        user_value = (getattr(self.base, "args_from_apps_yaml", None) or {}).get("car_charging_energy")
+        if not ev_slugs:
+            if user_value is None:
+                self.log("SigenergyAPI: no AC EV charger energy in the lifetime history yet, so car_charging_energy is left unset")
+            return
+        entities = ["sensor.{}_sigenergy_{}_ac_ev_charge_lifetime".format(self.prefix, s) for s in ev_slugs]
+        self.set_arg_auto("car_charging_energy", entities, overwrite=False)
+        if user_value is not None and user_value != entities:
+            # set_arg_auto() kept the user's own entry, but load_today now includes the Sigen AC charger
+            self.log(
+                "SigenergyAPI: AC EV charger found on {} system(s), but car_charging_energy is set in apps.yaml so it is kept. load_today includes this charger, so add {} to your car_charging_energy list or its charging stays in the load history.".format(
+                    len(ev_slugs), ", ".join(entities)
+                )
+            )
+        else:
+            self.log("SigenergyAPI: AC EV charger found on {} system(s), car_charging_energy mapped to its lifetime energy. It only affects the plan once car_charging_hold is enabled.".format(len(ev_slugs)))
 
     # -----------------------------------------------------------------------
     # Controls
@@ -2902,6 +3173,38 @@ class SigenergyAPI(ComponentBase):
                 # otherwise put it back to the 10% default
                 state = _safe_int(self.device_cutoffs[system_id]["discharge"], default=default)
             self.controls[system_id][field] = state
+
+    def _controls_bound(self, system_id):
+        """Whether Predbat's inverter control args point at this system's control entities.
+
+        The plan only reaches the component through its own control entities: Predbat writes a
+        window to switch.predbat_sigenergy_<slug>_export_enable and friends, and the component
+        turns what it receives into a command. automatic_config() binds them, so with automatic
+        on they are bound by construction. With automatic off they are bound only if apps.yaml
+        names them; when it doesn't, the plan's writes land elsewhere, the controls sit at their
+        defaults, and apply_controls() would send self-consumption every minute, overriding
+        whatever else is driving the plant (GH#4894).
+
+        Args:
+            system_id: System ID string.
+
+        Returns:
+            True if at least one control arg names one of this system's control entities.
+        """
+        if self.automatic:
+            return True
+        own_entities = set()
+        for direction in ("charge", "export"):
+            for field in ("start_time", "end_time", "enable", "target_soc", "rate"):
+                own_entities.add(self._control_info(system_id, direction, field)[1])
+        # The reserve is left out: it is read-only on Sigenergy, and inverter.py replaces a SIGCLOUD reserve arg
+        # with its own dummy (has_reserve_soc False), so naming it neither carries the plan nor survives startup
+        for arg in SIGENERGY_CONTROL_ARGS:
+            value = self.get_arg(arg, None, indirect=False)
+            values = value if isinstance(value, list) else [value]
+            if any(isinstance(item, str) and item in own_entities for item in values):
+                return True
+        return False
 
     async def publish_controls(self, system_id=None):
         """Publish control entity states to the HA dashboard.
@@ -3508,6 +3811,8 @@ class SigenergyAPI(ComponentBase):
         device_cutoffs is restored for the same reason - without it battery_min_soc would fall back to
         the 4% default after every restart and push set_reserve_min back up, and the reserve would
         read the 10% default.
+        inverter_ceilings is restored because period messages carry only the fields that changed, so a
+        fixed power ceiling may not arrive again - without it inverter_limit would fall back to the rating.
         """
         if not self.storage:
             return
@@ -3535,6 +3840,10 @@ class SigenergyAPI(ComponentBase):
         device_cutoffs = await self._load_cache("device_cutoffs")
         if device_cutoffs is not None:
             self.device_cutoffs = device_cutoffs
+
+        inverter_ceilings = await self._load_cache("inverter_ceilings")
+        if inverter_ceilings is not None:
+            self.inverter_ceilings = inverter_ceilings
 
 
         self.log("SigenergyAPI: Restored cached poll-interval state from storage")
@@ -3570,34 +3879,50 @@ class SigenergyAPI(ComponentBase):
                 self.log("Warn: SigenergyAPI: Authentication failed — cannot proceed")
                 return False
             await self.discover_systems()
-            if self._unconfirmed_systems:
-                # A throttled or failed lookup says nothing about authorisation, so this must not
-                # fall through to onboarding; returning False retries discovery on the startup backoff.
-                self._publish_onboard_status()
-                self.log("Warn: SigenergyAPI: Could not confirm system(s) {} yet, will retry discovery".format(sorted(self._unconfirmed_systems)))
-                return False
 
-            # Onboard each configured system its device list refused with HTTP 403 (not authorised)
-            missing_ids = set(self._not_onboarded)
-            for sid in sorted(missing_ids):
-                self.onboard_status.setdefault(str(sid), "not_onboarded")
+            # Correct the status of each system its device list refused with HTTP 403 (not authorised)
+            # before any early return below, so an "active" restored from the cache from before an
+            # offboard cannot outlive the 403 and hide the approval prompt in the UI.
+            missing_ids = set()
+            for sid in self._not_onboarded:
                 slug = self._system_slug(sid)
                 # The switch is the source of truth: it is a control entity, so its state
                 # is restored on startup like every other one. Onboarding a system the
                 # owner deliberately left would cost them a fresh approval email.
                 is_offboard_at_start = self.get_state_wrapper("switch.{}_sigenergy_{}_offboard".format(self.prefix, slug), default="off") == "on"
                 if is_offboard_at_start:
+                    self.onboard_status.setdefault(str(sid), "not_onboarded")
                     self.log("SigenergyAPI: System {} offboard toggle is on — skipping onboard attempt".format(sid))
                     continue
+                self.onboard_status[str(sid)] = "not_onboarded"
+                missing_ids.add(sid)
+
+            # Each early return below persists the status as well as publishing it: a startup-backoff
+            # retry reloads the cache, which would otherwise restore the value corrected here.
+            if self._unconfirmed_systems:
+                # A throttled or failed lookup says nothing about authorisation, so this must not
+                # fall through to onboarding; returning False retries discovery on the startup backoff.
+                await self._save_cache("onboard_status", self.onboard_status)
+                self._publish_onboard_status()
+                self.log("Warn: SigenergyAPI: Could not confirm system(s) {} yet, will retry discovery".format(sorted(self._unconfirmed_systems)))
+                return False
+
+            # Onboard each system that is not authorised and was not deliberately offboarded
+            for sid in sorted(missing_ids):
                 self.log("SigenergyAPI: System {} not authorised — attempting onboard".format(sid))
                 result = await self.onboard_systems([sid])
                 if result is not True:
                     # Publish status before exiting — run() won't reach the normal publish block.
+                    await self._save_cache("onboard_status", self.onboard_status)
                     self._publish_onboard_status()
                     return False
                 # Confirm it from its device list, as discovery would; if that is not readable yet
                 # (the 403 may count against its five-minute allowance), retry discovery on the backoff
                 if not await self.fetch_device_list(sid):
+                    # An accepted onboard raises a fresh approval request to the owner, and the
+                    # device list stays refused until they approve it
+                    self.onboard_status[str(sid)] = "pending_approval"
+                    await self._save_cache("onboard_status", self.onboard_status)
                     self._publish_onboard_status()
                     self.log("SigenergyAPI: System {} onboarded, device list not readable yet — will retry discovery".format(sid))
                     return False
@@ -3690,6 +4015,8 @@ class SigenergyAPI(ComponentBase):
                 await self._save_cache("grid_export", self.grid_export)
             if self.device_cutoffs:
                 await self._save_cache("device_cutoffs", self.device_cutoffs)
+            if self.inverter_ceilings:
+                await self._save_cache("inverter_ceilings", self.inverter_ceilings)
 
         # Fetch controls from HA on first run only
         if first:
@@ -3743,6 +4070,11 @@ class SigenergyAPI(ComponentBase):
                 await self._save_cache("daily_summary", self.daily_summary)
             if history_updated:
                 await self._save_cache("history_totals", self.history_totals)
+                # automatic_config() only runs on the first run, which can see a history_totals cache
+                # from before an AC charger recorded energy (or from before TO_EVAC was read), or a
+                # failed first fetch, so re-check the car_charging_energy binding on fresh totals
+                if self.automatic and not first:
+                    self.bind_car_charging_energy()
 
         # Publish entities
         if first or seconds % SIGENERGY_POLL_INTERVAL == 0:
@@ -3780,6 +4112,15 @@ class SigenergyAPI(ComponentBase):
                                 )
                             )
                         continue
+                    if not self._controls_bound(sid):
+                        if sid not in self._unbound_controls_warned:
+                            self._unbound_controls_warned.add(sid)
+                            self.log(
+                                "Warn: SigenergyAPI: System {} has controls enabled but no inverter control in apps.yaml uses its control entities, so Predbat's plan cannot reach it - "
+                                "no battery commands will be sent (VPP mode is still kept). Set sigenergy_automatic: true (recommended), or turn on the system's offboard switch to hand it to another controller".format(sid)
+                            )
+                        continue
+                    self._unbound_controls_warned.discard(sid)
                     await self.apply_controls(sid)
         else:
             if first:

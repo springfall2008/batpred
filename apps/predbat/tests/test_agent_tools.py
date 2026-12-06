@@ -20,9 +20,30 @@ import os
 import re
 import time
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
-from agent_tools import TOOL_DEFS, PredbatTools, format_plan_rows_table, mcp_tool_list, openai_tool_list, slim_plan, slim_plan_rows, compile_filter_argument, MCPArgumentError, FILTER_PATTERN_MAX, parse_log_time_bound
+import agent_tools
+from agent_tools import (
+    FILTER_PATTERN_MAX,
+    MCPArgumentError,
+    PredbatTools,
+    TOOL_DEFS,
+    compile_filter_argument,
+    format_plan_change,
+    format_plan_rows_table,
+    format_plan_time,
+    mcp_tool_list,
+    measure_state_value,
+    openai_tool_list,
+    parse_iso_argument,
+    parse_log_time_bound,
+    plan_columns_for,
+    plan_currency,
+    slim_plan,
+    slim_plan_rows,
+    summarise_state_value,
+)
 from components import Components, secret_config_names
 from utils import is_secret_key, mask_secret_args
 from web_mcp import MCPServerWrapper
@@ -975,7 +996,7 @@ def test_get_entity_history_does_not_block_the_event_loop(my_predbat):
     """The history fetch is offloaded, so the component's event loop keeps running during it.
 
     get_history_wrapper reaches HAInterface.get_history, which chunks the window at
-    HISTORY_CHUNK_DAYS and issues one synchronous requests.get per chunk with a 300s timeout
+    HISTORY_CHUNK_DAYS and issues one synchronous http_get per chunk with a 300s timeout
     each - up to 11 sequential blocking fetches for a 30-day window, none of them cached because
     tracked=False. Run on the event loop, that freezes the chat component and every request
     awaiting run_on_agent_loop with it: /chat/history, /chat/models, the conversation list.
@@ -1583,6 +1604,617 @@ def test_set_config_rejects_fractional_value_for_step_one(my_predbat):
     return failed
 
 
+def test_agent_tools_helper_edges(my_predbat):
+    """The edge branches of the pure argument and summary helpers that happy-path tests never reach.
+
+    Covers summarise_state_value's len() TypeError guard, its list branch and its non-container
+    fallback; measure_state_value's json.dumps failure guard (only reachable when json_safe_value's
+    contract is broken, so the guard is exercised by patching it); parse_iso_argument's three
+    reject/normalise paths; and the passthrough branches of format_plan_time, format_plan_change and
+    plan_currency, plus the container-shape helpers _example_child_path and _join_yaml_path and the
+    ValueError guard inside _describe_available_keys.
+    """
+    failed = False
+    print("**** Testing agent_tools pure helper edge branches ****")
+
+    # summarise_state_value: len() raises TypeError for a scalar, and the non-container fallback
+    summary = summarise_state_value(5)
+    if summary != {"type": "int"}:
+        print("ERROR: summarise_state_value(5) should report the type without length or stats: {}".format(summary))
+        failed = True
+    summary = summarise_state_value(object())
+    if summary != {"type": "object"}:
+        print("ERROR: summarise_state_value(object()) should report the type only: {}".format(summary))
+        failed = True
+    # summarise_state_value: the list/tuple/set branch samples entries and reports numeric stats
+    summary = summarise_state_value([3, 1, 2])
+    if summary.get("sample_entries") != [3, 1, 2] or (summary.get("min"), summary.get("max"), summary.get("mean")) != (1, 3, 2.0):
+        print("ERROR: summarise_state_value([3, 1, 2]) reported unexpected stats: {}".format(summary))
+        failed = True
+
+    # measure_state_value: when json_safe_value hands back something json.dumps cannot encode, the
+    # dumps failure falls back to str(value) rather than raising
+    original_safe = agent_tools.json_safe_value
+    try:
+        agent_tools.json_safe_value = lambda value, depth=0: {1, 2, 3}
+        fits, safe, size = measure_state_value("anything", 2048)
+        if not fits or safe != "anything" or size != len("anything") + 2:
+            print("ERROR: measure_state_value did not fall back to str() when json.dumps failed: fits={!r} safe={!r} size={!r}".format(fits, safe, size))
+            failed = True
+    finally:
+        agent_tools.json_safe_value = original_safe
+
+    # parse_iso_argument: a non-string, an unparseable string and the naive-string normalisation
+    for bad in (5, None, "", "not-a-timestamp"):
+        try:
+            parse_iso_argument(bad, "start")
+            print("ERROR: parse_iso_argument accepted {!r}".format(bad))
+            failed = True
+        except MCPArgumentError:
+            pass
+    parsed = parse_iso_argument("2026-07-23T10:00:00", "start")
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        print("ERROR: parse_iso_argument did not normalise a naive timestamp to UTC: {!r}".format(parsed))
+        failed = True
+
+    # format_plan_time passes a non-string through untouched rather than guessing at it
+    if format_plan_time(5) != 5 or format_plan_time(None) is not None:
+        print("ERROR: format_plan_time did not pass non-string values through")
+        failed = True
+    # format_plan_change falls back to str() when the value is not a number
+    if format_plan_change("abc") != "abc" or format_plan_change(None) != "None":
+        print("ERROR: format_plan_change did not fall back to str() for non-numeric values")
+        failed = True
+    # plan_currency falls back to GBP/p when the plan carries no usable currency symbols
+    if plan_currency({}) != ("GBP", "p") or plan_currency(5) != ("GBP", "p"):
+        print("ERROR: plan_currency did not fall back to the GBP/p default")
+        failed = True
+
+    # _example_child_path: a list of non-dicts, a dict, and a scalar fallback
+    if PredbatTools._example_child_path("key", [1, 2]) != "key[0]":
+        print("ERROR: _example_child_path mishandled a list of non-dicts")
+        failed = True
+    if PredbatTools._example_child_path("key", {"a": 1}) != "key.a":
+        print("ERROR: _example_child_path mishandled a dict")
+        failed = True
+    if PredbatTools._example_child_path("key", 5) != "key":
+        print("ERROR: _example_child_path mishandled a scalar")
+        failed = True
+    # _join_yaml_path joins plain segments with dots after the first
+    if PredbatTools._join_yaml_path(["a", "b"]) != "a.b" or PredbatTools._join_yaml_path(["a", "[0]", "b"]) != "a[0].b":
+        print("ERROR: _join_yaml_path did not join plain segments with dots")
+        failed = True
+
+    # _describe_available_keys: a non-int bracket index breaks out of the walk (ValueError guard),
+    # and a path that resolves into a scalar reports nothing
+    fake = SimpleNamespace(prefix="predbat", plan_interval_minutes=5, args={"a": 5})
+    fake_tools = PredbatTools(fake, log_func=None)
+    if fake_tools._describe_available_keys("[abc]") != " Available keys at the top level: a.":
+        print("ERROR: _describe_available_keys did not guard a non-int bracket index: {!r}".format(fake_tools._describe_available_keys("[abc]")))
+        failed = True
+    if fake_tools._describe_available_keys("a.b") != "":
+        print("ERROR: _describe_available_keys should report nothing when the path resolves into a scalar")
+        failed = True
+
+    return failed
+
+
+def test_agent_tools_plan_shape_edges(my_predbat):
+    """The plan helpers tolerate malformed rows and plans: non-dict rows are skipped or passed
+    through, an empty row list renders as no table at all, and slim_plan hands a non-dict plan back
+    untouched rather than raising."""
+    failed = False
+    print("**** Testing agent_tools plan shape edges ****")
+
+    # plan_columns_for skips non-dict rows in both of its walks
+    columns = plan_columns_for([5, {"time": "2026-07-23T10:00:00+00:00", "import_rate": 1.0}], "GBP", "p")
+    headings = [heading for heading, _, _, _ in columns]
+    if "Time" not in headings or not any(heading.startswith("Import") for heading in headings):
+        print("ERROR: plan_columns_for did not build the columns a dict row needs: {}".format(headings))
+        failed = True
+    # slim_plan_rows passes a non-dict row through as-is
+    slimmed = slim_plan_rows([5, {"time": "2026-07-23T10:00:00+00:00"}])
+    if slimmed[0] != 5 or not isinstance(slimmed[1].get("time"), str) or not slimmed[1]["time"].endswith(" 10:00"):
+        print("ERROR: slim_plan_rows did not pass the non-dict row through and format the time: {}".format(slimmed))
+        failed = True
+    # format_plan_rows_table renders nothing at all for an empty row list
+    table, empty_columns = format_plan_rows_table([])
+    if table != "" or empty_columns != []:
+        print("ERROR: format_plan_rows_table([]) should render no table: {!r}".format((table, empty_columns)))
+        failed = True
+    # ...and skips non-dict rows once it has columns to render
+    table, columns = format_plan_rows_table([5, {"time": "2026-07-23T10:00:00+00:00", "import_rate": 30.0}], "GBP", "p")
+    lines = table.splitlines()
+    if len(lines) != 3 or "30.0" not in table or not lines[0].startswith("| Time |"):
+        print("ERROR: format_plan_rows_table did not skip the non-dict row: {!r}".format(table))
+        failed = True
+    # slim_plan hands a non-dict plan back untouched
+    if slim_plan(5) != 5 or slim_plan("scalar") != "scalar":
+        print("ERROR: slim_plan did not pass a non-dict plan through")
+        failed = True
+
+    return failed
+
+
+def test_agent_tools_scan_log_blank_lines(my_predbat):
+    """scan_predbat_log skips blank log lines instead of emitting an empty result entry for each."""
+    failed = False
+    print("**** Testing scan_predbat_log blank line handling ****")
+    original_read = agent_tools.read_predbat_log
+    try:
+        agent_tools.read_predbat_log = lambda *args, **kwargs: "2026-07-23 10:00:00 first line\n\n2026-07-23 10:01:00 second line\n"
+        result_lines, total_lines, matched_lines, truncated, truncated_reason = agent_tools.scan_predbat_log("all", None, None, None, None, 100)
+        if len(result_lines) != 2 or matched_lines != 2 or total_lines != 3 or truncated or truncated_reason is not None:
+            print("ERROR: scan_predbat_log mishandled the blank line: lines={!r} matched={!r} total={!r} truncated={!r}".format(result_lines, matched_lines, total_lines, truncated))
+            failed = True
+        if [entry["line"] for entry in result_lines] != ["2026-07-23 10:00:00 first line", "2026-07-23 10:01:00 second line"]:
+            print("ERROR: scan_predbat_log returned the wrong lines: {!r}".format(result_lines))
+            failed = True
+    finally:
+        agent_tools.read_predbat_log = original_read
+    return failed
+
+
+def test_agent_tools_get_entities_paths(my_predbat):
+    """get_entities extracts every field a dict entity carries, honours the filter, copes with a
+    dict-of-entities (whose iteration yields string keys), and reports a non-iterable dashboard as
+    a clean error rather than raising."""
+    failed = False
+    print("**** Testing get_entities handler paths ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    original_dashboard = my_predbat.dashboard_values
+    try:
+        # A list of dicts: every recognised field is carried through, absent ones stay absent
+        my_predbat.dashboard_values = [
+            {"entity_id": "switch.agent_tools_probe", "state": "on", "friendly_name": "Probe", "unit_of_measurement": "kWh", "device_class": "battery", "state_class": "measurement", "icon": "mdi:battery"},
+            {"entity_id": "sensor.agent_tools_probe_temp", "state": 21.5},
+        ]
+        result = asyncio.run(tools.execute("get_entities", {}))
+        if not result.get("success"):
+            print("ERROR: get_entities failed for a list dashboard: {}".format(result))
+            failed = True
+        data = result.get("data") or []
+        if len(data) != 2:
+            print("ERROR: expected 2 entities, got {}".format(len(data)))
+            failed = True
+        elif data[0] != {"entity_id": "switch.agent_tools_probe", "state": "on", "friendly_name": "Probe", "unit_of_measurement": "kWh", "device_class": "battery", "state_class": "measurement", "icon": "mdi:battery"}:
+            print("ERROR: the fully-described entity lost a field: {}".format(data[0]))
+            failed = True
+        elif data[1] != {"entity_id": "sensor.agent_tools_probe_temp", "state": 21.5, "friendly_name": None}:
+            print("ERROR: the sparse entity gained fields it did not carry: {}".format(data[1]))
+            failed = True
+
+        # The filter drops non-matching entities before they are shaped
+        result = asyncio.run(tools.execute("get_entities", {"filter": "switch.agent_tools"}))
+        data = result.get("data") or []
+        if not result.get("success") or len(data) != 1 or data[0].get("entity_id") != "switch.agent_tools_probe":
+            print("ERROR: the filter did not select exactly the switch entity: {}".format(result))
+            failed = True
+
+        # A dict dashboard iterates as string keys, which take the bare-entity shape
+        my_predbat.dashboard_values = {"switch.agent_tools_dict": {"state": "off"}}
+        result = asyncio.run(tools.execute("get_entities", {}))
+        data = result.get("data") or []
+        if not result.get("success") or data != [{"entity_id": "switch.agent_tools_dict"}]:
+            print("ERROR: a dict dashboard did not yield the bare entity shape: {}".format(result))
+            failed = True
+
+        # A non-iterable dashboard is a clean error result, not an exception
+        my_predbat.dashboard_values = 5
+        result = asyncio.run(tools.execute("get_entities", {}))
+        if result.get("success") or "Error retrieving entities data" not in str(result.get("error")):
+            print("ERROR: a non-iterable dashboard did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        my_predbat.dashboard_values = original_dashboard
+    return failed
+
+
+def test_agent_tools_set_plan_override_paths(my_predbat):
+    """set_plan_override validates its arguments before touching any state: missing parameters, an
+    unparseable time and a time beyond the 17-hour horizon are each refused with their own message,
+    while every action name routes to its manual_select entity, and a raising time parser surfaces as
+    the generic error."""
+    failed = False
+    print("**** Testing set_plan_override handler paths ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    now_utc = my_predbat.now_utc
+    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    today = day_names[now_utc.weekday()]
+    two_days = day_names[(now_utc.weekday() + 2) % 7]
+
+    result = asyncio.run(tools.execute("set_plan_override", {}))
+    if result.get("success") or "Missing required parameters" not in str(result.get("error")):
+        print("ERROR: set_plan_override did not refuse missing parameters: {}".format(result))
+        failed = True
+
+    result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "not a time"}))
+    if result.get("success") or "Invalid time format" not in str(result.get("error")):
+        print("ERROR: set_plan_override did not refuse an unparseable time: {}".format(result))
+        failed = True
+
+    result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 08:00".format(two_days)}))
+    if result.get("success") or "17 hours" not in str(result.get("error")):
+        print("ERROR: set_plan_override did not refuse a time beyond 17 hours: {}".format(result))
+        failed = True
+
+    for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):
+        result = asyncio.run(tools.execute("set_plan_override", {"action": action, "time": "{} 12:30".format(today)}))
+        if not result.get("success") or (result.get("data") or {}).get("action") != action:
+            print("ERROR: set_plan_override did not accept action '{}': {}".format(action, result))
+            failed = True
+
+    result = asyncio.run(tools.execute("set_plan_override", {"action": "bogus", "time": "{} 13:00".format(today)}))
+    if result.get("success") or "Unknown action" not in str(result.get("error")):
+        print("ERROR: set_plan_override did not refuse an unknown action: {}".format(result))
+        failed = True
+
+    original_parse = agent_tools.get_override_time_from_string
+
+    def _boom(*args, **kwargs):
+        """Stand-in parser that crashes instead of returning a time."""
+        raise RuntimeError("simulated parse failure")
+
+    try:
+        agent_tools.get_override_time_from_string = _boom
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "x"}))
+        if result.get("success") or "Error applying plan override" not in str(result.get("error")) or "simulated parse failure" not in str(result.get("error")):
+            print("ERROR: set_plan_override did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        agent_tools.get_override_time_from_string = original_parse
+    return failed
+
+
+def test_agent_tools_filter_patch_error_paths(my_predbat):
+    """A dependency that raises inside a handler takes its generic-error path, not its
+    argument-error path: get_config, get_apps and get_state each report their own generic prefix,
+    and get_apps_config reports the generic error when its resolver crashes."""
+    failed = False
+    print("**** Testing handler generic error paths under patched dependencies ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+
+    # A real filter first: get_config's filter branch selects only matching entities
+    result = asyncio.run(tools.execute("get_config", {"filter": "expert_mode"}))
+    data = result.get("data") or []
+    if not result.get("success") or not data or any("expert_mode" not in str(entry.get("entity", "")) for entry in data):
+        print("ERROR: get_config's filter did not select exactly the matching entities: {}".format(result))
+        failed = True
+
+    original_compile = agent_tools.compile_filter_argument
+    original_resolve = agent_tools.resolve_nested_yaml_value
+
+    def _boom(*args, **kwargs):
+        """Stand-in that crashes instead of compiling or resolving."""
+        raise RuntimeError("simulated dependency failure")
+
+    try:
+        agent_tools.compile_filter_argument = _boom
+        result = asyncio.run(tools.execute("get_config", {}))
+        if result.get("success") or "Error retrieving apps.yaml data" not in str(result.get("error")) or "simulated dependency failure" not in str(result.get("error")):
+            print("ERROR: get_config did not report the generic error: {}".format(result))
+            failed = True
+        result = asyncio.run(tools.execute("get_apps", {}))
+        if result.get("success") or "Error retrieving Predbat apps.yaml data" not in str(result.get("error")):
+            print("ERROR: get_apps did not report the generic error: {}".format(result))
+            failed = True
+        result = asyncio.run(tools.execute("get_state", {}))
+        if result.get("success") or "Error retrieving state data" not in str(result.get("error")):
+            print("ERROR: get_state did not report the generic error: {}".format(result))
+            failed = True
+
+        agent_tools.compile_filter_argument = original_compile
+        agent_tools.resolve_nested_yaml_value = _boom
+        result = asyncio.run(tools.execute("get_apps_config", {"key": "anything"}))
+        if result.get("success") or "Error retrieving apps.yaml key" not in str(result.get("error")):
+            print("ERROR: get_apps_config did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        agent_tools.compile_filter_argument = original_compile
+        agent_tools.resolve_nested_yaml_value = original_resolve
+    return failed
+
+
+def test_agent_tools_state_budget_and_status_error(my_predbat):
+    """get_state's overall response budget omits rather than grows the response once the total byte
+    limit is passed, and get_status reports a clean error when one of its dependencies raises."""
+    failed = False
+    print("**** Testing get_state budget and get_status error path ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+
+    original_limit = agent_tools.MCP_STATE_TOTAL_BYTES_LIMIT
+    try:
+        agent_tools.MCP_STATE_TOTAL_BYTES_LIMIT = 1
+        result = asyncio.run(tools.execute("get_state", {"keys": ["prefix"]}))
+        if not result.get("success"):
+            print("ERROR: get_state failed under the tightened budget: {}".format(result))
+            failed = True
+        else:
+            data = result.get("data") or {}
+            if data.get("state") != {} or data.get("omitted_keys") != 1 or "prefix" not in (data.get("omitted") or {}):
+                print("ERROR: get_state did not omit the key once the total budget was passed: {}".format(result))
+                failed = True
+            if "budget" not in str(result.get("description")):
+                print("ERROR: get_state's description did not mention the budget: {}".format(result.get("description")))
+                failed = True
+    finally:
+        agent_tools.MCP_STATE_TOTAL_BYTES_LIMIT = original_limit
+
+    def _boom(*args, **kwargs):
+        """Stand-in config reader that crashes instead of returning a value."""
+        raise RuntimeError("simulated config failure")
+
+    try:
+        my_predbat.get_ha_config = _boom
+        result = asyncio.run(tools.execute("get_status", {}))
+        if result.get("success") or "Error retrieving status" not in str(result.get("error")) or "simulated config failure" not in str(result.get("error")):
+            print("ERROR: get_status did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        try:
+            del my_predbat.get_ha_config
+        except AttributeError:
+            pass
+    return failed
+
+
+def test_agent_tools_set_config_paths(my_predbat):
+    """set_config's remaining validation corners: a falsy entity_id finds nothing, the coercion
+    branches for a real bool, an unparseable number and a non-numeric type, the read-back mismatch
+    when a write silently did nothing, and the near-match hint for a misspelled setting name."""
+    failed = False
+    print("**** Testing set_config validation corners ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+
+    if tools.find_config_item("") is not None or tools.find_config_item(None) is not None:
+        print("ERROR: find_config_item resolved a falsy entity id")
+        failed = True
+
+    if tools._coerce_config_value({"type": "switch", "name": "x"}, True) != (True, None) or tools._coerce_config_value({"type": "switch", "name": "x"}, False) != (False, None):
+        print("ERROR: _coerce_config_value did not pass a real bool through")
+        failed = True
+    coerced, error = tools._coerce_config_value({"type": "input_number", "name": "n"}, "abc")
+    if coerced is not None or "not a valid number" not in str(error):
+        print("ERROR: _coerce_config_value did not refuse an unparseable number: {!r}".format((coerced, error)))
+        failed = True
+    if tools._coerce_config_value({"type": "select", "name": "s"}, "anything") != ("anything", None):
+        print("ERROR: _coerce_config_value did not pass a non-numeric type through")
+        failed = True
+
+    hint = tools._wrong_tool_hint("expert")
+    if not hint.startswith(" Did you mean") or "expert_mode" not in hint:
+        print("ERROR: _wrong_tool_hint did not offer the near-match: {!r}".format(hint))
+        failed = True
+
+    # A write that silently did nothing must be reported, not echoed back as success
+    item = next((entry for entry in my_predbat.CONFIG_ITEMS if entry.get("type") == "switch" and entry.get("entity")), None)
+    if item is None:
+        print("ERROR: no switch config item to test against")
+        return True
+    current_value = item.get("value")
+    requested = "false" if current_value else "true"
+
+    async def _noop_set_state(*args, **kwargs):
+        """Stand-in service that accepts the write and changes nothing."""
+        return None
+
+    my_predbat.ha_interface.set_state_external = _noop_set_state
+    try:
+        result = asyncio.run(tools.execute("set_config", {"entity_id": item["name"], "value": requested}))
+        if result.get("success") or "did not take effect" not in str(result.get("error")):
+            print("ERROR: set_config reported success for a write that did nothing: {}".format(result))
+            failed = True
+        if item.get("value") != current_value:
+            print("ERROR: the no-op write changed the config value anyway: {!r}".format(item.get("value")))
+            failed = True
+    finally:
+        try:
+            del my_predbat.ha_interface.set_state_external
+        except AttributeError:
+            pass
+    return failed
+
+
+def test_agent_tools_entity_tool_validation(my_predbat):
+    """The HA-state tools validate their arguments before touching Home Assistant: a missing search
+    pattern and a missing entity_id are named argument errors, and a crashing dependency surfaces as
+    the generic error for each tool."""
+    failed = False
+    print("**** Testing HA-state tool argument validation ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    original_value = _set_ha_state_switch(my_predbat, True)
+    original_compile = agent_tools.compile_filter_argument
+    original_parse_bool = agent_tools.parse_bool_argument
+
+    def _boom(*args, **kwargs):
+        """Stand-in that crashes instead of parsing."""
+        raise RuntimeError("simulated parse failure")
+
+    try:
+        result = asyncio.run(tools.execute("search_entities", {}))
+        if result.get("success") or "pattern" not in str(result.get("error")) or "required" not in str(result.get("error")):
+            print("ERROR: search_entities did not require a pattern: {}".format(result))
+            failed = True
+
+        agent_tools.compile_filter_argument = _boom
+        result = asyncio.run(tools.execute("search_entities", {"pattern": "x"}))
+        if result.get("success") or "Error searching entities" not in str(result.get("error")):
+            print("ERROR: search_entities did not report the generic error: {}".format(result))
+            failed = True
+        agent_tools.compile_filter_argument = original_compile
+
+        for arguments in ({}, {"entity_id": 5}):
+            result = asyncio.run(tools.execute("get_entity_state", arguments))
+            if result.get("success") or "entity_id" not in str(result.get("error")):
+                print("ERROR: get_entity_state did not validate its entity_id: {}".format(result))
+                failed = True
+
+        agent_tools.parse_bool_argument = _boom
+        result = asyncio.run(tools.execute("get_entity_state", {"entity_id": "sensor.agent_tools_probe_x"}))
+        if result.get("success") or "Error retrieving entity state" not in str(result.get("error")):
+            print("ERROR: get_entity_state did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        agent_tools.compile_filter_argument = original_compile
+        agent_tools.parse_bool_argument = original_parse_bool
+        _set_ha_state_switch(my_predbat, original_value)
+    return failed
+
+
+def test_agent_tools_bucket_history_edges(my_predbat):
+    """_bucket_entity_history drops out-of-window records, counts unavailable numeric readings, and
+    converts the on/off text states to 1.0/0.0 while an unparseable numeric state counts as
+    unavailable rather than poisoning the bucket."""
+    failed = False
+    print("**** Testing _bucket_entity_history edge branches ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    start = datetime(2026, 7, 23, 10, 0, 0, tzinfo=timezone.utc)
+    records = [
+        (start - timedelta(minutes=5), {"state": None}),
+        (start + timedelta(minutes=5), {"state": None}),
+        (start + timedelta(minutes=10), {"state": "on"}),
+        (start + timedelta(minutes=20), {"state": "off"}),
+        (start + timedelta(minutes=25), {"state": "junk"}),
+    ]
+    buckets = tools._bucket_entity_history(records, start, 15, 2, None, True)
+    if len(buckets) != 2:
+        print("ERROR: expected 2 buckets, got {}".format(len(buckets)))
+        return True
+    first, second = buckets
+    if (first.get("min"), first.get("max"), first.get("mean"), first.get("count"), first.get("unavailable")) != (1.0, 1.0, 1.0, 1, 1):
+        print("ERROR: unexpected first bucket: {}".format(first))
+        failed = True
+    if (second.get("min"), second.get("max"), second.get("mean"), second.get("count"), second.get("unavailable")) != (0.0, 0.0, 0.0, 1, 1):
+        print("ERROR: unexpected second bucket: {}".format(second))
+        failed = True
+    return failed
+
+
+def test_agent_tools_entity_history_validation(my_predbat):
+    """get_entity_history validates its arguments, and the record walk skips a missing stamp, an
+    unparseable stamp and an out-of-window record instead of failing or counting them."""
+    failed = False
+    print("**** Testing get_entity_history validation and record filtering ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    original_value = _set_ha_state_switch(my_predbat, True)
+    original_parse_iso = agent_tools.parse_iso_argument
+
+    def _boom(*args, **kwargs):
+        """Stand-in that crashes instead of parsing."""
+        raise RuntimeError("simulated parse failure")
+
+    try:
+        result = asyncio.run(tools.execute("get_entity_history", {}))
+        if result.get("success") or "entity_id" not in str(result.get("error")):
+            print("ERROR: get_entity_history did not require an entity_id: {}".format(result))
+            failed = True
+
+        result = asyncio.run(tools.execute("get_entity_history", {"entity_id": "sensor.x", "attribute": 5}))
+        if result.get("success") or "attribute" not in str(result.get("error")):
+            print("ERROR: get_entity_history did not validate a non-string attribute: {}".format(result))
+            failed = True
+
+        result = asyncio.run(tools.execute("get_entity_history", {"entity_id": "sensor.x", "start": "2026-07-23T11:00:00+00:00", "end": "2026-07-23T10:00:00+00:00"}))
+        if result.get("success") or "end" not in str(result.get("error")):
+            print("ERROR: get_entity_history did not refuse an end before the start: {}".format(result))
+            failed = True
+
+        agent_tools.parse_iso_argument = _boom
+        result = asyncio.run(tools.execute("get_entity_history", {"entity_id": "sensor.x"}))
+        if result.get("success") or "Error retrieving entity history" not in str(result.get("error")):
+            print("ERROR: get_entity_history did not report the generic error: {}".format(result))
+            failed = True
+        agent_tools.parse_iso_argument = original_parse_iso
+
+        records = [
+            {"last_updated": "not-a-timestamp", "state": "1"},
+            {"state": "1"},
+            {"last_updated": "2026-07-23T09:59:00+00:00", "state": "5"},
+            {"last_updated": "2026-07-23T10:05:00+00:00", "state": "10"},
+        ]
+        calls = []
+        my_predbat.get_history_wrapper = _make_history_stub(calls, records)
+        result = asyncio.run(tools.execute("get_entity_history", {"entity_id": "sensor.agent_tools_probe_history", "start": "2026-07-23T10:00:00+00:00", "end": "2026-07-23T11:00:00+00:00"}))
+        if not result.get("success"):
+            print("ERROR: get_entity_history failed on messy records: {}".format(result))
+            failed = True
+        else:
+            data = result.get("data") or {}
+            if data.get("mode") != "numeric" or data.get("record_count") != 1:
+                print("ERROR: the messy records were not filtered to the one in-window numeric: {}".format(data))
+                failed = True
+            buckets = data.get("buckets") or []
+            if len(buckets) != 2 or (buckets[0].get("min"), buckets[0].get("count")) != (10.0, 1):
+                print("ERROR: unexpected buckets after filtering: {}".format(buckets))
+                failed = True
+    finally:
+        agent_tools.parse_iso_argument = original_parse_iso
+        _restore_history_wrapper(my_predbat)
+        _set_ha_state_switch(my_predbat, original_value)
+    return failed
+
+
+def test_agent_tools_get_plan_handler_paths(my_predbat):
+    """The get_plan handler returns the slimmed plan when state is available and reports the generic
+    error when its state reader raises, and execute() turns a handler's MCPArgumentError into a
+    failed result rather than letting it escape."""
+    failed = False
+    print("**** Testing get_plan handler and execute() error catch ****")
+    tools = PredbatTools(my_predbat, log_func=my_predbat.log)
+    plan = {"rows": [{"time": "2026-07-23T10:00:00+00:00", "import_rate": 30.0, "state": "Keep"}], "soc": 8.0}
+
+    def _plan_wrapper(entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+        """Stand-in state reader that serves the fixed plan for the raw attribute."""
+        if attribute == "raw":
+            return plan
+        return default
+
+    def _boom_wrapper(*args, **kwargs):
+        """Stand-in state reader that crashes instead of reading."""
+        raise RuntimeError("simulated state failure")
+
+    try:
+        my_predbat.get_state_wrapper = _plan_wrapper
+        result = asyncio.run(tools.execute("get_plan", {}))
+        if not result.get("success"):
+            print("ERROR: get_plan failed with a plan available: {}".format(result))
+            failed = True
+        else:
+            data = result.get("data") or {}
+            rows = data.get("rows")
+            if not isinstance(rows, str) or not rows.startswith("| ") or "Keep" not in rows or "columns" not in data:
+                print("ERROR: get_plan did not return the slimmed markdown table: {}".format(data))
+                failed = True
+
+        my_predbat.get_state_wrapper = _boom_wrapper
+        result = asyncio.run(tools.execute("get_plan", {}))
+        if result.get("success") or "Error retrieving plan data" not in str(result.get("error")) or "simulated state failure" not in str(result.get("error")):
+            print("ERROR: get_plan did not report the generic error: {}".format(result))
+            failed = True
+    finally:
+        try:
+            del my_predbat.get_state_wrapper
+        except AttributeError:
+            pass
+
+    async def _mcp_boom(arguments):
+        """Stand-in handler that raises the argument error execute() must convert."""
+        raise MCPArgumentError("simulated argument failure")
+
+    try:
+        tools._execute_get_config = _mcp_boom
+        result = asyncio.run(tools.execute("get_config", {}))
+        if result.get("success") or result.get("error") != "simulated argument failure" or result.get("data") is not None:
+            print("ERROR: execute() did not convert the handler's MCPArgumentError: {}".format(result))
+            failed = True
+    finally:
+        try:
+            del tools._execute_get_config
+        except AttributeError:
+            pass
+    return failed
+
+
 def run_agent_tools_tests(my_predbat):
     """Run every shared tool layer test, returning True if any of them failed."""
     failed = False
@@ -1614,6 +2246,18 @@ def run_agent_tools_tests(my_predbat):
     failed |= test_get_entity_history_does_not_block_the_event_loop(my_predbat)
     failed |= test_parse_log_time_bound_accepts_date_time_or_both(my_predbat)
     failed |= test_parse_log_time_bound_rejects_junk(my_predbat)
+    failed |= test_agent_tools_helper_edges(my_predbat)
+    failed |= test_agent_tools_plan_shape_edges(my_predbat)
+    failed |= test_agent_tools_scan_log_blank_lines(my_predbat)
+    failed |= test_agent_tools_get_entities_paths(my_predbat)
+    failed |= test_agent_tools_set_plan_override_paths(my_predbat)
+    failed |= test_agent_tools_filter_patch_error_paths(my_predbat)
+    failed |= test_agent_tools_state_budget_and_status_error(my_predbat)
+    failed |= test_agent_tools_set_config_paths(my_predbat)
+    failed |= test_agent_tools_entity_tool_validation(my_predbat)
+    failed |= test_agent_tools_bucket_history_edges(my_predbat)
+    failed |= test_agent_tools_entity_history_validation(my_predbat)
+    failed |= test_agent_tools_get_plan_handler_paths(my_predbat)
     return failed
 
 

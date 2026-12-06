@@ -25,6 +25,8 @@ Another option is to include a link on your dashboard using an entities card:
 
 If you are not using the Predbat app then you may be able to access the Web Interface directly on port 5052 (e.g. with a Docker Container or native on your Linux/MAC).  The port number can be changed by setting [web_port in apps.yaml](apps-yaml.md#web-interface).
 
+You can optionally require a login for the pages that change settings by setting `web_username` and `web_password` in apps.yaml, see [Web interface in apps.yaml](apps-yaml.md#web-interface). If you do not use the web interface at all you can turn it off with `web_enable: false`.
+
 **Note:** The Predbat web interface will not work with the AppDaemon or the Predbat-appdaemon installation methods.
 
 ## Web Interface Views
@@ -73,7 +75,10 @@ The dashboard auto-refreshes every 30 seconds and contains the following section
 The System Health row includes a **Data Age** card, showing how many days of historical load data (`load_today`) Predbat was able to retrieve from Home Assistant, going back from now. This is a measure of how much history is *available*, not how stale the latest reading is - a higher number generally means better load forecasting, since day-of-week weighted forecasts (the `days_previous` setting) need enough history to match against. The card is only flagged as a warning when the retrieved depth falls short of what your `days_previous` configuration actually needs (shown in the "need Xd" sub-label) - for example, if `days_previous` includes `7`, Predbat needs at least 7 days of history, and a shortfall usually means Home Assistant's recorder purged old data before Predbat could read it, or a load sensor is newly added.
 - **Battery Status** - shows battery SoC doughnut and power meters for current battery charge, discharge, house load, PV, grid import and grid export
 - **Energy Today** - shows total energy today for house load, grid import, grid export and PV generation
-- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat
+- **Cost & Savings** - shows electricity cost today and yesterday, and savings achieved yesterday from having solar and battery and from using predbat.
+A cost is shown green when it is negative (your export earned more than your import cost) and uncoloured otherwise - a positive cost is normal, not an error.
+A saving is shown green when it is positive and uncoloured otherwise. The PredBat saving here is not adjusted for the change in battery charge over the day, so it can read negative on a day that ends with a fuller battery without anything having gone wrong.
+The colour follows the figure as displayed, so an amount that rounds to 0.00 is never coloured
 - **API & Solar Status** - shows API health (requests, failures and last call) made by Predbat to Axle, Solcast/Forecast.Solar, GivEnergy Cloud, Fox ESS Cloud, Solis Cloud, and Open Meteo (Temperature for LoadML). Data is only shown for components that are active, i.e. if Predbat is not using the GivEnergy Cloud integration, no API call metrics are shown.<BR>
 Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibration Scaling (worst day, best day and total)
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
@@ -100,10 +105,13 @@ A row of day buttons under the view buttons lets you look back over the last wee
 
 If Predbat reads your rates directly from Octopus or a Kraken supplier (EDF, E.ON Next), the 'History' view also shows what you were actually billed:
 
-- A **Billed** column shows what your supplier billed for each slot. Hover over it to see the rate buckets the bill was split into - on Intelligent Octopus Go, for example, Home Low/Standard Rate and EV Low/Standard Rate. The column is shown on every History day, including today's slots; a dash means the supplier hasn't published that half hour yet. Billing usually appears one to two days later, and the view updates as soon as Predbat reads it.
-- A **Diff** column shows the billed amount less Predbat's own Cost for the slot (left blank where Predbat recorded nothing for it, for example while it wasn't running): red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both and shown separately.
+- A **Billed** column shows what your supplier billed for each slot. Hover over it to see the rate buckets the bill was split into - on Intelligent Octopus Go, for example, Home Low/Standard Rate and EV Low/Standard Rate. The column is shown on every History day, including today's slots; a dash means the supplier hasn't published that half hour yet. Billing usually appears one to two days later, and the view updates as soon as Predbat reads it. A billed figure isn't final straight away: the supplier can re-price a half hour it has already published (Octopus first bills an Intelligent Octopus Go dispatch outside the off-peak hours at the standard rate, then re-prices it at the EV rate a day or so later), so Predbat reads each day again once a day until it is five days old, and the Billed and Diff columns and the day's summary follow any revision.
+- A **Diff** column shows the billed amount less Predbat's own Cost for the slot (left blank where Predbat recorded nothing for it, for example while it wasn't running): red when you were billed more than Predbat recorded, green when less. The standing charge is left out of both and shown separately: the Cost column includes the whole day's standing charge in the midnight slot, as the other plan views do, while the bill spreads it over every half hour, so the two are compared once for the day in the summary instead.
 - A summary above the table gives the day's Predbat cost, billed cost and the difference, the import and export kWh Predbat recorded against the meter's, and both standing charges. It says how far the billing reaches and how many half hours before that are still missing (shown as a dash in the table), and only compares the slots that have been billed.
 - A slot with an Octopus saving session, free electricity session, Axle event or a rate you overrode (a manual rate, or a rate override in apps.yaml) is marked with it, and a day that had one gets a dot on its day button - the bill won't show it the way Predbat priced it, so a difference there is expected. These are read from the recorded history of the saving session, free electricity and Axle event entities and of `binary_sensor.predbat_rate_override_import` / `_export`, so every day in the picker is marked. Rate overrides on older days are only marked from when those two sensors started recording.
+- Octopus bills a Weekend Happy Hour's import at your normal rate and refunds it a day or two later as a "Weekend Happy Hour" credit on your account. Predbat reads those credits and pairs each with a Happy Hour you joined: it takes the one closest to the credit in billed cost, among those in the few days before the credit was posted. A credit only counts for the share of its Happy Hour that is in the comparison. The Billed cell of a Happy Hour slot is marked `*`, the summary shows the day's **Credits**, and the Difference is worked out after the credits. A Happy Hour whose credit hasn't been posted yet shows Credits as pending.
+- Axle VPP events are paid by Axle, not by your supplier, so they aren't on the bill. Predbat adds an export event's price to its export rate (and, as a planning cost only, to its import rate), and takes an import event's price off its import rate. So its cost for an event slot is lower than the bill by about what Axle pays. The Billed cell of an Axle slot is marked `†`, and the summary shows **Axle (est.)**: Predbat's recorded kWh in each event at the event's price, giving back the import premium. Each slot's Diff and the day's Difference are worked out after it. This is an estimate: Axle's own settlement isn't read.
+- Octopus saving sessions are rewarded in Octopoints, not money, so they aren't on the bill either. Predbat adds a joined session's price (its Octopoints per kWh over `octopus_saving_session_octopoints_per_penny`) to its import rate, and to its export rate when your export tariff pays. The comparison leaves that price out: the Predbat cost, each slot's Diff and the day's Difference are at your tariff's rates alone. The Billed cell of a session slot is marked `§`. The summary shows **Saving session (est.)**: the Octopoints that price came to on Predbat's recorded kWh, and, for sessions wholly inside the compared slots, the Octopoints Octopus has awarded once it posts them. Each points figure, and each slot's in its `§` tooltip, comes with roughly what it is worth at that price (`745 pts, about £0.93`): a guide to their value, not money Octopus pays. The price is worked out with your current settings, so changing `octopus_saving_session_octopoints_per_penny` or `octopus_saving_session_rate` changes it for past days too. Octopus awards points for the import you cut against its own baseline, so the two can differ.
 - If you have no export meter Predbat reads billing for, the comparison is made on import only (against Predbat's import cost) and the summary says so. If you do and a slot's export billing hasn't arrived yet (export is often published a day after import) or couldn't be read, Billed shows the slot's import charge marked 'import, export not billed yet', with no Diff, and the slot is left out of the summary until its export arrives.
 
 Billing comes from your supplier's half-hourly cost estimate (the same data behind the usage graphs in their app), not the final bill, so expect it to differ from your statement by the odd penny. Predbat's Cost comes from your inverter's readings, so a big difference usually means a meter or reading mismatch - for example a car charger outside the inverter's CT clamp. Users who only get Octopus rates through the Home Assistant Octopus Energy integration, without `octopus_api_key` set in Predbat, don't get billing.
@@ -122,14 +130,17 @@ You can also [create a Predbat Plan card](predbat-plan-card.md) to show Predbat'
 The Charts view provides an easy way of viewing a number of pre-created Predbat charts:
 
 - **Battery** - Shows the historic Battery SoC for today and the predicted SoC for the plan duration under the Base/Base10/Best and Best10 scenarios (see [explanation of these terms](what-does-predbat-do.md#basic-terminology).
-The chart also shows where charging is planned under the Base and Best scenarios and forced Export under the Best scenario
+The chart also shows where charging is planned under the Base and Best scenarios and forced Export under the Best scenario.
+If you have more than one inverter, the chart also has an **Actual Inverter N** line for each battery, which is hidden until you click its name in the legend.
+Each line shows that battery's SoC so far today as a percentage of its own capacity, on a separate 0-100% axis on the right, so one battery can be at 100% while the total is still short of full.
+There is no predicted SoC per battery, as Predbat plans all your batteries as one
 - **Power** - Shows predicted Power for the plan duration. This includes battery charge and discharge, solar generation (PV), house load, iBoost load, car charging load, and grid import/export
 - **Cost** - Shows the historic import, export and net total cost incurred for today and the predicted cost for the plan duration under the Base/Base10/Best and Best10 scenarios
 - **Rates** - Shows historic and future import and export rates along with historic hourly and today pence per kWh so you can see where you have earned or spent the most on electricity during today
 - **InDay** - Shows Predbat's predicted house load for today, the actual house load that has occurred so far today, and then Predbat's adjusted house load prediction based on the variance of today's actual load to predicted load
 - **PV** - Shows today's predicted solar power generation under the PV, PV10 and PV90 scenarios alongside today's actual solar power generation
 - **PV7** - Similar to the PV chart, but shows actual solar power generation and forecast for the last 7 days including today
-- **PVAccuracy** - Shows how accurate the PV energy forecast is, comparing cumulative PV forecast energy for today to today's actual cumulative solar energy generation
+- **PVCalibration** - Shows how PV calibration is working: whether it is on, the day factor applied (and before it was limited by the evidence), the settings in use and when the history was last scanned, then a chart of every stored day's actual / forecast ratio for each half hour against the calibration, the same for whole days, and a short table in two-hour bands. It replaces the PVAccuracy chart; old PVAccuracy links open it
 - **Load ML** - Shows the correlation between your actual house load and the [Load ML predictions](load-ml.md), charting current prediction, the 1 hour in the future prediction, and the 8 hours future prediction
 - **LoadMLPower** - Similar to the Load ML chart, but also plots actual PV production, predicted PV production and temperature predictions.
 - **MarginalCosts** - Shows the marginal cost of consuming extra electricity at different load levels (1, 2, 4, 8 kWh) across upcoming time windows.
@@ -137,6 +148,15 @@ The chart also shows where charging is planned under the Base and Best scenarios
     - A status table showing whether the current marginal rate for each load level is **cheap** or **moderate** based on today's import rate range
     - A compact **Grid Rates** heatmap showing the actual import and export rate at each time window
     - A full **Marginal Energy Cost** heatmap matrix coloured green (cheap) to red (expensive) on a shared scale
+- **Curves** - Shows the battery rate grids the plan uses (the rate the battery reaches at each SoC and temperature). The page contains:
+    - A status table for the charge and discharge grids: whether a learned grid is in use, where the grid in use came from, how much evidence it has, its temperature range, when it was learned and when the history was last scanned
+    - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
+    - A short table of each grid at every 10% SoC and 5 degrees
+    See [Checking the grids](apps-yaml.md#checking-the-grids)
+- **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
+    - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
+    - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
+    - **PredHeatCalibration** - how well Predheat predicts: its internal temperature predictions 1, 2 and 8 hours ahead and its energy predictions 1 and 8 hours ahead, each drawn at the time it forecast, against the actual values since midnight yesterday. See [Predheat](predheat.md#charts)
 
 Example PV chart:
 
@@ -232,7 +252,17 @@ leaving the key box empty when you edit one keeps the key already in the file, s
 cannot wipe your credentials. See [AI Chat Agent](apps-yaml.md#ai-chat-agent) for the file format
 if you would rather edit it by hand.
 
-Below the providers are the agent's three permission toggles - **Confirm writes**, **Web search**
+Below the providers is a **System context** box. Describe your installation there - the solar
+array, battery, inverter, car charger and any sensor names worth knowing - and the model can use
+that description to interpret your setup instead of guessing from entity names alone. It is sent
+to the provider on every turn of a conversation that has it switched on, so do not put API keys or
+passwords in it. **Save to apps.yaml** writes it alongside the providers and restarts Predbat as
+usual. The **System context** checkbox in the footer decides whether the conversation you are
+reading includes it: new chats default to on, the choice is remembered per conversation, and
+changing it takes effect from your next message rather than restarting anything. See
+[System context](apps-yaml.md#system-context) for an example and what works well in the text.
+
+Below that are the agent's three permission toggles - **Confirm writes**, **Web search**
 and **HA state access**. They are the same switches as `switch.predbat_chat_confirm_writes`,
 `switch.predbat_chat_web_search` and `switch.predbat_ai_ha_state_enable` under
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
@@ -361,6 +391,8 @@ These are intended for debugging and developer activities, in normal use you can
 
 The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
+In the modern interface, open **System → Kraken API Key**.
+
 1. Sign in to your E.ON Next (or EDF) online account in a desktop browser, open the developer tools (**F12**) and choose the **Network** tab.
 2. Refresh the page, filter on `graphql`, click one of the requests and copy the value of the **Authorization** request header.
 3. Paste it into the page, choose your supplier and click **Check account**.
@@ -378,3 +410,136 @@ Provides a quick link to the [Predbat documentation](https://springfall2008.gith
 As it says, toggles the Predbat web interface between light and dark mode.
 
 ![image](images/web-interface-dark-mode-power-chart.png)
+
+## Use the modern interface
+
+Both interfaces are available together. The classic interface is the default; select **Try the new interface** in its menu to open the modern interface at `./ui/`.
+
+The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
+
+Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+
+### Configure the Overview page
+
+![image](images/web-interface-overview-view.webp)
+
+Overview reads the standard grid, solar, home and battery data from your existing Predbat configuration. You don't need to duplicate those entities. The electric vehicle (EV) and air-source heat pump (ASHP) cards accept extra, optional entities.
+
+The solar card can display the current weather, and optional weather effects can be enabled on the house view. To enable, add a weather entity:
+
+```yaml
+pred_bat:
+  # Weather and temperature shown on Overview
+  weather: weather.forecast_home
+```
+
+Add the EV entries only when Predbat's supported charger integrations haven't configured them automatically. Use one list item per car, in the same order for every setting:
+
+```yaml
+pred_bat:
+  # Tell Predbat how many cars the lists below describe.
+  num_cars: 1
+
+  # Current charger power in W, kW or another convertible power unit.
+  car_charging_power:
+    - sensor.your_ev_charger_power
+
+  # Charger connection state, such as unplugged, connected or charging.
+  car_charging_status:
+    - sensor.your_ev_charger_status
+
+  # Current vehicle battery state of charge as a percentage.
+  car_charging_soc:
+    - sensor.your_ev_battery_percentage
+
+  # Daily incrementing charger energy in kWh.
+  car_charging_energy:
+    - sensor.your_ev_charger_energy_today
+```
+
+To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
+
+```yaml
+pred_bat:
+  # Show the ASHP card without a PredHeat configuration.
+  ashp_enable: true
+
+  # Optional current electrical power draw and operating mode.
+  ashp_power: sensor.heat_pump_power
+  ashp_status: sensor.heat_pump_status
+
+  # Optional indoor temperature in °C.
+  internal_temperature: sensor.living_room_temperature
+
+  # Optional daily heat-pump electricity use in kWh.
+  heat_energy: sensor.heat_pump_energy_today
+```
+
+ashp_status should point to an entity that returns `off` / `hot_water` / `heating` depending on the status. An example helper for this:
+
+```yaml
+
+{% set output = states('sensor.heat_pump_energy_output') | float(0) %}
+{% set unit = state_attr('sensor.heat_pump_energy_output', 'unit_of_measurement') %}
+{% set watts = output * 1000 if unit == 'kW' else output %}
+
+{% if watts < 100 %}
+  off
+{% elif is_state('sensor.ch_or_dhw', 'HW') %}
+  hot_water
+{% else %}
+  heating
+{% endif %}
+
+```
+
+When PredHeat is configured in `pump` mode, Overview enables the ASHP card automatically. It reuses PredHeat's daily heating energy and indoor temperature from `predheat.internal_temperature`; no duplicate Overview setting is needed. PredHeat also publishes the calculated indoor temperature as `sensor.predheat_internal_temp` by default. Without PredHeat, set the top-level `internal_temperature` shown above and `ashp_enable: true` to show the ASHP card.
+
+Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses the top-level `weather` setting shown above. For compatibility with earlier test releases it will still try `weather.forecast_home` when neither is set. If the selected entity does not exist, Overview hides the weather reading, weather effects and their toggle.
+
+The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
+
+### Customise the Overview house
+
+You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+
+Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
+
+The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; for any variation without a custom image, Overview continues to show the original artwork and its original line positions.
+
+Images are displayed without stretching or cropping. The original artwork uses a 5:4 aspect ratio (1500 × 1200 pixels), which is recommended but not required. All custom images share one set of line positions, so keep the house, solar panels, battery, car and heat pump in the same relative positions across your variations. Different image shapes or layouts may make this harder to achieve.
+
+In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
+
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+
+### Chart controls
+
+When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.
+
+All modern Chart.js charts can be explored directly: use the mouse wheel or a pinch gesture to zoom horizontally, drag to pan, and double-click a chart to restore its original range.
+
+### Tariff helper
+
+The modern Config view includes a tariff helper which reviews Predbat's current configuration controls and its published import and export prices. It is a review tool: it does not change the tariff source, edit `apps.yaml`, or apply a setting until you select **Apply**.
+
+The helper reads the current and next 48 hours of rates from the same data used by the Rates chart. It classifies the import tariff as:
+
+- **Dynamic** when any import price is negative, or when at least eight distinct prices are published (rounded to 0.1 in the configured minor currency unit).
+- **Time of use** when there is more than one import price, or the difference between the lowest and highest price is at least 4 per kWh.
+- **Flat** when neither of those conditions applies.
+
+Export prices are treated separately. An export tariff is considered variable when its highest and lowest prices differ by at least 3 per kWh. If Predbat has no future export-rate data, the helper reports it as unavailable and makes no export suggestions.
+
+The helper can suggest changes to these existing Predbat controls when they are available:
+
+| Control | Flat or time-of-use suggestion | Dynamic or variable suggestion |
+| --- | --- | --- |
+| **Combine Charge Slots** | On, so adjacent low-price periods form one practical window | Off, preserving individual half-hour prices |
+| **Set Charge Low Power Mode** | On, spreading charging across a known low-price window | Off, concentrating charging into the cheapest periods |
+| **Combine Export Slots** | On when export prices are broadly flat | Off when export prices vary, preserving individual peaks |
+| **Set Export Low Power Mode** | On when there is little price benefit from exporting faster | Off when export prices vary, concentrating export into the most valuable periods |
+
+Only controls whose suggested value differs from their current value are shown. Each suggestion displays the exact current and proposed values with a reason, and is selected individually so you can exclude any change before applying the remainder. Applying the selection updates the normal Home Assistant configuration entities through the same Config API as the controls below it.
+
+The tariff helper does not calculate a personalised saving or analyse historical household consumption. Predbat's normal optimiser already combines the selected controls with the load forecast, solar forecast, battery losses and available capacity when it builds the plan; the helper only chooses sensible control behaviour for the shape of the published tariff.

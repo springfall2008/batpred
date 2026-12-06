@@ -48,6 +48,8 @@ from sunsynk_const import (
     SUNSYNK_TELEMETRY,
     SUNSYNK_ENERGY,
     SUNSYNK_TELEMETRY_NEGATE,
+    SUNSYNK_GRID_POWER_CT_FIELD,
+    SUNSYNK_GRID_POWER_FALLBACK_FIELD,
     SUNSYNK_CAPACITY_AH_FIELD,
     SUNSYNK_CHARGE_VOLT_FIELD,
     SUNSYNK_CHARGE_CURRENT_FIELDS,
@@ -83,6 +85,7 @@ from sunsynk_const import (
     SUNSYNK_CACHE_CONTROL,
     SUNSYNK_CACHE_APPLIED_PAYLOAD,
     SUNSYNK_CACHE_BATTERY_ENERGY,
+    SUNSYNK_CACHE_GRID_ENERGY,
     SUNSYNK_EQUIP_MODE_FIELD,
     SUNSYNK_PARALLEL_FIELD,
     SUNSYNK_BMS_CURRENT_FIELD,
@@ -92,6 +95,7 @@ from sunsynk_const import (
     SUNSYNK_PARALLEL_SUMMED_ENERGY,
     SUNSYNK_PARALLEL_BATTERY_ENERGY,
     SUNSYNK_BATTERY_INTEGRATE_MAX_GAP,
+    SUNSYNK_GRID_CT_MISSING_POLLS,
     SUNSYNK_SLAVE_STARTUP_RETRIES,
     SUNSYNK_UNIT_CHARGE_CURRENT_FIELD,
     SUNSYNK_BMS_LIMIT_MAX_AGE_DAYS,
@@ -168,6 +172,10 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.device_values = {}
         self.device_settings = {}
         self.device_energy = {}
+        # {sn: "ct" | "pac"} - which field sourced that unit's grid_power this poll
+        self.grid_power_source = {}
+        # {sn: W} - this poll's CT reading (limiterTotalPower), positive on export, whether or not grid_power used it
+        self.grid_power_ct = {}
         self.device_rated_power = {}
         # {sn: {"amps", "seen"}} - the highest BMS charge limit seen; the live one tapers as the bank fills
         self.bms_charge_limit_max = {}
@@ -176,6 +184,10 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         self.settle_count = {}
         # {master sn: {"date", "charge", "discharge", "time", "power"}} - a parallel group's battery energy today
         self.battery_energy = {}
+        # {driven sn: {"date", "export", "import", "time", "power"}} - the site's grid energy today, integrated from the CT (GH#6542)
+        self.grid_energy = {}
+        # {driven sn: polls in a row} - polls since a started CT integrator last got a CT reading
+        self.grid_ct_missing = {}
         # Parallel-group conditions already warned about, so each is logged once
         self._parallel_warned = set()
         # First-cycle attempts so far that waited for a parallel slave's battery reading
@@ -585,6 +597,45 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 value = -value
             # Preserve integers as integers so SOC publishes as 62 rather than 62.0.
             values[leaf] = int(value) if float(value).is_integer() and leaf in ("soc",) else value
+
+        # grid_power reads the external CT (limiterTotalPower, GH#6068), not pac: on
+        # export pac is the inverter's own grid-port reading and overstates export by
+        # the grid-side house load. Fall back to pac when the CT field is missing, or
+        # reads 0 while pac is live - a site with no CT/limiter fitted. The telemetry
+        # loop above already mapped grid_power from the CT, so only those two cases
+        # need fixing here; both fields share the sign convention (negative on export),
+        # so the negation applies to whichever one sourced the value.
+        grid_payload = responses.get("grid") or {}
+        ct_raw = grid_payload.get(SUNSYNK_GRID_POWER_CT_FIELD)
+        pac_raw = grid_payload.get(SUNSYNK_GRID_POWER_FALLBACK_FIELD)
+        pac = self._as_float(pac_raw) if pac_raw is not None else None
+        falls_back_to_pac = pac is not None and (ct_raw is None or (self._as_float(ct_raw) == 0 and pac != 0))
+        if falls_back_to_pac:
+            values["grid_power"] = -pac
+            if ct_raw is not None:
+                # A zero CT reading is ambiguous: no CT/limiter fitted, or the net
+                # flow is zero at this poll because the grid-side load absorbs the
+                # port export. Say so once rather than silently reintroducing the
+                # over-read for that poll.
+                self._warn_parallel_once(
+                    ("grid_ct_zero_fallback", sn),
+                    f"Warn: Sunsynk {sn} limiterTotalPower reads 0 while pac is live, so grid_power falls back to pac - either no CT/limiter is fitted, or the net flow is zero at this poll",
+                )
+
+        # Which field sourced grid_power decides how a parallel group combines it
+        # (see _group_grid_power): a CT reading already is the site flow, while a
+        # pac reading is only that unit's share.
+        if "grid_power" in values:
+            self.grid_power_source[sn] = "pac" if falls_back_to_pac else "ct"
+        else:
+            self.grid_power_source.pop(sn, None)
+        # The daily export total is integrated from the CT itself (GH#6542), including a poll
+        # where grid_power fell back to pac: once a CT is known to be fitted, its 0 is the meter's figure.
+        if ct_raw is not None:
+            self.grid_power_ct[sn] = -self._as_float(ct_raw)
+        else:
+            self.grid_power_ct.pop(sn, None)
+
         # Ratings inputs are kept raw on device_values so the derivations below can read them.
         battery = responses.get("battery") or {}
         for field in (SUNSYNK_CAPACITY_AH_FIELD, SUNSYNK_CHARGE_VOLT_FIELD, SUNSYNK_BMS_CURRENT_FIELD) + SUNSYNK_CHARGE_CURRENT_FIELDS + SUNSYNK_BMS_LINK_FIELDS:
@@ -720,13 +771,33 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             return None
         return round(sum(readings), 3)
 
+    def _group_grid_power(self, members):
+        """Return a parallel group's grid_power, or None when it must be withheld.
+
+        A CT-sourced reading (limiterTotalPower) already is the whole site's flow,
+        so the first unit reporting one - the master, members being master-first -
+        supplies it and it is never summed. A pac reading is only that unit's own
+        share, so when every reporting member fell back to pac the shares are
+        summed, like PV and load; a share one member did not report withholds the
+        total rather than publishing the master's share. A unit whose source was
+        never recorded (values set without a poll, as in tests) reads as CT, the
+        primary mapping.
+        """
+        ct_members = [member for member in members if "grid_power" in self.device_values.get(member, {}) and self.grid_power_source.get(member, "ct") == "ct"]
+        if ct_members:
+            return self.device_values[ct_members[0]]["grid_power"]
+        return self._sum_members(members, self.device_values, "grid_power")
+
     def group_values(self, sn):
         """Return the telemetry Predbat sees for inverter sn - for a group master, the whole group's.
 
-        SoC, voltage and temperature are the master's (the slave mirrors them); grid, PV and load
-        are summed, a value one unit did not report being withheld rather than published as the
-        master's share. Battery power is the whole bank from the master's BMS, -bmsCurrent x
-        voltage: the master's own power is only its share, and the slave's is garbage.
+        SoC, voltage and temperature are the master's (the slave mirrors them); PV and load
+        are summed, a value one unit did not report being withheld rather than published as
+        the master's share. Grid is the master's site-wide CT reading when it came from
+        the CT (GH#6068), never summed; when every member fell back to pac the per-unit
+        shares are summed instead (see _group_grid_power). Battery power is the
+        whole bank from the master's BMS, -bmsCurrent x voltage: the master's own power is
+        only its share, and the slave's is garbage.
         """
         values = self.device_values.get(sn, {})
         members = self._group_members(sn)
@@ -737,6 +808,11 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             total = self._sum_members(members, self.device_values, leaf)
             if total is not None:
                 group[leaf] = total
+        grid_power = self._group_grid_power(members)
+        if grid_power is not None:
+            group["grid_power"] = grid_power
+        else:
+            group.pop("grid_power", None)
         volts = self._as_float(values.get("battery_voltage"))
         if self._has_bms_link(sn) and values.get(SUNSYNK_BMS_CURRENT_FIELD) is not None and volts > 0:
             group["battery_power"] = round(-self._as_float(values.get(SUNSYNK_BMS_CURRENT_FIELD)) * volts)
@@ -749,35 +825,42 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
 
         PV, import, export and load are summed across members. The battery's come from integrating
         the group's battery power (see _integrate_group_battery): every unit's own counters follow
-        that unit's share, and the slave's are garbage.
+        that unit's share, and the slave's are garbage. On a site with a CT, export comes from
+        integrating the CT (see _integrate_grid_ct), for a standalone inverter too: etodayTo is the
+        inverter port's count, which includes house load wired on the grid side (GH#6542).
         """
-        energy = self.device_energy.get(sn, {})
         members = self._group_members(sn)
         if len(members) == 1:
-            return energy
-        group = {}
-        for leaf in SUNSYNK_PARALLEL_SUMMED_ENERGY:
-            total = self._sum_members(members, self.device_energy, leaf)
-            if total is not None:
-                group[leaf] = total
-        state = self.battery_energy.get(sn, {})
-        today = state.get("date") == self.now_utc_exact.date().isoformat()
-        for leaf, key in SUNSYNK_PARALLEL_BATTERY_ENERGY.items():
-            group[leaf] = round(state.get(key, 0.0), 3) if today else 0.0
+            group = dict(self.device_energy.get(sn, {}))
+        else:
+            group = {}
+            for leaf in SUNSYNK_PARALLEL_SUMMED_ENERGY:
+                total = self._sum_members(members, self.device_energy, leaf)
+                if total is not None:
+                    group[leaf] = total
+            state = self.battery_energy.get(sn, {})
+            for leaf, key in SUNSYNK_PARALLEL_BATTERY_ENERGY.items():
+                group[leaf] = self._integrated_today(state, key)
+        if sn in self.grid_energy:
+            group["export_today"] = self._integrated_today(self.grid_energy[sn], "export")
         return group
 
-    def _integrate_group_battery(self, sn, power, now):
-        """Add the battery energy since the last reading to group sn's totals for today.
+    def _integrated_today(self, state, key):
+        """Return an integrator's total for key, or 0.0 when its day is not today (local)."""
+        return round(state.get(key, 0.0), 3) if state.get("date") == self.now_utc_exact.date().isoformat() else 0.0
 
-        Trapezoidal, split at a sign change so charge and discharge are kept apart (positive power
-        is discharge). A gap longer than SUNSYNK_BATTERY_INTEGRATE_MAX_GAP is skipped rather than
-        filled with a stale reading. The day restarts at local midnight, keeping only the part
-        of the interval after it.
+    def _integrate_power(self, totals, sn, power, now, positive_key, negative_key):
+        """Add the energy since the last reading to totals[sn]'s two directions for today.
+
+        Trapezoidal, split at a sign change so the two directions are kept apart (positive power
+        adds to positive_key). A gap longer than SUNSYNK_BATTERY_INTEGRATE_MAX_GAP is skipped
+        rather than filled with a stale reading. The day restarts at local midnight, keeping only
+        the part of the interval after it.
         """
-        state = self.battery_energy.get(sn)
+        state = totals.get(sn)
         today = now.date().isoformat()
         if not state:
-            self.battery_energy[sn] = {"date": today, "charge": 0.0, "discharge": 0.0, "time": now.isoformat(), "power": power}
+            totals[sn] = {"date": today, positive_key: 0.0, negative_key: 0.0, "time": now.isoformat(), "power": power}
             return
         try:
             last_time = datetime.fromisoformat(state["time"])
@@ -787,20 +870,58 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         hours = (now - last_time).total_seconds() / 3600.0 if last_time else -1
         if state.get("date") != today:
             midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            state.update({"date": today, "charge": 0.0, "discharge": 0.0})
+            state.update({"date": today, positive_key: 0.0, negative_key: 0.0})
             if 0 < hours <= SUNSYNK_BATTERY_INTEGRATE_MAX_GAP / 60.0:
                 after = (now - midnight).total_seconds() / 3600.0
-                state["discharge" if power > 0 else "charge"] += abs(power) * min(after, hours) / 1000.0
+                state[positive_key if power > 0 else negative_key] += abs(power) * min(after, hours) / 1000.0
         elif 0 < hours <= SUNSYNK_BATTERY_INTEGRATE_MAX_GAP / 60.0:
             if last_power * power >= 0:
                 average = (last_power + power) / 2.0
-                state["discharge" if average > 0 else "charge"] += abs(average) * hours / 1000.0
+                state[positive_key if average > 0 else negative_key] += abs(average) * hours / 1000.0
             else:
                 crossing = hours * abs(last_power) / (abs(last_power) + abs(power))
-                state["discharge" if last_power > 0 else "charge"] += abs(last_power) / 2.0 * crossing / 1000.0
-                state["discharge" if power > 0 else "charge"] += abs(power) / 2.0 * (hours - crossing) / 1000.0
+                state[positive_key if last_power > 0 else negative_key] += abs(last_power) / 2.0 * crossing / 1000.0
+                state[positive_key if power > 0 else negative_key] += abs(power) / 2.0 * (hours - crossing) / 1000.0
         state["time"] = now.isoformat()
         state["power"] = power
+
+    def _integrate_group_battery(self, sn, power, now):
+        """Add the battery energy since the last reading to group sn's totals for today (positive power is discharge)."""
+        self._integrate_power(self.battery_energy, sn, power, now, "discharge", "charge")
+
+    def _site_ct_power(self, sn, polled):
+        """Return this poll's site-wide CT reading for driven inverter sn (positive on export), or None without one.
+
+        The CT measures the whole site, so in a parallel group any member's reading is the site's;
+        the first non-zero one is taken, in case a member that cannot see the CT reports 0.
+        Only members polled this cycle count, so a failed poll never supplies a stale reading.
+        """
+        readings = [self.grid_power_ct[member] for member in self._group_members(sn) if member in polled and member in self.grid_power_ct]
+        if not readings:
+            return None
+        return next((reading for reading in readings if reading != 0), 0.0)
+
+    def _integrate_grid_ct(self, sn, polled, now):
+        """Integrate the site's CT reading into grid_energy[sn], reporting whether its state changed and needs saving.
+
+        Integration starts at the first non-zero CT reading, the proof that a CT is fitted; a site
+        without one reads 0 throughout and keeps publishing etodayTo. Once started, the state is
+        persisted, so a restart does not flip the published counter back to etodayTo.
+        If the CT field then stops arriving, the total stops advancing (falling back to etodayTo would
+        bring back its over-read), so that is logged once per outage, after SUNSYNK_GRID_CT_MISSING_POLLS polls.
+        """
+        power = self._site_ct_power(sn, polled)
+        if power is None and sn in self.grid_energy:
+            missing = self.grid_ct_missing.get(sn, 0) + 1
+            self.grid_ct_missing[sn] = missing
+            if missing == SUNSYNK_GRID_CT_MISSING_POLLS:
+                self.log(f"Warn: Sunsynk {sn} has not reported its grid CT (limiterTotalPower) for {missing} polls, so export_today is no longer being counted and will read 0 from midnight until the CT reports again")
+            return False
+        self.grid_ct_missing.pop(sn, None)
+        if power is None or (sn not in self.grid_energy and power == 0):
+            return False
+        self._integrate_power(self.grid_energy, sn, power, now, "export", "import")
+        return True
 
     def nominal_pack_voltage(self, charge_volts):
         """Infer the pack's nominal voltage from its BMS charge target.
@@ -1704,6 +1825,10 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         """Persist parallel groups' battery energy today, so a restart does not zero the day."""
         await self.save_cache(SUNSYNK_CACHE_BATTERY_ENERGY, {"battery_energy": self.battery_energy})
 
+    async def save_grid_energy(self):
+        """Persist the CT-integrated grid energy today, so a restart neither zeroes the day nor falls back to etodayTo."""
+        await self.save_cache(SUNSYNK_CACHE_GRID_ENERGY, {"grid_energy": self.grid_energy})
+
     async def save_control(self):
         """Persist the payload and ownership caches separately.
 
@@ -1767,6 +1892,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
         energy = await self.load_cache(SUNSYNK_CACHE_BATTERY_ENERGY)
         if isinstance(energy.get("battery_energy"), dict):
             self.battery_energy = energy["battery_energy"]
+        grid = await self.load_cache(SUNSYNK_CACHE_GRID_ENERGY)
+        if isinstance(grid.get("grid_energy"), dict):
+            self.grid_energy = grid["grid_energy"]
 
         await self._restore_control_state()
 
@@ -2073,6 +2201,7 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             inverters.append(
                 inverter_record(
                     "sunsynk:{}".format(sn),
+                    connection="cloud",
                     inverter_type="SunsynkCloud",
                     composition="direct",
                     serials=members if len(members) > 1 else None,
@@ -2193,6 +2322,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
                 integrated = True
         if integrated:
             await self.save_battery_energy()
+        # Each driven inverter's daily export is integrated from the site's CT (GH#6542).
+        if any([self._integrate_grid_ct(sn, polled, now) for sn in self.inverter_list if sn in polled]):
+            await self.save_grid_energy()
         # Track each unit's highest BMS charge limit; it is saved with the ratings it feeds.
         if any([self._note_bms_charge_limit(sn, now) for sn in polled]):
             await self.save_ratings()

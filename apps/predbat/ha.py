@@ -20,45 +20,100 @@ HAHistory for automatic entity history tracking and pruning.
 import os
 from datetime import timedelta, datetime, timezone
 import asyncio
-from aiohttp import WSMsgType
+from aiohttp import ClientError, WSMsgType, WSServerHandshakeError
 import array
 import bisect
 import json
-import requests
 import traceback
 import threading
 import time
 from utils import str2time, strptime_aware
 from const import TIME_FORMAT_HA, TIMEOUT, TIME_FORMAT_HA_TZ
 from component_base import ComponentBase
+from http_sync import http_get, http_post, http_request, HttpError, HttpJSONDecodeError, HttpTimeout, HttpConnectionError, run_async, RunThread  # noqa: F401 (run_async and RunThread are imported from here by other modules)
 
 # Maximum days of history fetched per request. Long windows are split so only one chunk's
 # response body, decoded string and parsed objects are resident at a time.
 HISTORY_CHUNK_DAYS = 3
+HA_STARTUP_API_RETRY_INTERVAL = 5
+HA_STARTUP_API_RETRY_TIMEOUT = 10 * 60
+# How long a service call waits to complete, over the websocket or looped back to a Predbat-published control
+HA_SERVICE_CALL_TIMEOUT = 2 * 60
+
+# How long Home Assistant may be continuously unreachable before Predbat gives up and stops (#5437).
+# A Home Assistant restart takes minutes to serve its API again, so the limit is a duration,
+# not a count of failed calls (which a restart exhausts in seconds).
+HA_OUTAGE_LIMIT_SECONDS = 15 * 60
+
+# Failures further apart than this are separate outages: a long silence between two failures says nothing
+# about whether Home Assistant was down in between
+HA_OUTAGE_GAP_SECONDS = 10 * 60
+
+# HTTP statuses a gateway or proxy in front of Home Assistant returns while it is restarting: 502/503/504, and
+# Cloudflare's origin-down family (520 empty reply, 521 refused, 522/524 timed out, 523 unreachable, 530 tunnel down).
+# Not Cloudflare's 525/526 (TLS to the origin failed, a certificate problem waiting will not fix), nor 500 or 501,
+# which a misconfigured proxy or one that cannot do the Web Socket upgrade keeps sending, and Home Assistant itself can send 500.
+HA_RESTARTING_STATUSES = (502, 503, 504, 520, 521, 522, 523, 524, 530)
+
+# Request errors that are not Home Assistant being down, so waiting will not fix them: a malformed ha_url or ha_key
+# (e.g. a trailing newline), a redirect loop, or a body that cannot be encoded. http_sync raises these as a plain
+# HttpError; its subclasses for a timeout, a lost connection and a reply we cannot decode are outages and are caught
+# before this in api_call().
+HA_NOT_OUTAGE_ERRORS = (HttpError,)
+
+# How long a reconnect's state refresh waits for Home Assistant to report it has finished starting (#6355)
+HA_START_WAIT_SECONDS = 10 * 60
+
+# The 2-minute refresh of a tracked entity reads from its last record or from its last check less
+# this overlap, whichever is later, so a quiet entity is not re-read from a change days ago. The
+# overlap catches a record that reached the database a little after the moment it is stamped; one
+# that arrives later than that is stamped before every refresh window and is not seen until a
+# restart: the cost of not re-reading the whole window.
+HISTORY_REFRESH_OVERLAP_SECONDS = 15 * 60
+# A tracked entity whose history read came back empty (a read that worked, not one that failed)
+# is cached as empty and asked again only this often
+HISTORY_EMPTY_RECHECK_SECONDS = 30 * 60
+# State attributes holding a list of at least this many strings are stored as one shared copy per
+# distinct list (see HAInterface.share_long_lists), and the share cache is reset at this many lists
+SHARED_LIST_MIN_LENGTH = 64
+SHARED_LIST_CACHE_MAX = 256
 
 
-class RunThread(threading.Thread):
-    def __init__(self, coro):
-        self.coro = coro
-        self.result = None
-        super().__init__()
+class OutageTimer:
+    """
+    Tracks one run of failures to reach Home Assistant, so that an outage is measured in time rather than by counting
+    failed calls (a restart exhausts any count in seconds). The REST calls and the Web Socket each have their own
+    timer: one channel working must not hide the other being down.
+    """
 
-    def run(self):
-        self.result = asyncio.run(self.coro)
+    def __init__(self):
+        """Start with no outage in progress."""
+        self.lock = threading.Lock()
+        self.since = None  # time.monotonic() of the first failure in the current outage
+        self.last = None  # time.monotonic() of the latest failure
 
+    def failure(self):
+        """
+        Record a failure. Returns "started" for the first failure of an outage, "expired" once the outage has
+        lasted HA_OUTAGE_LIMIT_SECONDS with no contact, otherwise None. Failures more than HA_OUTAGE_GAP_SECONDS
+        apart are separate outages.
+        """
+        now = time.monotonic()
+        with self.lock:
+            if self.since is None or now - self.last > HA_OUTAGE_GAP_SECONDS:
+                self.since = self.last = now
+                return "started"
+            self.last = now
+            if now - self.since >= HA_OUTAGE_LIMIT_SECONDS:
+                return "expired"
+        return None
 
-def run_async(coro):
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        thread = RunThread(coro)
-        thread.start()
-        thread.join()
-        return thread.result
-    else:
-        return asyncio.run(coro)
+    def success(self):
+        """End any outage, returning how many seconds it lasted (None if there was none)."""
+        with self.lock:
+            since = self.since
+            self.since = self.last = None
+        return None if since is None else int(time.monotonic() - since)
 
 
 class EntityHistory:
@@ -73,7 +128,7 @@ class EntityHistory:
     oldest to newest so the epoch array stays sorted.
     """
 
-    __slots__ = ["epochs", "states", "state_exceptions", "shared_attributes", "attribute_exceptions", "anchored"]
+    __slots__ = ["epochs", "states", "state_exceptions", "state_intern", "shared_attributes", "attribute_exceptions", "attribute_schemas", "anchored"]
 
     def __init__(self):
         """
@@ -82,8 +137,16 @@ class EntityHistory:
         self.epochs = array.array("d")
         self.states = array.array("d")
         self.state_exceptions = {}
+        # One string object per distinct string state still held, so repeated states (e.g. a status) share it.
+        # Kept per store rather than sys.intern()ed so a string is released once prune() drops its last record.
+        self.state_intern = {}
         self.shared_attributes = None
+        # epoch -> (keys, values) for each record whose attributes differ from shared_attributes: the key tuple is
+        # shared by every record with the same keys (see attribute_schemas) and the values are an array of doubles
+        # when every value is a float, else a tuple. This costs far less than a dict per record.
         self.attribute_exceptions = {}
+        # One key tuple per distinct key sequence seen, so records with the same keys share it
+        self.attribute_schemas = {}
         # True while the first record is one prune() re-stamped at its cutoff rather than a real change
         self.anchored = False
 
@@ -103,7 +166,7 @@ class EntityHistory:
         else:
             state = self.states[index]
         if self.attribute_exceptions and epoch in self.attribute_exceptions:
-            attributes = dict(self.attribute_exceptions[epoch])
+            attributes = dict(zip(*self.attribute_exceptions[epoch]))
         else:
             attributes = dict(self.shared_attributes) if self.shared_attributes else {}
         return {"state": state, "last_updated": datetime.fromtimestamp(epoch, timezone.utc).isoformat(), "attributes": attributes}
@@ -137,6 +200,9 @@ class EntityHistory:
             state_value = None
         if state_value is None or state_value != state_value:
             # Keep non-numeric states (including NaN, which would break equality checks) as-is
+            # Repeated string states (e.g. a status) then share one string object
+            if type(state) is str:
+                state = self.state_intern.setdefault(state, state)
             self.state_exceptions[epoch] = state
             state_value = 0.0
         self.epochs.append(epoch)
@@ -146,8 +212,23 @@ class EntityHistory:
         if self.shared_attributes is None:
             self.shared_attributes = dict(attributes)
         elif attributes != self.shared_attributes:
-            self.attribute_exceptions[epoch] = dict(attributes)
+            self.attribute_exceptions[epoch] = self._pack_attributes(attributes)
         return True
+
+    def _pack_attributes(self, attributes):
+        """
+        Pack an attributes dict into a (keys, values) pair for attribute_exceptions.
+
+        The keys tuple is shared with every earlier record of the same key sequence. The values are an
+        array of doubles when each one is exactly a float (bools and ints keep their type in a tuple), else
+        a tuple. dict(zip(keys, values)) rebuilds an equal dict with the same key order.
+        """
+        keys = tuple(attributes)
+        keys = self.attribute_schemas.setdefault(keys, keys)
+        values = tuple(attributes.values())
+        if values and all(type(value) is float for value in values):
+            return (keys, array.array("d", values))
+        return (keys, values)
 
     @classmethod
     def from_records(cls, records):
@@ -182,7 +263,7 @@ class EntityHistory:
             else:
                 state = states[index]
             if attribute_exceptions and epoch in attribute_exceptions:
-                attributes = dict(attribute_exceptions[epoch])
+                attributes = dict(zip(*attribute_exceptions[epoch]))
             else:
                 attributes = shared_attributes
             records.append({"state": state, "last_updated": datetime.fromtimestamp(epoch, utc).isoformat(), "attributes": attributes})
@@ -211,6 +292,7 @@ class EntityHistory:
             self.epochs[0] = cutoff_epoch
         if self.state_exceptions:
             self.state_exceptions = self._prune_exceptions(self.state_exceptions, cutoff_epoch, anchor_epoch)
+            self.state_intern = {state: state for state in self.state_exceptions.values() if type(state) is str}
         if self.attribute_exceptions:
             self.attribute_exceptions = self._prune_exceptions(self.attribute_exceptions, cutoff_epoch, anchor_epoch)
 
@@ -233,6 +315,8 @@ class HAHistory(ComponentBase):
     def initialize(self):
         self.history_entities = {}
         self.history_data = {}
+        # Epoch time each tracked entity's history was last read successfully, up to which it is known
+        self.history_checked = {}
         self.history_lock = threading.Lock()
 
     def add_entity(self, entity_id, days):
@@ -248,12 +332,16 @@ class HAHistory(ComponentBase):
     def get_history(self, entity_id, days=30, tracked=True):
         """
         Get history data for an entity
+
+        An entity found to have no history is a cache hit too, answered [[]], until a recheck finds some.
+        A failed read (None from the interface) is not cached, so it is tried again.
         """
         result = None
 
         with self.history_lock:
             store = self.history_data.get(entity_id, None)
-            if store and self.history_entities.get(entity_id, 0) >= days:
+            cached = bool(store) or (store is not None and entity_id in self.history_checked)
+            if cached and self.history_entities.get(entity_id, 0) >= days:
                 # Materialise fresh record dicts from the compact store (replaces the previous
                 # deepcopy) - callers can reassign record["state"]/["attributes"] without
                 # corrupting the cache, but must not mutate a returned attributes dict in place
@@ -268,11 +356,12 @@ class HAHistory(ComponentBase):
             if tracked:
                 self.add_entity(entity_id, days)
                 days = self.history_entities[entity_id]
-            history_data = ha_interface.get_history(entity_id, datetime.now(self.local_tz), days=days)
+            now = datetime.now(self.local_tz)
+            history_data = ha_interface.get_history(entity_id, now, days=days)
             if history_data and len(history_data) > 0:
                 history_data = history_data[0]
                 if tracked:
-                    self.update_entity(entity_id, history_data)
+                    self.update_entity(entity_id, history_data, checked_time=now)
                 # The store keeps its own compact copy of the data, so the fetched records
                 # can be handed to the caller directly
                 result = [history_data]
@@ -289,11 +378,36 @@ class HAHistory(ComponentBase):
                 cutoff_epoch = (now - timedelta(days=max_days)).timestamp()
                 self.history_data[entity_id].prune(cutoff_epoch)
 
-    def update_entity(self, entity_id, new_history_data):
+    def update_entity(self, entity_id, new_history_data, checked_time=None, window_start=None):
         """
         Update history data for an entity
+
+        checked_time is the end of the window new_history_data was read for, recorded as the time the
+        entity was last checked. Pass it only for a read that worked: a failed read (None) must not get
+        here. A read that found nothing for an entity with no stored history caches it as empty.
+
+        window_start is the start of a refresh window. Records stamped at or before it are dropped: Home
+        Assistant opens every window with the state in effect at its start, stamped at the start, which
+        would otherwise be stored again on every refresh, and anything real there was in the previous read.
         """
+        if new_history_data and window_start is not None:
+            floor_epoch = window_start.timestamp()
+            kept = []
+            for entry in new_history_data:
+                try:
+                    if str2time(entry.get("last_updated")).timestamp() <= floor_epoch:
+                        continue
+                except (ValueError, TypeError, AttributeError):
+                    pass
+                kept.append(entry)
+            new_history_data = kept
+
         if not new_history_data:
+            if checked_time is not None:
+                with self.history_lock:
+                    if not self.history_data.get(entity_id, None):
+                        self.history_data[entity_id] = EntityHistory()
+                    self.history_checked[entity_id] = checked_time.timestamp()
             return
 
         FILTER_ATTRIBUTES = ["friendly_name", "unit_of_measurement", "icon", "device_class", "results", "state_class", "entity_id"]
@@ -350,6 +464,8 @@ class HAHistory(ComponentBase):
                     self.history_data[entity_id] = EntityHistory.from_records(combined)
             else:
                 self.history_data[entity_id] = EntityHistory.from_records(new_history_data)
+            if checked_time is not None:
+                self.history_checked[entity_id] = checked_time.timestamp()
 
         # Update last success timestamp
         self.update_success_timestamp()
@@ -369,17 +485,33 @@ class HAHistory(ComponentBase):
             for entity_id in list(self.history_entities.keys()):
                 # self.log("HAHistory: Updating history for {}".format(entity_id))
                 store = self.history_data.get(entity_id, None)
-                last_updated_time = datetime.fromtimestamp(store.epochs[-1], timezone.utc) if store and len(store) > 0 else None
-                if last_updated_time:
-                    history_data = ha_interface.get_history(entity_id, now, days=1, from_time=last_updated_time)
+                checked_epoch = self.history_checked.get(entity_id, None) if store is not None else None
+                if store:
+                    # Read from the last record, or from the last check less the overlap if that is later.
+                    # A failed read leaves the check time where it was, so the next refresh covers the gap
+                    start_epoch = store.epochs[-1]
+                    if checked_epoch is not None:
+                        start_epoch = max(start_epoch, checked_epoch - HISTORY_REFRESH_OVERLAP_SECONDS)
+                    from_time = datetime.fromtimestamp(start_epoch, timezone.utc)
+                    history_data = ha_interface.get_history(entity_id, now, days=1, from_time=from_time)
                     if history_data and len(history_data) > 0:
                         history_data = history_data[0]
-                        self.update_entity(entity_id, history_data)
+                        self.update_entity(entity_id, history_data, checked_time=now, window_start=from_time)
+                elif checked_epoch is not None:
+                    # Cached as empty: ask again only every HISTORY_EMPTY_RECHECK_SECONDS, from the last check
+                    # less the overlap
+                    if now.timestamp() - checked_epoch < HISTORY_EMPTY_RECHECK_SECONDS:
+                        continue
+                    from_time = datetime.fromtimestamp(checked_epoch - HISTORY_REFRESH_OVERLAP_SECONDS, timezone.utc)
+                    history_data = ha_interface.get_history(entity_id, now, days=self.history_entities[entity_id], from_time=from_time)
+                    if history_data and len(history_data) > 0:
+                        history_data = history_data[0]
+                        self.update_entity(entity_id, history_data, checked_time=now, window_start=from_time)
                 else:
                     history_data = ha_interface.get_history(entity_id, now, days=self.history_entities[entity_id])
                     if history_data and len(history_data) > 0:
                         history_data = history_data[0]
-                        self.update_entity(entity_id, history_data)
+                        self.update_entity(entity_id, history_data, checked_time=now)
 
         if first or (seconds % (60 * 60) == 0):
             # Prune history data every hour
@@ -429,10 +561,14 @@ class HAInterface(ComponentBase):
         self.db = None
         self.db_cursor = None
         self.websocket_active = False
-        self.api_errors = 0
+        self.outage = OutageTimer()
+        self.auth_rejected = False
+        self.auth_failures = 0
+        self.last_api_status = None
         self.last_success_timestamp = None
 
         self.state_data = {}
+        self.shared_attribute_lists = {}
         self.slug = None
 
         # Websocket command queue infrastructure
@@ -443,6 +579,12 @@ class HAInterface(ComponentBase):
         self.ws_async_event = None  # Created in async context
         self.ws_event_loop = None
         self.ws_bridge_thread = None
+        # Set on a web socket reconnect, taken by refresh_states_after_reconnect(): Home Assistant does not
+        # restore states written by POST /api/states, so after an HA restart the cache still holds entities HA
+        # has lost, and anything published only when missing from the cache is never recreated (#6355)
+        self.states_refresh_pending = False
+        self.states_refresh_since = None
+        self.ws_connected_before = False
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -464,11 +606,31 @@ class HAInterface(ComponentBase):
                 self.slug = res["data"]["slug"]
                 self.log("Info: App slug is {}".format(self.slug))
 
-            check = self.api_call("/api/services")
-            if not check:
-                self.log("Warn: Unable to connect directly to Home Assistant at {}, please check your configuration of ha_url/ha_key".format(self.ha_url))
-                self.ha_key = None
-                raise ValueError
+            # Supervisor can start this app before Home Assistant Core is ready. Retry
+            # transient proxy/API failures instead of failing component construction.
+            deadline = time.monotonic() + HA_STARTUP_API_RETRY_TIMEOUT
+            attempts = 0
+            while True:
+                check = self.api_call("/api/services", silent=True, track_outage=False)
+                if isinstance(check, list):
+                    break
+
+                status = self.last_api_status
+                if status is not None and 400 <= status < 500 and status not in (408, 429):
+                    self.log("Error: Home Assistant at {} rejected the startup API request with HTTP {}, please check your configuration of ha_url/ha_key".format(self.ha_url, status))
+                    self.ha_key = None
+                    raise ValueError
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.log("Error: Home Assistant API at {} did not become ready within {} seconds, please check your configuration of ha_url/ha_key".format(self.ha_url, HA_STARTUP_API_RETRY_TIMEOUT))
+                    self.ha_key = None
+                    raise ValueError
+
+                attempts += 1
+                if attempts == 1 or attempts % 6 == 0:
+                    self.log("Warn: Home Assistant API at {} is not ready during startup (HTTP {}); retrying".format(self.ha_url, status if status is not None else "unavailable"))
+                time.sleep(min(HA_STARTUP_API_RETRY_INTERVAL, remaining))
 
         if self.db_enable:
             # Open the SQL Lite database called predbat.db using the DatabaseManager
@@ -543,7 +705,7 @@ class HAInterface(ComponentBase):
         self.ws_sync_event.set()
 
         # Wait for response with 2 minute timeout
-        event.wait(timeout=2 * 60)
+        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
 
         # Extract result
         if result_holder.get("error"):
@@ -577,6 +739,7 @@ class HAInterface(ComponentBase):
         Web socket loop for HA interface
         """
         error_count = 0
+        ws_outage = OutageTimer()
 
         while True:
             if self.api_stop or self.fatal_error:
@@ -613,6 +776,13 @@ class HAInterface(ComponentBase):
                             sid += 1
 
                         self.log("Info: Web Socket active")
+                        if self.ws_connected_before:
+                            # Re-read every state once HA has finished starting: it may have restarted and dropped
+                            # every state Predbat posted (#6355). Not on the first connect, which startup's read covers.
+                            # Timed from this reconnect, so a second HA restart gets its own wait
+                            self.states_refresh_since = time.monotonic()
+                            self.states_refresh_pending = True
+                        self.ws_connected_before = True
                         self.base.update_pending = True  # Force an update when web-socket reconnects
                         self.api_started = True
 
@@ -691,11 +861,12 @@ class HAInterface(ComponentBase):
                                         elif message_type == "auth_required":
                                             pass
                                         elif message_type == "auth_ok":
-                                            pass
+                                            self.outage_success(ws_outage)  # Connected and authenticated, any outage is over
                                         elif message_type == "auth_invalid":
                                             self.log("Warn: Web Socket auth failed, check your ha_key setting")
                                             self.websocket_active = False
                                             error_count += 1
+                                            self.outage_failure(ws_outage, "Web Socket auth failed")
                                             raise Exception("Web Socket auth failed")
                                         else:
                                             self.log("Info: Web Socket unknown message {}".format(data))
@@ -707,10 +878,10 @@ class HAInterface(ComponentBase):
                                     break
 
                             elif message and message.type == WSMsgType.CLOSED:
-                                error_count += 1
+                                self.outage_failure(ws_outage, "Web Socket closed")
                                 break
                             elif message and message.type == WSMsgType.ERROR:
-                                error_count += 1
+                                self.outage_failure(ws_outage, "Web Socket error")
                                 break
 
                             # Process queued commands (runs even if no message received)
@@ -784,6 +955,16 @@ class HAInterface(ComponentBase):
                                         self.log("Warn: Service call timeout for request id {}".format(req_id))
                                         error_count += 1
 
+                except (ClientError, asyncio.TimeoutError, ConnectionError) as e:
+                    if isinstance(e, WSServerHandshakeError) and e.status not in HA_RESTARTING_STATUSES:
+                        # Home Assistant answered but refused the upgrade (wrong URL path, a proxy rejecting us...), which waiting will not fix
+                        self.log("Error: Web Socket handshake rejected with HTTP {}: {}".format(e.status, e))
+                        error_count += 1
+                    else:
+                        # Home Assistant is down or restarting (connection refused, 502 on the upgrade...), so this is
+                        # an outage to ride out rather than a count towards giving up (#5437). Only the first failure logs the outage
+                        # warning; each reconnect attempt still logs its own Info/Warn lines below.
+                        self.outage_failure(ws_outage, "Web Socket could not connect: {}".format(e))
                 except Exception as e:
                     self.log("Error: Web Socket exception in startup: {}".format(e))
                     self.log("Error: " + traceback.format_exc())
@@ -874,12 +1055,43 @@ class HAInterface(ComponentBase):
         if item:
             self.update_state_item(item, entity_id)
 
+    def share_long_lists(self, attributes):
+        """
+        Return attributes with each long list of strings replaced by one shared copy.
+
+        GivTCP publishes dozens of time-slot selects whose 'options' are the same 1440 time strings,
+        and every state fetch or event decodes a fresh copy (about 84 KB each). Storing one copy per
+        distinct list keeps the state cache from holding dozens of identical ones.
+
+        The caller's dict and lists are never modified or kept: a new dict is returned when anything
+        is shared, and the shared list is the cache's own copy. A shared list that no longer matches
+        its content (something changed it in place) is replaced rather than handed out.
+        """
+        if not isinstance(attributes, dict):
+            return attributes
+        cache = self.shared_attribute_lists
+        shared_attributes = None
+        for name, value in attributes.items():
+            if not isinstance(value, list) or len(value) < SHARED_LIST_MIN_LENGTH or not all(isinstance(entry, str) for entry in value):
+                continue
+            key = tuple(value)
+            shared = cache.get(key)
+            if shared is None or shared != value:
+                if len(cache) >= SHARED_LIST_CACHE_MAX:
+                    cache.clear()
+                shared = list(key)
+                cache[key] = shared
+            if shared_attributes is None:
+                shared_attributes = dict(attributes)
+            shared_attributes[name] = shared
+        return attributes if shared_attributes is None else shared_attributes
+
     def update_state_item(self, item, entity_id, nodb=False):
         """
         Update state table for item
         """
         entity_id = entity_id.lower()
-        attributes = item.get("attributes", {})
+        attributes = self.share_long_lists(item.get("attributes", {}))
         last_changed = item.get("last_changed", item.get("last_updated", None))
         if "state" in item:
             state = item["state"]
@@ -918,14 +1130,16 @@ class HAInterface(ComponentBase):
     def update_states(self):
         """
         Update the state data from Home Assistant.
+
+        :return: False if Home Assistant's states could not be read, otherwise True (the database path always reports True).
         """
 
         if self.db_primary and self.db_enable and not self.ha_key:
             self.update_states_db()
-            return
+            return True
 
         if not self.ha_key:
-            return
+            return True
 
         res = self.api_call("/api/states")
         if res:
@@ -936,8 +1150,59 @@ class HAInterface(ComponentBase):
                     self.update_state_item(item, entity_id)
                 else:
                     self.log("Warn: Failed to update state data from HA, item has no entity_id {}".format(item))
-        else:
-            self.log("Warn: Failed to update state data from HA")
+            return True
+        self.log("Warn: Failed to update state data from HA")
+        return False
+
+    def refresh_states_after_reconnect(self):
+        """
+        Re-read every state if a web socket reconnect asked for it and Home Assistant has finished starting (#6355).
+
+        Home Assistant's API answers while integrations are still loading, when inverter sensors are
+        missing or unavailable, so the read waits until /api/config reports RUNNING, for at most
+        HA_START_WAIT_SECONDS from the reconnect so an /api/config that never answers usefully cannot hold
+        it for ever. A failed read stays owed and is tried again on the next call.
+
+        :return: True if the states were re-read, so the caller should replan on them; otherwise False.
+        """
+        if not self.states_refresh_pending:
+            return False
+        waited = time.monotonic() - (self.states_refresh_since or 0)
+        if waited < HA_START_WAIT_SECONDS and not self.ha_core_running():
+            return False
+        # Cleared before the read, so a reconnect during it asks for another
+        self.states_refresh_pending = False
+        try:
+            refreshed = self.update_states()
+        except Exception as e:
+            self.log("Error: Failed to re-read Home Assistant states after a reconnect: {}".format(e))
+            self.log("Error: " + traceback.format_exc())
+            refreshed = False
+        if not refreshed:
+            self.states_refresh_pending = True
+        return refreshed
+
+    def ha_core_running(self):
+        """
+        Return True once Home Assistant reports it has finished starting.
+
+        Its API answers while integrations are still loading, when inverter sensors are missing or
+        unavailable, so a full state read is held until /api/config reports RUNNING. An answer without a
+        usable state is taken as running, so an unexpected answer cannot hold the read for ever; no answer
+        at all is not.
+        """
+        # A start-up probe, so a failure is not counted towards the Home Assistant outage limit. Untracked, a
+        # request error (bad URL, redirect loop) is raised: waiting will not fix that, so the read goes ahead.
+        try:
+            config = self.api_call("/api/config", silent=True, track_outage=False)
+        except HA_NOT_OUTAGE_ERRORS:
+            return True
+        if not isinstance(config, dict):
+            return False
+        state = config.get("state")
+        if not isinstance(state, str) or not state.strip():
+            return True
+        return state.strip().upper() == "RUNNING"
 
     def get_history_window(self, sensor, start, end):
         """
@@ -976,7 +1241,7 @@ class HAInterface(ComponentBase):
         self.db_mirror_list[sensor.lower()] = True
 
         if (self.db_primary or force_db) and self.db_enable:
-            return self.db_manager.get_history_db(sensor, now, days=days)
+            return self.db_manager.get_history_db(sensor, now, days=days, from_time=from_time)
 
         if from_time:
             start = from_time
@@ -1115,6 +1380,60 @@ class HAInterface(ComponentBase):
             self.api_call("/api/states/{}".format(entity_id), data, post=True)
             self.update_state(entity_id)
 
+    def _is_owned_virtual_control(self, domain, data):
+        """
+        Return True if this service call targets only controls Predbat published itself.
+
+        Every component control made with dashboard_item(..., app=...) is recorded in
+        dashboard_index_app and published to HA as state only (POST /api/states), with no
+        select/number/switch platform behind it. HA fires the call_service event for such an
+        entity but then logs "Referenced entities ... are missing" because no platform owns it,
+        so these writes are looped back to Predbat directly instead of going through HA.
+        """
+        if domain not in ("select", "number", "switch"):
+            return False
+        entities = data.get("entity_id")
+        if not entities:
+            return False
+        if isinstance(entities, str):
+            entities = [entities]
+        elif not isinstance(entities, (list, tuple, set)):
+            return False
+        return all(entity_id in self.base.dashboard_index_app for entity_id in entities)
+
+    def call_service_owned_control(self, domain, service, data):
+        """
+        Run a write to a Predbat-published control on a thread, waiting up to HA_SERVICE_CALL_TIMEOUT for it.
+
+        This keeps what routing the write through Home Assistant gave: HA fires the call_service event
+        before it runs the service and sends the websocket result after, and the socket loop runs the
+        Predbat handler inline on that event, so the caller waited for the handler, capped by the
+        websocket wait, and a handler exception never reached it. Returns the handler's result, or None
+        (the websocket branch's failure value) if the handler raised or is still running at the timeout,
+        in which case it is left to finish on its thread.
+        """
+        data_frame = {"domain": domain, "service": service, "service_data": data}
+        outcome = {}
+
+        def run_handler():
+            """Thread body: run the handler on its own event loop and keep its result or exception."""
+            try:
+                outcome["result"] = asyncio.run(self.base.trigger_callback(data_frame))
+            except Exception as e:
+                outcome["error"] = e
+                self.log("Warn: Service call {}/{} data {} failed: exception {}".format(domain, service, data, e))
+                self.log("Warn: " + traceback.format_exc())
+
+        thread = threading.Thread(target=run_handler, name="predbat-service-{}.{}".format(domain, service), daemon=True)
+        thread.start()
+        thread.join(timeout=HA_SERVICE_CALL_TIMEOUT)
+        if thread.is_alive():
+            self.log("Warn: Service call {}/{} data {} did not complete within {} seconds (timeout), leaving it to finish".format(domain, service, data, HA_SERVICE_CALL_TIMEOUT))
+            return None
+        if "error" in outcome:
+            return None
+        return outcome.get("result")
+
     def call_service(self, service, **kwargs):
         """
         Call a service in Home Assistant via Websocket
@@ -1131,21 +1450,77 @@ class HAInterface(ComponentBase):
             domain = ""
 
         if self.websocket_active:
+            if self._is_owned_virtual_control(domain, data):
+                # A control Predbat published itself: HA has no platform for it, so run it here
+                return self.call_service_owned_control(domain, service, data)
             return self.call_service_websocket_command(domain, service, data)
         else:
             # Loopback with no home assistant
             data_frame = {"domain": domain, "service": service, "service_data": data}
             return run_async(self.base.trigger_callback(data_frame))
 
-    def api_call(self, endpoint, data_in=None, post=False, core=True, silent=False):
+    def delete_state(self, entity_id):
+        """
+        Delete a state from Home Assistant.
+        """
+        entity_id_lower = entity_id.lower()
+        success = True
+        if self.db_enable:
+            success = self.db_manager is not None and self.db_manager.delete_state_db(entity_id_lower) is not None
+        self.db_mirror_list.pop(entity_id, None)
+        self.db_mirror_list.pop(entity_id_lower, None)
+        self.state_data.pop(entity_id_lower, None)
+        if self.ha_key:
+            success = self.api_call("/api/states/{}".format(entity_id_lower), delete=True) is not None and success
+        return success
+
+    def outage_failure(self, timer, reason):
+        """
+        Record that Home Assistant could not be reached (restarting, 502, timeout, refused connection...) on one channel.
+
+        This is expected for a few minutes whenever Home Assistant restarts, so it only becomes fatal once the
+        outage has lasted HA_OUTAGE_LIMIT_SECONDS without a single successful contact (#5437, #5354).
+        """
+        result = timer.failure()
+        if result == "started":
+            self.log("Warn: Home Assistant is unavailable ({}), will keep retrying for up to {} minutes".format(reason, HA_OUTAGE_LIMIT_SECONDS // 60))
+        elif result == "expired" and not self.fatal_error:
+            self.log("Error: Home Assistant has been unavailable for {} minutes ({}), stopping".format(HA_OUTAGE_LIMIT_SECONDS // 60, reason))
+            self.fatal_error_occurred()
+
+    def outage_success(self, timer):
+        """
+        Record that Home Assistant answered on one channel, ending any outage in progress.
+        """
+        lasted = timer.success()
+        if lasted is not None:
+            self.log("Info: Home Assistant is available again after {} seconds".format(lasted))
+
+    def ha_available(self):
+        """
+        Record that a REST call to Home Assistant worked.
+        """
+        self.outage_success(self.outage)
+        self.auth_rejected = False
+        self.auth_failures = 0
+
+    def ha_unavailable(self, reason):
+        """
+        Record that a REST call could not reach Home Assistant.
+        """
+        self.outage_failure(self.outage, reason)
+
+    def api_call(self, endpoint, data_in=None, post=False, core=True, silent=False, track_outage=True, delete=False):
         """
         Make an API call to Home Assistant.
 
         :param endpoint: The API endpoint to call.
         :param data_in: The data to send in the body of the request.
         :param post: True if this is a POST request, False for GET.
+        :param delete: True if this is a DELETE request
         :param core: True is this is a call to HA Core, False if it is a Supervisor call
         :param silent: True if warning message from the API call is to be suppressed
+        :param track_outage: False when the caller is already retrying for itself and the outage timer must not also give up (initialize)
         :return: The response from the API.
         """
         if core:
@@ -1164,37 +1539,81 @@ class HAInterface(ComponentBase):
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        track = core and track_outage
+        self.last_api_status = None
         try:
-            if post:
+            if delete:
+                response = http_request("DELETE", url, headers=headers, timeout=TIMEOUT)
+            elif post:
                 if data_in:
-                    response = requests.post(url, headers=headers, json=data_in, timeout=TIMEOUT)
+                    response = http_post(url, headers=headers, json=data_in, timeout=TIMEOUT)
                 else:
-                    response = requests.post(url, headers=headers, timeout=TIMEOUT)
+                    response = http_post(url, headers=headers, timeout=TIMEOUT)
             else:
                 if data_in:
-                    response = requests.get(url, headers=headers, params=data_in, timeout=TIMEOUT)
+                    response = http_get(url, headers=headers, params=data_in, timeout=TIMEOUT)
                 else:
-                    response = requests.get(url, headers=headers, timeout=TIMEOUT)
-            data = response.json()
-            self.api_errors = 0
-        except requests.exceptions.JSONDecodeError:
+                    response = http_get(url, headers=headers, timeout=TIMEOUT)
+            self.last_api_status = response.status_code
+            # Home Assistant is up but rejecting our key, which waiting will not fix
+            auth_failed = core and response.status_code == 401
+            if auth_failed:
+                self.log("Error: Home Assistant rejected the ha_key (HTTP {}), please check your configuration of ha_key".format(response.status_code))
+                self.auth_rejected = True
+                self.auth_failures += 1
+                if track:
+                    self.outage_success(self.outage)  # it did answer
+                if self.auth_failures >= 10:
+                    self.log("Error: Too many rejected API calls, stopping")
+                    self.fatal_error_occurred()
+                return None
+            if core and response.status_code in HA_RESTARTING_STATUSES:
+                # A gateway in front of Home Assistant answering for it while it restarts, whatever the body says.
+                # Checked even when not tracking, so initialize() keeps retrying rather than taking a JSON error body as ready.
+                if not silent:
+                    self.log("Warn: HTTP {} from {}".format(response.status_code, url))
+                if track:
+                    self.ha_unavailable("HTTP {} from {}".format(response.status_code, endpoint))
+                return None
+            if delete and response.status_code == 404:
+                # Home Assistant answers 404 for a state it does not hold (never published, or gone with an HA restart).
+                # The state is absent either way, so the delete has done its job - the same as a missing DB row.
+                if track:
+                    self.ha_available()
+                return {}
+            if delete and not 200 <= response.status_code < 300:
+                if track:
+                    self.ha_available()
+                self.log("Warn: HTTP status {} deleting state from {}".format(response.status_code, url))
+                return None
+            data = {} if delete and not response.text else response.json()
+            if track:
+                self.ha_available()
+        except HttpJSONDecodeError:
             if not silent:  # suppress warning message for call to get slug id from supervisor because in docker installs this will always error (no supervisor)
                 self.log("Warn: Failed to decode response {} from {}".format(response, url))
-                self.api_errors += 1
-
+            if track:
+                self.ha_unavailable("bad response from {}".format(endpoint))
             data = None
-        except (requests.Timeout, requests.exceptions.ReadTimeout):
-            self.log("Warn: Timeout from {}".format(url))
-            self.api_errors += 1
+        except HttpTimeout:
+            if not silent:
+                self.log("Warn: Timeout from {}".format(url))
+            if track:
+                self.ha_unavailable("timeout from {}".format(endpoint))
             data = None
-        except requests.exceptions.ConnectionError as e:
+        except HttpConnectionError as e:
             if not silent:
                 self.log("Warn: Connection error from {}: {}".format(url, e))
-            self.api_errors += 1
+            if track:
+                self.ha_unavailable("connection error from {}".format(endpoint))
             data = None
-
-        if self.api_errors >= 10:
-            self.log("Error: Too many API errors, stopping")
-            self.fatal_error_occurred()
+        except HA_NOT_OUTAGE_ERRORS as e:
+            # Not an outage and waiting will not fix it: initialize() lets it fail at once naming the real problem,
+            # while at runtime one bad call is logged and dropped rather than aborting the whole update cycle
+            if not track_outage:
+                raise
+            if not silent:
+                self.log("Warn: Request error from {}: {}".format(url, e))
+            data = None
 
         return data

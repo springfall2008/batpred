@@ -16,8 +16,11 @@ reserve level adjustments, and multi-inverter balancing.
 # pylint: disable=attribute-defined-outside-init
 
 from datetime import timedelta, datetime
+from functools import partial
 from const import (
     MINUTE_WATT,
+    RUN_EVERY,
+    INVERTER_QUICK_UPDATE_SECONDS,
     EXPORT_LIMIT_IDLE,
     EXPORT_MODE_TARGET,
     EXPORT_MODE_FREEZE,
@@ -36,12 +39,15 @@ from const import (
     RUN_STATE_HOLD_FOR_IBOOST,
     RUN_STATE_READ_ONLY,
     RUN_STATE_CALIBRATION,
+    RESERVE_HOLD_MARGIN_PERCENT,
+    RESERVE_HOLD_HYSTERESIS_PERCENT,
 )
-from utils import dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
+from battery_rate_grid import rate_grid_curve
+from utils import services_send_power, dp0, dp2, dp3, calc_percent_limit, find_charge_rate, balance_inverters, learn_rate_ceilings, allocate_export_rates, export_mode_of, export_power_of, export_target_of, get_charge_rate_curve, get_discharge_rate_curve
 from predbat_metrics import metrics
 from inverter import Inverter, calibration_reported
 import time
-from control_monitor import MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
+from control_monitor import GRACE_S, MODE_CHARGING, MODE_EXPORTING, MODE_FREEZE_CHARGING, MODE_FREEZE_EXPORTING, format_failure
 
 """
 Execute Predbat plan
@@ -200,6 +206,11 @@ def split_change_by_rate(change_kwh, members):
     return [member[0] + direction * amount for member, amount in zip(members, moved)]
 
 
+# Columns of the balance sensor's hourly counts, and how many recent events it shows
+BALANCE_COUNT_INDEX = {"hold": 0, "release": 1, "cross_charge": 2, "ceiling": 3}
+BALANCE_EVENTS_KEPT = 10
+
+
 class Execute:
     """Execution mixin for applying optimised plans to physical inverters.
 
@@ -236,6 +247,12 @@ class Execute:
         Keeping the readings as plain scalars is what lets the balancing algorithm live in utils as
         a pure function, testable without a PredBat instance or a mock Home Assistant.
 
+        Each inverter's rate ceilings are first capped at what learn_rate_ceilings() has seen it really
+        deliver, so a derated peer is not counted on for its configured rate. The learned ceilings are
+        stored back on the inverters for the next pass - the one piece of balancing state that has to
+        outlive a pass, because the evidence for it (the grid short while a hold was in place) is gone
+        once the hold is released.
+
         Returns:
         - list: one dict per inverter, indexed by inverter id
         """
@@ -248,13 +265,21 @@ class Execute:
                     "battery_power": inverter.battery_power,
                     "pv_power": inverter.pv_power,
                     "grid_power": inverter.grid_power,
-                    "charge_rate_now": inverter.charge_rate_now * MINUTE_WATT,
-                    "discharge_rate_now": inverter.discharge_rate_now * MINUTE_WATT,
+                    # Nonzero rates retain their existing scaling; an actual zero must survive the
+                    # prediction rate floor, or a hold reads back as a release.
+                    "charge_rate_now": 0 if inverter.charge_rate_is_zero else inverter.charge_rate_now * MINUTE_WATT,
+                    "discharge_rate_now": 0 if inverter.discharge_rate_is_zero else inverter.discharge_rate_now * MINUTE_WATT,
                     "battery_rate_max_charge": inverter.battery_rate_max_charge * MINUTE_WATT,
                     "battery_rate_max_discharge": inverter.battery_rate_max_discharge * MINUTE_WATT,
                     "in_calibration": inverter.in_calibration,
+                    "learned_charge_ceiling": inverter.balance_ceiling_charge,
+                    "learned_discharge_ceiling": inverter.balance_ceiling_discharge,
                 }
             )
+        learn_rate_ceilings(snapshot, self.now_utc.timestamp())
+        for inverter, entry in zip(self.inverters, snapshot):
+            inverter.balance_ceiling_charge = entry["learned_charge_ceiling"]
+            inverter.balance_ceiling_discharge = entry["learned_discharge_ceiling"]
         return snapshot
 
     def balance_inverter_rates(self, intent):
@@ -264,13 +289,17 @@ class Execute:
         Args:
             intent (dict): inverter id -> rate intent, mutated in place
         """
-        if not self.balance_inverters_enable or self.set_read_only:
-            return
         if len(self.inverters) < 2:
             return
-        balance_inverters(
+        if not self.balance_inverters_enable or self.set_read_only:
+            # Nothing is held by balancing now; a later enable must not report releases for holds made before
+            self.balance_held_previous = {}
+            self.publish_balance_inverters("read_only" if self.set_read_only else "off")
+            return
+        snapshot = self.build_inverter_snapshot()
+        decisions = balance_inverters(
             intent,
-            self.build_inverter_snapshot(),
+            snapshot,
             self.balance_inverters_charge,
             self.balance_inverters_discharge,
             self.balance_inverters_crosscharge,
@@ -278,6 +307,165 @@ class Execute:
             self.balance_inverters_threshold_discharge,
             log_to=self.log,
         )
+        self.record_balance_decisions(snapshot, decisions)
+
+    def record_balance_decisions(self, snapshot, decisions):
+        """
+        Turn one balancing pass into hold, release and ceiling events, and publish the balance sensor.
+
+        A hold is an inverter/direction balancing holds this pass that it did not hold the pass before, and a
+        release the other way round - so the 60s re-application of a hold that is still wanted is not counted
+        again. A ceiling event is a learned rate ceiling present now that was not the pass before, so a ceiling
+        relearned after it expired counts again. Each event is counted into its hour's bucket of
+        balance_counts, which give the 24-hour totals, and the ten most recent are kept to show.
+
+        Args:
+            snapshot (list): the readings balancing was given, after learn_rate_ceilings()
+            decisions (dict): what balance_inverters() returned
+        """
+        now = self.now_utc.timestamp()
+        stamp = self.now_utc.isoformat()
+        new_events = []
+        held_now = {id: {direction: reason for direction, reason in holds.items() if reason} for id, holds in decisions["holds"].items()}
+        held_now = {id: holds for id, holds in held_now.items() if holds}
+        previous = self.balance_held_previous
+        for id, holds in held_now.items():
+            for direction, reason in holds.items():
+                if direction not in previous.get(id, {}):
+                    new_events.append([now, stamp, "hold", id, direction, reason])
+        for id, holds in previous.items():
+            for direction, reason in holds.items():
+                if direction not in held_now.get(id, {}):
+                    new_events.append([now, stamp, "release", id, direction, reason])
+        ceilings_now = []
+        for id, entry in enumerate(snapshot):
+            for direction in ("charge", "discharge"):
+                learned = entry.get("learned_" + direction + "_ceiling")
+                if learned is None:
+                    continue
+                key = "{}:{}".format(id, direction)
+                ceilings_now.append(key)
+                if key not in self.balance_ceilings_previous:
+                    new_events.append([now, stamp, "ceiling", id, direction, int(round(learned[0]))])
+        self.balance_ceilings_previous = ceilings_now
+        self.balance_held_previous = held_now
+        self.balance_last_decisions = decisions
+        hour = int(now // 3600 * 3600)
+        bucket = self.balance_counts.setdefault(hour, [0, 0, 0, 0])
+        for event in new_events:
+            action, reason = event[2], event[5]
+            bucket[BALANCE_COUNT_INDEX[action]] += 1
+            if action == "hold" and reason == "cross_charge":
+                bucket[BALANCE_COUNT_INDEX["cross_charge"]] += 1
+        self.balance_events = (self.balance_events + new_events)[-BALANCE_EVENTS_KEPT:]
+        self.publish_balance_inverters()
+
+    def restore_balance_history(self, entity):
+        """
+        Read the balance sensor's own history back after a restart, once, before it is first published again.
+
+        The sensor is the durable store, as for the control-failure sensors: its "history" attribute holds the
+        hourly counts behind the 24-hour totals and "events" the most recent events. load_previous_value_from_ha()
+        reads the current state, or the last recorded one when Home Assistant itself has restarted. What is read
+        back is added to anything counted since the start - this process only counts events after it - and
+        anything unreadable is ignored, so the totals restart from what was counted since.
+
+        Args:
+            entity (str): the balance sensor's entity id
+        """
+        self.balance_restored = True
+        history = self.load_previous_value_from_ha(entity, attribute="history")
+        if isinstance(history, dict):
+            for hour_text, counts in history.items():
+                try:
+                    hour = int(float(hour_text))
+                    counts = [int(value) for value in counts]
+                except (TypeError, ValueError):
+                    continue
+                if len(counts) != len(BALANCE_COUNT_INDEX):
+                    continue
+                bucket = self.balance_counts.setdefault(hour, [0] * len(BALANCE_COUNT_INDEX))
+                for index, value in enumerate(counts):
+                    bucket[index] += value
+        events = self.load_previous_value_from_ha(entity, attribute="events")
+        if isinstance(events, list):
+            restored = []
+            for event in events:
+                try:
+                    epoch = datetime.fromisoformat(event["time"]).timestamp()
+                    restored.append([epoch, event["time"], event["action"], event["inverter"], event["direction"], event["detail"]])
+                except (TypeError, ValueError, KeyError, AttributeError):
+                    continue
+            self.balance_events = (restored + self.balance_events)[-BALANCE_EVENTS_KEPT:]
+
+    def publish_balance_inverters(self, status=None):
+        """
+        Publish sensor.<prefix>_balance_inverters: how many inverters balancing is holding now, why, and what it has done.
+
+        The state is the number of inverters with a balancing hold in either direction. Attributes give the
+        status ("off", "read_only", "calibrating", "balanced" or "holding"), the fleet direction, SoC spread and
+        spare PV the last pass judged on, each inverter's holds with their reasons and any learned rate ceiling with
+        its age, counts of holds, releases, cross-chargers caught and ceilings learned over the last 24 hours (since
+        Predbat started, if that is sooner), and the most recent events. Not published for a single inverter.
+
+        Args:
+            status (str): "off" or "read_only" when balancing did not run this pass; otherwise worked out from the
+                last decisions
+        """
+        if not self.inverters or len(self.inverters) < 2:
+            return
+        entity = "sensor." + self.prefix + "_balance_inverters"
+        if not self.balance_restored:
+            self.restore_balance_history(entity)
+        now = self.now_utc.timestamp()
+        # An hour's bucket counts towards the 24-hour totals while any of it is within the last 24 hours
+        self.balance_counts = {hour: counts for hour, counts in self.balance_counts.items() if hour + 3600 > now - 24 * 60 * 60}
+        decisions = self.balance_last_decisions if status is None else None
+        held = self.balance_held_previous if status is None else {}
+        inverters = []
+        for inverter in self.inverters:
+            holds = held.get(inverter.id, {})
+            entry = {"id": inverter.id, "soc_percent": inverter.soc_percent, "charge_hold": holds.get("charge"), "discharge_hold": holds.get("discharge")}
+            for direction, learned in (("charge", inverter.balance_ceiling_charge), ("discharge", inverter.balance_ceiling_discharge)):
+                entry[direction + "_ceiling_w"] = int(round(learned[0])) if learned else None
+                entry[direction + "_ceiling_age_minutes"] = int((now - learned[1]) // 60) if learned else None
+            inverters.append(entry)
+        count = sum(1 for entry in inverters if entry["charge_hold"] or entry["discharge_hold"])
+        if status is None:
+            status = "calibrating" if decisions and decisions["status"] == "calibrating" else ("holding" if count else "balanced")
+        totals = [sum(counts[index] for counts in self.balance_counts.values()) for index in range(len(BALANCE_COUNT_INDEX))]
+        holds_24h = totals[BALANCE_COUNT_INDEX["hold"]]
+        releases_24h = totals[BALANCE_COUNT_INDEX["release"]]
+        cross_24h = totals[BALANCE_COUNT_INDEX["cross_charge"]]
+        ceilings_24h = totals[BALANCE_COUNT_INDEX["ceiling"]]
+        self.dashboard_item(
+            entity,
+            state=count,
+            attributes={
+                "friendly_name": "Balance inverters - inverters held",
+                "icon": "mdi:scale-balance",
+                "state_class": "measurement",
+                "unit_of_measurement": "inverters",
+                "status": status,
+                "fleet_direction": decisions["direction"] if decisions else None,
+                "spread_percent": dp2(decisions["spread_percent"]) if decisions and decisions["spread_percent"] is not None else None,
+                "spare_pv_w": dp0(decisions["spare_pv_w"]) if decisions and decisions["spare_pv_w"] is not None else None,
+                "inverters": inverters,
+                "holds_24h": holds_24h,
+                "releases_24h": releases_24h,
+                "cross_charges_caught_24h": cross_24h,
+                "ceilings_learned_24h": ceilings_24h,
+                "events": [{"time": event[1], "action": event[2], "inverter": event[3], "direction": event[4], "detail": event[5]} for event in self.balance_events],
+                # The hourly counts behind the totals, [holds, releases, cross-chargers caught, ceilings learned] by
+                # hour start - read back after a restart, and small enough for the recorder however busy balancing is
+                "history": {str(hour): counts for hour, counts in sorted(self.balance_counts.items())},
+            },
+        )
+        m = metrics()
+        m.balance_held.set(count)
+        m.balance_holds_24h.set(holds_24h)
+        m.balance_cross_charges_24h.set(cross_24h)
+        m.balance_ceilings_learned_24h.set(ceilings_24h)
 
     def allocate_fleet_export_rates(self):
         """
@@ -315,6 +503,19 @@ class Execute:
             result[inverter.id] = allocation[index]
         self.log("Export allocation: needs {}kWh ceilings {}W adjust {} -> {}W".format([dp2(need) for need in needs], [dp0(rate) for rate in max_rates], export_rate_adjust, [dp0(rate) for rate in allocation]))
         return result
+
+    def export_reserve_rate(self, inverter, fleet_target_kwh):
+        """Return the watts this battery can spend on forced export until the next plan."""
+        target_kwh = fleet_target_kwh
+        if len(self.inverters) > 1:
+            fleet_target_percent = fleet_target_kwh * 100 / self.soc_max
+            target_percent = self.adjust_battery_target_multi(inverter, fleet_target_percent, False, True, check=True)
+            target_kwh = target_percent * inverter.soc_max / 100
+        # Allow one SoC reporting step and an extra minute for telemetry and control lag.
+        # Local inverter cut-offs are still needed if telemetry or the plan stops running.
+        headroom = inverter.soc_kw - max(target_kwh, inverter.reserve) - inverter.soc_max / 100
+        horizon = RUN_EVERY + INVERTER_QUICK_UPDATE_SECONDS / 60
+        return int(max(0, headroom) * self.battery_loss_discharge * MINUTE_WATT / horizon)
 
     def apply_rate_intent(self, intent):
         """
@@ -368,6 +569,9 @@ class Execute:
         """
         charge_rate = intent.get("charge_rate", None)
         discharge_rate = intent.get("discharge_rate", None)
+        export_cap = intent.get("export_cap")
+        if export_cap is not None:
+            discharge_rate = min(discharge_rate, export_cap)
 
         # A rate nobody claimed is only reset to maximum where the executor is actually driving
         # the windows. With both off - Monitor, Control SoC only - an unclaimed rate is left
@@ -384,6 +588,12 @@ class Execute:
         if discharge_rate is None:
             if reset_rates:
                 inverter.adjust_discharge_rate(int(inverter.battery_rate_max_discharge * MINUTE_WATT), notify=notify_discharge)
+        elif export_cap is not None:
+            if not inverter.adjust_discharge_rate(int(discharge_rate), notify=notify_discharge, strict_limit=True):
+                self.log("Inverter {} export stopped because the discharge cap could not be confirmed".format(inverter.id))
+                inverter.adjust_force_export(False)
+                inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+                discharge_rate = 0
         else:
             inverter.adjust_discharge_rate(int(discharge_rate), notify=notify_discharge)
 
@@ -428,7 +638,10 @@ class Execute:
             mode, start_minutes, end_minutes, target_percent = slot
             slot_start = (self.midnight_utc + timedelta(minutes=start_minutes)).timestamp()
             slot_end = (self.midnight_utc + timedelta(minutes=end_minutes)).timestamp()
-            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now)
+            # An inverter read less often than every GRACE_S (GE Cloud above its 5-minute default, #6471) is given until a
+            # reading taken after the command; at 5 minutes or less the usual grace already covers one poll
+            grace_s = inverter.inv_reading_interval_s + 60 if inverter.inv_reading_interval_s and inverter.inv_reading_interval_s > GRACE_S else GRACE_S
+            monitor.set_expectation(inverter.id, mode, slot_start, slot_end, target_percent, now, grace_s=grace_s)
 
     def expected_battery_rates(self, inverter):
         """
@@ -449,12 +662,12 @@ class Execute:
         charge_w = getattr(inverter, "requested_charge_w", None)
         discharge_w = getattr(inverter, "requested_discharge_w", None)
         if charge_w is not None:
-            curve_w = MINUTE_WATT * get_charge_rate_curve(inverter.soc_kw, charge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_charge, self.battery_charge_power_curve, 0, inverter.battery_temperature, self.battery_temperature_charge_curve)
+            charge_curve = rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge)
+            curve_w = MINUTE_WATT * get_charge_rate_curve(inverter.soc_kw, charge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_charge, charge_curve, 0)
             charge_w = int(round(min(charge_w, curve_w)))
         if discharge_w is not None:
-            curve_w = MINUTE_WATT * get_discharge_rate_curve(
-                inverter.soc_kw, discharge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_discharge, self.battery_discharge_power_curve, 0, inverter.battery_temperature, self.battery_temperature_discharge_curve
-            )
+            discharge_curve = rate_grid_curve(self.rate_grids()[1], inverter.battery_temperature, rated=inverter.battery_rate_max_discharge)
+            curve_w = MINUTE_WATT * get_discharge_rate_curve(inverter.soc_kw, discharge_w / MINUTE_WATT, inverter.soc_max, inverter.battery_rate_max_discharge, discharge_curve, 0)
             limit_w = min(discharge_w, curve_w)
             # inverter_limit / export_limit are kW-per-minute like the rates; 0 means not set
             if self.inverter_hybrid and inverter.inverter_limit:
@@ -495,6 +708,31 @@ class Execute:
             if event is not None:
                 self.log(format_failure(event, self.local_tz))
 
+    def queue_immediate(self, immediate_calls, call):
+        """
+        Make an immediate charge/export call now, or add it to immediate_calls to make after the rates are set.
+
+        immediate_calls is None unless a start or freeze service sends {power} (services_send_power()).
+        Those are sent the stored rate, and execute_plan() only writes this cycle's rates after its
+        per-inverter loop, so a call made in the loop sent the previous cycle's rate (#5252). Otherwise
+        there is no {power} to get wrong, so the call is made where it is, in the same order as the
+        inverter's other writes as before.
+        """
+        if immediate_calls is None:
+            call()
+        else:
+            immediate_calls.append(call)
+
+    def start_capped_export(self, inverter, start, end, target):
+        """Start forced export only after the rate pass has applied a positive, capped rate."""
+        rate = inverter.requested_discharge_w
+        if rate and inverter.adjust_force_export(True, start, end, discharge_rate_limit=rate) is not False:
+            if target is not None:
+                inverter.adjust_export_immediate(target)
+        else:
+            inverter.adjust_force_export(False)
+            inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+
     def execute_plan(self):
         # Per-inverter detail segments, assembled into the status text after the headline status is
         # resolved - see build_status_extra() for why they can't be concatenated inline.
@@ -529,6 +767,11 @@ class Execute:
         else:
             status = RUN_STATE_DEMAND
 
+        # A 0 A current hold stays in force through the cycle but must be renewed by this cycle's mimic_target_soc,
+        # or end_current_hold_cycle() below releases it and restores the current (#5972)
+        for inverter in self.inverters:
+            inverter.start_current_hold_cycle()
+
         if self.inverter_needs_reset:
             self.reset_inverter()
 
@@ -551,6 +794,12 @@ class Execute:
         # Control SOC only: a charge the inverter is running in its own window, which Predbat does not command
         soc_only_charging = False
         intent = {}
+        # Where a service sends {power}, the immediate calls (adjust_charge_immediate /
+        # adjust_export_immediate) are queued here and made after apply_rate_intent(), so the {power}
+        # they send is the rate actually set this cycle - balanced - rather than the previous cycle's
+        # (#5252). See queue_immediate().
+        immediate_calls = [] if services_send_power(self.args) else None
+        capped_export_calls = []
         export_rate_alloc = self.allocate_fleet_export_rates()
         # Inverter id -> (mode, slot start minutes, slot end minutes, target percent), for the
         # control-failure monitor. Only the four judged modes are recorded.
@@ -568,6 +817,8 @@ class Execute:
             calibrating_ids = ", ".join(str(inverter.id) for inverter in calibrating)
             self.log("Inverter(s) {} in calibration mode, not executing plan and enabling charge/discharge at full rate.".format(calibrating_ids))
             for inverter in self.inverters:
+                # Calibration runs at full rate, so a 0 A current hold must not survive into the writes below (#5972)
+                inverter.release_current_holds()
                 inverter.adjust_charge_rate(inverter.battery_rate_max_charge * MINUTE_WATT)
                 inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                 inverter.adjust_battery_target(100.0, False)
@@ -603,6 +854,7 @@ class Execute:
             charge_rate = None
             discharge_rate = None
             rate_owner = "demand"
+            export_cap = None
             # Whether an unclaimed rate should be reset to maximum at all. This is what the
             # resetCharge / resetDischarge flags carried: in Monitor and Control-SoC-only modes
             # both windows are off and they started FALSE, so no rate was written. Predbat is
@@ -613,6 +865,7 @@ class Execute:
             resetPause = self.set_charge_window or self.set_export_window
             resetReserve = self.set_charge_window or self.set_export_window
             disabled_charge_window = False
+            discharging_to_target = False
             disabled_export = False
 
             # Re-programme charge window based on low rates?
@@ -651,6 +904,15 @@ class Execute:
                 if (minutes_start < self.minutes_now) and ((minutes_end - minutes_start) >= 24 * 60):
                     minutes_start = int(self.minutes_now / self.plan_interval_minutes) * self.plan_interval_minutes
                     self.log("Move on charge window start time to avoid wrap - new start {}".format(self.time_abs_str(minutes_start)))
+
+                # Moving the start on does not shorten a window that runs a day or more past it (merged charge and freeze
+                # slots reaching this time tomorrow). Written as clock times, its start and end would then be equal, which
+                # an inverter reads as no window at all, so end it a minute short of a day; the plan rewrites it every cycle.
+                # The clock skew is added to the written times later, so an end skew past the start skew shortens it further
+                charge_window_max = 24 * 60 - 1 - max(0, self.inverter_clock_skew_end - self.inverter_clock_skew_start)
+                if (minutes_end - minutes_start) > charge_window_max:
+                    minutes_end = minutes_start + charge_window_max
+                    self.log("Charge window still a day or longer, end moved to {}".format(self.time_abs_str(minutes_end)))
 
                 # Span midnight allowed?
                 if not inverter.inv_can_span_midnight:
@@ -691,15 +953,13 @@ class Execute:
                             inv_target_soc_percent * inverter.soc_max / 100.0,
                             inverter.battery_rate_max_charge,
                             inverter.soc_max,
-                            self.battery_charge_power_curve,
+                            rate_grid_curve(self.rate_grids()[0], inverter.battery_temperature, rated=inverter.battery_rate_max_charge),
                             self.set_charge_low_power,
                             self.charge_low_power_margin,
                             self.battery_rate_min,
                             self.battery_rate_max_scaling,
                             self.battery_loss,
                             self.log,
-                            inverter.battery_temperature,
-                            self.battery_temperature_charge_curve,
                             current_charge_rate=current_charge_rate / MINUTE_WATT,
                             pv_window_kwh=pv_window_kwh,
                             low_power_pv_threshold_w=self.low_power_pv_threshold_w,
@@ -785,6 +1045,20 @@ class Execute:
                                         if self.set_reserve_enable and (not inverter.inv_has_timed_pause or (inverter.soc_percent > inv_target_soc_percent)):
                                             inverter.adjust_reserve(min(hold_reserve_percent(inverter, inv_target_soc_percent), inverter.reserve_max))
                                             resetReserve = False
+                                    elif self.set_discharge_during_charge and not inverter.inv_has_target_soc and inverter.soc_percent > inv_target_soc_percent + 1.0:
+                                        # Neither the reserve nor a pause can floor the battery at the target, and nor can the window, as the inverter has
+                                        # no target SoC. It would be frozen at the current SoC (#5937), but the plan has the battery cover the house until it
+                                        # is within 1% of the target (see prediction.py), so run in demand mode with no charge window until the target is reached.
+                                        inverter.disable_charge_window()
+                                        disabled_charge_window = True
+                                        discharging_to_target = True
+                                        # Leave the rates as demand would, or the crosscharge balancer treats this inverter as charging
+                                        # The balancer still holds this discharge on cycles where another inverter is charging with balance_inverters_enable
+                                        # on, as it does any demand-mode discharger beside a planned charge, so the target is then reached more slowly
+                                        charge_rate = None
+                                        discharge_rate = None
+                                        rate_owner = "demand"
+                                        self.log("Inverter {} discharging to target SoC {}% as it cannot hold there".format(inverter.id, dp0(inv_target_soc_percent)))
                                     else:
                                         inverter.adjust_charge_window(charge_start_time, charge_end_time, self.minutes_now)
 
@@ -925,6 +1199,13 @@ class Execute:
                     minutes_start = int(self.minutes_now / self.plan_interval_minutes) * self.plan_interval_minutes
                     self.log("Move on export window start time to avoid wrap - new start {}".format(self.time_abs_str(minutes_start)))
 
+                # As for the charge window: a window still a day or longer would be written with equal start and end clock
+                # times, so end it short of a day, leaving room for the 1 minute export_adjust adds below and for the clock skew
+                export_window_max = 24 * 60 - 2 - max(0, self.inverter_clock_skew_discharge_end - self.inverter_clock_skew_discharge_start)
+                if (minutes_end - minutes_start) > export_window_max:
+                    minutes_end = minutes_start + export_window_max
+                    self.log("Export window still a day or longer, end moved to {}".format(self.time_abs_str(minutes_end)))
+
                 export_adjust = 1
                 # Span midnight allowed?
                 if not inverter.inv_can_span_midnight:
@@ -944,17 +1225,20 @@ class Execute:
                 discharge_soc = max((export_target_percent_or_zero(self.export_limits_best[0]) * self.soc_max) / 100.0, self.reserve, self.best_soc_min)
                 self.log("Next export window will be: {} - {} at reserve {}".format(discharge_start_time, discharge_end_time, self.export_limits_best[0]))
                 if (self.minutes_now >= minutes_start) and (self.minutes_now < minutes_end) and (export_mode_of(self.export_limits_best[0]) != EXPORT_MODE_IDLE):
-                    if not self.set_export_freeze_only and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET and (self.soc_kw > discharge_soc):
-                        if self.set_export_low_power:
-                            export_rate_adjust = export_power_of(self.export_limits_best[0])
-                        else:
-                            export_rate_adjust = 1.0
-
-                        self.log("Exporting now - current SoC {}kWh and target {}kWh and power adjust {}".format(self.soc_kw, dp2(discharge_soc), export_rate_adjust))
-
-                        discharge_rate = export_rate_alloc.get(inverter.id, inverter.battery_rate_max_export * export_rate_adjust * MINUTE_WATT)
+                    target_export = not self.set_export_freeze_only and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_TARGET and self.soc_kw > discharge_soc
+                    if target_export:
+                        export_rate = export_rate_alloc[inverter.id]
+                        safe_rate = self.export_reserve_rate(inverter, discharge_soc)
+                        if safe_rate < export_rate:
+                            export_cap = inverter.limit_export_rate(safe_rate)
+                            self.log("Inverter {} export reduced from {}W to {}W near the target SoC".format(inverter.id, dp0(export_rate), export_cap))
+                    if target_export and export_cap != 0:
+                        discharge_rate = min(export_rate, export_cap) if export_cap is not None else export_rate
                         rate_owner = "export"
-                        inverter.adjust_force_export(True, discharge_start_time, discharge_end_time)
+                        if export_cap is None:
+                            inverter.adjust_force_export(True, discharge_start_time, discharge_end_time)
+                        elif not self.set_soc_enable:
+                            capped_export_calls.append(partial(self.start_capped_export, inverter, discharge_start_time, discharge_end_time, None))
                         if inverter.inv_charge_discharge_with_rate:
                             charge_rate = 0
                         isExporting = True
@@ -974,6 +1258,8 @@ class Execute:
                         status_extra_parts.append((inverter.id, "target", status, "{}%-{}%".format(inverter.soc_percent, int(target))))  # append multi-inverter target SoC's together
                         # Immediate export mode
                     else:
+                        # Return to demand when this battery has no usable export headroom.
+                        export_cap = None
                         inverter.adjust_force_export(False)
                         disabled_export = True
                         if self.set_export_freeze and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_FREEZE:
@@ -1012,7 +1298,10 @@ class Execute:
                         # We can't schedule freeze export only full export
                         # Don't turn off ECO mode for GE inverters except when we are within the export window as it will stop the battery being used
                         ge_inverters = inverter.inv_has_ge_eco_toggle or inverter.inv_has_ge_inverter_mode
-                        inverter.adjust_force_export(inverter.inv_has_discharge_enable_time and not ge_inverters, discharge_start_time, discharge_end_time)
+                        # A pre-armed window can start before the plan writes its export rate.
+                        # Near the target, leave it disabled until the active cycle can cap it.
+                        can_prearm = inverter.inv_has_discharge_enable_time and not ge_inverters and self.export_reserve_rate(inverter, discharge_soc) >= inverter.battery_rate_max_discharge * MINUTE_WATT
+                        inverter.adjust_force_export(can_prearm, discharge_start_time, discharge_end_time)
                     else:
                         self.log("Not setting export as we are not yet within the export window - next time is {} - {}".format(self.time_abs_str(minutes_start), self.time_abs_str(minutes_end)))
                         inverter.adjust_force_export(False)
@@ -1053,7 +1342,7 @@ class Execute:
                         window = self.car_charging_slots[car_n][0]
                         if self.car_charging_soc[car_n] >= self.car_charging_limit[car_n]:
                             self.log("Car {} is already charged, ignoring additional charging slot from {} - {}".format(car_n, self.time_abs_str(window["start"]), self.time_abs_str(window["end"])))
-                        elif self.minutes_now >= window["start"] and self.minutes_now < window["end"] and window.get("kwh", 0) > 0:
+                        elif self.minutes_now >= window["start"] and self.minutes_now < window["end"] and window.get("kwh", 0) > 0 and (window["start"], window["end"]) not in self.car_cancelled_for_export.get(car_n, []):
                             self.log("Car charging from battery is off, next slot for car {} is {} - {}".format(car_n, self.time_abs_str(window["start"]), self.time_abs_str(window["end"])))
                             car_hold = True
                     if car_hold:
@@ -1129,6 +1418,21 @@ class Execute:
                         else:
                             status_hold_iboost = ", " + RUN_STATE_HOLD_FOR_IBOOST
 
+            # An inverter with no reserve register only has the reserve in the plan: in Demand its own
+            # self-consumption carries on serving the house from the battery down to the device's cut-off
+            # (#5358). Where the type says a zero discharge rate stops discharge but still lets PV charge,
+            # hold the plan's floor with it. Not while charging or force exporting, where the rate is
+            # already decided, nor in Monitor or Control SoC only (reset_rates is False there). Once held, the
+            # SoC has to rise a further RESERVE_HOLD_HYSTERESIS_PERCENT before the hold lets go; that state is
+            # kept while a car or iBoost hold has claimed the rate, so it isn't lost when they end.
+            hold_limit_percent = inverter.reserve_percent + RESERVE_HOLD_MARGIN_PERCENT + (RESERVE_HOLD_HYSTERESIS_PERCENT if inverter.reserve_hold_active else 0)
+            inverter.reserve_hold_active = (
+                reset_rates and inverter.inv_reserve_via_discharge_rate and status_per_inverter.get(inverter.id) not in [RUN_STATE_CHARGING, RUN_STATE_EXPORTING] and inverter.reserve_percent > 0 and inverter.soc_percent <= hold_limit_percent
+            )
+            if inverter.reserve_hold_active and discharge_rate is None:
+                discharge_rate = 0
+                self.log("Inverter {} SoC {}% is close to the {}% reserve, disabling battery discharge as the inverter has no reserve setting".format(inverter.id, inverter.soc_percent, inverter.reserve_percent))
+
             # Reset pause mode; rates are resolved once by the apply pass after the loop
             if resetPause:
                 inverter.adjust_pause_mode()
@@ -1141,6 +1445,8 @@ class Execute:
                 "owner": rate_owner,
                 "reset_rates": reset_rates,
             }
+            if export_cap is not None:
+                intent[inverter.id]["export_cap"] = export_cap
 
             # Set the SoC just before or within the charge window
             if self.set_soc_enable:
@@ -1162,13 +1468,17 @@ class Execute:
 
                     # Immediate controls
                     if self.set_export_freeze and export_mode_of(self.export_limits_best[0]) == EXPORT_MODE_FREEZE:
-                        inverter.adjust_export_immediate(inverter.soc_percent, freeze=True)
+                        self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, inverter.soc_percent, freeze=True))
                     elif not disabled_export:
                         # Each inverter's own share of the fleet target, the same split the export rates were allocated by, as an
                         # inverter driven by discharge_start_service stops itself at the target it is sent
-                        inverter.adjust_export_immediate(self.adjust_battery_target_multi(inverter, export_target_percent, isCharging, isExporting, check=True))
+                        immediate_target = self.adjust_battery_target_multi(inverter, export_target_percent, isCharging, isExporting, check=True)
+                        if export_cap is not None:
+                            capped_export_calls.append(partial(self.start_capped_export, inverter, discharge_start_time, discharge_end_time, immediate_target))
+                        else:
+                            self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, immediate_target))
                     else:
-                        inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))  # Dead code right, but kept in case other logic changes
+                        self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, int(EXPORT_LIMIT_IDLE)))  # Dead code right, but kept in case other logic changes
 
                 elif self.charge_limit_best and (self.minutes_now < inverter.charge_end_time_minutes) and ((inverter.charge_start_time_minutes - self.minutes_now) <= self.set_soc_minutes) and not (disabled_charge_window):
                     if inverter.inv_has_charge_enable_time or isCharging:
@@ -1178,9 +1488,9 @@ class Execute:
                                 inv_target_soc_percent = self.adjust_battery_target_multi(inverter, calc_percent_limit(self.soc_kw, self.soc_max), isCharging, isExporting, isFreezeCharge=True)
                                 self.log("Inverter {} within charge freeze setting target SoC to SoC {} global target {}".format(inverter.id, dp0(inv_target_soc_percent), dp0(self.soc_kw)))
                                 if inverter.soc_kw >= inverter.reserve:
-                                    inverter.adjust_charge_immediate(inv_target_soc_percent, freeze=True)
+                                    self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inv_target_soc_percent, freeze=True))
                                 else:
-                                    inverter.adjust_charge_immediate(inv_target_soc_percent, freeze=False)
+                                    self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inv_target_soc_percent, freeze=False))
                             elif not inverter.inv_has_target_soc:
                                 self.log("Inverter {} setting charging SoC to 0% as we are not charging and inverter doesn't support target SoC".format(inverter.id))
                                 self.adjust_battery_target_multi(inverter, 0, isCharging, isExporting)
@@ -1197,7 +1507,7 @@ class Execute:
                                 target_soc = calc_percent_limit(max(self.charge_limit_best[0], self.reserve), self.soc_max)
                                 self.log("Inverter {} setting charging SoC to {}% as per target".format(inverter.id, target_soc))
                                 inv_target_soc = self.adjust_battery_target_multi(inverter, target_soc, isCharging, isExporting)
-                                inverter.adjust_charge_immediate(inv_target_soc)
+                                self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inv_target_soc))
                             elif not inverter.inv_has_target_soc:
                                 self.log("Inverter {} setting charging SoC to 0% as we are not charging and inverter doesn't support target SoC".format(inverter.id))
                                 self.adjust_battery_target_multi(inverter, 0, isCharging, isExporting)
@@ -1241,16 +1551,23 @@ class Execute:
 
                     # Charge immediate
                     if isCharging:
-                        if self.is_freeze_charge(self.charge_limit_best[0]):
+                        if discharging_to_target:
+                            # Stop rather than freeze, so a service-controlled inverter returns to demand and covers the house,
+                            # unless a car or iBoost hold wants the battery held, as it would be outside a charge window
+                            if carHolding or boostHolding:
+                                self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inverter.soc_percent, freeze=True))
+                            else:
+                                self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, 0))
+                        elif self.is_freeze_charge(self.charge_limit_best[0]):
                             inv_target_soc_percent = self.adjust_battery_target_multi(inverter, calc_percent_limit(self.soc_kw, self.soc_max), isCharging, isExporting, check=True, isFreezeCharge=True)
-                            inverter.adjust_charge_immediate(inv_target_soc_percent, freeze=True)
+                            self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inv_target_soc_percent, freeze=True))
                         else:
                             inv_target_soc_percent = self.adjust_battery_target_multi(inverter, calc_percent_limit(max(self.charge_limit_best[0], self.reserve), self.soc_max), isCharging, isExporting, check=True)
                             if not inverter.inv_has_target_soc and not resetReserve and inverter.soc_percent > hold_reserve_percent(inverter, inv_target_soc_percent):
                                 # Hold on the reserve written above: the freeze service (Back-up on FoxESS) would ignore it and pin the battery
-                                inverter.adjust_charge_immediate(0)
+                                self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, 0))
                             else:
-                                inverter.adjust_charge_immediate(inv_target_soc_percent, freeze=True)
+                                self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inv_target_soc_percent, freeze=True))
 
             # Charging/Discharging off via service
             # Skipped while exporting: adjust_export_immediate() above already issues its own
@@ -1260,11 +1577,11 @@ class Execute:
             # mode discharge_start_service had just set (GH#4165, GH#4641).
             if not isCharging and not isExporting and self.set_charge_window:
                 if carHolding or boostHolding:
-                    inverter.adjust_charge_immediate(inverter.soc_percent, freeze=True)
+                    self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inverter.soc_percent, freeze=True))
                 else:
-                    inverter.adjust_charge_immediate(0)
+                    self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, 0))
             if not isExporting and self.set_export_window:
-                inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
+                self.queue_immediate(immediate_calls, partial(inverter.adjust_export_immediate, int(EXPORT_LIMIT_IDLE)))
 
             # Reset reserve as discharge is enable but not running right now
             if self.set_reserve_enable and resetReserve:
@@ -1278,10 +1595,27 @@ class Execute:
 
         self.balance_inverter_rates(intent)
 
+        # Release the 0 A current holds no mimic_target_soc renewed this cycle, after balancing and before the rates are
+        # applied. A direction the rate pass below writes gets its current from there; read-only writes nothing (#5972)
+        for inverter in self.inverters:
+            entry = intent.get(inverter.id)
+            rate_pass_writes = set()
+            if entry:
+                for direction in ("charge", "discharge"):
+                    if entry.get(direction + "_rate", None) is not None or entry.get("reset_rates", True):
+                        rate_pass_writes.add(direction)
+            inverter.end_current_hold_cycle(rate_pass_writes=rate_pass_writes, read_only=self.set_read_only)
+
         # Single point at which rates reach the hardware. Runs after the loop so a balancer can see
         # the whole fleet before anything is written. Inverters that were skipped by the read-only
         # branch (continue), or skipped while an inverter calibrates, recorded no intent and are not written.
         self.apply_rate_intent(intent)
+
+        # Now the rates are set, start or stop each inverter through its services, in the order the loop chose
+        for call in (immediate_calls or []) + capped_export_calls:
+            call()
+
+        # After the queued calls, so a slot's grace period starts once its start service has been called
         self.record_control_expectations(status_per_inverter, monitor_slots)
 
         # Count register writes - after the apply pass so the rate writes land in this cycle's count
@@ -1362,7 +1696,7 @@ class Execute:
                     )
                 )
         if not check:
-            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting)
+            inverter.adjust_battery_target(new_soc_percent, is_charging, is_exporting, isFreezeCharge=isFreezeCharge)
         return new_soc_percent
 
     def export_target_soc_percent(self):
@@ -1418,6 +1752,10 @@ class Execute:
                     continue  # Local slot entities cannot confirm this asynchronous controller's cleanup.
                 self.log("Reset inverter settings to safe mode (set_charge_window={} set_export_window={} force={})".format(self.set_charge_window, self.set_export_window, self.inverter_needs_reset_force))
                 if self.set_charge_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
+                    # Safe mode is not a hold, so a 0 A current hold must not survive into the rate write below. The
+                    # adjust_battery_target(100) below releases both directions on GS anyway, through mimic_target_soc's ECO
+                    # path; an export-only reset leaves the charge hold for end_current_hold_cycle() (#5972)
+                    inverter.release_current_holds(["charge"])
                     inverter.adjust_charge_rate(inverter.battery_rate_max_charge * MINUTE_WATT)
                     inverter.disable_charge_window()
                     inverter.adjust_charge_immediate(0)
@@ -1427,6 +1765,7 @@ class Execute:
                 if self.set_charge_window or self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
                     inverter.adjust_reserve(0)
                 if self.set_export_window or (self.inverter_needs_reset_force in ["set_read_only", "mode"]):
+                    inverter.release_current_holds(["discharge"])
                     inverter.adjust_discharge_rate(inverter.battery_rate_max_discharge * MINUTE_WATT)
                     inverter.adjust_force_export(False)
                     inverter.adjust_export_immediate(int(EXPORT_LIMIT_IDLE))
@@ -1484,6 +1823,8 @@ class Execute:
         export_limit = 0.0
         inverter_support_feedin_first = True
         battery_export_permitted = True
+        min_export_minutes = 5
+        inverter_reserve_full_only_above_80 = False
 
         # Create the inverters only when we don't already have the right number of them. The objects
         # persist across cycles: rebuilding them every cycle wiped any state they accumulated, which
@@ -1527,36 +1868,6 @@ class Execute:
                     return False
             inverter.update_status(self.minutes_now, quiet=quick)
 
-            if id == 0 and (not self.computed_charge_curve or self.battery_charge_power_curve_auto) and not self.battery_charge_power_curve:
-                curve = inverter.find_charge_curve(discharge=False)
-                if curve and (self.battery_charge_power_curve_auto or not self.computed_charge_curve):
-                    self.log("Saved computed battery charge power curve")
-                    self.battery_charge_power_curve = curve
-                    self.computed_charge_curve = True
-                else:
-                    if self.battery_charge_power_curve_default and not self.battery_charge_power_curve:
-                        self.battery_charge_power_curve = self.battery_charge_power_curve_default
-                        self.computed_charge_curve = True
-                        self.log("Using default battery charge power curve")
-                    elif not self.battery_charge_power_curve_auto:
-                        # Stop retrying every cycle when not in auto mode and no curve found
-                        self.computed_charge_curve = True
-
-            if id == 0 and (not self.computed_discharge_curve or self.battery_discharge_power_curve_auto) and not self.battery_discharge_power_curve:
-                curve = inverter.find_charge_curve(discharge=True)
-                if curve and (self.battery_discharge_power_curve_auto or not self.computed_discharge_curve):
-                    self.log("Saved computed battery discharge power curve")
-                    self.battery_discharge_power_curve = curve
-                    self.computed_discharge_curve = True
-                else:
-                    if self.battery_discharge_power_curve_default and not self.battery_discharge_power_curve:
-                        self.battery_discharge_power_curve = self.battery_discharge_power_curve_default
-                        self.computed_discharge_curve = True
-                        self.log("Using default battery discharge power curve")
-                    elif not self.battery_discharge_power_curve_auto:
-                        # Stop retrying every cycle when not in auto mode and no curve found
-                        self.computed_discharge_curve = True
-
             # As the inverters will run in lockstep, we will initially look at the programming of the first enabled one for the current window setting
             if not found_first:
                 found_first = True
@@ -1585,6 +1896,12 @@ class Execute:
             # charging during Freeze Export means the fleet as a whole cannot recapture PV.
             if not inverter.inv_support_feedin_first:
                 inverter_support_feedin_first = False
+            # Fleet-wide too: one combined export window drives every inverter, so the slowest sets the minimum (GH#6434)
+            min_export_minutes = max(min_export_minutes, inverter.inv_min_export_minutes)
+            # One combined battery is modelled, so a single Powerwall that runs 81-96% holds as a sawtooth makes the
+            # prediction cost the top-ups for the fleet (#6423) - the penalty only discourages such holds
+            if inverter.inv_reserve_full_only_above_80:
+                inverter_reserve_full_only_above_80 = True
             # Fleet-wide for the same reason, applied after the loop
             if not inverter.inv_battery_export_permitted:
                 self.log("Note: Inverter {} is not permitted to export battery energy - export windows disabled".format(inverter.id))
@@ -1631,6 +1948,9 @@ class Execute:
         self.battery_temperature = int(dp0(battery_temperature / self.num_inverters))
         self.current_charge_limit = calc_percent_limit(self.current_charge_limit_kwh, self.soc_max)
         self.inverter_support_feedin_first = inverter_support_feedin_first
+        # Rounded up to the 5 minute step the export search moves in
+        self.min_export_minutes = int((min_export_minutes + 4) // 5 * 5)
+        self.inverter_reserve_full_only_above_80 = inverter_reserve_full_only_above_80
         # A site barred from exporting battery energy gets no export windows. Only those are skipped, not the
         # battery: it still covers the house load and spare solar is still exported, so the rest of the model
         # stays true (GH#5710). set_export_window stays on so a window already on the inverter is switched off.
@@ -1677,12 +1997,21 @@ class Execute:
                 )
             )
 
+        # The rate grids read the whole fleet's history (the plan models it as one battery), so they are updated once every
+        # inverter exists and is refreshed - on a fresh start the others are only created after inverter 0 - and after the
+        # totals above, which size the manual grid. With battery_rate_grid_auto off they only gather evidence.
+        if self.inverters:
+            self.battery_rate_grid_update(self.inverters[0], False)
+            self.battery_rate_grid_update(self.inverters[0], True)
+            self.publish_battery_rate_grid_sensors()
+
         # Work out current charge limits and publish charge limit base
         self.charge_limit = [self.current_charge_limit * self.soc_max / 100.0 for i in range(len(self.charge_window))]
         self.publish_charge_limit(self.charge_limit, self.charge_window, best=False)
         self.publish_inverter_data()
         self.publish_inverter_config()
         self.observe_control_failures()
+        self.power_flow_updated_at = datetime.now().timestamp()
         return True
 
     def is_template_mode(self):
@@ -1875,6 +2204,40 @@ class Execute:
                     "icon": "mdi:ev-station",
                 },
             )
+
+        # Power a load could take now without importing or draining the battery.
+        #
+        # The car's own draw is added back so the sensor keeps reading what is available for it
+        # rather than collapsing once the charger starts. Only when the charger is inside the CT
+        # clamp: outside it the grid reading never saw the car, so adding it would invent a surplus
+        # equal to the charger draw. prediction.py branches on the same flag.
+        car_add_back = self.car_charging_power if self.car_energy_reported_load else 0.0
+
+        # Subtracting battery discharge keeps battery power from being reported as solar. Battery
+        # charging is not added back, so a charging battery takes the surplus first.
+        solar_surplus = max(0.0, self.grid_power + car_add_back - max(0.0, self.battery_power))
+
+        # Nothing can be spare that was never generated. A grid sensor wired positive-on-import
+        # without grid_power_invert would otherwise make the surplus track the import, and this
+        # sensor switches real load on.
+        solar_surplus = min(solar_surplus, max(0.0, self.pv_power))
+        self.dashboard_item(
+            self.prefix + ".solar_surplus_power",
+            state=dp3(solar_surplus / 1000.0),
+            attributes={
+                "friendly_name": "Current solar surplus power",
+                "state_class": "measurement",
+                "unit_of_measurement": "kW",
+                "device_class": "power",
+                "icon": "mdi:solar-power",
+                "grid_power": dp3(self.grid_power / 1000.0),
+                "battery_power": dp3(self.battery_power / 1000.0),
+                "pv_power": dp3(self.pv_power / 1000.0),
+                "car_charging_power": dp3(self.car_charging_power / 1000.0),
+                "car_charging_power_configured": self.car_charging_power_configured,
+                "car_charging_power_included": bool(self.car_energy_reported_load),
+            },
+        )
 
     def publish_inverter_config(self):
         """

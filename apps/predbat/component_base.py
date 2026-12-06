@@ -20,12 +20,12 @@ from this class.
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from unittest.mock import NonCallableMock
 
-from utils import minutes_since_midnight
+from utils import clock_change_minutes, minutes_since_midnight
 import aiohttp
 import asyncio
 import math
+import sys
 import time
 import traceback
 
@@ -40,6 +40,10 @@ ALIGN_MINUTE_OFFSET_SECONDS = 1
 # bounded by a monotonic deadline rather than by counting ticks, so `timeout` stays honest in
 # seconds however often the flag is checked.
 API_START_POLL_SECONDS = 0.1
+
+# on_component_loop(): how often a caller waiting on a hand-over checks that the component's loop
+# is still running, so a component stopped under it is noticed within about this many seconds.
+COMPONENT_LOOP_HANDOVER_POLL = 1
 
 # Factory new_http_session() calls in place of aiohttp.ClientSession, or None for the default.
 # Set it with set_http_session_factory().
@@ -92,9 +96,15 @@ def _base_override(component, name):
     explicitly set on it counts; one it made up on the fly does not. A real base is read with a
     normal lookup, so a class attribute or property works. A plain function rather than a method
     so that test doubles borrowing ComponentBase.http_session without inheriting still work.
+
+    unittest.mock is looked up in sys.modules rather than imported: a mock base can only exist once
+    a test has imported it, and importing it in production costs about 6 MB of idle memory.
     """
     base = getattr(component, "base", None)
-    if base is None or (isinstance(base, NonCallableMock) and name not in vars(base)):
+    if base is None:
+        return None
+    mock_module = sys.modules.get("unittest.mock")
+    if mock_module is not None and isinstance(base, mock_module.NonCallableMock) and name not in vars(base):
         return None
     return getattr(base, name, None)
 
@@ -179,6 +189,8 @@ class ComponentBase(ABC):
         self.component_name = self.__class__.__name__
         # Overridden from the registry entry's "align_minute" by Components.initialize(); see start().
         self.align_minute = False
+        # The event loop start() is running on, or None before it has started; see on_component_loop().
+        self.component_loop = None
         self.initialize(**kwargs)
 
     @abstractmethod
@@ -324,6 +336,20 @@ class ComponentBase(ABC):
 
         Either way the decision is per key, and neither message repeats for the same key.
         """
+        user_configured = self.note_apps_yaml_override(arg, value, overwrite)
+        if user_configured and not overwrite:
+            # Deliberately not calling set_arg() at all - the user's own value is already in self.args
+            return None
+        return self.set_arg(arg, value)
+
+    def note_apps_yaml_override(self, arg, value, overwrite):
+        """
+        Whether the user's apps.yaml sets arg to something other than the auto-discovered value, logging that once per key.
+
+        The note set_arg_auto() gives: with overwrite, that auto-discovery wins; without, that the user's value is kept.
+        For a caller that decides which value wins some other way (GE Cloud, whose kept settings the discovery coordinator
+        keeps), so the user sees the same line and it shares set_arg_auto()'s once-per-key record. Writes nothing.
+        """
         raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
         raw_value = raw_args.get(arg)
         user_configured = raw_value is not None and raw_value != value
@@ -334,10 +360,14 @@ class ComponentBase(ABC):
                 self.log(f"Note: apps.yaml sets '{arg}: {raw_value}' but auto-discovery is using '{value}' instead - auto-discovery wins for this setting; remove the apps.yaml entry to avoid this message")
             else:
                 self.log(f"Info: apps.yaml sets '{arg}: {raw_value}' - keeping your apps.yaml setting rather than auto-discovering '{value}'")
-        if user_configured and not overwrite:
-            # Deliberately not calling set_arg() at all - the user's own value is already in self.args
-            return None
-        return self.set_arg(arg, value)
+        return user_configured
+
+    def apps_yaml_value(self, arg):
+        """The raw value the user's apps.yaml gives arg - the snapshot set_arg_auto() decides by - or None.
+
+        None when apps.yaml does not set it. Read only.
+        """
+        return self.base.args_from_apps_yaml.get(arg)
 
     def get_arg(self, arg, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
         """
@@ -350,6 +380,13 @@ class ComponentBase(ABC):
         Return rate (kW) limited to car car_n's own maximum charge rate (car_charging_max_rate), as Fetch caps it.
         """
         return self.base.car_rate_capped(car_n, rate)
+
+    def car_arg_configured(self, arg, car_n, entity=False):
+        """
+        Whether apps.yaml sets arg for car car_n, as Fetch.car_arg_configured() decides - with entity, only when it
+        names an entity rather than a fixed value.
+        """
+        return self.base.car_arg_configured(arg, car_n, entity=entity)
 
     def update_success_timestamp(self):
         """Update the last success timestamp to the current time"""
@@ -365,6 +402,52 @@ class ComponentBase(ABC):
         coordinator = getattr(components, "coordinator", None) if components else None
         if coordinator:
             coordinator.report(self.component_name or type(self).__name__, report)
+
+    def _coordinator(self):
+        """The discovery coordinator, or None when there is none: a standalone CLI harness runs a component against a MockBase with no registry."""
+        components = self.base.components
+        return components.coordinator if components else None
+
+    def discovery_inverter_records(self, source):
+        """A copy of the validated inverter records source last reported to discovery, in report order (see Coordinator.inverter_records()).
+
+        [] when there is no coordinator (a standalone CLI harness with no CoordinatorHarness).
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return []
+        return coordinator.inverter_records(source)
+
+    def discovery_slot_map(self):
+        """A copy of the coordinator's {device_id: slot} from its last automatic configuration pass (see Coordinator.slot_map).
+
+        {} when there is no coordinator, as for discovery_inverter_records(), or before any pass has given a slot.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return {}
+        return dict(coordinator.slot_map)
+
+    def discovery_standby(self):
+        """This component's standby entries from the coordinator's last pass: records another source configures instead (see Coordinator.standby_records()).
+
+        [] when there is no coordinator.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return []
+        return coordinator.standby_records(self.component_name)
+
+    def allow_automatic_config(self, skip_settings=(), keep_user_settings=(), include_pv_only=False, reset_settings=()):
+        """Ask the coordinator to configure this component's inverters; returns whether it will (see Coordinator.allow_automatic()).
+
+        False when there is no coordinator - a standalone CLI harness with no CoordinatorHarness. On False nothing
+        configures this component's inverters.
+        """
+        coordinator = self._coordinator()
+        if not coordinator:
+            return False
+        return coordinator.allow_automatic(self.component_name, skip_settings=skip_settings, keep_user_settings=keep_user_settings, include_pv_only=include_pv_only, reset_settings=reset_settings)
 
     def refresh_discovery(self):
         """Rebuild this component's discovery report and file it if it has moved on.
@@ -434,6 +517,11 @@ class ComponentBase(ABC):
         return self.base.arg_errors
 
     @property
+    def marginal_time_offsets(self):
+        """Get the marginal cost window offsets (minutes from now) used for the published matrix"""
+        return self.base.marginal_time_offsets
+
+    @property
     def now_utc(self):
         """Get the current time in UTC"""
         return self.base.now_utc
@@ -475,6 +563,11 @@ class ComponentBase(ABC):
         """
         now_utc = self.base.now_utc
         return minutes_since_midnight(now_utc, now_utc.replace(hour=0, minute=0, second=0, microsecond=0))
+
+    def minutes_since_day_start(self):
+        """Real minutes since the start of today, for reading history keyed by real minutes back from now; minutes_now on any day but a clock-change one (GH#5760)."""
+        now_utc = self.base.now_utc
+        return minutes_since_midnight(now_utc, now_utc.replace(hour=0, minute=0, second=0, microsecond=0)) - clock_change_minutes(now_utc, self.base.local_tz)
 
     @property
     def plan_interval_minutes(self):
@@ -522,6 +615,7 @@ class ComponentBase(ABC):
         past every wall-clock minute boundary, skipping any boundary a slow run() overran, and its
         run() is passed seconds in whole-minute steps so interval checks inside it keep their period.
         """
+        self.component_loop = asyncio.get_running_loop()
         seconds = 0
         first = True
         next_retry = 0  # When to next attempt self.run() during startup backoff
@@ -604,6 +698,54 @@ class ComponentBase(ABC):
         self.api_started = False
         self.log(f"{self.__class__.__name__}: Stopped")
 
+    async def on_component_loop(self, coro, timeout, what="work", poll=COMPONENT_LOOP_HANDOVER_POLL):
+        """Await coro on the component's own event loop, handing it over when called from another one.
+
+        A component's start() runs on a thread and event loop of its own, but its entity events
+        (select_event, number_event, switch_event) are awaited from whichever loop pressed them:
+        Predbat's plan thread, Home Assistant's socket loop or the web interface. Anything bound to
+        the component's loop - an aiohttp session, a lock, a task - only works there, so a handler
+        that touches one wraps its work in this.
+
+        Runs coro in place when already on the component's loop, or when that loop is not running
+        (not started yet, or stopped). A handed-over coroutine is waited for for at most timeout
+        seconds and its result or exception is returned to the caller; it is shielded, so giving up
+        the wait returns False and leaves it running.
+
+        Stopping or restarting the component ends that loop under a waiting caller, two ways. Its
+        asyncio.run() cancels the coroutine in flight, which is logged and returns False here rather
+        than escaping as a CancelledError - a cancellation of the caller itself is still re-raised.
+        Or the loop stops before the coroutine starts, which would then never run, so the wait is
+        taken in steps of poll seconds and abandoned as soon as the loop is no longer running.
+
+        :param what: Names the work in the log lines above, for example "GivTCP write".
+        """
+        loop = self.component_loop
+        if loop is None or loop is asyncio.get_running_loop() or loop.is_closed() or not loop.is_running():
+            return await coro
+        future = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, loop))
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.log("Warn: {} is still running on the component's loop after {}s; Predbat will stop waiting for it".format(what, timeout))
+                return False
+            try:
+                return await asyncio.wait_for(asyncio.shield(future), timeout=min(poll, remaining))
+            except asyncio.TimeoutError:
+                # The work's own TimeoutError is the same class as wait_for's (Python 3.11+): once
+                # the work has finished, that is its result, and it goes to the caller as such
+                if future.done():
+                    return future.result()
+                if loop.is_closed() or not loop.is_running():
+                    self.log("Info: the component's loop stopped before {} ran".format(what))
+                    return False
+            except asyncio.CancelledError:
+                if not future.cancelled():
+                    raise
+                self.log("Info: {} was cancelled on the component's loop as the component stopped".format(what))
+                return False
+
     @staticmethod
     def next_aligned_run_time(now):
         """Return the first wall-clock time after now that is ALIGN_MINUTE_OFFSET_SECONDS past a minute boundary."""
@@ -630,6 +772,11 @@ class ComponentBase(ABC):
         """
         self.api_stop = True
         self.api_started = False
+        # A charger component (CarChargerControl) stops telling the planner which cars it can hold off. Looked up rather
+        # than declared here: a no-op on this class would come first in the charger components' MRO and hide the mixin's
+        charger_control_stopped = getattr(self, "charger_control_stopped", None)
+        if charger_control_stopped:
+            charger_control_stopped()
         await asyncio.sleep(0.1)  # Allow time for the main loop to exit
 
     def non_fatal_error_occurred(self):

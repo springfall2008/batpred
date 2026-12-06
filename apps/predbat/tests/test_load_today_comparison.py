@@ -33,6 +33,7 @@ from datetime import datetime, timedelta
 
 import pytz
 
+from const import TIME_FORMAT
 from utils import MinuteArray
 
 UTC = pytz.UTC
@@ -403,6 +404,146 @@ def _test_load_scaling_dynamic_and_manual_adjust_applied_to_predicted(my_predbat
     return failed
 
 
+def _test_named_additional_load_in_predicted(my_predbat, failed):
+    """
+    Named loads (house_load_additional_forecast) are added to the plan unscaled, after load_scaling and the
+    in-day adjustment. The predicted and adjusted totals must include them the same way, and the divergence
+    ratio, which compares actual load with the raw model, must not move.
+    """
+    print("  test: named additional loads are counted, unscaled, in the predicted and adjusted totals")
+
+    names = ["car_charging_hold", "car_charging_energy", "iboost_energy_subtract", "iboost_energy_today", "base_load", "load_forecast_only", "days_previous", "days_previous_weight", "load_minutes_age"]
+    names += ["load_scaling", "load_scaling_dynamic", "manual_load_adjust", "house_load_additional_forecast_adjust", "now_utc", "midnight_utc", "minutes_now", "calculate_inday_adjustment", "plan_interval_minutes"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+
+    try:
+        my_predbat.car_charging_hold = False
+        my_predbat.car_charging_energy = None
+        my_predbat.iboost_energy_subtract = False
+        my_predbat.iboost_energy_today = None
+        my_predbat.base_load = 0.0
+        my_predbat.load_forecast_only = False
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_minutes_age = 1
+        my_predbat.load_scaling = 2.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.calculate_inday_adjustment = True
+        my_predbat.plan_interval_minutes = 30
+
+        midnight_utc = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+        minutes_now = 780  # 13:00
+        my_predbat.midnight_utc = midnight_utc
+        my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+        my_predbat.minutes_now = minutes_now
+
+        load_minutes = build_cumulative(0.02, 3000)
+        import_minutes = build_cumulative(0.0, 3000)
+
+        def run(adjust):
+            """Run the comparison with the given named-load adjustment and return the published values."""
+            my_predbat.house_load_additional_forecast_adjust = adjust
+            my_predbat.load_today_comparison(load_minutes, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+            values = my_predbat.dashboard_values
+            return (
+                values[my_predbat.prefix + ".load_energy_predicted"]["attributes"]["today_remaining"],
+                values[my_predbat.prefix + ".load_energy_adjusted"]["attributes"]["today_remaining"],
+                values[my_predbat.prefix + ".load_inday_adjustment"]["state"],
+            )
+
+        base_predicted, base_adjusted, base_factor = run({})
+        # 1.2 kWh over 15:00-17:00: the adjustment map holds kWh per 30-minute plan slot for each minute
+        predicted, adjusted, factor = run({minute: 0.3 for minute in range(15 * 60, 17 * 60)})
+
+        if abs(predicted - (base_predicted + 1.2)) > 0.02:
+            print("  ERROR: predicted today_remaining should rise by the unscaled 1.2 kWh named load ({} -> {}), got {}".format(base_predicted, round(base_predicted + 1.2, 2), predicted))
+            failed = True
+        if abs(adjusted - (base_adjusted + 1.2)) > 0.02:
+            print("  ERROR: adjusted today_remaining should rise by the unscaled 1.2 kWh named load ({} -> {}), got {}".format(base_adjusted, round(base_adjusted + 1.2, 2), adjusted))
+            failed = True
+        if factor != base_factor:
+            print("  ERROR: a named load should not change the in-day adjustment factor, {} -> {}".format(base_factor, factor))
+            failed = True
+        if not failed:
+            print("  PASS: named loads add 1.2 kWh to predicted ({} -> {}) and adjusted ({} -> {}), factor unchanged".format(base_predicted, predicted, base_adjusted, adjusted))
+    finally:
+        for key, value in saved.items():
+            setattr(my_predbat, key, value)
+
+    return failed
+
+
+def _test_named_load_that_ran_does_not_move_divergence(my_predbat, failed):
+    """
+    A named load that has run today is in the actual load but not in the model it is compared with. The divergence
+    ratio takes it out, so a named load does not also scale up the rest of the day's forecast.
+    """
+    print("  test: a named load that has run does not change the in-day divergence")
+
+    names = ["car_charging_hold", "car_charging_energy", "iboost_energy_subtract", "iboost_energy_today", "base_load", "load_forecast_only", "days_previous", "days_previous_weight", "load_minutes_age"]
+    names += ["load_scaling", "load_scaling_dynamic", "manual_load_adjust", "house_load_additional_forecast_adjust", "now_utc", "midnight_utc", "minutes_now", "calculate_inday_adjustment", "plan_interval_minutes"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+
+    try:
+        my_predbat.car_charging_hold = False
+        my_predbat.car_charging_energy = None
+        my_predbat.iboost_energy_subtract = False
+        my_predbat.iboost_energy_today = None
+        my_predbat.base_load = 0.0
+        my_predbat.load_forecast_only = False
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_minutes_age = 1
+        my_predbat.load_scaling = 1.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.calculate_inday_adjustment = True
+        my_predbat.plan_interval_minutes = 30
+
+        midnight_utc = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+        minutes_now = 780  # 13:00
+        my_predbat.midnight_utc = midnight_utc
+        my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+        my_predbat.minutes_now = minutes_now
+
+        # Today's history has a 2 kWh named load over 09:00-11:00 (120-239 minutes before 13:00) on top of a flat 0.02 kWh/minute
+        size = 3000
+        data = {size - 1: 0.0}
+        for i in range(size - 2, -1, -1):
+            data[i] = data[i + 1] + 0.02 + (2.0 / 120 if 120 <= i < 240 else 0.0)
+        load_minutes = MinuteArray(data, size)
+        import_minutes = build_cumulative(0.0, size)
+
+        def factor(adjust):
+            """Run the comparison with the given named-load adjustment and return the divergence."""
+            my_predbat.house_load_additional_forecast_adjust = adjust
+            my_predbat.load_today_comparison(load_minutes, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+            return my_predbat.dashboard_values[my_predbat.prefix + ".load_inday_adjustment"]["state"]
+
+        unexplained = factor({})
+        # The same 2 kWh as a named load: 0.5 kWh per 30-minute plan slot for each minute of 09:00-11:00
+        explained = factor({minute: 0.5 for minute in range(9 * 60, 11 * 60)})
+        baseline_data = build_cumulative(0.02, size)
+        my_predbat.house_load_additional_forecast_adjust = {}
+        my_predbat.load_today_comparison(baseline_data, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+        baseline = my_predbat.dashboard_values[my_predbat.prefix + ".load_inday_adjustment"]["state"]
+
+        if not unexplained > baseline:
+            print("  ERROR: unexplained extra load should raise the in-day factor ({} vs baseline {})".format(unexplained, baseline))
+            failed = True
+        if abs(explained - baseline) > 0.5:
+            print("  ERROR: a named load that ran should leave the in-day factor at the baseline {}, got {} (unexplained {})".format(baseline, explained, unexplained))
+            failed = True
+        if not failed:
+            print("  PASS: in-day factor {} with the named load, {} without it, baseline {}".format(explained, unexplained, baseline))
+    finally:
+        for key, value in saved.items():
+            setattr(my_predbat, key, value)
+
+    return failed
+
+
 def _test_predicted_today_stable_across_the_day(my_predbat, failed):
     """
     Follow-up regression test for issue #4496: load_energy_predicted's state/"today" total
@@ -499,6 +640,127 @@ def _test_predicted_today_stable_across_the_day(my_predbat, failed):
 # ---------------------------------------------------------------------------
 
 
+def _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, failed):
+    """GH#5760: on a clock-change day the in-day adjustment carries yesterday's final factor, not one from an hour off.
+
+    The load_inday_adjustment history is keyed by real elapsed time while minutes_now counts wall-clock minutes. At 02:00
+    GMT on the autumn change day (wall minutes 120, real 180 since local midnight) yesterday's factor has full weight, so
+    the result is yesterday's 23:59 BST value (150% -> 1.5), not today's 00:59 BST one (80% -> 0.8).
+    """
+    print("  test: yesterday's in-day factor read at yesterday's end on a clock-change day (GH#5760)")
+    london = pytz.timezone("Europe/London")
+    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "midnight_utc", "minutes_now", "local_tz", "calculate_inday_adjustment", "log")}
+    saved_history = my_predbat.__dict__.get("get_history_wrapper")
+    prefix = my_predbat.prefix
+
+    def _stamp(when_utc):
+        """Format a UTC time as Home Assistant history stamps it."""
+        return when_utc.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+    history = [[{"state": str(value), "last_updated": _stamp(when)} for when, value in [(datetime(2026, 10, 24, 12, 0), 120.0), (datetime(2026, 10, 24, 22, 59), 150.0), (datetime(2026, 10, 24, 23, 59), 80.0)]]]
+
+    def _get_history_wrapper(entity_id, days=30, required=True, tracked=True):
+        """Return the canned history for the entity under test."""
+        return history if entity_id == prefix + ".load_inday_adjustment" else None
+
+    try:
+        my_predbat.log = lambda *a, **kw: None
+        my_predbat.local_tz = london
+        my_predbat.calculate_inday_adjustment = True
+        now_local = london.normalize(london.localize(datetime(2026, 10, 25, 2, 0)))
+        my_predbat.now_utc = now_local
+        my_predbat.midnight_utc = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        my_predbat.minutes_now = int((now_local - my_predbat.midnight_utc).total_seconds() / 60)
+        my_predbat.get_history_wrapper = _get_history_wrapper
+        result = my_predbat.load_today_comparison({}, {}, {}, {}, minutes_now=my_predbat.minutes_now, save=False)
+        if abs(result - 1.5) > 0.001:
+            print("  ERROR: expected yesterday's final factor 1.5 on the autumn change day, got {}{}".format(result, " - today's early factor" if abs(result - 0.8) < 0.001 else ""))
+            failed = True
+        else:
+            print("  PASS: yesterday's final in-day factor used on the clock-change day")
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        if saved_history is None:
+            my_predbat.__dict__.pop("get_history_wrapper", None)
+        else:
+            my_predbat.get_history_wrapper = saved_history
+    return failed
+
+
+def _run_comparison_at(my_predbat, now_local):
+    """Run load_today_comparison at now_local with a constant 0.1 kWh per 5 minutes, returning the midnight_utc it used."""
+    names = (
+        "car_charging_hold",
+        "car_charging_energy",
+        "iboost_energy_subtract",
+        "iboost_energy_today",
+        "base_load",
+        "load_forecast_only",
+        "days_previous",
+        "days_previous_weight",
+        "load_minutes_age",
+        "load_scaling",
+        "load_scaling_dynamic",
+        "manual_load_adjust",
+        "now_utc",
+        "midnight_utc",
+        "minutes_now",
+        "local_tz",
+    )
+    saved = {name: getattr(my_predbat, name) for name in names}
+    try:
+        my_predbat.car_charging_hold = False
+        my_predbat.car_charging_energy = None
+        my_predbat.iboost_energy_subtract = False
+        my_predbat.iboost_energy_today = None
+        my_predbat.base_load = 0.0
+        my_predbat.load_forecast_only = False
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_minutes_age = 1
+        my_predbat.load_scaling = 1.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.local_tz = pytz.timezone("Europe/London")
+        my_predbat.now_utc = now_local
+        my_predbat.midnight_utc = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        my_predbat.minutes_now = int((now_local - my_predbat.midnight_utc).total_seconds() / 60)
+        midnight_utc = my_predbat.midnight_utc
+        my_predbat.load_today_comparison(build_cumulative(0.02, 3000), {}, {}, build_cumulative(0.0, 3000), minutes_now=my_predbat.minutes_now, step=5, save=True)
+        return midnight_utc
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+
+
+def _test_clock_change_day_edges(my_predbat, failed):
+    """GH#5760: the spring day starts an hour into the plan axis, and the row loop stops where yesterday's data runs out."""
+    print("  test: load_today_comparison covers the real day either side of a clock change (GH#5760)")
+    london = pytz.timezone("Europe/London")
+
+    # 12:00 BST on the spring change day: 23 real hours of 0.02 kWh per minute. Counting from minute 0 would add an hour (28.8)
+    _run_comparison_at(my_predbat, london.normalize(london.localize(datetime(2027, 3, 28, 12, 0))))
+    actual = my_predbat.dashboard_values[my_predbat.prefix + ".load_energy_actual"]["state"]
+    if abs(actual - 27.6) > 0.001:
+        print("  ERROR: expected 27.6 kWh for the 23-hour spring day, got {}".format(actual))
+        failed = True
+    else:
+        print("  PASS: spring day counted from its real start")
+
+    # 00:30 BST before the autumn change: rows after minute 1465 would read yesterday's data beyond the point it exists
+    midnight_utc = _run_comparison_at(my_predbat, london.normalize(london.localize(datetime(2026, 10, 25, 0, 30))))
+    results = my_predbat.dashboard_values[my_predbat.prefix + ".load_energy_predicted"]["attributes"]["results"]
+    last_kept = (midnight_utc + timedelta(minutes=1465)).strftime(TIME_FORMAT)
+    first_dropped = (midnight_utc + timedelta(minutes=1470)).strftime(TIME_FORMAT)
+    if last_kept not in results or first_dropped in results:
+        print("  ERROR: expected the rows to end at {}, last row was {}".format(last_kept, max(results)))
+        failed = True
+    else:
+        print("  PASS: rows stop where yesterday's data runs out")
+    return failed
+
+
 def test_load_today_comparison(my_predbat):
     """
     Unit tests for load_today_comparison() covering the None-guard fix
@@ -515,6 +777,10 @@ def test_load_today_comparison(my_predbat):
     failed = _test_import_exceeding_load_still_counted(my_predbat, failed) or failed
     failed = _test_load_scaling_applied_to_predicted(my_predbat, failed) or failed
     failed = _test_load_scaling_dynamic_and_manual_adjust_applied_to_predicted(my_predbat, failed) or failed
+    failed = _test_named_additional_load_in_predicted(my_predbat, failed) or failed
+    failed = _test_named_load_that_ran_does_not_move_divergence(my_predbat, failed) or failed
     failed = _test_predicted_today_stable_across_the_day(my_predbat, failed) or failed
+    failed = _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, failed) or failed
+    failed = _test_clock_change_day_edges(my_predbat, failed) or failed
 
     return failed
