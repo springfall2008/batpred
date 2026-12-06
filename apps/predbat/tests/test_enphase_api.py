@@ -1259,6 +1259,29 @@ def test_run_single_site_publishes_once():
     assert published == ["sensor.predbat_enphase_2627346_soc_percent"]  # published exactly once, not twice
 
 
+def test_run_startup_login_failure_keeps_startup_backoff():
+    """A failed login at start-up is a failed start-up even with cached sites, so ComponentBase keeps retrying on its start-up backoff.
+
+    Returning True here (cached sites) used to end start-up, after which run() was called every minute: login() logged
+    its cooldown each minute and, once it got in, a site Predbat cannot drive failed every minute with no backoff.
+    """
+    api = MockEnphaseAPI()
+    api.automatic = True
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]  # restored from the cache
+    assert api.eauth_token is None
+    assert run_async(api.run(0, True)) is False, "start-up is not done until a login succeeds"
+    assert api.login_reject_count == 1, api.login_reject_count
+
+
+def test_run_login_failure_after_startup_stays_alive_on_cache():
+    """After start-up, a failed login with cached sites keeps the component alive on its cached data, as before."""
+    api = MockEnphaseAPI()
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]
+    assert run_async(api.run(60, False)) is True
+    api.sites = []
+    assert run_async(api.run(120, False)) is False, "nothing cached: a failure"
+
+
 def test_run_no_battery_returns_false_without_raising():
     """A PV-only site (no controllable battery) must not crash automatic_config - run() returns False."""
     api = MockEnphaseAPI()
@@ -3172,6 +3195,8 @@ def run_enphase_api_tests(my_predbat):
     test_log_api_call_redacts_livestream_credentials()
     test_login_dedupes_sites()
     test_run_single_site_publishes_once()
+    test_run_startup_login_failure_keeps_startup_backoff()
+    test_run_login_failure_after_startup_stays_alive_on_cache()
     test_run_no_battery_returns_false_without_raising()
     test_login_transient_rejection_not_fatal()
     test_login_guard_rails()

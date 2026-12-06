@@ -454,14 +454,16 @@ class EnphaseAPI(ComponentBase):
             self.requests_today = 0
         self.last_midnight_utc = current_midnight
 
-        # Ensure we are logged in (guard rails inside login())
+        # Ensure we are logged in (guard rails inside login()). After start-up a failed login stays alive on
+        # cached sites; during start-up it is a failed start-up, so ComponentBase keeps retrying on its start-up
+        # backoff rather than ending start-up and calling run() every minute.
         if not self.eauth_token:
             if not await self.login():
-                return bool(self.sites)  # stay alive on cached data if we have it
+                return bool(self.sites) and not first
 
         if first or self._needs_refresh("sites", ENPHASE_REFRESH_STATIC):
             if not await self.login():
-                return bool(self.sites)
+                return bool(self.sites) and not first
 
         # Predbat controls a single battery system: operate on one active site (the configured
         # enphase_site_id, else the first discovered). The per-category refresh gates below are
