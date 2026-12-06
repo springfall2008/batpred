@@ -3872,11 +3872,55 @@ function openStream() {
     state.source = source;
 }
 
+// Resolves true when a failed response is the server saying it has no such conversation, as
+// opposed to any other 404 (chat not configured) or failure. Pruning, expiry, a delete from another
+// browser or a fresh install on the same address all leave this page holding an id the server no
+// longer knows - see forgetConversation().
+function isUnknownConversation(response) {
+    if (response.status !== 404) {
+        return Promise.resolve(false);
+    }
+    return response.json().then(
+        function (payload) { return !!payload && payload.error === 'Unknown conversation'; },
+        function () { return false; }
+    );
+}
+
+// Drop the viewed conversation from this page and from localStorage, so the next message starts a
+// new one. Kept, a stale id is restored on every visit and every send to it is refused with a 404 -
+// the message flashes up and is taken straight back down, with nothing on screen to say why. Only
+// acts when id is still the one being viewed, so a late reply for a conversation the user has
+// already left cannot clear the one they are now in.
+function forgetConversation(id) {
+    if (!id || id !== state.conversation) {
+        return;
+    }
+    state.conversation = null;
+    try {
+        localStorage.removeItem('predbatChatConversation');
+    } catch (error) {
+        // Storage unavailable - nothing to clean up.
+    }
+    clearThinkingBubble();
+    updateChatTitle();
+    updateSystemContextToggle();
+    byId('chat-transcript').innerHTML = '';
+    if (state.source) {
+        state.source.close();
+        state.source = null;
+    }
+}
+
 function loadConversationData(id) {
     return fetch('./chat/history?conversation=' + encodeURIComponent(id))
         .then(function (response) {
             if (!response.ok) {
-                throw new Error('history ' + response.status);
+                return isUnknownConversation(response).then(function (unknown) {
+                    if (unknown) {
+                        forgetConversation(id);
+                    }
+                    throw new Error('history ' + response.status);
+                });
             }
             return response.json();
         })
@@ -4143,22 +4187,7 @@ function deleteConversation(id) {
                 return;
             }
             refreshConversations();
-            if (id === state.conversation) {
-                state.conversation = null;
-                try {
-                    localStorage.removeItem('predbatChatConversation');
-                } catch (error) {
-                    // Storage unavailable - nothing to clean up.
-                }
-                clearThinkingBubble();
-                updateChatTitle();
-                updateSystemContextToggle();
-                byId('chat-transcript').innerHTML = '';
-                if (state.source) {
-                    state.source.close();
-                    state.source = null;
-                }
-            }
+            forgetConversation(id);
         })
         .catch(function (error) { console.error('Failed to delete conversation', error); });
 }
@@ -4167,7 +4196,9 @@ function deleteConversation(id) {
 // Composer.
 // ---------------------------------------------------------------------------------------------
 
-function doSend(conversationId, text) {
+// fresh marks a send into a conversation createAndSend() has only just made: an unknown reply to
+// that is not retried, so a server that keeps losing conversations cannot loop create -> send.
+function doSend(conversationId, text, fresh) {
     fetch('./chat/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4181,7 +4212,11 @@ function doSend(conversationId, text) {
                 });
             }
             if (!response.ok) {
-                throw new Error('send ' + response.status);
+                return isUnknownConversation(response).then(function (unknown) {
+                    var error = new Error('send ' + response.status);
+                    error.unknownConversation = unknown;
+                    throw error;
+                });
             }
             return response.json();
         })
@@ -4193,6 +4228,13 @@ function doSend(conversationId, text) {
             if (pendingUserBubble) {
                 pendingUserBubble.remove();
                 pendingUserBubble = null;
+            }
+            if (error && error.unknownConversation && !fresh) {
+                // The conversation is gone from the server, so send the message into a new one
+                // rather than dropping what the user just typed.
+                forgetConversation(conversationId);
+                createAndSend(text);
+                return;
             }
             if (!error || error.message !== 'busy') {
                 console.error('Failed to send message', error);
@@ -4209,7 +4251,7 @@ function createAndSend(text) {
             // with nothing listening, recoverable only through the cursor.
             return selectConversation(payload.id).then(function () {
                 pendingUserBubble = appendBubble('user', text);
-                doSend(payload.id, text);
+                doSend(payload.id, text, true);
                 refreshConversations();
             });
         })
