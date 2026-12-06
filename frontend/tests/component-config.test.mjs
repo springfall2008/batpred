@@ -8,9 +8,9 @@ const source = readFileSync(new URL('../src/utils/componentConfig.ts', import.me
 const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 const module = { exports: {} }
 vm.runInNewContext(output, { module, exports: module.exports, JSON, Number, Array, String, Object, isFinite })
-const { initialFieldState, validateFieldValue, buildConfigSave, isSecretKey } = module.exports
+const { initialFieldState, validateFieldValue, buildConfigSave } = module.exports
 
-const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, default: null, ...extra })
+const arg = (config_key, type, current_value, extra = {}) => ({ config_key, type, current_value, required: false, required_or: false, secret: false, default: null, ...extra })
 
 test('starts each field from its current value', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(initialFieldState(arg('wallbox_username', 'text', 'me@example.com')))), { present: true, text: 'me@example.com', checked: false, items: [] })
@@ -81,11 +81,4 @@ test('clearing a set value deletes it; clearing an unset one does nothing', () =
   const result = buildConfigSave(args, states)
   assert.deepEqual({ ...result.changes }, {})
   assert.deepEqual([...result.deletions], ['a', 'c', 'd'])
-})
-
-test('masks secret-looking keys', () => {
-  assert.equal(isSecretKey('wallbox_password'), true)
-  assert.equal(isSecretKey('ge_cloud_key'), true)
-  assert.equal(isSecretKey('octopus_api_token'), true)
-  assert.equal(isSecretKey('wallbox_username'), false)
 })

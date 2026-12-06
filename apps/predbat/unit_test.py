@@ -203,6 +203,7 @@ from tests.test_web_functions import run_web_functions_tests, run_web_logo_image
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_discovery import run_web_discovery_tests
+from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
 from tests.test_web_history_table import run_web_history_table_tests
 from tests.test_web_charts import run_web_charts_tests
@@ -826,6 +827,7 @@ def main():
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
+        ("web_component_config", run_web_component_config_tests, "Component editor configuration endpoint tests", False),
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
         ("web_logo_image", run_web_logo_image_tests, "Local logo image route tests (issue #4562)", False),
         ("web_dark_mode_preference", run_web_dark_mode_preference_tests, "Dark mode follows OS prefers-color-scheme when unset (issue #4800)", False),

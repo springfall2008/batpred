@@ -3,6 +3,8 @@ export type ComponentConfigArg = {
   config_key: string
   required: boolean
   required_or: boolean
+  /** The registry marks this setting a credential: the editor masks it, and its default is never sent. */
+  secret: boolean
   current_value: unknown
   default: unknown
   type: 'text' | 'boolean' | 'integer' | 'float' | 'string_list' | 'dict'
@@ -43,11 +45,6 @@ function dictText(value: unknown) {
 function listItems(value: unknown) {
   if (Array.isArray(value)) return value.map(String)
   return isSet(value) ? [String(value)] : []
-}
-
-/** Whether a setting holds a credential, so the editor masks its input. */
-export function isSecretKey(configKey: string) {
-  return /password|key|secret|token/i.test(configKey)
 }
 
 /** The editor's starting state for one setting, from its current value. */

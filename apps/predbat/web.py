@@ -7080,10 +7080,6 @@ location.replace(modern ? './ui/' : DESTINATION);
         parts = ["{} {}".format(count, section[:-1] if count == 1 and section.endswith("s") else section) for section, count in counts.items()]
         return ", ".join(parts) if parts else "nothing reported"
 
-    def _discovery_label(self, key):
-        """A field name as a label: underscores become spaces, and the name is otherwise as reported."""
-        return html_module.escape(str(key).replace("_", " "))
-
     def _discovery_chips_html(self, items, off=()):
         """Render values as chips, struck through for any in `off`. Values are escaped."""
         return "".join("<span class='discovery-chip{}'>{}</span>".format(" discovery-chip-off" if item in off else "", html_module.escape(str(item))) for item in items)
@@ -7663,7 +7659,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "current_value": current_value, "default": default, "type": field_type})
+                # A credential's registry default can itself be a credential (ha_key defaults to the
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                secret = bool(arg_info.get("secret"))
+                if secret:
+                    default = None
+
+                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 

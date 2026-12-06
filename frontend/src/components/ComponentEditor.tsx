@@ -7,7 +7,6 @@ import Modal from './Modal'
 import {
   buildConfigSave,
   initialFieldState,
-  isSecretKey,
   validateFieldValue,
   type ComponentConfigArg,
   type ConfigFieldState
@@ -160,9 +159,9 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
     return (
       <div className="config-row">
         <input
-          type={isSecretKey(key) ? 'password' : 'text'}
+          type={arg.secret ? 'password' : 'text'}
           inputMode={arg.type === 'integer' ? 'numeric' : arg.type === 'float' ? 'decimal' : undefined}
-          autoComplete={isSecretKey(key) ? 'new-password' : 'off'}
+          autoComplete={arg.secret ? 'new-password' : 'off'}
           value={state.text}
           placeholder="Enter value…"
           aria-label={key}
@@ -193,7 +192,8 @@ export default function ComponentEditor({ componentId, componentName, onClose, o
           {args.map((arg) => {
             const state = fields[arg.config_key]
             if (!state) return null
-            const hasDefault = arg.default !== null && arg.default !== undefined && arg.default !== ''
+            // The server withholds a secret's default; never print one even if it is sent
+            const hasDefault = !arg.secret && arg.default !== null && arg.default !== undefined && arg.default !== ''
             return (
               <div className="config-field" key={arg.config_key}>
                 <div className="config-label">
