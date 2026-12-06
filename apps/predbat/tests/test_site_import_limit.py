@@ -185,10 +185,61 @@ def run_site_import_limit_unit_tests():
     return failed
 
 
+def run_site_import_limit_config_tests(my_predbat):
+    """site_import_limit read from apps.yaml: a number in W, or an entity in W or kW, and no limit when unset or unavailable."""
+    failed = False
+    ha = my_predbat.ha_interface
+    had_arg = "site_import_limit" in my_predbat.args
+    original_arg = my_predbat.args.get("site_import_limit")
+    sensors = ["sensor.test_site_import_limit_kw", "input_number.test_site_import_limit"]
+    original_sensors = {entity_id: ha.dummy_items.get(entity_id) for entity_id in sensors}
+    try:
+        ha.dummy_items["sensor.test_site_import_limit_kw"] = {"state": 14.5, "unit_of_measurement": "kW"}
+        ha.dummy_items["input_number.test_site_import_limit"] = {"state": 9000, "unit_of_measurement": "W"}
+
+        cases = [
+            ("unset", None, 0),
+            ("number", 17250, 17250),
+            ("kW sensor", "sensor.test_site_import_limit_kw", 14500),
+            ("input_number in W", "input_number.test_site_import_limit", 9000),
+            ("negative", -100, 0),
+        ]
+        for name, value, expect_w in cases:
+            if value is None:
+                my_predbat.args.pop("site_import_limit", None)
+            else:
+                my_predbat.args["site_import_limit"] = value
+            got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
+            failed |= _check("config_" + name, got_w == expect_w, "expected {} W, got {} W".format(expect_w, got_w))
+
+        # The entity is read again every cycle, so a change is picked up on the next read
+        my_predbat.args["site_import_limit"] = "input_number.test_site_import_limit"
+        ha.dummy_items["input_number.test_site_import_limit"] = {"state": 6000, "unit_of_measurement": "W"}
+        got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
+        failed |= _check("config_entity_change", got_w == 6000, "expected the changed 6000 W, got {} W".format(got_w))
+
+        # An unavailable entity means no limit
+        ha.dummy_items["input_number.test_site_import_limit"] = {"state": "unavailable", "unit_of_measurement": "W"}
+        got_w = round(my_predbat.fetch_site_import_limit() * 60000, 3)
+        failed |= _check("config_unavailable", got_w == 0, "expected no limit, got {} W".format(got_w))
+    finally:
+        if had_arg:
+            my_predbat.args["site_import_limit"] = original_arg
+        else:
+            my_predbat.args.pop("site_import_limit", None)
+        for entity_id, item in original_sensors.items():
+            if item is None:
+                ha.dummy_items.pop(entity_id, None)
+            else:
+                ha.dummy_items[entity_id] = item
+    return failed
+
+
 def run_site_import_limit_tests(my_predbat):
     """Site import limit tests (#5490)."""
     print("**** Running site import limit tests ****")
     failed = run_site_import_limit_unit_tests()
+    failed |= run_site_import_limit_config_tests(my_predbat)
     try:
         failed |= run_site_import_limit_car_tests(my_predbat)
     finally:

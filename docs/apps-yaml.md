@@ -1664,6 +1664,17 @@ Example:
   site_import_limit: 14500
 ```
 
+It can also be an entity, such as an `input_number` or a power sensor in W or kW, if you want to change the limit yourself,
+for example lowering it on cold nights when a heat pump takes much of one phase of a 3-phase supply:
+
+```yaml
+  site_import_limit: input_number.site_import_limit
+```
+
+Predbat reads the entity again every cycle, so a change takes effect on the next plan.
+It is one value applied to every slot of the plan, so a lowered limit applies to the whole plan until you raise it again.
+If the entity is unavailable, or not a number, Predbat plans with no limit.
+
 NB: site_import_limit is ONLY used by Predbat to improve the quality of the plan. Predbat does not enforce it: it relies on your inverter's grid import limit,
 your EV charger's load balancing or your own automations to keep the site under the limit.
 Predbat does not throttle the car to make room for the battery - if the car is stopping the battery charging enough, reduce the car's rate with your charger's own controls
