@@ -1465,9 +1465,7 @@ class Prediction(PredictionBatch):
 
             # Site import limit: the battery charges with whatever import is left after the house and car (#5490)
             if site_import_limit > 0 and battery_draw < 0:
-                battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(
-                    battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid
-                )
+                battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid)
 
             # Export limit, clip PV output
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)

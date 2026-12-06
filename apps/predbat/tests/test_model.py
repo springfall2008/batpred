@@ -2348,9 +2348,7 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("site_import_limit_battery", my_predbat, 0, 0, assert_final_metric=import_rate * 12, assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
     failed |= simple_scenario("site_import_limit_house", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 12), assert_final_soc=12, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75)
     failed |= simple_scenario("site_import_limit_house_over", my_predbat, 1.0, 0, assert_final_metric=import_rate * 24, assert_final_soc=0, with_battery=True, charge=20, battery_size=20, site_import_limit=0.5)
-    failed |= simple_scenario(
-        "site_import_limit_car", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 6 + 6), assert_final_soc=6, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75, charge_car=0.25
-    )
+    failed |= simple_scenario("site_import_limit_car", my_predbat, 0.25, 0, assert_final_metric=import_rate * (6 + 6 + 6), assert_final_soc=6, with_battery=True, charge=20, battery_size=20, site_import_limit=0.75, charge_car=0.25)
     failed |= simple_scenario(
         "site_import_limit_car_bypass",
         my_predbat,
