@@ -753,20 +753,31 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         the user's own value, or the counter last bound for every device while one poll omits it - where an unbound
         summed setting would otherwise be cleared and leave Predbat with no load data.
         """
-        skip = ["pv_today", "pv_power"] if self.automatic_ignore_pv else []
+        skip = {"pv_today", "pv_power"} if self.automatic_ignore_pv else set()
         complete = self._counters_every_device_reports()
-        skip.extend(leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf not in complete and leaf not in skip)
-        return {"skip_settings": tuple(skip), "keep_user_settings": ("export_limit",)}
+        skip |= {leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf not in complete}
+        return {"skip_settings": self._skip_order(skip), "keep_user_settings": ("export_limit",)}
 
-    def _refresh_automatic_options(self):
+    @staticmethod
+    def _skip_order(skip):
+        """skip_settings as a tuple in one fixed order (pv_today, pv_power, then the energy counters), so equal sets compare equal."""
+        order = ["pv_today", "pv_power"] + [leaf for leaf in GROWATT_ENERGY_COUNTERS if leaf != "pv_today"]
+        return tuple(setting for setting in order if setting in skip)
+
+    def _refresh_automatic_options(self, before_report=False):
         """Once opted in, send the coordinator new options when they have changed (an energy counter joining or leaving skip_settings).
 
-        Called by run() before refresh_discovery(), so a report that stops binding a counter never reaches the
-        coordinator before the counter is skipped. Coordinator.allow_automatic() replaces the options and runs a pass.
+        run() calls it twice around refresh_discovery(). Before the report (before_report) it only adds skips: a
+        report that stops binding a counter never reaches the coordinator before the counter is skipped. After the
+        report it sends the options as they are, so a skip is removed only once the report that binds the counter
+        again is filed: removed first, Coordinator.allow_automatic() would run a pass on the previous report, which
+        binds the counter for no device, and delete the total in between.
         """
         if self.automatic_options_sent is None:
             return
         options = self._automatic_options()
+        if before_report:
+            options = dict(options, skip_settings=self._skip_order(set(options["skip_settings"]) | set(self.automatic_options_sent["skip_settings"])))
         if options != self.automatic_options_sent:
             if self.allow_automatic_config(**options):
                 self.automatic_options_sent = options
@@ -1797,9 +1808,11 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                 self.log("Warn: Growatt control update failed for {}: {}".format(sn, error))
             await self.publish_schedule_settings_ha(sn)
         await self.publish_data()
-        # Before the report: a counter one device stopped reporting is skipped before the report stops binding it
-        self._refresh_automatic_options()
+        # A counter one device stopped reporting is skipped before the report stops binding it, and one every device
+        # reports again stops being skipped only after the report that binds it is filed
+        self._refresh_automatic_options(before_report=True)
         self.refresh_discovery()
+        self._refresh_automatic_options()
         if first and not live_ok:
             self.log("Warn: Growatt first telemetry poll returned nothing, deferring startup")
             return False

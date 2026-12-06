@@ -3117,19 +3117,30 @@ def test_accept_growatt_user_total_kept_when_a_device_lacks_it():
 
 
 def test_accept_growatt_bound_total_kept_through_a_poll_that_omits_it():
-    """[Growatt] load_today bound for both devices stays bound through a poll where SPH456 omits it, and is no longer skipped once it returns."""
+    """[Growatt] load_today bound for both devices stays bound through a poll where SPH456 omits it, at every step, and is no longer skipped once it returns.
+
+    run() adds a skip before filing the report and removes one only after the report that binds the counter again is
+    filed: removing it first would let the coordinator configure from the previous report, which binds it for no
+    device, and delete the total in between.
+    """
+    from tests.test_discovery_automatic import _checker_warnings
+
     base, client, lines = _growatt_site()
     bound = ["sensor.predbat_growatt_sph123_load_today", "sensor.predbat_growatt_sph456_load_today"]
     assert base.args["load_today"] == bound, base.args.get("load_today")
-    # A poll without batteryList: SPH456's load_today goes missing; run() updates the options before filing the report
+    # A poll without batteryList: SPH456's load_today goes missing, and run() goes through its three steps
     del client.device_energy["SPH456"]["load_today"]
-    client._refresh_automatic_options()
-    client.refresh_discovery()
-    assert base.args.get("load_today") == bound, base.args.get("load_today")
+    for step in (lambda: client._refresh_automatic_options(before_report=True), client.refresh_discovery, client._refresh_automatic_options):
+        step()
+        assert base.args.get("load_today") == bound, base.args.get("load_today")
+    assert "load_today" in client.automatic_options_sent["skip_settings"], client.automatic_options_sent
+    # It comes back: never deleted on the way, and no longer skipped at the end
     client.device_energy["SPH456"]["load_today"] = 3.0
-    client._refresh_automatic_options()
-    client.refresh_discovery()
-    assert base.args.get("load_today") == bound and "load_today" not in client._automatic_options()["skip_settings"], (base.args.get("load_today"), client._automatic_options())
+    for step in (lambda: client._refresh_automatic_options(before_report=True), client.refresh_discovery, client._refresh_automatic_options):
+        step()
+        assert base.args.get("load_today") == bound, base.args.get("load_today")
+    assert "load_today" not in client.automatic_options_sent["skip_settings"], client.automatic_options_sent
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
 
 
 def test_accept_growatt_single_export_limit_two_devices_checker_quiet():
