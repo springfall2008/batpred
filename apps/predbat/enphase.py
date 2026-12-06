@@ -1663,8 +1663,9 @@ class EnphaseAPI(ComponentBase):
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
             if slot in discovered or not isinstance(inverter_type, str) or inverter_type.strip().lower() not in ENPHASE_INVERTER_TYPES:
                 continue
-            # Per-slot settings only: a summed setting's list is compact, not indexed by slot
-            same_site = any(isinstance(value, (list, tuple)) and stem in str(slot_value(value, slot)) for name, value in args.items() if name not in SUMMED_SETTINGS)
+            # Per-slot settings only: a summed setting's list is compact, not indexed by slot. The stem ends at its separator,
+            # so site 4815162's stem is not found in site 48151620's entities
+            same_site = any(isinstance(value, (list, tuple)) and stem + "_" in str(slot_value(value, slot)) for name, value in args.items() if name not in SUMMED_SETTINGS)
             if same_site:
                 line = "Warn: Enphase: inverter slot {} is configured by hand as {} for this same site (its entities name {}) - remove that slot from apps.yaml, or the site is counted and driven twice".format(slot, inverter_type, stem)
             else:
@@ -1711,10 +1712,10 @@ class EnphaseAPI(ComponentBase):
         return warnings
 
     def _discovery_entities(self, site_id):
-        """Every setting automatic_config() binds for the site, as discovery entity descriptors.
+        """Every setting the previous automatic configuration bound for the site (_legacy_bindings()), as discovery entity descriptors.
 
-        Entity ids are built from the same f"{prefix}_enphase_{site_id}" stem automatic_config() uses,
-        so the two cannot drift; tests/test_enphase_api.py checks they agree both ways. Sensors are read
+        Entity ids are built from the same f"{prefix}_enphase_{site_id}" stem _legacy_bindings() uses (the
+        previous automatic configuration), so the two cannot drift; tests/test_enphase_api.py checks they agree both ways. Sensors are read
         (access "r"); the schedule controls, the reserve and the write switch are written ("rw"). The
         schedule selects carry HH:MM:SS, the option format publish_schedule_settings_ha() publishes.
         No descriptor carries invert: publish_data() already emits Predbat's sign conventions.

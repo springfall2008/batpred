@@ -2960,6 +2960,29 @@ def test_accept_enphase_other_cloud_slot_warns_maybe():
     assert len(warned) == 1 and "if it is the same system" in warned[0], lines
 
 
+def test_accept_enphase_other_site_slot_is_not_called_this_site():
+    """[Enphase] A hand-written slot for site 48151620 beside site 4815162 is not "this same site": the stem must end at its separator."""
+    other = "predbat_enphase_{}0".format(DISCOVERY_SITE)
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.{}_battery_schedule_charge_soc".format(other)], "soc_percent": ["sensor.{}_soc_percent".format(other)]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    warned = [line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud")]
+    assert len(warned) == 1 and "if it is the same system" in warned[0], warned
+
+
+def test_enphase_checker_warns_when_the_site_has_no_slot():
+    """A configurable site that discovery gave no slot is one Warn; on standby (another source drives it) it is silent."""
+    base, api, lines = _enphase_site()
+    api.discovery_slot_map = lambda: {}
+    api.discovery_standby = lambda: []
+    warnings = api.check_automatic_config([])
+    assert warnings == ["Warn: Enphase: discovery gave the site no slot, the previous automatic configuration would configure it"], warnings
+    base, api, lines = _enphase_site()
+    api.discovery_slot_map = lambda: {}
+    api.discovery_standby = lambda: [{"device_id": "enphase:" + DISCOVERY_ENVOY}]
+    assert api.check_automatic_config([]) == []
+    assert not [line for line in lines if "gave the site no slot" in line], lines
+
+
 def test_accept_enphase_without_dtg_configures_nothing():
     """[Enphase] A site without DTG is reported but not configured: args stay as apps.yaml gave them."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
@@ -3001,6 +3024,8 @@ def run_enphase_automatic_tests():
     test_accept_enphase_manual_slot_kept()
     test_accept_enphase_hand_written_cloud_slot_warns()
     test_accept_enphase_other_cloud_slot_warns_maybe()
+    test_accept_enphase_other_site_slot_is_not_called_this_site()
+    test_enphase_checker_warns_when_the_site_has_no_slot()
     test_accept_enphase_without_dtg_configures_nothing()
     test_enphase_checker_warns_on_difference()
     test_enphase_checker_never_raises()
