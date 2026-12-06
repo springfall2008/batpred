@@ -212,9 +212,9 @@ class TestSolarAPI:
         """Return a context manager that patches now_utc_exact to use mock_base value"""
         return patch.object(type(self.solar), "now_utc_exact", new_callable=lambda: property(lambda self: self.base.now_utc_exact))
 
-    def set_mock_response(self, url_substring, response, status_code=200):
-        """Set a mock HTTP response for URLs containing the substring"""
-        self.mock_responses[url_substring] = {"data": response, "status_code": status_code}
+    def set_mock_response(self, url_substring, response, status_code=200, json_exception=None):
+        """Set a mock HTTP response for URLs containing the substring; json_exception makes decoding its body raise"""
+        self.mock_responses[url_substring] = {"data": response, "status_code": status_code, "json_exception": json_exception}
 
     def set_mock_ha_state(self, entity_id, value):
         """Set a mock HA state"""
@@ -240,7 +240,7 @@ class TestSolarAPI:
             # Find matching mock response
             for url_substring, mock in self.mock_responses.items():
                 if url_substring in request_url:
-                    mock_response = create_aiohttp_mock_response(status=mock["status_code"], json_data=mock["data"])
+                    mock_response = create_aiohttp_mock_response(status=mock["status_code"], json_data=mock["data"], json_exception=mock.get("json_exception"))
                     # Create mock context manager for the response
                     mock_context = MagicMock()
 
@@ -6856,6 +6856,92 @@ def test_note_stale_forecast_sources(my_predbat):
     return failed
 
 
+def test_cache_get_url_failure_branches_record_source(my_predbat):
+    """
+    Every failure branch of cache_get_url() - an HTTP error status (429 rate limit, 401, 503), a body
+    that will not decode, and a connection error - records the forecast source: as stale when an expired
+    cached copy is served, and as uncached when none is left (past its 7-day expiry), so health_message()
+    still names it (#6551).
+    """
+    print("  - test_cache_get_url_failure_branches_record_source")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        solar = test_api.solar
+        url = "https://api.forecast.solar/estimate/51.5/-0.1/30/0/3.0?time=utc"
+        hash_key = solar.solar_cache_key(url, {})
+        cached_at = datetime(2025, 6, 15, 2, 0, 30, tzinfo=timezone.utc)
+        # (label, mock response args or None for a connection error)
+        branches = [
+            ("HTTP 429", ({"message": "rate limited"}, 429, None)),
+            ("HTTP 401", ({"message": "unauthorised"}, 401, None)),
+            ("HTTP 503", ({}, 503, None)),
+            ("decode error", ({}, 200, ValueError("not JSON"))),
+            ("connection error", None),
+        ]
+
+        def create_mock_session(*args, **kwargs):
+            """Return the test harness's mocked aiohttp session, ignoring the real constructor args."""
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            for label, response in branches:
+                test_api.mock_responses.clear()
+                if response is not None:
+                    data, status, json_exception = response
+                    test_api.set_mock_response("forecast.solar", data, status, json_exception=json_exception)
+
+                # An expired cached copy is served and dated
+                solar.stale_forecast_sources = {}
+                solar.uncached_forecast_sources = []
+                run_async(solar.storage.save("solar", hash_key, {"cached": True}, format="json", expiry=datetime.now(timezone.utc) + timedelta(days=7)))
+                _set_storage_created(solar.storage, "solar", hash_key, cached_at)
+                result = run_async(solar.cache_get_url(url, {}, max_age=60))
+                if result != {"cached": True}:
+                    print(f"ERROR: {label}: expected the stale cached copy, got {result}")
+                    failed = True
+                # The age round-trips through float minutes, so allow a second of drift
+                recorded = solar.stale_forecast_sources.get("Forecast.Solar")
+                if list(solar.stale_forecast_sources) != ["Forecast.Solar"] or recorded is None or abs((recorded - cached_at).total_seconds()) > 1 or solar.uncached_forecast_sources:
+                    print(f"ERROR: {label}: stale fallback not recorded, got {solar.stale_forecast_sources} / {solar.uncached_forecast_sources}")
+                    failed = True
+                if solar.health_message() != "Forecast.Solar forecast not refreshed since Sun 03:00, using cached data":
+                    print(f"ERROR: {label}: unexpected health message {solar.health_message()}")
+                    failed = True
+
+                # No cached copy left - the source is still named
+                solar.stale_forecast_sources = {}
+                solar.uncached_forecast_sources = []
+                run_async(solar.storage.save("solar", hash_key, {"cached": True}, format="json", expiry=datetime.now(timezone.utc) - timedelta(minutes=1)))
+                result = run_async(solar.cache_get_url(url, {}, max_age=60))
+                if result is not None:
+                    print(f"ERROR: {label}: expected no data once the cache has expired, got {result}")
+                    failed = True
+                if solar.stale_forecast_sources or solar.uncached_forecast_sources != ["Forecast.Solar"]:
+                    print(f"ERROR: {label}: uncached failure not recorded, got {solar.stale_forecast_sources} / {solar.uncached_forecast_sources}")
+                    failed = True
+                if solar.health_message() != "Forecast.Solar forecast download failing with no cached copy to use":
+                    print(f"ERROR: {label}: unexpected health message {solar.health_message()}")
+                    failed = True
+
+        # Both kinds at once, and a lookup that is not a forecast is never named
+        solar.stale_forecast_sources = {}
+        solar.uncached_forecast_sources = []
+        solar.note_failed_forecast("Open-Meteo", {"cached": True}, cached_at)
+        solar.note_failed_forecast("Solcast", None, None)
+        solar.note_failed_forecast("Solcast", None, None)
+        solar.note_failed_forecast(None, None, None)
+        expected = "Open-Meteo forecast not refreshed since Sun 03:00, using cached data; Solcast forecast download failing with no cached copy to use"
+        if solar.health_message() != expected:
+            print(f"ERROR: unexpected combined health message {solar.health_message()}")
+            failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
 def test_discovered_sites_append_only_and_deduplicated(my_predbat):
     """
     self.discovered_sites accumulates across repeated site-fetch cycles without duplicating an
@@ -7348,6 +7434,7 @@ def run_solcast_tests(my_predbat):
     failed |= test_fetch_pv_forecast_active_forecast_source_follows_the_fallback_not_the_primary(my_predbat)
     failed |= test_fetch_pv_forecast_stale_cache_is_not_success(my_predbat)
     failed |= test_note_stale_forecast_sources(my_predbat)
+    failed |= test_cache_get_url_failure_branches_record_source(my_predbat)
     failed |= test_discovered_sites_append_only_and_deduplicated(my_predbat)
     failed |= test_refresh_discovery_skips_repeat_calls_when_unchanged(my_predbat)
     failed |= test_refresh_discovery_failure_contained_and_retried(my_predbat)

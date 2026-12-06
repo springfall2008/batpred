@@ -149,6 +149,9 @@ class SolarAPI(ComponentBase):
         # copy was downloaded (UTC, None if unknown). Reset at the start of each fetch; while non-empty
         # the fetch does not count as a success and health_message() names them.
         self.stale_forecast_sources = {}
+        # Forecast sources whose download failed this fetch with no cached copy left to serve (it passed
+        # its 7-day expiry, or was never saved), in first-seen order, so health_message() still names them.
+        self.uncached_forecast_sources = []
         self.forecast_solar_rate_limit_until = None
         self.last_fetched_timestamp = None
         self.forecast_days = 4
@@ -221,17 +224,27 @@ class SolarAPI(ComponentBase):
             # Keep the oldest copy: with several sites or arrays per source, that is the age the plan is running on
             self.stale_forecast_sources[source] = cached_at
 
+    def note_failed_forecast(self, source, stale_data, cached_at):
+        """Record a failed forecast download: as stale when an expired cached copy is being served in its place, otherwise as having no cached copy at all (#6551)."""
+        if stale_data:
+            self.note_stale_forecast(source, cached_at)
+        elif source is not None and source not in self.uncached_forecast_sources:
+            self.uncached_forecast_sources.append(source)
+
     def health_message(self):
-        """Say which forecast source is failing and when the cached copy in use was downloaded, so the run status explains why the Solar API component is unhealthy."""
-        if not self.stale_forecast_sources:
-            return None
-        parts = []
-        for source, cached_at in self.stale_forecast_sources.items():
-            since = ""
-            if cached_at is not None:
-                since = " since {}".format(cached_at.astimezone(self.local_tz).strftime("%a %H:%M"))
-            parts.append("{} forecast not refreshed{}".format(source, since))
-        return "{}, using cached data".format(" and ".join(parts))
+        """Say which forecast source is failing and when the cached copy in use was downloaded, or that none is left, so the run status explains why the Solar API component is unhealthy."""
+        messages = []
+        if self.stale_forecast_sources:
+            parts = []
+            for source, cached_at in self.stale_forecast_sources.items():
+                since = ""
+                if cached_at is not None:
+                    since = " since {}".format(cached_at.astimezone(self.local_tz).strftime("%a %H:%M"))
+                parts.append("{} forecast not refreshed{}".format(source, since))
+            messages.append("{}, using cached data".format(" and ".join(parts)))
+        if self.uncached_forecast_sources:
+            messages.append("{} forecast download failing with no cached copy to use".format(" and ".join(self.uncached_forecast_sources)))
+        return "; ".join(messages) if messages else None
 
     async def cache_get_url(self, url, params, max_age=8 * 60):
         # Check if this is a Solcast API call for metrics tracking
@@ -296,8 +309,7 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "server_error")
-                        if stale_data:
-                            self.note_stale_forecast(forecast_source, stale_cached_at)
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         return stale_data
 
                     try:
@@ -322,9 +334,9 @@ class SolarAPI(ComponentBase):
                         if is_open_meteo_api:
                             self.open_meteo_failures_total += 1
                             record_api_call("open_meteo", False, "decode_error")
+                        self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
                         if stale_data:
                             self.log("Warn: SolarAPI: Error downloading data from URL {}, using stale cached data".format(url))
-                            self.note_stale_forecast(forecast_source, stale_cached_at)
                             return stale_data
                         else:
                             self.log("Warn: SolarAPI: Error downloading data from URL {}, no cached data".format(url))
@@ -341,8 +353,7 @@ class SolarAPI(ComponentBase):
             if is_open_meteo_api:
                 self.open_meteo_failures_total += 1
                 record_api_call("open_meteo", False, "connection_error")
-            if stale_data:
-                self.note_stale_forecast(forecast_source, stale_cached_at)
+            self.note_failed_forecast(forecast_source, stale_data, stale_cached_at)
             return stale_data
 
         # Store data in cache with 7-day expiry
@@ -2008,6 +2019,7 @@ class SolarAPI(ComponentBase):
         using_ha_data = False
         # Filled by cache_get_url() for every download this call that fell back to an expired cache
         self.stale_forecast_sources = {}
+        self.uncached_forecast_sources = []
 
         if self.forecast_solar and self.forecast_solar_open_meteo_first:
             self.log("SolarAPI: Obtaining solar forecast from Open-Meteo API (primary, Forecast Solar fallback)")
