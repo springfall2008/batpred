@@ -2730,7 +2730,7 @@ You can optionally set **end_time** instead of **duration**:
 
 If both are set, **end_time** sets the window and **duration** is ignored. A `load_forecast_delta_api` command that sends only one of them replaces the other one from `apps.yaml`.
 
-You can optionally set **weighting** to change the load profile across the duration. A `*` means normal weight `1.0`; if fewer weights are supplied than slots, the final weight is repeated. With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy.
+You can optionally set **weighting** to change the load profile across the duration. A `*` means normal weight `1.0`; if fewer weights are supplied than slots, the final weight is repeated. With **energy**, weighting redistributes the total energy without changing the total. With **slot_energy**, weighting multiplies the per-slot energy. The weights can be written as a string, as below, or as a YAML list such as `[2, 2, "*"]`.
 
 ```yaml
   house_load_additional_forecast:
@@ -2756,9 +2756,9 @@ Using total **energy** with weighting:
 
 With a 30-minute plan interval this redistributes 1.2kWh as 0.4kWh, 0.4kWh, 0.2kWh, and 0.2kWh.
 
-These entries describe fixed future demand; Predbat does not choose their start time. YAML entries need a **start_time**. An API request may omit it to use the plan slot at which the request is received.
+These entries describe fixed future demand; Predbat does not choose their start time. YAML entries need a **start_time** and repeat every day, so a load is added on each day the plan covers. An API request may omit it to use the plan slot at which the request is received.
 
-Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with a **target_times** attribute showing the generated slots. Attributes include **enabled**, **energy**, **slot_energy**, **load_mode**, **plan_interval_minutes**, **slots**, **total_energy**, **source**, **auto_expire**, **expires_at**, **requested_start**, and **requested_end**.
+Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with a **target_times** attribute showing the generated slots, across every day the plan covers, and **total_energy** their sum. Attributes include **enabled**, **energy**, **slot_energy**, **load_mode**, **plan_interval_minutes**, **slots**, **total_energy**, **source**, **auto_expire**, **expires_at**, **requested_start**, and **requested_end**.
 
 Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes them after their finish time. YAML entries are static load injections and do not get delete buttons; remove or edit them in `apps.yaml` instead.
 

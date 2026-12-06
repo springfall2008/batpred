@@ -103,6 +103,9 @@ class AdditionalLoad:
         """
         Return a weighting as given when it is a literal list of numbers, otherwise resolve it as an entity.
         """
+        if isinstance(weighting, (list, tuple)):
+            # A YAML list such as [2, 2, "*"] is the same as the string "2,2,*"
+            return ",".join(str(weight).strip() for weight in weighting)
         if isinstance(weighting, str):
             tokens = [token.strip() for token in weighting.replace("|", ",").split(",")]
             try:
@@ -422,7 +425,12 @@ class AdditionalLoad:
             self.log("Warn: Bad load_forecast_delta_api command {}, expected name?start_time=...&duration=...".format(value))
             return None
         name, args = self.additional_load_command_args(value)
-        previous_args = next((stored_args for stored_name, stored_args in self.additional_load_api_commands() if self.additional_load_names_match(stored_name, name)), None)
+        previous = next(((stored_name, stored_args) for stored_name, stored_args in self.additional_load_api_commands() if self.additional_load_names_match(stored_name, name)), None)
+        previous_args = previous[1] if previous else None
+        if previous and str(previous[0]) != str(name):
+            # api_select_update() replaces only a command with exactly the same name, so drop one that differs only in
+            # case or punctuation; left in place it would win the safe-name check and the new command would be ignored
+            self.remove_additional_load_api_commands([name])
         # api_select_update() keeps one command per name, so this replaces any earlier one
         return self.additional_load_build_api_command(name, self.additional_load_anchor_command(name, args, previous_args))
 
@@ -524,8 +532,29 @@ class AdditionalLoad:
         """
         Rebuild and publish the named additional load forecasts, once per update cycle.
         """
-        self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
+        load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
+        self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
         self.publish_additional_load_forecasts()
+
+    def additional_load_keep_elapsed(self, load_adjust):
+        """
+        Return load_adjust with the minutes of today that have passed carried over from the last rebuild.
+
+        The forecast only covers slots that have not ended, but today's predicted and adjusted load totals
+        (load_today_comparison) cover the whole day, so named loads that have run, including one-shot API loads that
+        have since expired, are remembered until midnight. The plan starts at minutes_now and never reads them.
+        """
+        midnight_utc, _ = self.additional_load_time_origin()
+        day = midnight_utc.isoformat()
+        minutes_now_slot = self.additional_load_now_slot()
+        previous = getattr(self, "house_load_additional_forecast_today", None) or {}
+        combined = dict(load_adjust)
+        if previous.get("day") == day:
+            for minute, energy in previous.get("adjust", {}).items():
+                if minute < minutes_now_slot and minute not in combined:
+                    combined[minute] = energy
+        self.house_load_additional_forecast_today = {"day": day, "adjust": combined}
+        return combined
 
     def get_additional_load_forecast_config(self):
         """
@@ -630,28 +659,34 @@ class AdditionalLoad:
             if not enabled or start_minutes is None or (energy_total is None and slot_energy == 0) or (energy_total == 0) or duration == 0 or end_minutes is None:
                 continue
 
+            # A YAML load repeats daily, so it is added on every day the plan reaches; an API load runs once
+            occurrence_starts = [start_minutes]
+            while source == "yaml" and occurrence_starts[-1] + 24 * 60 - minutes_now_slot < self.forecast_minutes:
+                occurrence_starts.append(occurrence_starts[-1] + 24 * 60)
             total_energy = 0.0
-            for period in range(periods):
-                slot_start = start_minutes + period * plan_interval
-                slot_end = min(slot_start + plan_interval, end_minutes)
-                slot_minutes = slot_end - slot_start
-                if slot_minutes <= 0:
-                    continue
-                energy, adjustment_energy = self.additional_load_slot_energies(energy_total, slot_energy, weights, weight_total, period, slot_minutes, plan_interval)
-                if slot_end <= minutes_now_slot:
-                    continue
-                if (slot_start - minutes_now_slot) >= self.forecast_minutes:
-                    continue
-                total_energy += energy
-                for minute in range(slot_start, slot_end):
-                    load_adjust[minute] = dp4(load_adjust.get(minute, 0.0) + adjustment_energy)
-                forecast["target_times"].append(
-                    {
-                        "start": self.additional_load_minutes_to_iso(slot_start),
-                        "end": self.additional_load_minutes_to_iso(slot_end),
-                        "energy": energy,
-                    }
-                )
+            for occurrence_start in occurrence_starts:
+                occurrence_end = occurrence_start + (end_minutes - start_minutes)
+                for period in range(periods):
+                    slot_start = occurrence_start + period * plan_interval
+                    slot_end = min(slot_start + plan_interval, occurrence_end)
+                    slot_minutes = slot_end - slot_start
+                    if slot_minutes <= 0:
+                        continue
+                    energy, adjustment_energy = self.additional_load_slot_energies(energy_total, slot_energy, weights, weight_total, period, slot_minutes, plan_interval)
+                    if slot_end <= minutes_now_slot:
+                        continue
+                    if (slot_start - minutes_now_slot) >= self.forecast_minutes:
+                        continue
+                    total_energy += energy
+                    for minute in range(slot_start, slot_end):
+                        load_adjust[minute] = dp4(load_adjust.get(minute, 0.0) + adjustment_energy)
+                    forecast["target_times"].append(
+                        {
+                            "start": self.additional_load_minutes_to_iso(slot_start),
+                            "end": self.additional_load_minutes_to_iso(slot_end),
+                            "energy": energy,
+                        }
+                    )
             forecast["slots"] = len(forecast["target_times"])
             forecast["total_energy"] = dp4(total_energy)
             forecast["state"] = "on" if forecast["target_times"] else "off"
@@ -757,9 +792,15 @@ class AdditionalLoad:
             if not target_times or total_energy <= 0:
                 continue
             start = target_times[0].get("start")
-            end = target_times[-1].get("end")
-            if not start or not end:
+            if not start:
                 continue
+            # A daily load can be planned on more than one day: describe the next run only
+            next_day = datetime.fromisoformat(start) + timedelta(days=1)
+            next_run = [slot for slot in target_times if slot.get("start") and datetime.fromisoformat(slot["start"]) < next_day]
+            end = next_run[-1].get("end")
+            if not end:
+                continue
+            total_energy = sum(slot.get("energy", 0.0) for slot in next_run)
             text = "{} from {} to {} using {:.2f} kWh is planned".format(name, self.additional_load_plan_time(start), self.additional_load_plan_time(end), dp2(total_energy))
             planned_loads.append(
                 {

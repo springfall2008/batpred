@@ -3202,6 +3202,7 @@ class Output:
         load_actual_stamp = {}
         load_predict_data = {}
         additional_predict_data = {}
+        additional_total_now = 0.0
         total_forecast_value_pred = 0
         total_forecast_value_pred_now = 0
 
@@ -3259,7 +3260,8 @@ class Output:
 
             # Named loads (house_load_additional_forecast) go on top unscaled, as add_additional_load_to_step_data()
             # adds them to the plan after load_scaling and the in-day adjustment. They count towards the predicted
-            # and adjusted totals only, not the divergence ratio below, which compares against the raw model.
+            # and adjusted totals; the divergence ratio below takes those that have run out of the actual load, so it
+            # compares like with like against the raw model.
             additional_value_pred = 0.0
             if self.house_load_additional_forecast_adjust:
                 for offset in range(step):
@@ -3312,6 +3314,7 @@ class Output:
                 car_total_actual += car_value_actual
                 actual_total_today += load_value_today
                 total_forecast_value_pred_now += forecast_value_pred
+                additional_total_now += additional_value_pred
             else:
                 actual_total_today += load_value_pred
 
@@ -3360,9 +3363,12 @@ class Output:
 
         difference = 1.0
         # Three hours of today's data, counted in real minutes since the day began (GH#5760)
-        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_today > 0.0:
+        # Named loads that have run are in the actual load but not in the model it is compared with, so they are
+        # taken out first: otherwise each one would scale up the rest of the day's forecast as well as being added to it
+        actual_total_model = actual_total_today - additional_total_now
+        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_model > 0.0:
             # Make a ratio only if we have enough data to consider the outcome
-            difference = 1.0 + ((actual_total_today - load_total_pred) / actual_total_today)
+            difference = 1.0 + ((actual_total_model - load_total_pred) / actual_total_model)
 
         # Calculate blending weight for yesterday vs today adjustment: 100% yesterday for the first 3 hours,
         # then a linear blend across the day. Shared with step_data_history(), which carries the adjustment

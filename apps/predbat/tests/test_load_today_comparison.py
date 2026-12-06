@@ -474,6 +474,76 @@ def _test_named_additional_load_in_predicted(my_predbat, failed):
     return failed
 
 
+def _test_named_load_that_ran_does_not_move_divergence(my_predbat, failed):
+    """
+    A named load that has run today is in the actual load but not in the model it is compared with. The divergence
+    ratio takes it out, so a named load does not also scale up the rest of the day's forecast.
+    """
+    print("  test: a named load that has run does not change the in-day divergence")
+
+    names = ["car_charging_hold", "car_charging_energy", "iboost_energy_subtract", "iboost_energy_today", "base_load", "load_forecast_only", "days_previous", "days_previous_weight", "load_minutes_age"]
+    names += ["load_scaling", "load_scaling_dynamic", "manual_load_adjust", "house_load_additional_forecast_adjust", "now_utc", "midnight_utc", "minutes_now", "calculate_inday_adjustment", "plan_interval_minutes"]
+    saved = {name: getattr(my_predbat, name) for name in names}
+
+    try:
+        my_predbat.car_charging_hold = False
+        my_predbat.car_charging_energy = None
+        my_predbat.iboost_energy_subtract = False
+        my_predbat.iboost_energy_today = None
+        my_predbat.base_load = 0.0
+        my_predbat.load_forecast_only = False
+        my_predbat.days_previous = [1]
+        my_predbat.days_previous_weight = [1.0]
+        my_predbat.load_minutes_age = 1
+        my_predbat.load_scaling = 1.0
+        my_predbat.load_scaling_dynamic = {}
+        my_predbat.manual_load_adjust = {}
+        my_predbat.calculate_inday_adjustment = True
+        my_predbat.plan_interval_minutes = 30
+
+        midnight_utc = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+        minutes_now = 780  # 13:00
+        my_predbat.midnight_utc = midnight_utc
+        my_predbat.now_utc = midnight_utc + timedelta(minutes=minutes_now)
+        my_predbat.minutes_now = minutes_now
+
+        # Today's history has a 2 kWh named load over 09:00-11:00 (120-239 minutes before 13:00) on top of a flat 0.02 kWh/minute
+        size = 3000
+        data = {size - 1: 0.0}
+        for i in range(size - 2, -1, -1):
+            data[i] = data[i + 1] + 0.02 + (2.0 / 120 if 120 <= i < 240 else 0.0)
+        load_minutes = MinuteArray(data, size)
+        import_minutes = build_cumulative(0.0, size)
+
+        def factor(adjust):
+            """Run the comparison with the given named-load adjustment and return the divergence."""
+            my_predbat.house_load_additional_forecast_adjust = adjust
+            my_predbat.load_today_comparison(load_minutes, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+            return my_predbat.dashboard_values[my_predbat.prefix + ".load_inday_adjustment"]["state"]
+
+        unexplained = factor({})
+        # The same 2 kWh as a named load: 0.5 kWh per 30-minute plan slot for each minute of 09:00-11:00
+        explained = factor({minute: 0.5 for minute in range(9 * 60, 11 * 60)})
+        baseline_data = build_cumulative(0.02, size)
+        my_predbat.house_load_additional_forecast_adjust = {}
+        my_predbat.load_today_comparison(baseline_data, {}, {}, import_minutes, minutes_now=minutes_now, step=5, save=True)
+        baseline = my_predbat.dashboard_values[my_predbat.prefix + ".load_inday_adjustment"]["state"]
+
+        if not unexplained > baseline:
+            print("  ERROR: unexplained extra load should raise the in-day factor ({} vs baseline {})".format(unexplained, baseline))
+            failed = True
+        if abs(explained - baseline) > 0.5:
+            print("  ERROR: a named load that ran should leave the in-day factor at the baseline {}, got {} (unexplained {})".format(baseline, explained, unexplained))
+            failed = True
+        if not failed:
+            print("  PASS: in-day factor {} with the named load, {} without it, baseline {}".format(explained, unexplained, baseline))
+    finally:
+        for key, value in saved.items():
+            setattr(my_predbat, key, value)
+
+    return failed
+
+
 def _test_predicted_today_stable_across_the_day(my_predbat, failed):
     """
     Follow-up regression test for issue #4496: load_energy_predicted's state/"today" total
@@ -708,6 +778,7 @@ def test_load_today_comparison(my_predbat):
     failed = _test_load_scaling_applied_to_predicted(my_predbat, failed) or failed
     failed = _test_load_scaling_dynamic_and_manual_adjust_applied_to_predicted(my_predbat, failed) or failed
     failed = _test_named_additional_load_in_predicted(my_predbat, failed) or failed
+    failed = _test_named_load_that_ran_does_not_move_divergence(my_predbat, failed) or failed
     failed = _test_predicted_today_stable_across_the_day(my_predbat, failed) or failed
     failed = _test_yesterday_factor_read_at_yesterday_end_on_clock_change(my_predbat, failed) or failed
     failed = _test_clock_change_day_edges(my_predbat, failed) or failed

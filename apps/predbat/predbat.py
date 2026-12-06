@@ -406,6 +406,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.manual_load_adjust = {}
         self.house_load_additional_forecast_adjust = {}
         self.house_load_additional_forecasts = {}
+        self.house_load_additional_forecast_today = {}
         self.config_index = {}
         self.dashboard_index = []
         self.dashboard_index_app = {}

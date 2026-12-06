@@ -27,6 +27,7 @@ def configure_additional_load_test(my_predbat):
     my_predbat.house_load_additional_forecast_entities = set()
     my_predbat.house_load_additional_forecasts = {}
     my_predbat.house_load_additional_forecast_adjust = {}
+    my_predbat.house_load_additional_forecast_today = {}
     if "load_forecast_delta_api" in my_predbat.config_index:
         my_predbat.config_index["load_forecast_delta_api"]["value"] = "off"
 
@@ -577,7 +578,7 @@ def test_additional_load_window_crosses_midnight(my_predbat):
     set_additional_load_test_clock(my_predbat, 30)
     load_adjust, _ = my_predbat.fetch_additional_load_forecast()
     failed |= check_slot(load_adjust, 30, 0.5, "YAML running remainder after midnight")
-    failed |= check_slot(load_adjust, 1380, 0.0, "YAML not re-planned for tonight while running")
+    failed |= check_slot(load_adjust, 1380, 0.5, "YAML repeats daily, so tonight's run is planned too")
     my_predbat.args["house_load_additional_forecast"] = []
 
     # One-shot API load with an explicit start, sent before midnight
@@ -705,6 +706,102 @@ def test_additional_load_bad_command_rejected(my_predbat):
     return failed
 
 
+def test_additional_load_yaml_repeats_daily(my_predbat):
+    """Test a YAML load is planned on every day the plan covers, not just the next occurrence."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.forecast_minutes = 48 * 60
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "dishwasher", "start_time": "20:00", "duration": 2.0, "energy": 1.2}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    forecast = forecasts.get("dishwasher", {})
+    for minute in [20 * 60, 44 * 60]:
+        failed |= check_slot(load_adjust, minute, 0.3, "daily repeat at 10:00")
+    if forecast.get("slots") != 8 or forecast.get("total_energy") != 2.4 or forecast.get("requested_start") != my_predbat.additional_load_minutes_to_iso(20 * 60):
+        print("ERROR: Two days of a daily load should give 8 slots and 2.4kWh from tonight, got {} slots {}kWh from {}".format(forecast.get("slots"), forecast.get("total_energy"), forecast.get("requested_start")))
+        failed = 1
+    my_predbat.house_load_additional_forecasts = forecasts
+    text = my_predbat.get_additional_load_text()
+    if "dishwasher from 20:00 to 22:00 using 1.20 kWh is planned" not in text:
+        print("ERROR: The text plan should describe the next run only, got {}".format(text))
+        failed = 1
+    # After tonight's run the plan reaches 22:30 two days on, so tomorrow's and the next day's runs are planned
+    set_additional_load_test_clock(my_predbat, 22 * 60 + 30)
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    failed |= check_slot(load_adjust, 20 * 60, 0.0, "tonight's run has ended")
+    failed |= check_slot(load_adjust, 44 * 60, 0.3, "tomorrow's run")
+    failed |= check_slot(load_adjust, 68 * 60, 0.3, "the next day's run")
+    if any(minute >= 22 * 60 + 30 + 48 * 60 for minute in load_adjust):
+        print("ERROR: Nothing should be planned beyond the 48-hour horizon")
+        failed = 1
+    my_predbat.house_load_additional_forecasts = {}
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    my_predbat.forecast_minutes = 24 * 60
+    return failed
+
+
+def test_additional_load_weighting_list(my_predbat):
+    """Test a weighting written as a YAML list is the same as the comma-separated string."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "heating", "start_time": "20:00", "duration": 2.0, "slot_energy": 0.5, "weighting": [2, 2, "*"]}]
+    load_adjust, _ = my_predbat.fetch_additional_load_forecast()
+    for minute, expected in [(1200, 1.0), (1230, 1.0), (1260, 0.5), (1290, 0.5)]:
+        failed |= check_slot(load_adjust, minute, expected, "list weighting")
+    return failed
+
+
+def test_additional_load_case_variant_resend(my_predbat):
+    """Test re-sending a load under a name differing only in case replaces it rather than being ignored."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.api_select("load_forecast_delta_api", "Dishwasher?start_time=20:00&duration=2&energy=1.2")
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time=21:00&duration=1&energy=3")
+    stored = my_predbat.api_select_update("load_forecast_delta_api")
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if len(stored) != 1 or not stored[0].startswith("dishwasher?"):
+        print("ERROR: The case-variant re-send should replace the stored command, got {}".format(stored))
+        failed = 1
+    if set(forecasts) != {"dishwasher"}:
+        print("ERROR: Only the re-sent load should be forecast, got {}".format(sorted(forecasts)))
+        failed = 1
+    failed |= check_slot(load_adjust, 20 * 60, 0.0, "old window dropped")
+    failed |= check_slot(load_adjust, 21 * 60, 1.5, "new window planned")
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    return failed
+
+
+def test_additional_load_keeps_elapsed_today(my_predbat):
+    """Test today's elapsed named-load minutes are kept for the day totals, including after a one-shot load expires."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    base_midnight = my_predbat.midnight_utc
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.api_select("load_forecast_delta_api", "heater?duration=1&energy=1")
+    my_predbat.rebuild_additional_load_forecasts()
+    set_additional_load_test_clock(my_predbat, 10 * 60 + 30)
+    my_predbat.rebuild_additional_load_forecasts()
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 10 * 60, 0.5, "elapsed slot kept")
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 10 * 60 + 30, 0.5, "running slot")
+    set_additional_load_test_clock(my_predbat, 11 * 60)
+    my_predbat.rebuild_additional_load_forecasts()
+    if "heater" in my_predbat.house_load_additional_forecasts or my_predbat.api_select_update("load_forecast_delta_api"):
+        print("ERROR: The load should have expired at 11:00")
+        failed = 1
+    for minute in [10 * 60, 10 * 60 + 30]:
+        failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, minute, 0.5, "expired load kept for today")
+    # The next day starts afresh
+    my_predbat.midnight_utc = base_midnight + timedelta(days=1)
+    set_additional_load_test_clock(my_predbat, 11 * 60)
+    my_predbat.rebuild_additional_load_forecasts()
+    if my_predbat.house_load_additional_forecast_adjust:
+        print("ERROR: Yesterday's loads should be dropped at midnight, got {}".format(my_predbat.house_load_additional_forecast_adjust))
+        failed = 1
+    my_predbat.midnight_utc = base_midnight
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+    return failed
+
+
 def test_additional_load_textual_plan_summary(my_predbat):
     """Test textual plans include confirmed fixed loads and omit empty profiles."""
     configure_additional_load_test(my_predbat)
@@ -755,6 +852,10 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_resend_keeps_frozen_start,
         test_additional_load_legacy_command_is_anchored,
         test_additional_load_bad_command_rejected,
+        test_additional_load_yaml_repeats_daily,
+        test_additional_load_weighting_list,
+        test_additional_load_case_variant_resend,
+        test_additional_load_keeps_elapsed_today,
         test_additional_load_textual_plan_summary,
     ]:
         failed |= test(my_predbat)
