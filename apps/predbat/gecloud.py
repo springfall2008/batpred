@@ -94,6 +94,10 @@ DEVICE_INFO_REFRESH_SECONDS = 24 * 60 * 60
 # from the account is picked up without a restart (#5294). Must be a multiple of 60, as run() is only
 # called once a minute; a cycle that finds a change polls and reads settings whatever else is due.
 DEVICE_REFRESH_SECONDS = 60 * 60
+# How long an inverter's GivEnergy status must stay at Error before the component reports unhealthy. An inverter
+# in Error can stop charging and discharging altogether, and without this Predbat keeps planning with a clean status
+# while the house runs from the grid; the delay keeps a brief fault that clears itself out of the run status.
+INVERTER_ERROR_UNHEALTHY_AFTER_SECONDS = 30 * 60
 
 # An inverter under EMS control is expected to leave its own slot 1 windows spanning the whole day so
 # that they never override a command from the EMS (see #3781). Anything else is reported.
@@ -967,6 +971,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # Battery inverters already reported as overriding the EMS, so a standing misconfiguration
         # raises the Predbat status once rather than on every settings refresh
         self.ems_slot_warned = set()
+        # {device: when its GivEnergy status was first seen at Error}, cleared once the status leaves Error
+        self.inverter_error_since = {}
         # (device, key) registers whose option validation text could not be parsed, so the warning is logged once
         self.validation_parse_warned = set()
         # Hybrid model names whose inverter rating could not be parsed, so the fallback warning is logged once
@@ -1815,6 +1821,33 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         if device not in self.ems_slot_warned and getattr(self.base, "record_status", None):
             self.base.record_status("Warn: GE Cloud: " + message, had_errors=True)
         self.ems_slot_warned.add(device)
+
+    def track_inverter_error(self, device, status):
+        """Note when a device's GivEnergy status (system-data/latest) is first seen at Error, and forget it once it leaves Error."""
+        state = status.get("status") if isinstance(status, dict) else None
+        if isinstance(state, str) and state.strip().lower() == "error":
+            if device not in self.inverter_error_since:
+                self.inverter_error_since[device] = self.now_utc_exact
+                self.log("GECloud: Warn: Inverter {} reports status Error, it may not charge or discharge until the fault clears".format(device))
+        elif device in self.inverter_error_since:
+            self.inverter_error_since.pop(device)
+            self.log("GECloud: Inverter {} no longer reports status Error".format(device))
+
+    def inverter_errors(self):
+        """Return {device: since} for the polled devices whose status has been Error for INVERTER_ERROR_UNHEALTHY_AFTER_SECONDS or more."""
+        now = self.now_utc_exact
+        return {device: since for device, since in self.inverter_error_since.items() if device in self.device_list and (now - since).total_seconds() >= INVERTER_ERROR_UNHEALTHY_AFTER_SECONDS}
+
+    def is_alive(self):
+        """Report unhealthy while an inverter has been in Error for a while, so the run status shows it rather than a clean plan."""
+        return super().is_alive() and not self.inverter_errors()
+
+    def health_message(self):
+        """Name the inverters GivEnergy reports in Error, so the run status says more than 'component errors: GivEnergy Cloud'."""
+        errors = self.inverter_errors()
+        if not errors:
+            return None
+        return "; ".join("inverter {} has reported Error since {} UTC, check the inverter".format(device.upper(), since.astimezone(timezone.utc).strftime("%H:%M")) for device, since in sorted(errors.items()))
 
     @writes
     async def enable_default_options(self, device, registers):
@@ -3140,7 +3173,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
 
         # Every store rather than just the devices polled until now, so entries that never were polled
         # (settings restored from the storage cache for hardware that has since gone) are dropped too
-        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings)
+        stores = (self.status, self.meter, self.info, self.settings, self.pending_writes, self.register_list, self.unconfirmed_settings, self.inverter_error_since)
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:
                 store.pop(device, None)
@@ -3278,6 +3311,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             inverter_auth_denied = False
             for device in self.device_list:
                 self.status[device] = await self.async_get_inverter_status(device, self.status.get(device, {}))
+                self.track_inverter_error(device, self.status[device])
                 # Capture auth state from the core inverter status call (before EVC/other endpoints
                 # below can toggle the shared flag), so the status we surface reflects the inverter
                 # data path that actually drives optimisation.

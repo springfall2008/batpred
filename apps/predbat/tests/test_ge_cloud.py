@@ -103,6 +103,7 @@ class MockGECloudDirect(GECloudDirect):
         self.ems_slot_warned = set()
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
+        self.inverter_error_since = {}
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
         self.device_hold = {}
@@ -304,6 +305,7 @@ def test_ge_cloud(my_predbat=None):
         ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
         ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
+        ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
         ("api_json_error", _test_async_get_inverter_data_json_error, "API JSON error handling"),
@@ -948,6 +950,88 @@ def _test_run_auth_denied_status_mode_aware(my_predbat):
             elif message != key_wording:
                 print("ERROR: API key mode should keep its existing wording, got {}".format(message))
                 return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_reports_inverter_error(my_predbat):
+    """An inverter whose GivEnergy status stays at Error makes the component unhealthy, so the run status names it.
+
+    The status comes from system-data/latest on each poll cycle. A battery that has stopped charging and
+    discharging otherwise leaves Predbat planning as normal with a clean status. A short Error is not
+    reported, a device no longer polled is not reported, and recovery clears it.
+    """
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        ge_cloud.api_started = True
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.evc_device_list = []
+        ge_cloud.pending_writes = {"inv001": [], "inv002": []}
+
+        async def benign(*args, **kwargs):
+            return {}
+
+        current = {"status": "Error"}
+
+        async def status(device, previous):
+            return dict(current)
+
+        ge_cloud.async_get_inverter_status = status
+        ge_cloud.publish_status = benign
+        ge_cloud.async_get_inverter_meter = benign
+        ge_cloud.publish_meter = benign
+        ge_cloud.async_get_device_info = benign
+        ge_cloud.publish_info = benign
+        ge_cloud.async_get_account = benign
+        ge_cloud.async_get_inverter_settings = benign
+
+        start = ge_cloud._now_utc_exact
+        await ge_cloud.run(seconds=300, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: an Error status just seen should not yet be reported, got alive={} message={}".format(ge_cloud.is_alive(), ge_cloud.health_message()))
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=29)
+        await ge_cloud.run(seconds=600, first=False)
+        if not ge_cloud.is_alive():
+            print("ERROR: an Error status under 30 minutes old should not be reported")
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=31)
+        await ge_cloud.run(seconds=900, first=False)
+        message = ge_cloud.health_message() or ""
+        if ge_cloud.is_alive():
+            print("ERROR: an inverter reporting Error for over 30 minutes should make the component unhealthy")
+            return 1
+        if "INV001" not in message or "Error" not in message or start.strftime("%H:%M") not in message:
+            print("ERROR: the health message should name the inverter, the Error status and when it started, got {}".format(message))
+            return 1
+
+        # A device that is no longer polled is not reported, even though its last status was Error
+        ge_cloud.device_list = ["inv002"]
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=1200, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a device no longer polled should not be reported, got {}".format(ge_cloud.health_message()))
+            return 1
+
+        # Compared without case, and recovery clears it
+        ge_cloud.device_list = ["inv001"]
+        current = {"status": "ERROR"}
+        await ge_cloud.run(seconds=1500, first=False)
+        ge_cloud._now_utc_exact = start + timedelta(minutes=70)
+        await ge_cloud.run(seconds=1800, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an ERROR status should be reported like Error")
+            return 1
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=2100, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a Normal status should clear the report, got {}".format(ge_cloud.health_message()))
+            return 1
         return 0
 
     return run_async(test())
