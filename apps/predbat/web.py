@@ -591,7 +591,7 @@ class WebInterface(ComponentBase):
 
         # Plugin registration system
         self.registered_endpoints = []
-        self.registered_pages = []
+        self.registered_pages = {}
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
@@ -653,16 +653,16 @@ class WebInterface(ComponentBase):
             raise ValueError("Plugin pages cannot use API endpoints")
         if not callable(handler):
             raise ValueError("Plugin page handler must be callable")
-        if not isinstance(page_id, str) or not page_id or any(page["id"] == page_id for page in self.registered_pages):
+        if not isinstance(page_id, str) or not page_id or page_id in self.registered_pages:
             raise ValueError("Plugin page IDs must be unique")
-        if any(page["path"] == path for page in self.registered_pages):
+        if any(page["path"] == path for page in self.registered_pages.values()):
             raise ValueError("Plugin page paths must be unique")
         if any(endpoint["path"] == path for endpoint in self.registered_endpoints):
             raise ValueError("Plugin page paths must not also be registered as standalone endpoints")
         if icon is not None and (not isinstance(icon, str) or not icon or not icon.replace("-", "").isalnum()):
             raise ValueError("Plugin page icons must be Material Design Icons names")
         page = {"id": page_id, "title": title, "path": path, "icon": icon, "handler": handler}
-        self.registered_pages.append(page)
+        self.registered_pages[page_id] = page
         self.log(f"Registered plugin page: {title} ({path})")
 
     async def html_plugin_page(self, request, page):
@@ -915,7 +915,7 @@ class WebInterface(ComponentBase):
             self.base.plugin_system.call_hooks("on_web_start")
 
         # Register plugin pages after plugins have declared them in on_web_start.
-        for page in self.registered_pages:
+        for page in self.registered_pages.values():
             app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
         # Register any dynamically registered endpoints
@@ -2064,7 +2064,7 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=self.registered_pages)
+        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values()))
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
