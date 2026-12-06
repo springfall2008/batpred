@@ -3095,7 +3095,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         start-charge and stop-charge are one-off commands, so nothing stops the charger starting
         itself afterwards. Without this a charger Predbat holds as stopped could charge all night
         and the stop at the end of the window would never be sent, as it matches what is held.
-        Inside a window only a start skipped because the charger was already Charging is checked:
+        Inside a window only a start skipped because the charger was already Charging, or SuspendedEV, is checked:
         that status can be a poll old, so if the charger is back at Preparing (plugged in, no
         session) the start is sent after all. A start GE Cloud accepted is not re-sent while the
         status catches up, and a car that stops drawing itself (SuspendedEV - full, or its own
@@ -3112,6 +3112,13 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             # GE Cloud rejects start-charge on a charger that is already charging, and a start that
             # keeps failing is never recorded, leaving the charger held as stopped while it charges
             self.log("GECloud: EV charger {} for car {} is already charging, no start-charge needed".format(self.evc_device[uuid]["serial_number"], car_n))
+            self.evc_start_skipped.add(uuid)
+            return
+        if charge and evc_status_key(self.evc_device[uuid].get("status", None)) == "suspendedev":
+            # The car has paused an open session (full, or its own timer): GE Cloud rejects start-charge,
+            # and as above a rejected start is never recorded, so it would be re-sent with its retries every
+            # cycle of the window. The charger is already offering power, so there is nothing to start
+            self.log("GECloud: EV charger {} for car {} has a session paused by the car (SuspendedEV), no start-charge sent".format(self.evc_device[uuid]["serial_number"], car_n))
             self.evc_start_skipped.add(uuid)
             return
         self.evc_start_skipped.discard(uuid)
