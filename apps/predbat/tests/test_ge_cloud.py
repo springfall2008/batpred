@@ -308,6 +308,7 @@ def test_ge_cloud(my_predbat=None):
         ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
         ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
         ("inverter_error_unknown_restart", _test_inverter_error_survives_unknown_and_restart, "An inverter Error report survives Unknown status polls and restarts, and names its start day"),
+        ("inverter_error_dropped_with_device", _test_inverter_error_dropped_with_device, "A device leaving the account drops its Error start, so a re-add starts the clock again"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
         ("api_json_error", _test_async_get_inverter_data_json_error, "API JSON error handling"),
@@ -1125,6 +1126,36 @@ def _test_inverter_error_survives_unknown_and_restart(my_predbat):
             if not again.is_alive():
                 print("ERROR: a cleared error must not come back from storage after a restart")
                 return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_inverter_error_dropped_with_device(my_predbat):
+    """A device that leaves the account loses its Error start, so if it comes back the 30 minute clock starts again rather than reporting at once."""
+
+    async def test():
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+
+        ge_cloud.apply_devices(_gec_devices(battery=["inv002"]), [])
+        if "inv001" in ge_cloud.inverter_error_since or "inv002" not in ge_cloud.inverter_error_since:
+            print("ERROR: only the departed device's Error start should be dropped, got {}".format(ge_cloud.inverter_error_since))
+            return 1
+
+        # Back in the account and still at Error: a new episode, not reported until it has lasted 30 minutes
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start + timedelta(hours=2)
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+        errors = ge_cloud.inverter_errors()
+        if "inv001" in errors or "inv002" not in errors:
+            print("ERROR: a re-added device should start a fresh Error clock while the device that stayed keeps its own, got {}".format(errors))
+            return 1
         return 0
 
     return run_async(test())
