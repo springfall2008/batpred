@@ -37,6 +37,9 @@ component's own exceptions.
 5. Writes that are not bindings (`num_cars`, feature switches) stay in the component, unless the coordinator
    already owns them (`inverter_type`, `num_inverters`, `inverter_hybrid`).
 6. Docs: the component's section in `components.md`, and the catalogue's list of converted components.
+   If the component's inverter records carry `account_ids`, each value takes over a hand-written slot whose entities name
+   it as a whole word (`bindings.slot_account_ids()`). Check that the ids are long enough not to be found by chance in
+   another device's entity names, and drop `account_ids` from the inverter record if they never name its entities.
 7. predbat.com: roll out on the alpha ring and compare each site's configuration before and after.
 
 ## 1. Gateway (PredBat Hub, `gateway.py`), next

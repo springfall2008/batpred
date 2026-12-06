@@ -1652,10 +1652,10 @@ class EnphaseAPI(ComponentBase):
     def _check_manual_enphase_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as EnphaseCloud beside the Enphase site discovery configures.
 
-        A hand-written EnphaseCloud slot whose entities name this site's id is taken over by discovery (bindings._matches()
-        matches the record's account id), so a slot still here names neither the Envoy serial nor the site id; it may still
-        be the same system under other entities, and if it is, it is counted twice and driven twice and needs removing from
-        apps.yaml. Keep this warning when the rest of the checker is retired.
+        A hand-written EnphaseCloud slot whose entities name the Envoy serial, or this site's id as a whole word (six
+        characters or more), is taken over by discovery (bindings._matches()), so a slot still here names neither; it may
+        still be the same system under other entities, and if it is, it is counted twice and driven twice and needs removing
+        from apps.yaml. Keep this warning when the rest of the checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):

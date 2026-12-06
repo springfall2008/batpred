@@ -12,6 +12,7 @@ docs/superpowers/specs/2026-11-14-discovery-automatic-inverter-config-design.md.
 """
 
 import copy
+import re
 from functools import lru_cache
 
 from utils import is_entity_id
@@ -195,6 +196,12 @@ def slot_serials(slot: int, apps_yaml: dict, args: dict, serials: list[str]) -> 
     another slot or to no inverter at all. Every control and per-inverter sensor is still scanned, so no
     identifying string is lost.
     """
+    bound = _slot_strings(slot, apps_yaml, args)
+    return [serial for serial in serials if isinstance(serial, str) and len(serial) >= MIN_SERIAL_LENGTH and any(serial.casefold() in text for text in bound)]
+
+
+def _slot_strings(slot, apps_yaml, args):
+    """The casefolded strings slot_serials() scans at a slot: every non-summed per-inverter entry, plus ge_cloud_serial for slot 0."""
     bound = []
     for setting in sorted(BINDING_SETTINGS - set(SUMMED_SETTINGS)):
         value = slot_value(args.get(setting), slot)
@@ -202,7 +209,24 @@ def slot_serials(slot: int, apps_yaml: dict, args: dict, serials: list[str]) -> 
             bound.append(value.casefold())
     if slot == 0 and isinstance(apps_yaml.get("ge_cloud_serial"), str):
         bound.append(apps_yaml["ge_cloud_serial"].casefold())
-    return [serial for serial in serials if isinstance(serial, str) and len(serial) >= MIN_SERIAL_LENGTH and any(serial.casefold() in text for text in bound)]
+    return bound
+
+
+def slot_account_ids(slot: int, apps_yaml: dict, args: dict, accounts: list[str]) -> list[str]:
+    """Which of `accounts` (already casefolded) appear as a whole word in the strings bound at this slot.
+
+    Scanned in the same strings as slot_serials(), but an account id must not touch a letter or digit on either side: ids
+    are often short numbers (an Enphase site is 6-7 digits) that would otherwise be found inside another device's longer
+    serial. Predbat's own cloud entities delimit the id (predbat_enphase_<site>_..., predbat_solax_<plant>_...).
+    """
+    bound = _slot_strings(slot, apps_yaml, args)
+    found = []
+    for account in accounts:
+        if isinstance(account, str) and len(account) >= MIN_SERIAL_LENGTH:
+            pattern = re.compile(r"(?<![0-9a-z]){}(?![0-9a-z])".format(re.escape(account)))
+            if any(pattern.search(text) for text in bound):
+                found.append(account)
+    return found
 
 
 def slot_map(bindings: dict) -> dict[str, int]:
@@ -434,7 +458,7 @@ def _manual_entries(apps_yaml, args, scan_args, candidate_serials, candidate_acc
         serials = sorted(slot_serials(index, apps_yaml, scan_args, candidate_serials))
         entry = {"slot": index, "origin": "manual", "source": None, "device_id": None, "inverter_type": slot["inverter_type"], "serials": serials, "settings": settings}
         # Predbat's cloud entities name the account (site, plant) rather than a serial: scanned the same way, for ids one record owns
-        accounts = sorted(slot_serials(index, apps_yaml, scan_args, candidate_accounts))
+        accounts = sorted(slot_account_ids(index, apps_yaml, scan_args, candidate_accounts))
         if accounts:
             entry["account_ids"] = accounts
         # A GivTCP template slot names no serial on a REST-only install (geserial never resolves): its URL names the endpoint

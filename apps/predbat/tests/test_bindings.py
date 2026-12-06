@@ -247,6 +247,19 @@ def test_build_short_account_id_does_not_match():
     return 0
 
 
+def test_build_account_id_inside_a_longer_number_does_not_match():
+    """An account id must stand alone in an entity id: inside another device's longer number (a 10-digit serial) it names nothing.
+
+    Without that, site 220712 took over a Sunsynk slot whose serial 2207120345 contains it, and then cleared the real slot.
+    """
+    apps = _manual_apps("number.ss_2207120345_charge_limit", "number.predbat_cloud_220712_charge_rate", types=["SunsynkHA", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "220712")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    assert w == ["Inverter slot 1: gecloud account id 220712 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    print("PASS: an account id inside a longer number does not match")
+    return 0
+
+
 def test_build_account_id_and_serial_slots_one_device():
     """Two manual slots name the device, slot 0 by account id and slot 1 by serial: the lowest is taken over and the other cleared."""
     apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.local_122530006866_charge_rate", types=["CloudType", "Local"])
@@ -1906,6 +1919,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_account_id_shared_by_two_records_does_not_match()
     failures += test_build_short_account_id_does_not_match()
     failures += test_build_account_id_and_serial_slots_one_device()
+    failures += test_build_account_id_inside_a_longer_number_does_not_match()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()

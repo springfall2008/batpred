@@ -253,8 +253,9 @@ Warn: Coordinator: Inverter slot 0: givtcp inverter at http://192.168.1.10:6345 
 ```
 
 A cloud inverter whose own entities are named by its account rather than a serial (SolaX Cloud's plant id, Enphase's
-site id) also takes over the manual slot whose entities name that account id, looked for the same way as a serial
-(casefolded, six characters or more, in a per-inverter entry). This is how an older hand-written or saved copy of the
+site id) also takes over the manual slot whose entities name that account id, looked for much as a serial is
+(casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
+another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
 account covering several devices never takes a slot over:
 
