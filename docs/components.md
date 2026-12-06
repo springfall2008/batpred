@@ -857,6 +857,7 @@ Connects to your Octopus Energy account to automatically download your tariff ra
 | `key` | String | Yes | - | `octopus_api_key` | Your Octopus Energy API key |
 | `account_id` | String | Yes | - | `octopus_api_account` | Your Octopus Energy account number (starts with A-) |
 | `automatic` | Boolean | No | true | `octopus_automatic` | Set to `true` to automatically configure Predbat to use this Component (no need to update `apps.yaml`) |
+| `billing_enable` | Boolean | No | true | `octopus_billing_enable` | Set to `false` to turn off the billing reader. Predbat then does not load, request or publish the half-hourly billing data (`sensor.predbat_billing`), which saves the extra Octopus API requests it makes every few hours. Leave it `true` if you use the billing view in the History page |
 
 #### How to get your API credentials (octopus)
 

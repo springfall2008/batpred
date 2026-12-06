@@ -709,6 +709,121 @@ def test_octopus_run_publishes_billing(my_predbat):
     return False
 
 
+def _octopus_api_for_billing_switch(my_predbat, **kwargs):
+    """An OctopusAPI with a discovered import/export meter, every non-billing call stubbed and billing queries recorded."""
+    from unittest.mock import AsyncMock
+
+    from octopus import OctopusAPI
+
+    api = OctopusAPI(my_predbat, key="test-key", account_id="A-TEST", automatic=False, **kwargs)
+    api.async_get_account = AsyncMock(return_value=True)
+    meters = {"import": {"tariffCode": "E-1R-IOG-SMB-VAR-24-10-29-L", "mpan": "1111111111111"}, "export": {"tariffCode": "E-1R-AGILE-OUTGOING-19-05-13-L", "mpan": "2222222222222"}}
+
+    async def find_tariffs():
+        """Discover the meters; the first run clears them first, as it does when it restores its cache."""
+        api.tariffs = dict(meters)
+
+    api.async_find_tariffs = find_tariffs
+    api.async_get_flexibility_events = AsyncMock(return_value={"events": [], "account": {"joinedEvents": []}})
+    api.get_saving_session_data = lambda: None
+    api.fetch_tariffs = AsyncMock(return_value=None)
+    api.async_update_intelligent_devices = AsyncMock(return_value=None)
+    api.async_intelligent_update_sensor = AsyncMock(return_value=None)
+    api.save_octopus_cache = AsyncMock(return_value=None)
+    api.refresh_discovery = lambda: None
+    api.process_commands = AsyncMock(return_value=False)
+    api.tariffs = dict(meters)
+    api.queries = []
+
+    async def fake_query(query, context, **kw):
+        """Record every query; answer billing reads with a full day."""
+        api.queries.append(query)
+        if "transactions" in query:
+            return _credits_response([_credit_node("1", datetime.now(timezone.utc).date().isoformat(), 19)])
+        if "GENERATION" in query:
+            return _day_response(_query_day(query), kwh=0.5, cost=7.5, stat_type="GENERATION_VALUE")
+        return _day_response(_query_day(query))
+
+    api.async_graphql_query = fake_query
+    return api
+
+
+def _run_octopus_twice_without_random_delay(my_predbat, api):
+    """Run the first and the second cycle; the read only follows on the second."""
+    import asyncio
+
+    # coverage/apps.yaml sets plan_random_delay, which would hold the read back and run it in the background
+    had_delay = "plan_random_delay" in my_predbat.args
+    saved_delay = my_predbat.args.get("plan_random_delay")
+    my_predbat.args["plan_random_delay"] = 0
+    try:
+        asyncio.run(api.run(60, True))
+        asyncio.run(api.run(120, False))
+    finally:
+        if had_delay:
+            my_predbat.args["plan_random_delay"] = saved_delay
+        else:
+            my_predbat.args.pop("plan_random_delay", None)
+
+
+def test_octopus_billing_enabled_by_default(my_predbat):
+    """Without octopus_billing_enable the billing reader runs as before: it reads on the second cycle and publishes."""
+    from components import COMPONENT_LIST
+
+    spec = COMPONENT_LIST["octopus"]["args"]["billing_enable"]
+    if spec.get("default") is not True or spec.get("config") != "octopus_billing_enable" or spec.get("required"):
+        print("ERROR: octopus billing_enable should be an optional arg, default True, config octopus_billing_enable, got {}".format(spec))
+        return True
+    api = _octopus_api_for_billing_switch(my_predbat)
+    if api.billing_enable is not True:
+        print("ERROR: billing should be enabled by default")
+        return True
+    published = []
+    real_dashboard_item = api.dashboard_item
+
+    def recording_dashboard_item(entity_id, *args, **kw):
+        """Note any billing sensor published; an earlier test may have left one in the state, so the state alone proves nothing."""
+        if entity_id == "sensor.predbat_billing":
+            published.append(entity_id)
+        return real_dashboard_item(entity_id, *args, **kw)
+
+    api.dashboard_item = recording_dashboard_item
+    _run_octopus_twice_without_random_delay(my_predbat, api)
+    if not any("measurements" in query for query in api.queries):
+        print("ERROR: the default should still read billing")
+        return True
+    if not published:
+        print("ERROR: the default should still publish sensor.predbat_billing")
+        return True
+    return False
+
+
+def test_octopus_billing_disabled_makes_no_requests(my_predbat):
+    """With billing_enable False, run() loads no billing cache, makes no billing request and publishes no billing sensor."""
+    from unittest.mock import AsyncMock
+
+    api = _octopus_api_for_billing_switch(my_predbat, billing_enable=False)
+    api.billing.load = AsyncMock(side_effect=AssertionError("billing cache must not be loaded"))
+    published = []
+    real_dashboard_item = api.dashboard_item
+
+    def recording_dashboard_item(entity_id, *args, **kw):
+        """Note any billing sensor published; an earlier test may have left one in the state, so the state alone proves nothing."""
+        if entity_id == "sensor.predbat_billing":
+            published.append(entity_id)
+        return real_dashboard_item(entity_id, *args, **kw)
+
+    api.dashboard_item = recording_dashboard_item
+    _run_octopus_twice_without_random_delay(my_predbat, api)
+    if any("measurements" in query or "transactions" in query for query in api.queries):
+        print("ERROR: no billing request should be made when billing is disabled, got {} queries".format(len(api.queries)))
+        return True
+    if published:
+        print("ERROR: nothing should be published when billing is disabled")
+        return True
+    return False
+
+
 def _kraken_api_for_billing(**kwargs):
     """A KrakenAPI with a discovered tariff, fresh rates, fake storage and recorded queries."""
     from unittest.mock import AsyncMock, MagicMock
@@ -2111,7 +2226,7 @@ def run_billing_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (test_octopus_partial_errors_is_failure, test_octopus_run_publishes_billing):
+    for test in (test_octopus_partial_errors_is_failure, test_octopus_run_publishes_billing, test_octopus_billing_enabled_by_default, test_octopus_billing_disabled_makes_no_requests):
         print("billing: {}".format(test.__name__))
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
