@@ -2810,6 +2810,13 @@ Check the dumped `soc`, `battery_power`, `grid_power`, `load_power` and `pv_powe
 
 Set `sunsynk_automatic: true` to have Predbat discover every inverter on your Sunsynk Connect account and wire up all the sensor and schedule control entities automatically - no manual `apps.yaml` sensor configuration is required.
 
+On a site with a grid CT (or limiter) fitted, the published `export_today` is worked out by Predbat from the CT reading (`limiterTotalPower`) at each poll, not taken from the inverter's own export counter (`etodayTo`): the inverter counts at its grid port, so it also counts any house load wired on the grid side of the inverter as export. A site with no CT keeps the inverter's counter. Bear in mind:
+
+- `import_today` still comes from the inverter's import counter (`etodayFrom`).
+- The total is an estimate built from readings taken at the poll interval, so an export shorter than one poll can be missed.
+- It starts from zero, so on the day you upgrade the published export total drops part-way through the day: only exports after the upgrade are counted that day.
+- If the CT reading stops arriving, the total stops increasing and a warning is logged; it does not fall back to the inverter's counter.
+
 ### Sunsynk Cloud inverter control
 
 `sunsynk_control_enable` defaults to `true`, so Predbat drives the inverter as soon as the component is configured. Set it to `false` for monitoring only.
