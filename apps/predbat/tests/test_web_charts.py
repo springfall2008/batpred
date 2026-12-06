@@ -191,6 +191,33 @@ def run_web_charts_tests(my_predbat):
             previous = stripped
 
     # -------------------------------------------------------------------------
+    # ApexCharts draws its toolbar at the top right of the chart, in the same band as the top legend, and reserves
+    # no room for it, so once the legend's "value unit / name" entries reached the right-hand edge the toolbar was
+    # painted over them (#6529). render_chart() must lift the toolbar into a row of its own above the chart and pad
+    # the container by the same height, for both chart layouts, before the chart is created.
+    print("Test: render_chart() gives the ApexCharts toolbar its own row above the legend")
+    for daily_chart in (True, False):
+        html = web.render_chart(series_data, "%", "SoC Chart", now_str, tagname="chart_t", daily_chart=daily_chart)
+        chart_block = html.split("var options = {", 1)[1].split("\n  },\n", 1)[0] if "var options = {" in html else ""
+        row_match = re.search(r"\nvar chart_toolbar_row_px = (\d+);\n", html)
+        if not row_match or row_match.start() > html.find("var options = {"):
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) does not declare chart_toolbar_row_px before the chart options, got: {html}")
+            failed += 1
+        elif int(row_match.group(1)) < 28:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) reserves a {row_match.group(1)}px toolbar row, too short for the toolbar's 24px icons and padding")
+            failed += 1
+        if "toolbar: {\n        offsetY: -chart_toolbar_row_px\n    }" not in chart_block:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) leaves the ApexCharts toolbar in the legend's band - chart options have no toolbar offsetY of -chart_toolbar_row_px, got: {chart_block}")
+            failed += 1
+        padding = "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
+        if padding not in html:
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) lifts the toolbar but does not pad the chart container to make room for it, got: {html}")
+            failed += 1
+        elif html.find(padding) > html.find("new ApexCharts("):
+            print(f"  ERROR: render_chart(daily_chart={daily_chart}) pads the chart container after the chart is created, got: {html}")
+            failed += 1
+
+    # -------------------------------------------------------------------------
     print("Test: render_timeline_chart() targets a percent-unit tagname via getElementById, not a CSS id selector")
     timeline_data = [{"name": "Status", "entity_id": "sensor.x", "data": {"2026-07-23T10:00:00+00:00": "on"}}]
     html = web.render_timeline_chart(timeline_data, "chart_%", 7)

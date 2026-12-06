@@ -211,6 +211,10 @@ DEBUG_HISTORY_DOWNLOAD_MAX = 16
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
 
+# Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
+# no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
+CHART_TOOLBAR_ROW_PX = 32
+
 # Where the Components page's discovery pop-up shows each record container (coordinator.CONTAINER_SPEC)
 # and sub-record (SECTION_SPEC): in the at-a-glance summary, in this order, or only in the folded full
 # record. Fields inside a container need no entry here - the summary renders whatever a container holds.
@@ -2050,10 +2054,14 @@ class WebInterface(ComponentBase):
         """
         midnight_str = (self.midnight_utc + timedelta(days=1)).strftime(TIME_FORMAT)
         text = ""
+        # ApexCharts draws its toolbar (zoom, selection, pan, reset, menu) absolutely positioned at the top right of
+        # the chart, in the same band as the top legend, and reserves no room for it: once the legend's long
+        # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
+        # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
+        # of its own above the legend at every width, and the zoom controls stay available.
+        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 if (width < 600) {
@@ -2076,6 +2084,9 @@ var options = {
     height: height,
     animations: {
         enabled: false
+    },
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
     }
   },
   span: {
@@ -2083,9 +2094,7 @@ var options = {
   },
 """
         else:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 width = width / 3 * 2;
@@ -2106,7 +2115,10 @@ var options = {
   chart: {
     type: 'line',
     width: width,
-    height: height
+    height: height,
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
+    }
   },
   span: {
     start: 'day'
@@ -2269,6 +2281,8 @@ var options = {
         text += "  var wrapper = document.createElement('div');\n"
         text += "  wrapper.appendChild(heading);\n"
         text += "  container.parentNode.insertBefore(wrapper, container);\n"
+        # The empty row the toolbar is lifted into (see chart_toolbar_row_px above)
+        text += "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
