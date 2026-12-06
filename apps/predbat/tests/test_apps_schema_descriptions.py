@@ -16,7 +16,7 @@ import re
 
 import yaml
 
-from config import APPS_SCHEMA
+from config import APPS_SCHEMA, CONFIG_ITEMS
 
 # apps.yaml keys the editor schema used to hand-write in web.py because APPS_SCHEMA lacked them
 ADDED_KEYS = (
@@ -209,6 +209,34 @@ def test_no_filler_descriptions():
     return failed
 
 
+def test_editor_schema_uses_config_descriptions():
+    """The apps.yaml editor shows each APPS_SCHEMA key's description from config.py, or its CONFIG_ITEMS one where that exists."""
+    from web import build_apps_json_schema
+
+    failed = 0
+    config_descriptions = {item["name"]: item["description"] for item in CONFIG_ITEMS if item.get("name") and item.get("description")}
+    properties = build_apps_json_schema()["$defs"]["predbatApp"]["properties"]
+    for name, spec in APPS_SCHEMA.items():
+        expected = config_descriptions.get(name, spec.get("description"))
+        actual = properties.get(name, {}).get("description")
+        if actual != expected:
+            print("ERROR: the editor describes {} as {!r}, expected {!r}".format(name, actual, expected))
+            failed += 1
+    return failed
+
+
+def test_web_holds_no_apps_descriptions():
+    """web.py keeps no apps.yaml description text of its own."""
+    import web
+
+    failed = 0
+    for attribute in ("APPS_SCHEMA_DESCRIPTIONS", "INTEGRATION_SETTING_DESCRIPTIONS", "_apps_schema_description"):
+        if hasattr(web, attribute):
+            print("ERROR: web.{} still exists; apps.yaml descriptions belong in APPS_SCHEMA".format(attribute))
+            failed += 1
+    return failed
+
+
 def run_apps_schema_descriptions_tests(my_predbat):
     """Run the APPS_SCHEMA description and added-key tests; return the number of failures."""
     print("**** Running APPS_SCHEMA descriptions tests ****")
@@ -218,4 +246,6 @@ def run_apps_schema_descriptions_tests(my_predbat):
     failed += test_added_keys_edge_cases(my_predbat)
     failed += test_every_key_described()
     failed += test_no_filler_descriptions()
+    failed += test_editor_schema_uses_config_descriptions()
+    failed += test_web_holds_no_apps_descriptions()
     return failed

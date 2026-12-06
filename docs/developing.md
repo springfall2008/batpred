@@ -640,7 +640,7 @@ A few pointers for finding your way around the Predbat repository.
 | File | What it does |
 | --- | --- |
 | `predbat.py` | The main `PredBat` class, built from several mixin classes (`Fetch`, `Plan`, `Execute`, `Output`, `UserInterface`, etc.). The main loop (`update_pred()`) runs every 5 minutes: fetch data, run the optimisation, execute the plan, publish results |
-| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`) |
+| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`). Every `APPS_SCHEMA` entry carries the `description` the web interface's `apps.yaml` editor shows, and the `apps_schema_descriptions` test fails for a key without one |
 | `fetch.py` | Gets rates, solar forecasts, historical load and inverter state |
 | `plan.py` | The optimisation engine - searches charge/discharge window scenarios |
 | `execute.py` | Sends the resulting commands to the inverter |
