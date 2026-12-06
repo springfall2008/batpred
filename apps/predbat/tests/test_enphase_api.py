@@ -2926,7 +2926,15 @@ def test_accept_enphase_hand_written_cloud_slot_warns():
     apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.{}_battery_schedule_charge_soc".format(stem)], "soc_percent": ["sensor.{}_soc_percent".format(stem)]}
     base, api, lines = _enphase_site(apps_yaml=apps_yaml)
     assert base.args["inverter_type"] == ["EnphaseCloud", "EnphaseCloud"], base.args.get("inverter_type")
-    assert len([line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud for this same site")]) == 1, lines
+
+
+def test_accept_enphase_other_cloud_slot_warns_maybe():
+    """[Enphase] A hand-written EnphaseCloud slot whose entities do not name this site: kept, and one Warn that it may be the same system."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.my_enphase_charge_soc"], "soc_percent": ["sensor.my_enphase_soc"]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    warned = [line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud")]
+    assert len(warned) == 1 and "if it is the same system" in warned[0], lines
 
 
 def test_accept_enphase_without_dtg_configures_nothing():
@@ -2969,6 +2977,7 @@ def run_enphase_automatic_tests():
     test_accept_enphase_ignore_pv_keeps_user_pv()
     test_accept_enphase_manual_slot_kept()
     test_accept_enphase_hand_written_cloud_slot_warns()
+    test_accept_enphase_other_cloud_slot_warns_maybe()
     test_accept_enphase_without_dtg_configures_nothing()
     test_enphase_checker_warns_on_difference()
     test_enphase_checker_never_raises()
