@@ -61,6 +61,9 @@ HA_RESTARTING_STATUSES = (502, 503, 504, 520, 521, 522, 523, 524, 530)
 # before this in api_call().
 HA_NOT_OUTAGE_ERRORS = (HttpError,)
 
+# How long a reconnect's state refresh waits for Home Assistant to report it has finished starting (#6355)
+HA_START_WAIT_SECONDS = 10 * 60
+
 # The 2-minute refresh of a tracked entity reads from its last record or from its last check less
 # this overlap, whichever is later, so a quiet entity is not re-read from a change days ago. The
 # overlap catches a record that reached the database a little after the moment it is stamped; one
@@ -576,6 +579,12 @@ class HAInterface(ComponentBase):
         self.ws_async_event = None  # Created in async context
         self.ws_event_loop = None
         self.ws_bridge_thread = None
+        # Set on a web socket reconnect, taken by refresh_states_after_reconnect(): Home Assistant does not
+        # restore states written by POST /api/states, so after an HA restart the cache still holds entities HA
+        # has lost, and anything published only when missing from the cache is never recreated (#6355)
+        self.states_refresh_pending = False
+        self.states_refresh_since = None
+        self.ws_connected_before = False
 
         if not self.ha_key:
             if not (self.db_enable and self.db_primary):
@@ -767,6 +776,13 @@ class HAInterface(ComponentBase):
                             sid += 1
 
                         self.log("Info: Web Socket active")
+                        if self.ws_connected_before:
+                            # Re-read every state once HA has finished starting: it may have restarted and dropped
+                            # every state Predbat posted (#6355). Not on the first connect, which startup's read covers.
+                            # Timed from this reconnect, so a second HA restart gets its own wait
+                            self.states_refresh_since = time.monotonic()
+                            self.states_refresh_pending = True
+                        self.ws_connected_before = True
                         self.base.update_pending = True  # Force an update when web-socket reconnects
                         self.api_started = True
 
@@ -1114,14 +1130,16 @@ class HAInterface(ComponentBase):
     def update_states(self):
         """
         Update the state data from Home Assistant.
+
+        :return: False if Home Assistant's states could not be read, otherwise True (the database path always reports True).
         """
 
         if self.db_primary and self.db_enable and not self.ha_key:
             self.update_states_db()
-            return
+            return True
 
         if not self.ha_key:
-            return
+            return True
 
         res = self.api_call("/api/states")
         if res:
@@ -1132,8 +1150,59 @@ class HAInterface(ComponentBase):
                     self.update_state_item(item, entity_id)
                 else:
                     self.log("Warn: Failed to update state data from HA, item has no entity_id {}".format(item))
-        else:
-            self.log("Warn: Failed to update state data from HA")
+            return True
+        self.log("Warn: Failed to update state data from HA")
+        return False
+
+    def refresh_states_after_reconnect(self):
+        """
+        Re-read every state if a web socket reconnect asked for it and Home Assistant has finished starting (#6355).
+
+        Home Assistant's API answers while integrations are still loading, when inverter sensors are
+        missing or unavailable, so the read waits until /api/config reports RUNNING, for at most
+        HA_START_WAIT_SECONDS from the reconnect so an /api/config that never answers usefully cannot hold
+        it for ever. A failed read stays owed and is tried again on the next call.
+
+        :return: True if the states were re-read, so the caller should replan on them; otherwise False.
+        """
+        if not self.states_refresh_pending:
+            return False
+        waited = time.monotonic() - (self.states_refresh_since or 0)
+        if waited < HA_START_WAIT_SECONDS and not self.ha_core_running():
+            return False
+        # Cleared before the read, so a reconnect during it asks for another
+        self.states_refresh_pending = False
+        try:
+            refreshed = self.update_states()
+        except Exception as e:
+            self.log("Error: Failed to re-read Home Assistant states after a reconnect: {}".format(e))
+            self.log("Error: " + traceback.format_exc())
+            refreshed = False
+        if not refreshed:
+            self.states_refresh_pending = True
+        return refreshed
+
+    def ha_core_running(self):
+        """
+        Return True once Home Assistant reports it has finished starting.
+
+        Its API answers while integrations are still loading, when inverter sensors are missing or
+        unavailable, so a full state read is held until /api/config reports RUNNING. An answer without a
+        usable state is taken as running, so an unexpected answer cannot hold the read for ever; no answer
+        at all is not.
+        """
+        # A start-up probe, so a failure is not counted towards the Home Assistant outage limit. Untracked, a
+        # request error (bad URL, redirect loop) is raised: waiting will not fix that, so the read goes ahead.
+        try:
+            config = self.api_call("/api/config", silent=True, track_outage=False)
+        except HA_NOT_OUTAGE_ERRORS:
+            return True
+        if not isinstance(config, dict):
+            return False
+        state = config.get("state")
+        if not isinstance(state, str) or not state.strip():
+            return True
+        return state.strip().upper() == "RUNNING"
 
     def get_history_window(self, sensor, start, end):
         """

@@ -2738,6 +2738,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.car_charging_now_poll()
             # The time no car charged in, which uses none of the Octopus Intelligent daily cap
             self.octopus_cap_poll()
+        if self.ha_interface.states_refresh_pending and not self.prediction_started:
+            # The web socket reconnected: once Home Assistant has finished starting, re-read every state so
+            # entities it lost in a restart are seen as missing and published again, then replan on them (#6355).
+            # Checked every tick, not only with update_pending, so a refresh held while HA starts is not lost.
+            # Under prediction_started, as run_time_loop's own state read is.
+            self.prediction_started = True
+            try:
+                if self.ha_interface.refresh_states_after_reconnect():
+                    self.update_pending = True
+            finally:
+                self.prediction_started = False
         if self.update_pending and not self.prediction_started:
             # Full update required
             self.update_pending = False
