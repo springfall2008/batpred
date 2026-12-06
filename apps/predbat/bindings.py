@@ -840,6 +840,9 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     order, then site extras; pv_power is slot-indexed, then the same extras. A slot's extra entity already in the
     list (the user named it in apps.yaml, say) is not added again, so it is counted once. A list whose every entry is None is None.
 
+    A kept site setting (SITE_SETTINGS in a discovered slot's keep_user_settings) that the snapshot gives a value is not
+    decided either: args keep the user's value instead of the record's.
+
     A kept setting (a discovered slot's keep_user_settings) that the snapshot gives as a single value - not a
     list, and not None or absent; 0 and False count - is the user's for the whole key: nothing is decided for
     it, so args keep it exactly as they hold it, for every slot, manual or discovered. That is what
@@ -877,6 +880,9 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
         if any(value is not None for value in values):
             desired[setting] = values
     for name, descriptor in (site.get("settings") or {}).items():
+        # A kept site setting apps.yaml gives a value is the user's, as a kept per-slot one is
+        if name in kept and apps_yaml.get(name) is not None:
+            continue
         desired[name] = _descriptor_value(descriptor)
     return desired
 

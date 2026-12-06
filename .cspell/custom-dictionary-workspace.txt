@@ -64,6 +64,9 @@ Backpropagate
 backpropagation
 backsteps
 backtest
+badcreated
+badexpiry
+badjson
 Basepath
 bathighcap
 Batpred
@@ -181,6 +184,7 @@ deye
 deyecloud
 digestmod
 dimport
+dirdata
 dischargeenergytotal
 dischargefreeze
 Dischg
@@ -292,6 +296,7 @@ fromisoformat
 fronius
 frozenlist
 fsmonitor
+funcfail
 funcs
 futurerate
 gaierror
@@ -356,6 +361,7 @@ heatpump
 heatsink
 holdout
 homeassistant
+hookfail
 houseb
 hovertemplate
 htmlcov
@@ -375,6 +381,7 @@ importtime
 inday
 Indevolt
 indra
+initfail
 inteless
 INTELLI
 intelligentdevice
@@ -451,6 +458,7 @@ luxpython
 malloc
 mallopt
 markdownlint
+markerfail
 matplotlib
 maximise
 maxrss
@@ -462,6 +470,7 @@ mdlrc
 measurand
 measurands
 memray
+metafail
 Meteo
 Meteoalarm
 meterpoint
@@ -504,11 +513,13 @@ mpxn
 mqtt
 mtok
 mult
+multiareaentries
 multiarray
 multidict
 myaccount
 myenergi
 mypy
+namebased
 nanmean
 nanosleep
 nanstd
@@ -524,10 +535,12 @@ newtok
 njpwerner
 nobat
 nocharge
+nocreated
 NODETAIL
 nodischarge
 nohup
 NONAME
+nonfinite
 noopener
 nord
 nordpool
@@ -850,8 +863,10 @@ unregisters
 unrelate
 unrepresentable
 unreproduced
+unserialisable
 unsmoothed
 unstaged
+unstarted
 untriaged
 urandom
 urlsafe
