@@ -440,7 +440,7 @@ def test_annual_run_weather(my_predbat):
 
 def test_annual_run_day_failures(my_predbat):
     """_plan_one_month's per-day failure handling: a failed sampled day is logged, excluded and
-    compensated for by reweighting the survivors; a month whose every day fails is reported
+    compensated for by the survivors being reweighted; a month whose every day fails is reported
     unavailable; and a debug run captures each surviving day's plans.
 
     June samples two days and loses the first to a simulated planning failure (degraded month,
