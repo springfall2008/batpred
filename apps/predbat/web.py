@@ -209,7 +209,8 @@ def make_chat_page(web_interface):
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
-# Content type of every file extension html_modern_ui_asset() serves - keep in step with its filename pattern
+# Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
+# this map, so an extension cannot be served without a type
 UI_ASSET_CONTENT_TYPES = {
     ".html": "text/html",
     ".js": "text/javascript",
@@ -219,6 +220,7 @@ UI_ASSET_CONTENT_TYPES = {
     ".png": "image/png",
     ".woff2": "font/woff2",
 }
+UI_ASSET_FILENAME_PATTERN = re.compile(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:" + "|".join(re.escape(extension[1:]) for extension in UI_ASSET_CONTENT_TYPES) + ")")
 
 
 class UIFileResponse(web.FileResponse):
@@ -4054,7 +4056,7 @@ chart.render();
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
-        if not re.fullmatch(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:html|js|css|webp|svg|png|woff2)", filename):
+        if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
         asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
         if os.path.islink(asset_path) or not os.path.isfile(asset_path):
