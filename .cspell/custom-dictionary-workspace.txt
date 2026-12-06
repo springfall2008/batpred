@@ -826,7 +826,6 @@ udfff
 ufeff
 ufffe
 uffff
-ümlaut
 unasserted
 uncalibrated
 uncancellable
@@ -915,3 +914,4 @@ zcat
 zeroline
 zigbee
 zoneinfo
+ümlaut
