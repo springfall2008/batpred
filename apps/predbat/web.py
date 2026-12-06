@@ -347,7 +347,10 @@ def build_apps_json_schema():
         }
     )
 
-    required = ["module", "class"] + [name for name, spec in APPS_SCHEMA.items() if spec.get("required")]
+    # Only the AppDaemon loader keys must be written in the file. APPS_SCHEMA "required" items such as
+    # load_today are often bound at runtime by a cloud integration (GE Cloud, Fox, Solis, ...), so their
+    # templates omit them; the engine checks those after binding and only warns.
+    required = ["module", "class"]
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://predbat.local/apps.schema.json",
