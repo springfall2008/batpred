@@ -54,6 +54,9 @@ async def check_modern_ui_assets():
         (root / "predbat_ui_retro.woff2").write_bytes(b"wOF2-font-fixture")
         (root / "predbat_ui_icon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
         (root / "predbat_ui_logo.png").write_bytes(b"PNG-fixture")
+        # Near misses that exist on disk, so only the filename pattern can refuse them
+        for name in ("predbat_ui.jsx", "predbat_ui_font.woff", "predbat_ui.js.map"):
+            (root / name).write_text("not a served asset")
         for name in ("apps.yaml", "secrets.yaml", "web.py", "other.js", "predbat_ui_secrets.yaml"):
             (root / name).write_text("private configuration")
         (root / "predbat_ui_link.js").symlink_to(root / "secrets.yaml")
@@ -133,6 +136,9 @@ async def check_modern_ui_assets():
                     "predbat_ui_link.js",
                     "predbat_ui_directory.js",
                     "predbat_ui_missing.js",
+                    "predbat_ui.jsx",
+                    "predbat_ui_font.woff",
+                    "predbat_ui.js.map",
                     "../secrets.yaml",
                     "predbat_ui_../secrets.yaml",
                     "predbat_ui_%2f",
