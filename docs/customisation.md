@@ -590,6 +590,17 @@ exported and bought back later. Turn it Off if you want low-power charging to ap
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
 
+**switch.predbat_set_export_low_power** The export counterpart of **switch.predbat_set_charge_low_power**. When turned On, Predbat also considers exporting at a reduced rate:
+for each planned export it tries 70%, 50% and 30% of the full export rate as well as full power, for export windows of 15 minutes or longer.
+The chosen rate is the forced-discharge rate Predbat sets on the inverter.
+
+This adds options for Predbat to choose from rather than forcing a slower export. Predbat picks whichever option gives the lowest cost, and it puts no value on a gentler
+discharge for its own sake, so a shorter export at full power is still chosen when that costs less. The reduced rates are fixed steps, not a rate calculated to spread
+the export evenly across the whole window or to reach the export target exactly at its end.
+
+While the export rate is reduced, the battery can only supply the house up to that lower rate, so if the house load goes above it the rest is imported from the grid.
+This setting is off by default.
+
 **switch.predbat_set_reserve_enable** (_expert_mode_) When turned On (the default) the battery reserve setting is used to hold the battery charge level
 once it has been reached or to protect against discharging beyond the set limit.
 
