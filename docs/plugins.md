@@ -47,9 +47,8 @@ This plugin system enables:
 ## Plugin pages and navigation
 
 Plugins can add one or more pages to the **Plugins** dropdown in Predbat's web navigation.
-Register the page's GET endpoint first, then explicitly add it to the menu with
-`register_page()`. Only pages registered this way are shown; API endpoints are not
-automatically exposed.
+A registered page is served by Predbat's normal page renderer: Predbat owns the document,
+header, navigation and shared assets, while the plugin handler returns only an HTML fragment.
 
 ```python
 def on_web_start(self):
@@ -57,21 +56,32 @@ def on_web_start(self):
     if not web:
         return
 
-    web.register_endpoint("/example_page", self.web_page, "GET")
-    web.register_endpoint("/api/example_page", self.web_api, "GET")
-
     web.register_page(
         page_id="example_page",
         title="Example Plugin Page",
         path="/example_page",
+        handler=self.web_page,
         icon="view-dashboard",  # Optional Material Design Icons name
     )
+
+    # API endpoints remain separate from the page registration.
+    web.register_endpoint("/api/example_page", self.web_api, "GET")
+
+
+async def web_page(self, request):
+    return "<section><h1>Example Plugin Page</h1><p>Plugin content</p></section>"
 ```
 
+The handler may be synchronous or asynchronous and must return an HTML string,
+or an `aiohttp.web.Response` with `content_type="text/html"`. Return the content
+inside the page only: do not include `<!doctype>`, `<html>`, `<head>` or `<body>`
+elements. Page-specific styles and scripts may be included in the fragment; CSS
+should be scoped to the plugin's own container to avoid affecting Predbat or
+other plugin pages.
+
 The `page_id` must be unique across loaded plugins and contain only letters,
-numbers, underscores or hyphens. The page path must be a local absolute path
-matching a previously registered GET endpoint; `/api/` paths cannot be added
-to navigation. The optional `icon` is a Material Design Icons name without
-the `mdi-` prefix. Omit it for a text-only menu entry.
+numbers, underscores or hyphens. The page path must be a safe local absolute path
+and cannot be under `/api/`. The optional `icon` is a Material Design Icons name
+without the `mdi-` prefix. Omit it for a text-only menu entry.
 
 A plugin may call `register_page()` more than once to add multiple screens.
