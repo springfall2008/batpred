@@ -338,7 +338,8 @@ from tests.test_solcast import run_solcast_tests
 from tests.test_open_meteo import run_open_meteo_tests
 from tests.test_solar_model import test_solar_model
 from tests.test_annual_profiles import test_annual_profiles
-from tests.test_annual_load import test_annual_load, test_annual_load_octopus
+from tests.test_annual_http import test_annual_http
+from tests.test_annual_load import test_annual_load, test_annual_load_octopus, test_annual_load_shapes, test_annual_load_octopus_http
 from tests.test_annual_weather import test_annual_weather, test_annual_weather_orientation_cache, test_annual_weather_window
 from tests.test_annual_tariff import test_annual_tariff
 from tests.test_octopus_domain import test_octopus_domain
@@ -432,6 +433,7 @@ from tests.test_discovery_automatic import test_discovery_automatic_all
 from tests.test_mock_base import test_mock_base_all
 from tests.test_solis import run_solis_tests
 from tests.test_load_ml import test_load_ml
+from tests.test_load_ml_component import test_load_ml_component
 from tests.test_load_ml_rollout import run_load_ml_rollout_tests
 from tests.test_ml_memory import run_ml_memory_tests
 from tests.test_ml_training_bitwise import run_ml_training_bitwise_tests
@@ -485,7 +487,7 @@ from tests.test_annual_integration import test_annual_integration
 from tests.test_annual_cli import test_annual_cli, test_annual_cli_fast_flag, test_annual_cli_machine, test_annual_cli_machine_end_to_end, test_annual_cli_export_compare_flags, test_annual_cli_apply_cli_overrides_config_shapes
 from tests.test_annual_cli import test_annual_cli_export_compare_table
 from tests.test_annual_cli import test_annual_cli_export_compare_table_partial_failure, test_annual_cli_export_compare_table_baseline_fallback, test_annual_cli_export_compare_table_months_requested_wording
-from tests.test_annual_job import test_annual_job
+from tests.test_annual_job import test_annual_job, test_annual_job_error_paths
 from tests.test_tariff_catalogue import test_tariff_catalogue
 from tests.test_annual_store import test_annual_store
 from tests.test_annual_costs import test_annual_costs
@@ -496,7 +498,9 @@ from tests.test_annual_export_sweep import (
     test_annual_export_sweep_rates_synthesised,
     test_annual_export_sweep_run,
     test_annual_export_sweep_tariff_threading,
+    test_annual_export_sweep_baseline_fallback,
 )
+from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
 from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
@@ -928,8 +932,11 @@ def main():
         ("open_meteo", run_open_meteo_tests, "Open-Meteo solar forecast provider tests", False),
         ("solar_model", test_solar_model, "Shared solar GTI conversion model tests", False),
         ("annual_profiles", test_annual_profiles, "Annual prediction load profile table tests", False),
+        ("annual_http", test_annual_http, "Shared JSON-over-HTTP fetch helper tests", False),
         ("annual_load", test_annual_load, "Annual prediction load profile tests", False),
         ("annual_load_octopus", test_annual_load_octopus, "Annual prediction Octopus consumption tests", False),
+        ("annual_load_shapes", test_annual_load_shapes, "Annual load tilt, base-class and parser-edge tests", False),
+        ("annual_load_octopus_http", test_annual_load_octopus_http, "Annual Octopus consumption HTTP-path tests", False),
         ("annual_weather", test_annual_weather, "Annual prediction Open-Meteo weather tests", False),
         ("annual_weather_orientation_cache", test_annual_weather_orientation_cache, "Annual weather cache keys separate roof orientations", False),
         ("annual_weather_window", test_annual_weather_window, "Annual weather month-window fetch tests", False),
@@ -1138,6 +1145,14 @@ def main():
         ("annual_cli_export_compare_table_baseline_fallback", test_annual_cli_export_compare_table_baseline_fallback, "Annual CLI export-compare table baseline-fallback and delta-sign tests", False),
         ("annual_cli_export_compare_table_months_requested_wording", test_annual_cli_export_compare_table_months_requested_wording, "Annual CLI export-compare table months_requested wording tests", False),
         ("annual_job", test_annual_job, "Annual subprocess job control tests", False),
+        ("annual_job_error_paths", test_annual_job_error_paths, "Annual subprocess cancel, supervisor-callback and progress-read error branches", False),
+        ("annual_run_single", test_annual_run_single, "Annual prediction end-to-end run tests (single month)", False),
+        ("annual_run_fast_mode", test_annual_run_fast_mode, "Annual prediction fast-mode run tests", False),
+        ("annual_run_weather", test_annual_run_weather, "Annual prediction weather-driven run tests", False),
+        ("annual_run_day_failures", test_annual_run_day_failures, "Annual prediction per-day failure handling tests", False),
+        ("annual_run_day_plans", test_annual_run_day_plans, "Annual prediction per-day plan shape tests", False),
+        ("annual_run_load_source", test_annual_run_load_source, "Annual prediction load-source handling tests", False),
+        ("annual_export_sweep_baseline_fallback", test_annual_export_sweep_baseline_fallback, "Annual export sweep baseline-fallback tests", False),
         ("annual_store", test_annual_store, "Annual run store tests", False),
         ("annual_costs", test_annual_costs, "Annual install cost and payback model tests", False),
         ("annual_export_sweep", test_annual_export_sweep, "Annual multi-export-tariff sweep tests", False),
@@ -1149,6 +1164,7 @@ def main():
         ("tariff_catalogue", test_tariff_catalogue, "Tariff catalogue tests", False),
         ("annual_integration", run_annual_integration_isolated, "Annual prediction integration tests", True),
         ("load_ml", test_load_ml, "ML Load Forecaster tests (MLP, training, persistence, validation)", True),
+        ("load_ml_component", test_load_ml_component, "LoadMLComponent wrapper tests (init guards, fetch variants, run gates, training outcomes, database history, entity publish)", False),
         # Autoregressive rollout collapse: long-range forecast must keep repeatable daily events (#4673)
         ("load_ml_rollout", run_load_ml_rollout_tests, "ML load rollout vs daily-pattern blend tests", False),
         # ML training memory: dataset construction, normalisation dtype and statistics accuracy
