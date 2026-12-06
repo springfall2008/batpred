@@ -43,6 +43,7 @@ def test_register_plugin_page_stores_fragment_handler():
 
 def test_register_plugin_page_rejects_api_endpoint():
     web = make_web()
+
     async def page_handler(request):
         return "<p>content</p>"
 
