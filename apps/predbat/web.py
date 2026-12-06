@@ -683,7 +683,7 @@ class WebInterface(ComponentBase):
             return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
 
         lowered = fragment.lower()
-        if "<!doctype" in lowered or "<html" in lowered or "<head" in lowered or "<body" in lowered:
+        if re.search(r"<!doctype\\b|<\\s*(?:html|head|body)\\b", lowered):
             return web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
 
         return web.Response(
