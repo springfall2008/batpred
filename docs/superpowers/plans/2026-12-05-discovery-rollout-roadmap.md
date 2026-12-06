@@ -129,7 +129,8 @@ already binds are listed first, then each one's extras.
 | Teslemetry | 23 | `battery_export_permitted` (in `WRITTEN_TUNING`); `battery_min_soc`/`soc_max` written with `overwrite` |
 | `dummy_inverter` | - | test fixture; convert last or leave |
 
-- [ ] Batch A, closest in shape to Fox and Solis: SolaX, Enphase, Growatt.
+- [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt; hand-written cloud slots named
+      by an account id are taken over (#6561).
 - [ ] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk.
 - [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
