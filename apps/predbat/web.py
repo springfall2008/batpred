@@ -646,30 +646,32 @@ class WebInterface(ComponentBase):
         self.log(f"Registered endpoint: {method.upper()} {path}")
 
     def register_page(self, page_id, title, path, icon=None, handler=None):
-        """Register a plugin page rendered inside Predbat's standard page shell."""
-        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
-            raise ValueError("Plugin page paths must be a safe absolute local path")
-        if path == "/api" or path.startswith("/api/"):
-            raise ValueError("Plugin pages cannot use API endpoints")
-        if not callable(handler):
-            raise ValueError("Plugin page handler must be callable")
-        if not isinstance(page_id, str) or not page_id or page_id in self.registered_pages:
+        """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
+        if not isinstance(path, str) or not path or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        path_parts = path.strip("/").split("/")
+        if not path_parts or any(part in ("", ".", "..") for part in path_parts):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        if not asyncio.iscoroutinefunction(handler):
+            raise ValueError("Plugin page handler must be asynchronous")
+        if not isinstance(page_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            raise ValueError("Plugin page IDs must contain only letters, numbers, underscores or hyphens")
+        if page_id in self.registered_pages:
             raise ValueError("Plugin page IDs must be unique")
-        if any(page["path"] == path for page in self.registered_pages.values()):
+        route_path = "/plugin/" + "/".join(path_parts)
+        if any(page["path"] == route_path for page in self.registered_pages.values()):
             raise ValueError("Plugin page paths must be unique")
-        if any(endpoint["path"] == path for endpoint in self.registered_endpoints):
-            raise ValueError("Plugin page paths must not also be registered as standalone endpoints")
+        if any(endpoint["path"] == route_path for endpoint in self.registered_endpoints):
+            raise ValueError("Plugin page paths must not also be registered as an endpoint")
         if icon is not None and (not isinstance(icon, str) or not icon or not icon.replace("-", "").isalnum()):
             raise ValueError("Plugin page icons must be Material Design Icons names")
-        page = {"id": page_id, "title": title, "path": path, "icon": icon, "handler": handler}
+        page = {"id": page_id, "title": title, "path": route_path, "icon": icon, "handler": handler}
         self.registered_pages[page_id] = page
-        self.log(f"Registered plugin page: {title} ({path})")
+        self.log(f"Registered plugin page: {title} ({route_path})")
 
     async def html_plugin_page(self, request, page):
         """Render a plugin's HTML fragment inside Predbat's standard page shell."""
-        result = page["handler"](request)
-        if asyncio.iscoroutine(result):
-            result = await result
+        result = await page["handler"](request)
 
         if isinstance(result, web.Response):
             if result.status != 200:
@@ -683,7 +685,7 @@ class WebInterface(ComponentBase):
             return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
 
         lowered = fragment.lower()
-        if re.search(r"<!doctype\\b|<\\s*(?:html|head|body)\\b", lowered):
+        if re.search(r"<!doctype\b|<\s*(?:html|head|body)\b", lowered):
             return web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
 
         return web.Response(
