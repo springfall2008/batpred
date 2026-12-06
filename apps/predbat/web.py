@@ -228,6 +228,21 @@ def _optional_float(value):
     return result if result == result and abs(result) != float("inf") else None
 
 
+def _apps_schema_case_insensitive(word):
+    """Spell a word as a case-insensitive JSON Schema regex, which has no flags."""
+    return "".join("[{}{}]".format(char.lower(), char.upper()) if char.isalpha() else char for char in word)
+
+
+# A boolean setting read through get_arg() with a boolean default also takes text, which get_arg_bool()
+# converts ("on", "true", "yes", "enable(d)", "connected" are on, any other text is off), and an entity id,
+# which get_arg() resolves first. Accept those words and their opposites; other text is most likely a typo.
+APPS_SCHEMA_BOOLEAN_TEXT = "^(?:{}|[a-z_]+\\.[a-z0-9_{{}}]+)$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "yes", "no", "enable", "enabled", "disable", "disabled", "connected", "disconnected"]))
+
+# A CONFIG_ITEMS switch set in apps.yaml becomes the item's default, which the config loader reads as on only
+# for "on", "true" or "enable" and as off for any other text: so accept those and their opposites alone.
+APPS_SCHEMA_SWITCH_TEXT = "^(?:{})$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "enable", "disable"]))
+
+
 def _apps_schema_value(spec):
     """Convert one Predbat validation spec to JSON Schema."""
     scalar_types = {
@@ -235,13 +250,13 @@ def _apps_schema_value(spec):
         "integer": {"type": "integer"},
         "float": {"type": "number"},
         "string": {"type": "string"},
-        "boolean": {"type": "boolean"},
+        "boolean": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT},
         "dict": {"type": "object"},
         "sensor": {"type": ["string", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "integer_list": {"type": ["integer", "array"], "items": {"type": "integer"}},
         "float_list": {"type": ["number", "array"], "items": {"type": "number"}},
         "string_list": {"type": ["string", "array"], "items": {"type": "string"}},
-        "boolean_list": {"type": ["boolean", "array"], "items": {"type": "boolean"}},
+        "boolean_list": {"type": ["boolean", "string", "array"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT, "items": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT}},
         "dict_list": {"type": ["object", "array"], "items": {"type": "object"}},
         "sensor_list": {"type": ["string", "number", "boolean", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "int_float_dict": {"type": "object", "additionalProperties": {"type": "number"}},
@@ -251,7 +266,7 @@ def _apps_schema_value(spec):
         for choice in choices:
             if "items" not in choice:
                 choice["items"] = copy.deepcopy(choice)
-                choice["type"] = [choice["type"], "array"]
+                choice["type"] = (choice["type"] if isinstance(choice["type"], list) else [choice["type"]]) + ["array"]
     if spec.get("or_auto"):
         choices.append({"const": "auto"})
     schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
@@ -277,7 +292,7 @@ def build_apps_json_schema():
             "description": "Prefix added to every Home Assistant entity Predbat creates. Change it only when running multiple instances; use lowercase letters, numbers and underscores.",
         },
         "timezone": {"type": "string", "default": "Europe/London", "description": "IANA timezone used to align tariffs, forecasts and plan times, for example Europe/London."},
-        "template": {"type": "boolean", "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
+        "template": {**_apps_schema_value({"type": "boolean"}), "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
     }
     config_by_name = {item.get("name"): item for item in CONFIG_ITEMS if item.get("name")}
     for name, spec in APPS_SCHEMA.items():
@@ -291,7 +306,7 @@ def build_apps_json_schema():
         if value_schema is None:
             item_type = item.get("type")
             if item_type == "switch":
-                value_schema = {"type": "boolean"}
+                value_schema = {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_SWITCH_TEXT}
             elif item_type == "input_number":
                 value_schema = {"type": "number"}
             elif item_type == "select":
