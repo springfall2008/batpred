@@ -493,6 +493,14 @@ you configured by hand as `EnphaseCloud` beside the site discovery configures: i
 or it is counted and driven twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
 Enphase does not hand it over, so nothing is configured for it.
 
+Enphase does the same, logging `Enphase: discovery configuration matches the previous automatic configuration` or a
+`Warn: Enphase: discovery ...` line per difference. `pv_today` and `pv_power` are not compared under
+`enphase_automatic_ignore_pv`. It warns about an inverter you configured by hand as `EnphaseCloud` beside the site
+discovery configures, usually an older automatic configuration saved into `apps.yaml`; when that slot's entities name
+the same site the warning says so, and the slot should be removed, as the site would otherwise be counted and driven
+twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
+Enphase does not hand it over, so nothing is configured for it.
+
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component
