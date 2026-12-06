@@ -268,7 +268,7 @@ See [AlphaESS Cloud API](apps-yaml.md#alphaess-cloud-api) in `apps.yaml` for the
 
 The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#has_service_api).
 
-Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached.
+Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached, except at a 100% charge target, where it keeps charging and leaves the battery to stop accepting charge when full.
 
 Copy the template [anker_x1.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml) over your `apps.yaml`, install the Home Assistant package [anker_x1_package.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1_package.yaml), and follow the steps below.
 
@@ -746,6 +746,8 @@ Predbat has a built-in Hanchu ESS Cloud integration that talks to the Hanchu clo
 Hanchu publish no API specification, so this integration was built by reading open-source Home Assistant integrations and has so far been tested on only a couple of units. Please report what you see. Every request and response is traced to the log by default, which is what an issue report needs; once everything works you can set `hanchu_api_debug: False` to quieten the log, and turn it back on before reporting a problem.
 
 Copy the template [hanchu.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml) over your `apps.yaml` and set `hanchu_account` and `hanchu_password` (keep them in `secrets.yaml` - see [Storing secrets](apps-yaml.md#storing-secrets)). With `hanchu_automatic: True` Predbat finds your inverter and wires up its sensors and controls for you. Set `hanchu_control_enable: False` to monitor only.
+
+With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
 
 If you set `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
 
@@ -2808,6 +2810,13 @@ Check the dumped `soc`, `battery_power`, `grid_power`, `load_power` and `pv_powe
 
 Set `sunsynk_automatic: true` to have Predbat discover every inverter on your Sunsynk Connect account and wire up all the sensor and schedule control entities automatically - no manual `apps.yaml` sensor configuration is required.
 
+On a site with a grid CT (or limiter) fitted, the published `export_today` is worked out by Predbat from the CT reading (`limiterTotalPower`) at each poll, not taken from the inverter's own export counter (`etodayTo`): the inverter counts at its grid port, so it also counts any house load wired on the grid side of the inverter as export. A site with no CT keeps the inverter's counter. Bear in mind:
+
+- `import_today` still comes from the inverter's import counter (`etodayFrom`).
+- The total is an estimate built from readings taken at the poll interval, so an export shorter than one poll can be missed.
+- It starts from zero, so on the day you upgrade the published export total drops part-way through the day: only exports after the upgrade are counted that day.
+- If the CT reading stops arriving, the total stops increasing and a warning is logged; it does not fall back to the inverter's counter.
+
 ### Sunsynk Cloud inverter control
 
 `sunsynk_control_enable` defaults to `true`, so Predbat drives the inverter as soon as the component is configured. Set it to `false` for monitoring only.
@@ -3886,8 +3895,8 @@ Charging is not stopped at a target SoC; Predbat's next calculation changes the 
 - Create a GitHub ticket for support and add what you know to the ticket
 - Then find out how to control your inverter inside Home Assistant, ideally share any automation you have to control the inverter
 - You can create a new inverter type in `apps.yaml` and change the options as to which controls it has
-- You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat will assume you have a GivEnergy inverter
-  and will apply inverter limits for that inverter (e.g. max charge/discharge of 2600W)
+- You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
+  inverter_type has no default unless a component configures the inverter automatically
 - Configure Predbat with the appropriate Home Assistant services to start charges and discharges, etc.
 - If your inverter doesn't expose a sensor for its power limits, set them as **literal watt values** in `apps.yaml` (e.g. `inverter_limit: 5000` not `inverter_limit: 5`). Predbat's unit auto-conversion only fires for sensor references — literal values are taken as watts regardless. See [Inverter control configurations](apps-yaml.md#inverter-control-configurations) for the full list of affected keys.
 
@@ -4047,6 +4056,8 @@ The default options passed in are:
 #### charge_freeze_service
 
 If defined will be called for freeze charge, otherwise, charge_start_service is used for freeze charge also.
+
+Predbat also calls it to hold the battery once a charge reaches its target SoC, except at a 100% target. There it keeps calling charge_start_service and leaves the battery to stop accepting charge when full, because the SoC Predbat reads is rounded and would show 100% while the battery is still topping up.
 
 Note that **switch.predbat_set_charge_freeze** must be turned on for Predbat to plan Freeze Charge activity, and as this is an expert mode option, Predbat's [Expert Mode](customisation.md#expert-mode) must be turned on first.
 

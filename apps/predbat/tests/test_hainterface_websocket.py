@@ -703,6 +703,33 @@ def test_hainterface_socketloop_update_pending(my_predbat=None):
     else:
         print("✓ update_pending set to True")
 
+    # The first connect is covered by startup's own state read; a reconnect owes a refresh, as Home Assistant
+    # may have restarted and dropped every state Predbat posted (#6355)
+    if ha_interface.states_refresh_pending:
+        print("ERROR: the first connect should not owe a state refresh")
+        failed += 1
+    else:
+        print("✓ no state refresh owed after the first connect")
+
+    ha_interface.api_stop = False
+    with patch("aiohttp.ClientSession") as mock_session_class:
+        mock_session = MagicMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock()
+        mock_session.ws_connect = MagicMock()
+        mock_session.ws_connect.return_value.__aenter__ = AsyncMock(return_value=mock_ws)
+        mock_session.ws_connect.return_value.__aexit__ = AsyncMock()
+        mock_session_class.return_value = mock_session
+
+        with patch("ha.asyncio.sleep", new=mock_sleep):
+            run_async(ha_interface.socketLoop())
+
+    if not ha_interface.states_refresh_pending or ha_interface.states_refresh_since is None:
+        print("ERROR: a reconnect should owe a state refresh, with the time it was asked for")
+        failed += 1
+    else:
+        print("✓ state refresh owed after a reconnect")
+
     return failed
 
 
