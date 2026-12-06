@@ -655,6 +655,8 @@ class WebInterface(ComponentBase):
             raise ValueError("Plugin page path must be a safe absolute local path")
         if path.startswith("/api/"):
             raise ValueError("API endpoints cannot be registered as navigation pages")
+        if any(endpoint["path"] == path for endpoint in self.registered_endpoints):
+            raise ValueError("Plugin page paths must not also be registered as standalone endpoints")
         if not callable(handler):
             raise ValueError("Plugin page handler must be callable and return an HTML fragment")
         if page_id in self.registered_pages or any(page["path"] == path for page in self.registered_pages.values()):
@@ -677,7 +679,7 @@ class WebInterface(ComponentBase):
             result = await result
 
         if isinstance(result, web.Response):
-            if result.status >= 400:
+            if result.status != 200:
                 return result
             if result.content_type != "text/html":
                 return web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
