@@ -97,6 +97,20 @@ def test_nothing_during_grace():
     return False
 
 
+def test_longer_grace():
+    """A longer grace (an inverter read only every 15 minutes) holds off judgement until it ends, then counts as usual."""
+    monitor = ControlMonitor()
+    monitor.set_expectation(0, MODE_CHARGING, SLOT_START, SLOT_END, 80.0, T0, grace_s=960)
+    if feed(monitor, [GRACE_S, GRACE_S + 60, GRACE_S + 120, 900], power=0) or monitor.tracking[0]["consecutive"] != 0:
+        print("ERROR: readings inside a 960s grace were judged")
+        return True
+    events = feed(monitor, [960, 1020, 1080], power=0)
+    if len(events) != 1:
+        print("ERROR: expected one event on the third reading after the longer grace, got {}".format(events))
+        return True
+    return False
+
+
 def test_fires_on_third_reading():
     """Two failing readings after grace are not enough; the third confirms, with its minutes."""
     monitor = charging_monitor()
@@ -776,6 +790,7 @@ def run_control_monitor_tests(my_predbat):
         ("judge_reading", test_judge_reading),
         ("nothing_during_grace", test_nothing_during_grace),
         ("fires_on_third_reading", test_fires_on_third_reading),
+        ("longer_grace", test_longer_grace),
         ("passing_reading_resets", test_passing_reading_resets),
         ("fires_once_minutes_grow", test_fires_once_and_minutes_grow),
         ("new_slot_resets_grace", test_new_slot_resets_grace),

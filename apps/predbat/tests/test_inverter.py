@@ -19,6 +19,7 @@ from tests.test_infra import TestHAInterface, run_async
 from predbat import PredBat
 from inverter import Inverter, within_fuzzy, SOLIS_MISSING_SWITCH_CHARGE, SOLIS_MISSING_SWITCH_DISCHARGE, SOLIS_MISSING_SWITCH_HOLD
 from givtcp_rest import GivTCPRest
+from gecloud import status_poll_seconds_from
 from config import INVERTER_DEF
 from const import INVERTER_MAX_RETRY, MINUTE_WATT, TIME_FORMAT_SECONDS
 
@@ -2500,6 +2501,96 @@ def test_fox_no_predbat_inverter_mode_control(test_name, my_predbat):
             my_predbat.args["inverter_mode"] = saved_mode
         else:
             my_predbat.args.pop("inverter_mode", None)
+
+    return failed
+
+
+def test_reading_interval_from_poll_setting(test_name, my_predbat):
+    """
+    Test refresh_config() takes a GE Cloud inverter's reading interval from the running GE Cloud component (#6471)
+
+    The control-failure monitor waits max(5 minutes, interval + 1 minute) for these inverters. The interval used to be
+    parsed from ge_cloud_status_poll_minutes a second time, by rules that disagreed with the component's (5.5 became 5
+    while GE Cloud polled every 15), so the monitor could judge a command on readings taken before it and report false
+    control failures. Each case gives the component the interval its own parser picks for the setting, and the
+    inverter must report that same interval whatever args say.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    class FakeGECloud:
+        """Just the poll interval of a running GECloudDirect"""
+
+        def __init__(self, minutes):
+            self.status_poll_seconds = status_poll_seconds_from(minutes, lambda message: None)
+
+    class FakeComponents:
+        """A component registry holding at most a gecloud component"""
+
+        def __init__(self, gecloud):
+            self.gecloud = gecloud
+
+        def get_component(self, name):
+            """The named component, or None when it is not running"""
+            return self.gecloud if name == "gecloud" else None
+
+    snapshot = _snapshot_fixture(my_predbat)
+    saved_components = my_predbat.components
+    # (inverter type, poll setting the component started with, setting now in args, expected interval in seconds)
+    cases = [
+        ("GEC", None, None, 5 * 60),
+        ("GEC", 30, 30, 30 * 60),
+        ("GEC", "30", "30", 30 * 60),
+        ("GEE", 5, 5, 5 * 60),
+        # Values the component rounds up to an allowed interval: the inverter must not read them its own way
+        ("GEC", 20, 20, 30 * 60),
+        ("GEC", 5.5, 5.5, 10 * 60),
+        # Changed in args after the component started: the component still polls at its old interval
+        ("GEC", 30, 5, 30 * 60),
+        ("GE", 30, 30, None),
+    ]
+    try:
+        for inverter_type, started_with, poll, expected in cases:
+            my_predbat.components = FakeComponents(FakeGECloud(started_with))
+            my_predbat.args["inverter_type"] = [inverter_type]
+            if poll is None:
+                my_predbat.args.pop("ge_cloud_status_poll_minutes", None)
+            else:
+                my_predbat.args["ge_cloud_status_poll_minutes"] = poll
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_reading_interval_s != expected:
+                print("ERROR: {} started with {!r}, args {!r}: inv_reading_interval_s should be {}, got {}".format(inverter_type, started_with, poll, expected, inv.inv_reading_interval_s))
+                failed = True
+
+        # GE Cloud not running yet: the default interval
+        my_predbat.components = FakeComponents(None)
+        my_predbat.args["inverter_type"] = ["GEC"]
+        my_predbat.args["ge_cloud_status_poll_minutes"] = 30
+        inv = Inverter(my_predbat, 0, quiet=True)
+        if inv.inv_reading_interval_s != 5 * 60:
+            print("ERROR: GE Cloud not running: inv_reading_interval_s should be the 5-minute default, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+
+        # A persisted inverter follows the component once it is running, and drops the interval when its type changes
+        my_predbat.components = FakeComponents(FakeGECloud(30))
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: refresh_config should follow the running component's interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        # A restart leaves no component for a few seconds: the interval last seen is kept, not the default
+        my_predbat.components = FakeComponents(None)
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: a component restart should keep the last interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        my_predbat.args["inverter_type"] = ["GE"]
+        inv.refresh_config()
+        if inv.inv_reading_interval_s is not None:
+            print("ERROR: a GEC inverter changed to GE should drop its reading interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+    finally:
+        my_predbat.components = saved_components
+        _restore_fixture(my_predbat, snapshot)
 
     return failed
 
@@ -6940,6 +7031,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_export", inv, True, None, False)
     failed |= test_adjust_ge_eco_toggle_warns_once(ha, inv)
     failed |= test_fox_no_predbat_inverter_mode_control("fox_no_predbat_inverter_mode_control", my_predbat)
+    failed |= test_reading_interval_from_poll_setting("reading_interval_from_poll_setting", my_predbat)
     if failed:
         return failed
 

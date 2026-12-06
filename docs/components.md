@@ -556,6 +556,7 @@ Connects directly to the GivEnergy Cloud to control your GivEnergy inverter and 
 | `evc_control` | Boolean | No | false | `ge_cloud_evc_control` | Set to `true` to let Predbat start and stop your EV charger from its car charging plan — see [Charger control](#charger-control-gecloud). Needs `ge_cloud_automatic_evc` |
 | `inverter_control` | Boolean | No | true | `ge_cloud_inverter_control` | Set to `false` to monitor the inverter without Predbat controlling it — see [Monitoring and control](#monitoring-and-control-gecloud). Predbat writes no default settings and `ge_cloud_automatic` is ignored; changes you make to the `_gecloud_` entities are still sent |
 | `poll_settings` | Boolean | No | false | `ge_cloud_poll_settings` | Set to `true` to read every inverter register every 10 minutes. Off, the registers Predbat controls are read at startup and every 12 hours (and again on leaving read only mode, or after a control failure at most every 4 hours and once more 30 minutes later if a slot is still failing), and the rest only when there is no stored copy from the last 7 days — see [Register reads](#register-reads-gecloud) |
+| `status_poll_minutes` | Integer | No | 5 | `ge_cloud_status_poll_minutes` | How often the inverter status, meter and EV charger data are read: 5, 10, 15 or 30 minutes, one minute before each interval boundary — see [GivEnergy API allowance](#givenergy-api-allowance-gecloud) |
 | `load_today_ignore` | Boolean | No | false | `ge_cloud_load_today_ignore` | Set to `true` to ignore GE Cloud load_today data and use the `load_today` sensor from `apps.yaml` instead |
 | `automatic_shared_ct` | Boolean | No | false | `ge_cloud_automatic_shared_ct` | Set to `true` to force shared CT clamp mode — only the first inverter's grid and load readings are used, preventing double-counting on multi-inverter systems with a single shared CT |
 | `automatic_split_ct` | Boolean | No | false | `ge_cloud_automatic_split_ct` | Set to `true` to force split CT clamp mode — each inverter's readings are summed independently. Takes priority over `ge_cloud_automatic_shared_ct` if both are set |
@@ -603,9 +604,60 @@ with the old counter and stays high until it ages out of `days_previous`; the ne
 For the first few days the load forecast therefore still leans on the old, inflated figures. This corrects itself, and
 needs no action.
 
+#### GivEnergy API allowance (gecloud)
+
+Since 1 December 2026 GivEnergy gives the personal API keys on an account a daily allowance of calls, which resets at
+midnight UK time:
+
+- **Premium you pay for:** 10,000 calls a month, applied as about 333 a day.
+- **Premium you get free** through a partner (such as Axle Energy): 1,440 a month, applied as 48 a day.
+
+The allowance is shared by everything using the account's personal keys, including your own scripts or dashboards. A
+GivEnergy partner connection set up by Predbat.com (`ge_cloud_auth_method: oauth`) does not use a personal key.
+
+Measured for one inverter with no EMS, Predbat uses:
+
+| `ge_cloud_status_poll_minutes` | One inverter | One inverter and a GivEnergy EV charger |
+| ------------------------------ | ------------ | --------------------------------------- |
+| 5 (the default) | about 700 - **over the paid allowance** | about 1,560 |
+| 15 | about 260-300 | about 550-590 - **over the paid allowance** |
+| 30 | about 160-200 | about 300-350 - at the limit |
+
+**With a personal API key, set `ge_cloud_status_poll_minutes`.** The default of 5 minutes, which matches how often the plan
+runs, uses about twice the paid allowance, so the allowance runs out during the afternoon and Predbat loses control of the
+inverter until midnight. Use 15 minutes for a single inverter. A GivEnergy EV charger costs three calls a poll (about 290 a day
+at 15 minutes), each extra inverter or an EMS adds its own status and meter reads, and `ge_cloud_data` adds about 50 a day for
+the history download. With any of these, use 30 minutes, and with an EV charger as well consider whether you need Predbat to
+read it through GE Cloud at all.
+
+The [control failure](output-data.md#control-failure-data) check waits 5 minutes after a charge or export starts before judging
+it, or one minute longer than `ge_cloud_status_poll_minutes` when that is longer than 5 minutes, so a reading from before the
+change is not taken as a failure. A charge or export that ends before that wait is over is not checked at all: at 30 minutes
+that is every one that lasts a single 30-minute slot, and at 15 minutes one that starts more than 14 minutes into its slot.
+
+Predbat's GE Cloud control does not fit in the 48 calls a day of free Premium: even without any status reads its writes, register reads and
+device checks need more. If your inverter allows local access, [GivTCP](inverter-setup.md) uses no GivEnergy API calls at all.
+
+When the allowance is used up GivEnergy refuses calls with HTTP 429 until midnight UK time. Predbat then stops calling
+the API until just after midnight, logs GivEnergy's message, and shows it in Predbat's status; the `ge_cloud_data` history
+download stops too. While it waits it cannot read or control the inverter, and a setting it would have written is logged
+and not sent. Any other HTTP 429, or one in the first hour after midnight, is treated as a short-term limit: Predbat pauses
+its calls for a minute, doubling each time it is refused again up to an hour.
+
+Predbat reads the inverter's status one minute before each `ge_cloud_status_poll_minutes` boundary, so a fresh reading is
+in hand as each half-hour slot starts. EV charger control is still checked every 5 minutes.
+
+On Intelligent Octopus Go, when Predbat judges whether the car is charging from the house load (the car is inside the
+inverter's CT clamp and has no `car_charging_now` sensor) and `ge_cloud_status_poll_minutes` is longer than 5 minutes, it
+waits for a GE Cloud reading taken after each 5-minute load window began before treating low load as "not charging". Otherwise the reading from before a dispatch started would look
+like a car that is not charging, and Predbat would cancel the dispatch's cheap rate for a car that is charging. So a car
+that really is not charging has its dispatch cancelled at the second poll that sees it idle, about 30 minutes into the
+dispatch at a 15-minute poll. While GE Cloud is not delivering readings at all (an allowance hold, say), low
+load is not taken as evidence either way. It costs no extra API calls. A `car_charging_now` sensor avoids the wait.
+
 #### Register reads (gecloud)
 
-GivEnergy limits how many API calls an account can make each month, and the GE Cloud API reads an inverter's settings one
+GivEnergy limits how many API calls an account can make each day, and the GE Cloud API reads an inverter's settings one
 register at a time, so reading them all every 10 minutes used to be most of Predbat's calls. Predbat now reads them by what
 they are for, for every device including an EMS or Gateway:
 
@@ -613,7 +665,7 @@ they are for, for every device including an EMS or Gateway:
   charge gate it turns back on while force charging and, under an EMS, the battery inverters' slot 1 windows it watches.
   These are read at startup and every 12 hours.
 - **All other registers** — read only when there is no full read in storage from the last 7 days, and straight away for
-  a device the hourly device check has just found. When Predbat restarts with an older stored copy it starts from that
+  a device the 6-hourly device check has just found. When Predbat restarts with an older stored copy it starts from that
   copy, so the inverter is configured and controlled straight away, and reads the rest within 10 minutes of starting.
 - **Straight away** — the control registers are read again when Predbat leaves read only mode, and when a
   [control failure](output-data.md#control-failure-data) shows the inverter is not doing what Predbat asked (at most once every 4 hours).
