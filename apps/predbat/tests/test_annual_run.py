@@ -308,6 +308,7 @@ def test_annual_run_fast_mode(my_predbat):
         failed = True
 
     print("Test: fewer than two usable anchor months abandons fast mode and plans all twelve instead")
+
     # The anchor months sample no usable weather days, so each becomes an "unavailable" row;
     # with zero usable anchors the interpolation cannot proceed and run() falls back to a
     # full run over every month it was asked about.
