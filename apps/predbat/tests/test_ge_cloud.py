@@ -9635,6 +9635,42 @@ def _test_evc_control(my_predbat):
         await ge.charger_control_apply(inside)
         assert commands == [("evc-001", "start-charge")], "A charge that ended before the window should be started, got {}".format(commands)
 
+        # Test 17: a window that opens on SuspendedEV (the car has paused the session - full, or its own
+        # timer) sends no start-charge, which GE Cloud rejects every cycle, but is held as charging so the
+        # stop at the end of the window is still sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A car that has paused the session needs no start-charge, got {}".format(commands)
+        assert ge.charger_control_state == {"evc-001": True}, "It should be held as charging, got {}".format(ge.charger_control_state)
+        assert any("paused by the car" in message for message in ge.log_messages), "The skip should be logged"
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The end of the window should stop it, got {}".format(commands)
+
+        # The session ends inside the window (Preparing: plugged, no session), so the start is sent after all
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        ge.evc_device["evc-001"]["status"] = "Preparing"
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger back at Preparing should be started, got {}".format(commands)
+
+        # Test 18: SuspendedEVSE is the charger holding the session, which start-charge can lift, so it is sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEVSE"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger that paused the session should be started, got {}".format(commands)
+
         return 0
 
     return run_async(test())
