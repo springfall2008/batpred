@@ -300,3 +300,10 @@ test('YAML 1.1 booleans are read the way Predbat reads apps.yaml', () => {
     assert.equal(typeof support.parseAppsYamlState(EditorState.create({ doc, extensions: [yaml()] })).data.pred_bat[booleanSetting], 'boolean', value)
   }
 })
+
+test('an error in a setting brought in by a YAML merge key is marked where the setting is written', () => {
+  const doc = `${header}  shared: &shared\n    ${booleanSetting}: "maybe"\n  <<: *shared\n`
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1, JSON.stringify(errors))
+  assert.equal(doc.slice(errors[0].from, errors[0].to), '"maybe"')
+})
