@@ -104,6 +104,7 @@ class MockGECloudDirect(GECloudDirect):
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
         self.inverter_error_since = {}
+        self.inverter_error_restored = False
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
         self.device_hold = {}
@@ -306,6 +307,7 @@ def test_ge_cloud(my_predbat=None):
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
         ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
         ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
+        ("inverter_error_unknown_restart", _test_inverter_error_survives_unknown_and_restart, "An inverter Error report survives Unknown status polls and restarts, and names its start day"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
         ("api_json_error", _test_async_get_inverter_data_json_error, "API JSON error handling"),
@@ -1006,7 +1008,7 @@ def _test_run_reports_inverter_error(my_predbat):
         if ge_cloud.is_alive():
             print("ERROR: an inverter reporting Error for over 30 minutes should make the component unhealthy")
             return 1
-        if "INV001" not in message or "Error" not in message or start.strftime("%H:%M") not in message:
+        if "INV001" not in message or "Error" not in message or start.astimezone(ge_cloud.local_tz).strftime("%H:%M") not in message:
             print("ERROR: the health message should name the inverter, the Error status and when it started, got {}".format(message))
             return 1
 
@@ -1032,6 +1034,97 @@ def _test_run_reports_inverter_error(my_predbat):
         if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
             print("ERROR: a Normal status should clear the report, got {}".format(ge_cloud.health_message()))
             return 1
+        return 0
+
+    return run_async(test())
+
+
+def _inverter_error_ge_cloud(statuses, storage=None):
+    """A MockGECloudDirect polling inv001 whose status reads are taken from statuses[0]["status"], with everything else stubbed."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.automatic = False
+    ge_cloud.api_started = True
+    ge_cloud.device_list = ["inv001"]
+    ge_cloud.evc_device_list = []
+    ge_cloud.pending_writes = {"inv001": []}
+    ge_cloud._mock_storage = storage
+
+    async def benign(*args, **kwargs):
+        return {}
+
+    async def status(device, previous):
+        return {"status": statuses[0]}
+
+    ge_cloud.async_get_inverter_status = status
+    ge_cloud.publish_status = benign
+    ge_cloud.async_get_inverter_meter = benign
+    ge_cloud.publish_meter = benign
+    ge_cloud.async_get_device_info = benign
+    ge_cloud.publish_info = benign
+    ge_cloud.async_get_account = benign
+    ge_cloud.async_get_inverter_settings = benign
+    return ge_cloud
+
+
+def _test_inverter_error_survives_unknown_and_restart(my_predbat):
+    """An Error report is not reset by a poll with no status, nor by a restart, and names the day it started.
+
+    Gateway systems intermittently answer with every value null and status "Unknown", which says nothing
+    about the fault. A restart (Predbat itself unhealthy can be restarted by a liveness check) must keep
+    when the error was first seen, or every restart would hide the fault for another 30 minutes.
+    """
+
+    async def test():
+        statuses = ["Error"]
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+
+        # "Unknown" and an empty status leave the error clock running
+        ge_cloud = _inverter_error_ge_cloud(statuses)
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.run(seconds=300, first=False)
+        for minutes, status in ((10, "Unknown"), (20, ""), (35, "Error")):
+            statuses[0] = status
+            ge_cloud._now_utc_exact = start + timedelta(minutes=minutes)
+            await ge_cloud.run(seconds=300 * (minutes // 5 + 2), first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: Unknown or empty status polls must not restart the 30 minute error clock")
+            return 1
+        statuses[0] = "Unknown"
+        ge_cloud._now_utc_exact = start + timedelta(minutes=40)
+        await ge_cloud.run(seconds=3000, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an Unknown status poll must not clear a reported error")
+            return 1
+        message = ge_cloud.health_message() or ""
+        if "3 Dec 09:26" not in message:
+            print("ERROR: the message should give the day and local time the error was first seen, got {}".format(message))
+            return 1
+
+        # A restart keeps when the error was first seen, so it is reported on the first poll rather than 30 minutes later
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = StorageLocalFiles(tmpdir, print)
+            statuses[0] = "Error"
+            first = _inverter_error_ge_cloud(statuses, storage)
+            first._now_utc_exact = start
+            await first.run(seconds=300, first=False)
+
+            restarted = _inverter_error_ge_cloud(statuses, storage)
+            restarted._now_utc_exact = start + timedelta(days=2)
+            await restarted.run(seconds=300, first=False)
+            if restarted.is_alive() or "3 Dec 09:26" not in (restarted.health_message() or ""):
+                print("ERROR: after a restart the error should be reported at once with its original start, got {}".format(restarted.health_message()))
+                return 1
+
+            # Recovery is kept in storage too, so the next restart does not bring the old error back
+            statuses[0] = "Normal"
+            await restarted.run(seconds=600, first=False)
+            statuses[0] = "Error"
+            again = _inverter_error_ge_cloud(statuses, storage)
+            again._now_utc_exact = start + timedelta(days=3)
+            await again.run(seconds=300, first=False)
+            if not again.is_alive():
+                print("ERROR: a cleared error must not come back from storage after a restart")
+                return 1
         return 0
 
     return run_async(test())

@@ -638,9 +638,11 @@ health) at startup, whenever the hardware changes, and otherwise once a day.
 
 The inverter's own status as GivEnergy reports it is published as `sensor.predbat_gecloud_<serial>_status`, e.g. `Normal`.
 An inverter in `Error` can stop charging and discharging altogether, so if it stays at `Error` for 30 minutes the component
-is reported unhealthy and `predbat.status` names the inverter and when the error started, rather than showing a plan the
-inverter may not be carrying out. Check the inverter's display or the GivEnergy app for the fault; the report clears on the next status
-poll after the inverter returns to normal.
+is reported unhealthy: `predbat.status` names the inverter and when Predbat first saw the error, rather than showing a plan
+the inverter may not be carrying out, `binary_sensor.predbat_components_healthy` turns off and Predbat's `/api/ping` health
+check fails. Check the inverter's display or the GivEnergy app for the fault. A status poll that reads `Unknown` (Gateway
+systems answer some polls with no data) leaves the report as it is, when the error was first seen is kept across restarts,
+and the report clears on the next status poll after the inverter returns to normal.
 
 #### Site export limits (gecloud)
 
