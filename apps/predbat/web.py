@@ -664,6 +664,40 @@ class WebInterface(ComponentBase):
         self.registered_pages[page_id] = {"id": page_id, "title": title.strip(), "path": path, "icon": icon}
         self.log(f"Registered plugin page: {title.strip()} ({path})")
 
+    def wrap_plugin_page_handler(self, handler, page):
+        """Wrap a plugin HTML page with the standard Predbat header and navigation."""
+
+        async def wrapped(request):
+            response = await handler(request)
+            if not isinstance(response, web.Response) or response.content_type != "text/html":
+                return response
+
+            page_html = response.text
+            header_html = self.get_header(page["title"])
+            header_head, header_body = header_html.split("</head>", 1)
+            header_head = header_head.split("<head>", 1)[1]
+            header_body = header_body.split("<body>", 1)[1]
+
+            # Plugin pages own their content and styling; add Predbat's shared head
+            # resources and menu without replacing the plugin's document or body.
+            head_match = re.search(r"<head(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
+            body_match = re.search(r"<body(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
+            if not head_match or not body_match or not re.search(r"</head>", page_html, re.IGNORECASE):
+                return response
+
+            head_end = re.search(r"</head>", page_html, re.IGNORECASE)
+            page_html = page_html[:head_end.start()] + header_head + page_html[head_end.start():]
+
+            body_match = re.search(r"<body(?:\\s[^>]*)?>", page_html, re.IGNORECASE)
+            body_end = body_match.end()
+            page_html = page_html[:body_end] + header_body + page_html[body_end:]
+
+            response.body = page_html.encode(response.charset or "utf-8")
+            response.headers.pop("Content-Length", None)
+            return response
+
+        return wrapped
+
     def subtract_daily(self, hist1, hist2):
         """
         Subtract the values in hist2 from hist1
