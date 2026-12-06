@@ -153,7 +153,12 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
     See [Checking the grids](apps-yaml.md#checking-the-grids)
-
+- **Savings** - Shows, as bars for each of the last 28 days, the daily Predbat saving (`predbat.savings_yesterday_predbat`), the daily PV/Battery saving (`predbat.savings_yesterday_pvbat`) and the daily actual cost (`predbat.cost_yesterday`), with the running Predbat and PV/Battery saving totals drawn as lines against a second axis on the right.
+The **Daily Actual Cost** bar is what your electricity actually cost that day: the import cost less export income, including the standing charge.
+It is `predbat.cost_today` as it stood at 23:59, which Predbat publishes as `predbat.cost_yesterday` from midnight; the chart puts it back on the day it covers, so today has no bar until tomorrow.
+A negative bar is a day on which you earned more from export than you spent on import
+- **BatteryDegradation** - Shows, for each inverter, the battery's nominal capacity, the usable capacity Predbat has calculated from your charging history (`sensor.predbat_soc_max_calculated`) and the difference as a degradation percentage, over the last 28 days.
+Below the chart it says whether [battery_scaling_auto](apps-yaml.md#battery-size-scaling) is enabled, which is what makes Predbat plan with the calculated capacity
 Example PV chart:
 
 ![image](images/web-interface-pv-chart.png)
@@ -179,7 +184,7 @@ The Compare View provides access to view Predbat's [Compare Energy Tariff featur
 The view gives four sets of data:
 
 - a table of compared tariffs, when the comparison was last run, the true cost (which includes valuing stored battery charge at the end of the plan), actual cost, import, export kWh, final SoC, 7 day average cost, etc.  The 'Compare now' button enables you to start running a full comparison
-- a chart showing each of the compared tariff' true cost over the past 10 days history alongwith the actual cost per day
+- a chart showing each of the compared tariff' true cost over the past 10 days history along with the actual cost per day
 - a 7 day rolling average comparing each tariff
 - each of the Predbat plans produced by the last Compare run.
 
