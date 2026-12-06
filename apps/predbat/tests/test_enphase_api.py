@@ -19,7 +19,7 @@ import predbat  # noqa: F401 - imported before tests.discovery_contract, which i
 import enphase
 from enphase import EnphaseAPI, ENPHASE_REFRESH_SETTINGS, ENPHASE_REFRESH_SCHEDULE_SYNC, ENPHASE_RECONCILE_MAX_ATTEMPTS
 from tests.test_infra import run_async as _infra_run_async
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
 
 class _MqttTripwire(BaseException):
@@ -115,6 +115,7 @@ class MockBase:
         self.now_utc = datetime.now(pytz.utc)
         self.midnight_utc = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
         self.config = {}
+        self.components = None  # No component registry, so no discovery coordinator
 
     def get_arg(self, key, default=None, **kwargs):
         """Return config value or default."""
@@ -1026,7 +1027,7 @@ def test_automatic_config():
     api.sites = [{"site_id": "12345", "name": "Home"}]
     api.battery_status["12345"] = {"soc_percent": 55.0, "available_energy": 5.5, "max_capacity": 10.0, "max_power_kw": 3.84, "status": "normal", "batteries": []}
     api.schedules["12345"] = {"cfg": {"supported": True}, "dtg": {"supported": True}, "rbd": {"supported": True}}
-    run_async(api.automatic_config())
+    _apply_legacy(api)
     args = api.args_set
     assert args["inverter_type"] == ["EnphaseCloud"]
     assert args["num_inverters"] == 1
@@ -1051,36 +1052,26 @@ def test_automatic_config():
     assert "export_limit" not in args
 
 
-def test_automatic_config_no_dtg_raises():
-    """A site without DTG (export) support must fail to configure - Predbat needs export control."""
+def test_automatic_config_no_dtg_blocked():
+    """A site without DTG (export) support is not configured - Predbat needs export control."""
     api = MockEnphaseAPI()
     api.sites = [{"site_id": "12345", "name": "Home"}]
     api.battery_status["12345"] = {"soc_percent": 55.0, "available_energy": 5.5, "max_capacity": 10.0, "max_power_kw": 3.84, "status": "normal", "batteries": []}
     api.schedules["12345"] = {"cfg": {"supported": True}, "dtg": {"supported": False}, "rbd": {"supported": True}}
-    raised = False
-    try:
-        run_async(api.automatic_config())
-    except ValueError as error:
-        raised = True
-        assert "DTG" in str(error) or "export" in str(error).lower()
-    assert raised
+    assert api._configure_blocker() == "Enphase API: Discharge-to-grid (DTG) scheduling not supported on this site, cannot configure", api._configure_blocker()
+    assert api._legacy_bindings() == {}
     assert "inverter_type" not in api.args_set
 
 
-def test_automatic_config_no_charge_support_raises():
-    """A battery site that does not support CFG (charge-from-grid) scheduling must fail to configure."""
+def test_automatic_config_no_charge_support_blocked():
+    """A battery site that does not support CFG (charge-from-grid) scheduling is not configured."""
     api = MockEnphaseAPI()
     api.sites = [{"site_id": "12345", "name": "Home"}]
     api.battery_status["12345"] = {"soc_percent": 55.0, "available_energy": 5.5, "max_capacity": 10.0, "max_power_kw": 3.84, "status": "normal", "batteries": []}
     # Has a battery, but charge scheduling is not supported
     api.schedules["12345"] = {"cfg": {"supported": False}, "dtg": {"supported": False}, "rbd": {"supported": True}}
-    raised = False
-    try:
-        run_async(api.automatic_config())
-    except ValueError as error:
-        raised = True
-        assert "CFG" in str(error) or "charge" in str(error).lower()
-    assert raised
+    assert api._configure_blocker() == "Enphase API: Charge-from-grid (CFG) scheduling not supported on this site, cannot configure", api._configure_blocker()
+    assert api._legacy_bindings() == {}
     assert "inverter_type" not in api.args_set
 
 
@@ -1266,6 +1257,29 @@ def test_run_single_site_publishes_once():
     api.dashboard_item = counting_dashboard_item
     assert run_async(api.run(0, True)) is True
     assert published == ["sensor.predbat_enphase_2627346_soc_percent"]  # published exactly once, not twice
+
+
+def test_run_startup_login_failure_keeps_startup_backoff():
+    """A failed login at start-up is a failed start-up even with cached sites, so ComponentBase keeps retrying on its start-up backoff.
+
+    Returning True here (cached sites) used to end start-up, after which run() was called every minute: login() logged
+    its cooldown each minute and, once it got in, a site Predbat cannot drive failed every minute with no backoff.
+    """
+    api = MockEnphaseAPI()
+    api.automatic = True
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]  # restored from the cache
+    assert api.eauth_token is None
+    assert run_async(api.run(0, True)) is False, "start-up is not done until a login succeeds"
+    assert api.login_reject_count == 1, api.login_reject_count
+
+
+def test_run_login_failure_after_startup_stays_alive_on_cache():
+    """After start-up, a failed login with cached sites keeps the component alive on its cached data, as before."""
+    api = MockEnphaseAPI()
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]
+    assert run_async(api.run(60, False)) is True
+    api.sites = []
+    assert run_async(api.run(120, False)) is False, "nothing cached: a failure"
 
 
 def test_run_no_battery_returns_false_without_raising():
@@ -2675,10 +2689,10 @@ def test_enphase_record_rebuilds_its_inverter_def_row():
 
 
 def test_enphase_record_agrees_with_automatic_config():
-    """The record binds exactly what automatic_config() binds."""
+    """The record binds exactly what the previous automatic configuration bound (_legacy_bindings())."""
     api = _discovery_enphase()
     record = validated_inverters(api.build_discovery())[0]
-    captured = capture_automatic_config(api)
+    captured = api._legacy_bindings()
     assert_record_agrees(record, captured)
     assert_record_binds_nothing_extra(record, captured)
 
@@ -2688,7 +2702,7 @@ def test_enphase_record_keeps_pv_despite_automatic_ignore_pv():
     api = _discovery_enphase(ignore_pv=True)
     record = validated_inverters(api.build_discovery())[0]
     assert "pv_power" in record["entities"] and "pv_today" in record["entities"]
-    captured = capture_automatic_config(api)
+    captured = api._legacy_bindings()
     assert "pv_power" not in captured
     assert_record_agrees(record, captured)
     assert_record_binds_nothing_extra(record, captured, allowed_extra=("pv_power", "pv_today"))
@@ -2709,8 +2723,8 @@ def test_enphase_round_trip_keeps_site_id_readable():
     assert not [line for line in logs if line.startswith("Warn")], logs
 
 
-def test_enphase_catalogue_filed_when_automatic_config_raises():
-    """A site Predbat cannot configure (no CFG scheduling) still has its hardware described."""
+def test_enphase_catalogue_filed_when_site_cannot_be_configured():
+    """A site Predbat cannot configure (no CFG scheduling) still has its hardware described, and run() reports the error."""
     api = MockEnphaseAPI()
     api.login_last_success = datetime.now(timezone.utc)
     api.eauth_token = "tok"
@@ -2726,8 +2740,295 @@ def test_enphase_catalogue_filed_when_automatic_config_raises():
         "/service/batteryConfig/api/v1/battery/sites/{}/schedules".format(DISCOVERY_SITE), 200, {"cfg": {"scheduleSupported": False, "details": []}, "dtg": {"scheduleSupported": True, "details": []}, "rbd": {"scheduleSupported": True, "details": []}}
     )
     api.automatic = True
-    assert run_async(api.run(0, True)) is False, "automatic_config() raises without CFG"
+    assert run_async(api.run(0, True)) is False, "no CFG scheduling: nothing Predbat can drive, an error"
     assert len(filed) == 1 and filed[0]["inverters"][0]["device_id"] == "enphase:" + DISCOVERY_ENVOY, filed
+
+
+# ---------------------------------------------------------------------------
+# Automatic configuration through the discovery coordinator
+# ---------------------------------------------------------------------------
+
+ENPHASE_COORDINATOR_UNAVAILABLE = "Warn: Enphase: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+
+
+def _apply_legacy(api):
+    """Write api._legacy_bindings() with set_arg, as the previous automatic_config() did; return the bindings."""
+    bindings = api._legacy_bindings()
+    for setting, value in bindings.items():
+        api.set_arg(setting, value)
+    return bindings
+
+
+def _recording_opt_in(api, answer=True):
+    """Replace api's opt-in and setters with recorders: (opt-in keyword dicts, refresh count list, set_arg calls)."""
+    opt_ins, refreshes, writes = [], [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = lambda: refreshes.append(1)
+    api.set_arg = lambda *args, **kwargs: writes.append(args)
+    return opt_ins, refreshes, writes
+
+
+def _skipped_lines(api):
+    """The 'Automatic configuration skipped' Warn lines api logged."""
+    return [line for line in api.log_messages if line.startswith("Warn: Enphase: Automatic configuration skipped - ")]
+
+
+def _enphase_run_api(cfg=True, dtg=True):
+    """A MockEnphaseAPI with automatic on whose run() reads one battery site with the given CFG/DTG support, reports recorded: (api, filed)."""
+    api = MockEnphaseAPI()
+    api.login_last_success = datetime.now(timezone.utc)
+    api.eauth_token = "tok"
+    api.sites = [{"site_id": DISCOVERY_SITE, "name": "Home"}]
+    filed = []
+    api.report_discovery = filed.append
+    api.set_http_response("/pv/settings/{}/battery_status.json".format(DISCOVERY_SITE), 200, BATTERY_STATUS_PAYLOAD)
+    api.set_http_response("/pv/systems/{}/today".format(DISCOVERY_SITE), 200, {"connectionDetails": [{"serial_num": DISCOVERY_ENVOY}], "stats": [{"totals": {"production": 1000}, "production": [1000], "start_time": 1783724400, "interval_length": 900}]})
+    api.set_http_response("/app-api/{}/get_latest_power".format(DISCOVERY_SITE), 200, {"latest_power": {"value": 450, "units": "w", "time": 1760000000}})
+    api.set_http_response("/service/batteryConfig/api/v1/profile/{}".format(DISCOVERY_SITE), 200, {"profile": "self-consumption", "batteryBackupPercentage": 20})
+    api.set_http_response("/service/batteryConfig/api/v1/batterySettings/{}".format(DISCOVERY_SITE), 200, {"chargeFromGrid": True, "veryLowSoc": 10, "veryLowSocMin": 5, "veryLowSocMax": 25})
+    api.set_http_response(
+        "/service/batteryConfig/api/v1/battery/sites/{}/schedules".format(DISCOVERY_SITE), 200, {"cfg": {"scheduleSupported": cfg, "details": []}, "dtg": {"scheduleSupported": dtg, "details": []}, "rbd": {"scheduleSupported": True, "details": []}}
+    )
+    api.automatic = True
+    return api, filed
+
+
+def _enphase_site(cfg=True, dtg=True, ignore_pv=False, apps_yaml=None):
+    """
+    A real EnphaseAPI on a MockBase with a real Coordinator (CoordinatorHarness), configured as one run() cycle would: (base, api, log lines).
+
+    The site is _discovery_enphase()'s, with the given CFG/DTG support. The report is filed and automatic_config() asked,
+    so the Enphase cloud is never called. apps_yaml is the snapshot (and the starting args).
+    """
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    api = EnphaseAPI(base, username="user@example.com", password="secret", automatic=True, automatic_ignore_pv=ignore_pv)
+    api.component_name = "enphase"
+    harness.register("enphase", api)
+    source = _discovery_enphase(ignore_pv=ignore_pv)
+    for name in ("sites", "battery_status", "battery_settings", "today", "schedules"):
+        setattr(api, name, getattr(source, name))
+    api.schedules[DISCOVERY_SITE] = {"cfg": {"supported": cfg}, "dtg": {"supported": dtg}, "rbd": {"supported": True}}
+    api.refresh_discovery()
+    run_async(api.automatic_config())
+    return base, api, harness.log_lines
+
+
+def _assert_enphase_matches_legacy(base, api, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, Enphase's slot at offset.
+
+    Summed settings are compared by what they count, inverter_type and num_inverters after the offset manual slots.
+    """
+    from bindings import SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        else:
+            assert [slot_value(live, offset + index) for index in range(len(value))] == value, (setting, live, value)
+
+
+def test_enphase_opts_in_only_with_cfg_and_dtg():
+    """No CFG or no DTG: no opt-in, False, one Warn per reason; both: opts in with _automatic_options()."""
+    api = _discovery_enphase()
+    opt_ins, refreshes, writes = _recording_opt_in(api)
+    api.schedules[DISCOVERY_SITE] = {"cfg": {"supported": False}, "dtg": {"supported": True}}
+    assert run_async(api.automatic_config()) is False and run_async(api.automatic_config()) is False
+    api.schedules[DISCOVERY_SITE] = {"cfg": {"supported": True}, "dtg": {"supported": False}}
+    assert run_async(api.automatic_config()) is False and run_async(api.automatic_config()) is False
+    assert opt_ins == [], opt_ins
+    assert _skipped_lines(api) == [
+        "Warn: Enphase: Automatic configuration skipped - Enphase API: Charge-from-grid (CFG) scheduling not supported on this site, cannot configure",
+        "Warn: Enphase: Automatic configuration skipped - Enphase API: Discharge-to-grid (DTG) scheduling not supported on this site, cannot configure",
+    ], _skipped_lines(api)
+    api.schedules[DISCOVERY_SITE] = {"cfg": {"supported": True}, "dtg": {"supported": True}}
+    assert run_async(api.automatic_config()) is True
+    assert opt_ins == [api._automatic_options()] and refreshes == [1] and writes == [], (opt_ins, refreshes, writes)
+
+
+def test_enphase_opts_in_when_schedules_arrive_later():
+    """Schedules not read yet: not opted in; once read with CFG and DTG supported, opted in."""
+    api = _discovery_enphase()
+    opt_ins, _, _ = _recording_opt_in(api)
+    api.schedules = {}
+    assert run_async(api.automatic_config()) is False
+    api.schedules[DISCOVERY_SITE] = {"cfg": {"supported": True}, "dtg": {"supported": True}}
+    assert run_async(api.automatic_config()) is True
+    assert len(opt_ins) == 1, opt_ins
+
+
+def test_enphase_ignore_pv_skips_pv():
+    """enphase_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml."""
+    assert _discovery_enphase(ignore_pv=True)._automatic_options() == {"skip_settings": ("pv_today", "pv_power")}
+    assert _discovery_enphase()._automatic_options() == {}
+
+
+def test_enphase_no_coordinator_warns_once():
+    """With no coordinator to opt in to, one Warn and False."""
+    api = _discovery_enphase()
+    _recording_opt_in(api, answer=False)
+    assert run_async(api.automatic_config()) is False and run_async(api.automatic_config()) is False
+    assert api.log_messages.count(ENPHASE_COORDINATOR_UNAVAILABLE) == 1, api.log_messages
+
+
+def test_enphase_run_without_dtg_is_an_error():
+    """No DTG: run() files the report and returns False, warning once over two cycles; once DTG is supported it opts in and returns True."""
+    api, filed = _enphase_run_api(dtg=False)
+    opt_ins = []
+    api.allow_automatic_config = lambda **kwargs: opt_ins.append(kwargs) or True
+    assert run_async(api.run(0, True)) is False
+    assert run_async(api.run(60, True)) is False
+    assert len(filed) == 1 and filed[0]["inverters"][0]["device_id"] == "enphase:" + DISCOVERY_ENVOY, filed
+    assert len(_skipped_lines(api)) == 1, api.log_messages
+    assert opt_ins == []
+    api.schedules[DISCOVERY_SITE]["dtg"]["supported"] = True
+    assert run_async(api.run(120, True)) is True
+    assert opt_ins == [{}], opt_ins
+    assert run_async(api.run(180, False)) is True
+    assert opt_ins == [{}], "asked once only"
+
+
+def test_accept_enphase_one_site():
+    """[Enphase] One site with CFG and DTG: the same configuration as before, checker quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, lines = _enphase_site()
+    assert base.args["inverter_type"] == ["EnphaseCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    _assert_enphase_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Enphase"), _checker_warnings(lines, "Enphase")
+    assert "Enphase: discovery configuration matches the previous automatic configuration" in lines, lines
+
+
+def test_accept_enphase_ignore_pv_keeps_user_pv():
+    """[Enphase] enphase_automatic_ignore_pv: the apps.yaml pv_today and pv_power are kept."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"pv_today": ["sensor.my_pv_today"], "pv_power": ["sensor.my_pv_power"]}
+    base, api, lines = _enphase_site(ignore_pv=True, apps_yaml=apps_yaml)
+    assert base.args["pv_today"] == ["sensor.my_pv_today"] and base.args["pv_power"] == ["sensor.my_pv_power"], (base.args.get("pv_today"), base.args.get("pv_power"))
+    _assert_enphase_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Enphase"), _checker_warnings(lines, "Enphase")
+
+
+def test_accept_enphase_manual_slot_kept():
+    """[Enphase] An inverter configured by hand keeps slot 0; the Enphase site takes slot 1."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GE", "EnphaseCloud"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    _assert_enphase_matches_legacy(base, api, offset=1)
+    assert not _checker_warnings(lines, "Enphase"), _checker_warnings(lines, "Enphase")
+    assert not [line for line in lines if "configured by hand" in line], lines
+
+
+def test_accept_enphase_hand_written_cloud_slot_warns():
+    """[Enphase] A hand-written EnphaseCloud slot names the site id, not the Envoy serial: kept, and one Warn names it."""
+    stem = "predbat_enphase_{}".format(DISCOVERY_SITE)
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.{}_battery_schedule_charge_soc".format(stem)], "soc_percent": ["sensor.{}_soc_percent".format(stem)]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["EnphaseCloud", "EnphaseCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud for this same site")]) == 1, lines
+
+
+def test_accept_enphase_other_cloud_slot_warns_maybe():
+    """[Enphase] A hand-written EnphaseCloud slot whose entities do not name this site: kept, and one Warn that it may be the same system."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.my_enphase_charge_soc"], "soc_percent": ["sensor.my_enphase_soc"]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    warned = [line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud")]
+    assert len(warned) == 1 and "if it is the same system" in warned[0], lines
+
+
+def test_accept_enphase_other_site_slot_is_not_called_this_site():
+    """[Enphase] A hand-written slot for site 48151620 beside site 4815162 is not "this same site": the stem must end at its separator."""
+    other = "predbat_enphase_{}0".format(DISCOVERY_SITE)
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.{}_battery_schedule_charge_soc".format(other)], "soc_percent": ["sensor.{}_soc_percent".format(other)]}
+    base, api, lines = _enphase_site(apps_yaml=apps_yaml)
+    warned = [line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud")]
+    assert len(warned) == 1 and "if it is the same system" in warned[0], warned
+
+
+def test_enphase_checker_warns_when_the_site_has_no_slot():
+    """A configurable site that discovery gave no slot is one Warn; on standby (another source drives it) it is silent."""
+    base, api, lines = _enphase_site()
+    api.discovery_slot_map = lambda: {}
+    api.discovery_standby = lambda: []
+    warnings = api.check_automatic_config([])
+    assert warnings == ["Warn: Enphase: discovery gave the site no slot, the previous automatic configuration would configure it"], warnings
+    base, api, lines = _enphase_site()
+    api.discovery_slot_map = lambda: {}
+    api.discovery_standby = lambda: [{"device_id": "enphase:" + DISCOVERY_ENVOY}]
+    assert api.check_automatic_config([]) == []
+    assert not [line for line in lines if "gave the site no slot" in line], lines
+
+
+def test_accept_enphase_without_dtg_configures_nothing():
+    """[Enphase] A site without DTG is reported but not configured: args stay as apps.yaml gave them."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, lines = _enphase_site(dtg=False, apps_yaml=apps_yaml)
+    assert base.args == apps_yaml, base.args
+    assert len([line for line in lines if line.startswith("Warn: Enphase: Automatic configuration skipped - ")]) == 1, lines
+
+
+def test_enphase_checker_warns_on_difference():
+    """A setting that no longer matches the previous automatic configuration is one Warn."""
+    base, api, lines = _enphase_site()
+    base.args["reserve"] = ["number.somewhere_else"]
+    warnings = api.check_automatic_config([0])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0] and warnings[0].startswith("Warn: Enphase: discovery"), warnings
+
+
+def test_enphase_checker_never_raises():
+    """A failing comparison is one Info line and no warnings."""
+    base, api, lines = _enphase_site()
+
+    def broken():
+        """Stand in for a _legacy_bindings() that fails."""
+        raise KeyError("boom")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([0]) == []
+    assert [line for line in lines if line.startswith("Info: Enphase: could not compare")], lines
+
+
+def run_enphase_automatic_tests():
+    """Run the automatic configuration tests; raise AssertionError on failure."""
+    test_enphase_opts_in_only_with_cfg_and_dtg()
+    test_enphase_opts_in_when_schedules_arrive_later()
+    test_enphase_ignore_pv_skips_pv()
+    test_enphase_no_coordinator_warns_once()
+    test_enphase_run_without_dtg_is_an_error()
+    test_accept_enphase_one_site()
+    test_accept_enphase_ignore_pv_keeps_user_pv()
+    test_accept_enphase_manual_slot_kept()
+    test_accept_enphase_hand_written_cloud_slot_warns()
+    test_accept_enphase_other_cloud_slot_warns_maybe()
+    test_accept_enphase_other_site_slot_is_not_called_this_site()
+    test_enphase_checker_warns_when_the_site_has_no_slot()
+    test_accept_enphase_without_dtg_configures_nothing()
+    test_enphase_checker_warns_on_difference()
+    test_enphase_checker_never_raises()
 
 
 # ---------------------------------------------------------------------------
@@ -2919,6 +3220,8 @@ def run_enphase_api_tests(my_predbat):
     test_log_api_call_redacts_livestream_credentials()
     test_login_dedupes_sites()
     test_run_single_site_publishes_once()
+    test_run_startup_login_failure_keeps_startup_backoff()
+    test_run_login_failure_after_startup_stays_alive_on_cache()
     test_run_no_battery_returns_false_without_raising()
     test_login_transient_rejection_not_fatal()
     test_login_guard_rails()
@@ -2960,8 +3263,8 @@ def run_enphase_api_tests(my_predbat):
     test_published_power_satisfies_the_predbat_energy_balance()
     test_get_schedules_parses_families()
     test_automatic_config()
-    test_automatic_config_no_dtg_raises()
-    test_automatic_config_no_charge_support_raises()
+    test_automatic_config_no_dtg_blocked()
+    test_automatic_config_no_charge_support_blocked()
     test_get_schedules_supported_from_status()
     test_get_schedules_pending_family_is_still_supported()
     test_inverter_def_enphase()
@@ -3011,7 +3314,8 @@ def run_enphase_api_tests(my_predbat):
     test_enphase_record_agrees_with_automatic_config()
     test_enphase_record_keeps_pv_despite_automatic_ignore_pv()
     test_enphase_round_trip_keeps_site_id_readable()
-    test_enphase_catalogue_filed_when_automatic_config_raises()
+    test_enphase_catalogue_filed_when_site_cannot_be_configured()
+    run_enphase_automatic_tests()
     test_delete_schedule_posts_to_the_delete_endpoint()
     test_instances_use_their_own_mqtt_factory()
     test_livestream_failure_through_the_factory_is_swallowed()

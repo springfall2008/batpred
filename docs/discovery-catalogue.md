@@ -133,7 +133,8 @@ happened to run first - the catalogue observes them, it does not resolve them:
 Discovery is more than an observer for the components that hand their inverter configuration to it:
 it configures their inverters from their inverter records. **GE Cloud** (`ge_cloud_automatic`),
 **GivTCP** (`givtcp_automatic`), **Fox Cloud** (`fox_automatic`), **Solis Cloud** (`solis_automatic`), the **PredBat Hub**
-(unless `gateway_display_only` is set) and **SolaX Cloud** (`solax_automatic`) do so far, and none of them writes any inverter setting itself. Every other component with an
+(unless `gateway_display_only` is set), **SolaX Cloud** (`solax_automatic`) and **Enphase** (`enphase_automatic`, once the site
+has a battery and both charge and export scheduling) do so far, and none of them writes any inverter setting itself. Every other component with an
 automatic option still configures itself as before, and running one of them alongside one of these is not
 supported - Predbat now always logs a warning naming both when they run together. Until a component hands its configuration over, nothing
 here runs, except the site-wide `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)).
@@ -472,6 +473,14 @@ or off, as the old configuration wrote the text `True`, and `battery_temperature
 lowest discovered slot. It warns about an inverter you configured by hand as `SX4`, `SOLAX` or `SolaxCloud` beside the
 plants discovery configures, usually the same inverter left over from the SolaX Modbus template or an older
 hand-written SolaX Cloud setup.
+
+Enphase does the same, logging `Enphase: discovery configuration matches the previous automatic configuration` or a
+`Warn: Enphase: discovery ...` line per difference. `pv_today` and `pv_power` are not compared under
+`enphase_automatic_ignore_pv`. It warns about an inverter you configured by hand as `EnphaseCloud` beside the site
+discovery configures, usually an older automatic configuration saved into `apps.yaml`; when that slot's entities name
+the same site the warning says so, and the slot should be removed, as the site would otherwise be counted and driven
+twice. A battery site without charge-from-grid or discharge-to-grid scheduling is still reported to discovery, but
+Enphase does not hand it over, so nothing is configured for it.
 
 ## What is, and is not, redacted
 
