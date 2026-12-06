@@ -28,7 +28,7 @@ import argparse
 import random
 import re
 from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
-from component_base import ComponentBase, writes
+from component_base import ComponentBase, writes, observe_telemetry
 from coordinator import inverter_record
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
@@ -66,6 +66,42 @@ def fox_model_hybrid(detail):
 
 # Define TIME_FORMAT_HA locally to avoid dependency issues
 TIME_FORMAT_HA = "%Y-%m-%dT%H:%M:%S%z"
+
+
+def _sample_time(value):
+    """Decode Fox's report time only with an explicit, valid UTC offset, else unknown."""
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ?[A-Za-z]{0,6} ?([+-])(\d{2}):?(\d{2})", value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    local, sign, hours, minutes = match.groups()
+    if int(minutes) >= 60 or int(hours) > 14 or (int(hours) == 14 and int(minutes)):
+        return None
+    offset = timedelta(hours=int(hours), minutes=int(minutes))
+    try:
+        return datetime.strptime(local, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone(offset if sign == "+" else -offset))
+    except ValueError:
+        return None
+
+
+def _combined_soc(values):
+    """Return the rounded mean of the positive soc_* battery values and the names that contributed.
+
+    The one definition of Fox's combined SoC, used by publish_data and by the telemetry observer so
+    the two cannot drift. A value counts when float() accepts it and it is above zero, so a boolean
+    True counts as 1.0 and an infinite value is accepted, exactly as publish_data always has.
+    A value float() rejects with ValueError is skipped. Returns (None, set()) when none contribute.
+    """
+    parts = {}
+    for key, item in values.items():
+        if key.lower().startswith("soc_"):
+            try:
+                value = float(item.get("value", None))
+            except ValueError:
+                continue
+            if value > 0:
+                parts[key] = value
+    return (round(sum(parts.values()) / len(parts), 0), set(parts)) if parts else (None, set())
+
 
 BASE_TIME = datetime.strptime("00:00", "%H:%M")
 OPTIONS_TIME = [((BASE_TIME + timedelta(seconds=minute * 60)).strftime("%H:%M")) for minute in range(0, 24 * 60, 1)]
@@ -959,6 +995,7 @@ class FoxAPI(ComponentBase, OAuthMixin):
                 if "datas" in item:
                     timestamp = item.get("time", "")
                     datas = item["datas"]
+                    updated = set()
                     for data_item in datas:
                         unit = data_item.get("unit", "")
                         name = data_item.get("name", "")
@@ -970,7 +1007,23 @@ class FoxAPI(ComponentBase, OAuthMixin):
                             if deviceSN not in self.device_values:
                                 self.device_values[deviceSN] = {}
                             self.device_values[deviceSN][variable] = {"timestamp": timestamp, "value": value, "unit": unit, "name": name}
+                            updated.add(variable)
+                    if updated and len(result) == 1 and item.get("deviceSN", deviceSN) == deviceSN:
+                        observe_telemetry(self, lambda: self._observe_real_time(deviceSN, timestamp, updated))
         return result
+
+    def _observe_real_time(self, deviceSN, timestamp, updated):
+        """Report the device values accepted from one real-time response."""
+        values = {key: entry.get("value") for key, entry in self.device_values[deviceSN].items()}
+        soc, inputs = _combined_soc(self.device_values[deviceSN])
+        if inputs:
+            # The same aggregate publish_data publishes. Never renew an input held from a previous response.
+            updated = {key for key in updated if key.lower() != "soc"}
+            values = {key: value for key, value in values.items() if key.lower() != "soc"}
+            values["SoC"] = soc
+            if inputs <= updated:
+                updated.add("SoC")
+        self.report_telemetry(deviceSN, values, source="real_time", sample_time=_sample_time(timestamp), updated_fields=updated)
 
     async def get_device_history(self, deviceSN):
         """
@@ -2017,26 +2070,14 @@ class FoxAPI(ComponentBase, OAuthMixin):
 
         # If we have soc_x sensors then sum them for total soc and store as _soc so that Predbat gets a single SOC value
         for sn in self.device_values:
-            soc_total = 0
-            soc_total_count = 0
-            for item_name in self.device_values[sn]:
-                if item_name.lower().startswith("soc_"):
-                    item = self.device_values[sn][item_name]
-                    soc = item.get("value", None)
-                    try:
-                        soc = float(soc)
-                    except ValueError:
-                        soc = None
-                    if soc is not None and soc > 0:
-                        soc_total += soc
-                        soc_total_count += 1
-            if soc_total_count > 0:
+            soc_total, soc_inputs = _combined_soc(self.device_values[sn])
+            if soc_inputs:
                 # Remove the SOC dictionary key (any case) otherwise we might create a duplicate (different case)
                 for key in list(self.device_values[sn].keys()):
                     if key.lower() == "soc":
                         del self.device_values[sn][key]
                 # Add total SOC
-                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": round(soc_total / soc_total_count, 0)}
+                self.device_values[sn]["SoC"] = {"name": "State of Charge Total", "unit": "%", "value": soc_total}
 
         # Publish device values
         for sn in self.device_values:

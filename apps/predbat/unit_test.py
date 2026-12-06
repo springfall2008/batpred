@@ -419,6 +419,8 @@ from tests.test_hypervolt import test_hypervolt
 from tests.test_car_charger_control import run_car_charger_control_tests
 from tests.test_car_cancel import run_car_cancel_tests
 from tests.test_component_base import test_component_base_all
+from tests.test_provider_observations import run_provider_observation_tests
+from tests.test_provider_observations_matrix import run_provider_observations_matrix_tests
 from tests.test_components import test_components_all
 from tests.test_openblas_env import test_openblas_env
 from tests.test_coordinator import test_coordinator_all
@@ -642,6 +644,8 @@ def main():
     # Test registry - table of all available tests
     # Format: (name, function, description, slow)
     TEST_REGISTRY = [
+        ("provider_observations", run_provider_observation_tests, "Accepted telemetry across devices and timestamps", False),
+        ("provider_observations_matrix", run_provider_observations_matrix_tests, "Accepted telemetry for GE, Tesla, Hanchu and Sunsynk", False),
         ("secrets", run_secrets_tests, "Secrets loading tests", False),
         ("select_tests", test_select_tests, "--test and -k test selection accepts function names and a test_ prefix", False),
         ("run_parallel", test_run_parallel, "--jobs shares the tests between workers in their own directories and prints a failed worker's log", False),
