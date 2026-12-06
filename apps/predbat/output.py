@@ -4888,6 +4888,16 @@ class Output:
         else:
             if entity not in self.dashboard_index:
                 self.dashboard_index.append(entity)
-        self.dashboard_values[entity] = {}
-        self.dashboard_values[entity]["state"] = state
-        self.dashboard_values[entity]["attributes"] = attributes
+        # One assignment, so republish_dashboard() on the main thread never sees an entry a component thread has half written
+        self.dashboard_values[entity] = {"state": state, "attributes": attributes}
+
+    def republish_dashboard(self):
+        """
+        Publish every dashboard item again with the value it was last given.
+
+        Home Assistant keeps none of the states Predbat posts when it restarts. Items the plan publishes
+        come back on the replan that the web socket reconnect forces, but an item published on a slower
+        cycle (the ML load forecast publishes every 30 minutes) would be missing until its next cycle.
+        """
+        for entity, value in list(self.dashboard_values.items()):
+            self.set_state_wrapper(entity_id=entity, state=value["state"], attributes=value["attributes"])
