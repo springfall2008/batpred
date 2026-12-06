@@ -573,7 +573,7 @@ that names the same serial (with a warning). The options above still apply - `ge
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
 the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
 does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
-does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud and the PredBat Hub have been converted so far. See
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub and SolaX Cloud have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -959,6 +959,7 @@ It publishes comprehensive sensors for battery status, energy totals, and provid
 
 - Requires valid SolaX Cloud API credentials (client ID and client secret)
 - Supports multiple plants/inverters with automatic discovery when `solax_automatic: true`
+- With `solax_automatic: true` SolaX hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)): each plant with an inverter and a battery takes an inverter slot after any you configured by hand, and a plant that appears later is configured without a restart. If no plant has both, SolaX logs a warning and reports an error until one does, retrying with a growing wait (up to about two hours). An inverter slot you configured by hand as `SX4` or `SOLAX` (left over from the SolaX Modbus template), or as `SolaxCloud`, is now kept rather than overwritten, and SolaX warns about it: if it is the same inverter, remove it from `apps.yaml`, or it is counted and driven twice
 - With `solax_automatic: true` the inverter's residential model code now sets Predbat's `inverter_hybrid`: off for an AC-coupled model (X1-AC, A1-AC-G2), on for a Hybrid model, and left alone for any other model or a commercial unit (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 - Region-specific API endpoints: EU, US, or CN
 - Authentication tokens are automatically managed (30-day expiry with auto-refresh)

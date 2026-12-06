@@ -874,9 +874,9 @@ If not specified, Predbat will control all plants found in your account.
 When **solax_automatic** is set to `true`, Predbat will:
 
 1. Discover all plants with inverters and batteries in your SolaX Cloud account
-2. Automatically configure `num_inverters` based on the number of plants found
-3. Set `inverter_type` to `SolaxCloud` for each plant
-4. Create and configure all required entities including:
+2. Give each plant an inverter slot of its own, with `inverter_type` `SolaxCloud`, after any inverters you configured by hand
+   in `apps.yaml` (those keep their slots, and `num_inverters` counts both)
+3. Create and configure all required entities including:
    - Battery power, SOC, capacity, and temperature sensors
    - Inverter and PV power sensors
    - Energy totals (yield, charged, discharged, imported, exported, load)
@@ -884,7 +884,12 @@ When **solax_automatic** is set to `true`, Predbat will:
    - Enable/disable switches for charge and export schedules
    - Reserve SOC setting
 
-No manual entity configuration is required when using automatic mode.
+No manual entity configuration is required when using automatic mode. The configuration is done by Predbat's discovery
+from what SolaX reports (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), so a plant that
+appears later is configured without a restart. Do not also keep a hand-written SolaX inverter (`SX4`, `SOLAX` or
+`SolaxCloud`) in `apps.yaml`: it would be counted and controlled twice, and Predbat logs a warning naming that slot.
+If no plant has both an inverter and a battery, SolaX reports an error and retries, waiting longer each time (up to about
+two hours) until one does.
 
 When SolaX Cloud is configured, Predbat creates the following entities for each plant ID:
 
@@ -933,7 +938,7 @@ Then manually configure all required entities following the standard Predbat inv
 
 #### Multi-inverter / Multi-plant setup
 
-If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration.
+If you have multiple SolaX plants, automatic configuration will handle them automatically. Each plant will be treated as a separate inverter in Predbat's configuration, in the order SolaX lists them.
 
 #### Supported inverter types (SolaX cloud)
 
