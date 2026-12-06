@@ -10,6 +10,7 @@
 # fmt on
 
 from datetime import datetime, timedelta, timezone
+from stromligning import Stromligning
 
 
 def _entry(start_minute, end_minute, price, midnight):
@@ -26,17 +27,17 @@ def test_stromligning(my_predbat):
     STRØMLIGNING RATE TEST SUITE
     ======================================================================
     Covers the Stromligning mixin: fetch_stromligning_rates() entity-attribute
-    mapping (today/tomorrow, prices fallbacks, unit-driven scaling), the
-    15-minute to per-minute conversion (_minute_data_stromligning_rates:
-    timestamp robustness, same-day wrap, forecast window, naive-midnight
-    fallback) and _parse_iso().
+    mapping (today/tomorrow, prices fallbacks, unit-driven scaling, overlapping
+    windows resolved to the later start), the 15-minute to per-minute
+    conversion (_minute_data_stromligning_rates: timestamp robustness, same-day
+    wrap, forecast window, naive-midnight fallback) and _parse_iso().
     """
     print("\n" + "=" * 70)
     print("STRØMLIGNING RATE TEST SUITE")
     print("=" * 70)
 
     sub_tests = [
-        ("rates_today_tomorrow", _test_rates_today_tomorrow, "Today and tomorrow import rates map to per-minute offsets"),
+        ("rates_today_tomorrow", _test_rates_today_tomorrow, "Today and tomorrow import rates map to per-minute offsets; an overlap resolves to the later start"),
         ("kr_scaling", _test_kr_scaling, "A kr/ unit scales prices by 100 into the internal ore/cents unit"),
         ("unit_resolution", _test_unit_resolution, "Unit resolution falls through today -> tomorrow -> empty"),
         ("prices_fallback", _test_prices_fallback, "A bare 'prices' list feeds the today and tomorrow paths"),
@@ -78,17 +79,21 @@ def test_stromligning(my_predbat):
 
 def _test_rates_today_tomorrow(my_predbat):
     """The documented shape: one sensor per day, prices_today/prices_tomorrow attributes,
-    15-minute intervals mapped onto per-minute offsets from local midnight."""
+    intervals mapped onto per-minute offsets from local midnight. The today feed carries an
+    overlapping pair fed later-start-first: only the module's sort by interval start resolves
+    the overlap to the later start's price, so deleting the sort fails this sub-test."""
     failed = 0
     midnight = my_predbat.midnight_utc
     my_predbat.forecast_days = 1
 
-    # Shuffled on purpose: fetch_stromligning_rates() sorts by interval start before mapping.
-    today_prices = [0.0, 10.5, 42.25, 7.0]
-    tomorrow_prices = [1.5, 2.5, 3.5]
-    today_entries = [_entry(m, m + 15, p, midnight) for m, p in zip((0, 360, 855, 1425), today_prices)]
-    tomorrow_entries = [_entry(1440 + m, 1440 + m + 15, p, midnight) for m, p in zip((0, 60, 120), tomorrow_prices)]
-    today_entries_in_order = list(today_entries)
+    # Overlapping windows on purpose: the (0, 30) and (15, 45) pair shares minutes 15-29, and
+    # the reverse feeds it later-start-first. fetch_stromligning_rates() sorts by interval
+    # start before mapping, so the later start wins the overlap; without the sort the earlier
+    # start's price would win minutes 15-29 instead.
+    today_slots = [(0, 30, 1.0), (15, 45, 2.0), (360, 375, 10.5), (855, 870, 42.25), (1425, 1440, 7.0)]
+    tomorrow_slots = [(1440, 1455, 1.5), (1500, 1515, 2.5), (1560, 1575, 3.5)]
+    today_entries = [_entry(start, end, price, midnight) for start, end, price in today_slots]
+    tomorrow_entries = [_entry(start, end, price, midnight) for start, end, price in tomorrow_slots]
     today_entries.reverse()
 
     my_predbat.ha_interface.dummy_items["sensor.stromligning_import_today"] = {
@@ -106,12 +111,15 @@ def _test_rates_today_tomorrow(my_predbat):
 
     expected_minutes = set()
     expected_values = {}
-    for entries, prices in ((today_entries_in_order, today_prices), (tomorrow_entries, tomorrow_prices)):
-        for entry, price in zip(entries, prices):
-            start_minute = entry_start_minute(entry, midnight)
-            for minute in range(start_minute, start_minute + 15):
-                expected_minutes.add(minute)
-                expected_values[minute] = round(price, 4)
+    # The pinned contract: after the module's sort by start, the later-start entry of an
+    # overlap is processed last and wins its minutes. Built from the start-sorted feed, so a
+    # deleted sort shows up as a value mismatch rather than passing silently.
+    for entry in sorted(today_entries + tomorrow_entries, key=lambda e: entry_start_minute(e, midnight)):
+        start_minute = entry_start_minute(entry, midnight)
+        end_minute = entry_end_minute(entry, midnight)
+        for minute in range(start_minute, end_minute):
+            expected_minutes.add(minute)
+            expected_values[minute] = round(entry["price"], 4)
 
     if set(rates.keys()) != expected_minutes:
         print(f"ERROR: minute keys differ: missing {sorted(expected_minutes - set(rates.keys()))}, extra {sorted(set(rates.keys()) - expected_minutes)}")
@@ -128,6 +136,12 @@ def entry_start_minute(entry, midnight):
     """The minute offset an entry's start maps to, computed the same way the module does."""
     start = datetime.fromisoformat(entry["start"].replace("Z", "+00:00"))
     return int((start - midnight).total_seconds() / 60)
+
+
+def entry_end_minute(entry, midnight):
+    """The minute offset an entry's end maps to, computed the same way the module does."""
+    end = datetime.fromisoformat(entry["end"].replace("Z", "+00:00"))
+    return int((end - midnight).total_seconds() / 60)
 
 
 def _test_kr_scaling(my_predbat):
@@ -348,8 +362,11 @@ def _test_window_bounds(my_predbat):
 
 
 def _test_parse_iso(my_predbat):
-    """The parser tolerates missing input, a Z suffix, an explicit offset and a naive stamp;
-    anything else is None rather than an exception."""
+    """Stromligning._parse_iso called directly on the class: PredBat's MRO puts
+    Energidataservice's byte-identical copy ahead of this module's, so calling through
+    my_predbat._parse_iso would exercise that other module's function instead. The parser
+    tolerates missing input, a Z suffix, an explicit offset and a naive stamp; anything
+    else is None rather than an exception."""
     failed = 0
 
     cases = [
@@ -361,12 +378,12 @@ def _test_parse_iso(my_predbat):
         ("2026-12-06T07:00:00+01:00", datetime(2026, 12, 6, 6, 0, 0, tzinfo=timezone.utc)),
     ]
     for raw, expected in cases:
-        parsed = my_predbat._parse_iso(raw)
+        parsed = Stromligning._parse_iso(my_predbat, raw)
         if parsed != expected:
             print(f"ERROR: _parse_iso({raw!r}) = {parsed!r}, expected {expected!r}")
             failed = 1
 
-    naive = my_predbat._parse_iso("2026-12-06T06:00:00")
+    naive = Stromligning._parse_iso(my_predbat, "2026-12-06T06:00:00")
     if naive != datetime(2026, 12, 6, 6, 0, 0) or naive.tzinfo is not None:
         print(f"ERROR: a stamp without an offset should parse naive, got {naive!r}")
         failed = 1
