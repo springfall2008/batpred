@@ -220,8 +220,9 @@ class DummyInverter:
         self.count_register_writes = 0
         self.reserve = 0
 
-    def adjust_battery_target(self, soc, isCharging=False, isExporting=False):
+    def adjust_battery_target(self, soc, isCharging=False, isExporting=False, isFreezeCharge=False):
         self.soc_target = soc
+        self.isFreezeCharge = isFreezeCharge
         self.isCharging = isCharging
         self.isExporting = isExporting
 
@@ -236,6 +237,7 @@ class TestHAInterface:
         self.service_store = []
         self.service_store_fail = set()
         self.db_primary = False
+        self.states_refresh_pending = False
         # Set by create_predbat() so set_state_external() can route a CONFIG_ITEMS entity's
         # change through the real switch/input_number/select service simulation, the same way
         # HAInterface.set_state_external() does. None for the handful of narrower component

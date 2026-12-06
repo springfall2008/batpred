@@ -118,7 +118,7 @@ from energydataservice import Energidataservice
 from stromligning import Stromligning
 from components import Components, COMPONENT_LIST
 from execute import Execute
-from marginal import Marginal
+from marginal import Marginal, MARGINAL_TIME_OFFSETS
 from plan import Plan
 from fetch import Fetch, LoadSourceMissing
 from output import Output
@@ -378,6 +378,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
+        self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
         self.inverter_needs_reset_force = ""
         self.inverters = []
@@ -2737,6 +2738,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.car_charging_now_poll()
             # The time no car charged in, which uses none of the Octopus Intelligent daily cap
             self.octopus_cap_poll()
+        if self.ha_interface.states_refresh_pending and not self.prediction_started:
+            # The web socket reconnected: once Home Assistant has finished starting, re-read every state so
+            # entities it lost in a restart are seen as missing and published again, then replan on them (#6355).
+            # Checked every tick, not only with update_pending, so a refresh held while HA starts is not lost.
+            # Under prediction_started, as run_time_loop's own state read is.
+            self.prediction_started = True
+            try:
+                if self.ha_interface.refresh_states_after_reconnect():
+                    self.update_pending = True
+            finally:
+                self.prediction_started = False
         if self.update_pending and not self.prediction_started:
             # Full update required
             self.update_pending = False
