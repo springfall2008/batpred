@@ -2943,13 +2943,19 @@ def test_accept_enphase_manual_slot_kept():
     assert not [line for line in lines if "configured by hand" in line], lines
 
 
-def test_accept_enphase_hand_written_cloud_slot_warns():
-    """[Enphase] A hand-written EnphaseCloud slot names the site id, not the Envoy serial: kept, and one Warn names it."""
+def test_accept_enphase_hand_written_cloud_slot_taken_over():
+    """[Enphase] A hand-written EnphaseCloud slot names the site id, not the Envoy serial: discovery matches it by the site id and takes it over."""
+    from tests.test_discovery_automatic import _checker_warnings
+
     stem = "predbat_enphase_{}".format(DISCOVERY_SITE)
     apps_yaml = {"num_inverters": 1, "inverter_type": ["EnphaseCloud"], "charge_limit": ["number.{}_battery_schedule_charge_soc".format(stem)], "soc_percent": ["sensor.{}_soc_percent".format(stem)]}
     base, api, lines = _enphase_site(apps_yaml=apps_yaml)
-    assert base.args["inverter_type"] == ["EnphaseCloud", "EnphaseCloud"], base.args.get("inverter_type")
-    assert len([line for line in lines if line.startswith("Warn: Enphase: inverter slot 0 is configured by hand as EnphaseCloud for this same site")]) == 1, lines
+    assert base.args["inverter_type"] == ["EnphaseCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    takeover = "Warn: Coordinator: Inverter slot 0: enphase account id {} is also configured manually in apps.yaml - discovery is taking over this slot".format(DISCOVERY_SITE)
+    assert lines.count(takeover) == 1, lines
+    assert not [line for line in lines if "configured by hand" in line], lines
+    _assert_enphase_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "Enphase"), _checker_warnings(lines, "Enphase")
 
 
 def test_accept_enphase_other_cloud_slot_warns_maybe():
@@ -3022,7 +3028,7 @@ def run_enphase_automatic_tests():
     test_accept_enphase_one_site()
     test_accept_enphase_ignore_pv_keeps_user_pv()
     test_accept_enphase_manual_slot_kept()
-    test_accept_enphase_hand_written_cloud_slot_warns()
+    test_accept_enphase_hand_written_cloud_slot_taken_over()
     test_accept_enphase_other_cloud_slot_warns_maybe()
     test_accept_enphase_other_site_slot_is_not_called_this_site()
     test_enphase_checker_warns_when_the_site_has_no_slot()

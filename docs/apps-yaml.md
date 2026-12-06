@@ -886,8 +886,9 @@ When **solax_automatic** is set to `true`, Predbat will:
 
 No manual entity configuration is required when using automatic mode. The configuration is done by Predbat's discovery
 from what SolaX reports (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), so a plant that
-appears later is configured without a restart. Do not also keep a hand-written SolaX inverter (`SX4`, `SOLAX` or
-`SolaxCloud`) in `apps.yaml`: it would be counted and controlled twice, and Predbat logs a warning naming that slot.
+appears later is configured without a restart. A hand-written `SolaxCloud` inverter whose entities name the plant id is
+taken over, with a warning. Do not keep any other hand-written SolaX inverter (`SX4`, `SOLAX` or `SolaxCloud`) in
+`apps.yaml` as well: it would be counted and controlled twice, and Predbat logs a warning naming that slot.
 If no plant has both an inverter and a battery, SolaX reports an error and retries, waiting longer each time (up to about
 two hours) until one does.
 
