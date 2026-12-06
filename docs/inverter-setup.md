@@ -2669,6 +2669,9 @@ max: 10
 - It has been reported by one Solax user that his inverter did not respond to commands from either the mode 1 or mode 8 scripts.
 The fix was to enable the hidden HA entity 'VPP Exit Idle Enable' and then change the entity value from Disabled to Enabled. Once this was Enabled the inverter responded correctly to Predbat commands.
 
+- If Predbat reports `Warn: Inverter 0 write to reserve failed` (for example while holding the battery for the car), check the inverter's lock state, **select.solax_inverter_lock_state**.
+While the inverter is locked it rejects the write, and the Solax Modbus integration retries it on every poll. Unlocking the inverter lets the reserve write go through.
+
 - When you first start Predbat, check the [Predbat log](output-data.md#predbat-logfile) to confirm that the correct sensor names are identified by the regular expressions in `apps.yaml`. Any non-matching expressions should be investigated and resolved.
 - You may well get a warning message in the logs that Predbat [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid). Either configure [battery charge and discharge rates](apps-yaml.md#battery-chargedischarge-curves) in `apps.yaml` using appropriate inverter sensors (if available) or create a dummy default curve based on manufacturers information.
 
