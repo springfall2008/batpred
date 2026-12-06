@@ -479,9 +479,9 @@ def _solax_automatic_tests():
     assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
     print("✓ accept a leftover Modbus slot: one Warn")
 
-    # test_accept_solax_hand_written_cloud_slot_warns
-    # The hand configuration docs/apps-yaml.md describes names the plant id, never the serial, so discovery cannot match
-    # the slot and the plant also takes a slot of its own; the previous configuration overwrote it
+    # test_accept_solax_hand_written_cloud_slot_taken_over
+    # The hand configuration docs/apps-yaml.md describes names the plant id, never the serial: discovery matches the slot by
+    # the record's plant id (account_ids) and takes it over, as the previous configuration overwrote it
     stem = "predbat_solax_{}".format(DISCOVERY_PLANT)
     apps_yaml = {
         "num_inverters": 1,
@@ -491,9 +491,13 @@ def _solax_automatic_tests():
         "soc_kw": ["sensor.{}_battery_soc".format(stem)],
     }
     base, api, lines = _solax_site(apps_yaml=apps_yaml)
-    assert base.args["inverter_type"] == ["SolaxCloud", "SolaxCloud"], base.args.get("inverter_type")
-    assert len([line for line in lines if line.startswith("Warn: SolaX API: inverter slot 0 is configured by hand as SolaxCloud")]) == 1, lines
-    print("✓ accept a hand-written SolaxCloud slot: one Warn")
+    assert base.args["inverter_type"] == ["SolaxCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    takeover = "Warn: Coordinator: Inverter slot 0: solax account id {} is also configured manually in apps.yaml - discovery is taking over this slot".format(DISCOVERY_PLANT)
+    assert lines.count(takeover) == 1, lines
+    assert not [line for line in lines if "configured by hand" in line], lines
+    _assert_solax_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "SolaX API"), _checker_warnings(lines, "SolaX API")
+    print("✓ accept a hand-written SolaxCloud slot: taken over by plant id")
 
     # test_accept_solax_after_gecloud_checker_quiet
     record = _ge_record("GE00001")

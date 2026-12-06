@@ -1652,24 +1652,18 @@ class EnphaseAPI(ComponentBase):
     def _check_manual_enphase_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as EnphaseCloud beside the Enphase site discovery configures.
 
-        A hand-written EnphaseCloud slot (the previous automatic configuration saved into apps.yaml, say) names the site id
-        rather than the Envoy serial, so discovery cannot match it to the site's record; the previous automatic
-        configuration overwrote it. Counted twice and driven twice, it needs removing from apps.yaml. When the slot's
-        entities carry this site's own entity stem it is certainly the same site and the Warn says so; otherwise it says
-        it may be. Keep this warning when the rest of the checker is retired.
+        A hand-written EnphaseCloud slot whose entities name this site's id is taken over by discovery (bindings._matches()
+        matches the record's account id), so a slot still here names neither the Envoy serial nor the site id; it may still
+        be the same system under other entities, and if it is, it is counted twice and driven twice and needs removing from
+        apps.yaml. Keep this warning when the rest of the checker is retired.
         """
-        stem = "{}_enphase_{}".format(self.prefix, self.sites[0]["site_id"])
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
-            if slot in discovered or not isinstance(inverter_type, str) or inverter_type.strip().lower() not in ENPHASE_INVERTER_TYPES:
-                continue
-            # Per-slot settings only: a summed setting's list is compact, not indexed by slot
-            same_site = any(isinstance(value, (list, tuple)) and stem in str(slot_value(value, slot)) for name, value in args.items() if name not in SUMMED_SETTINGS)
-            if same_site:
-                line = "Warn: Enphase: inverter slot {} is configured by hand as {} for this same site (its entities name {}) - remove that slot from apps.yaml, or the site is counted and driven twice".format(slot, inverter_type, stem)
-            else:
-                line = "Warn: Enphase: inverter slot {} is configured by hand as {} beside the Enphase site discovery configures - if it is the same system, remove that slot from apps.yaml, or it is counted and driven twice".format(slot, inverter_type)
-            self._warn_check(warnings, line)
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in ENPHASE_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Enphase: inverter slot {} is configured by hand as {} beside the Enphase site discovery configures - if it is the same system, remove that slot from apps.yaml, or it is counted and driven twice".format(slot, inverter_type),
+                )
 
     def _check_automatic_config(self):
         """The body of check_automatic_config(), which catches anything it raises."""
