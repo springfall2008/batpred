@@ -3509,3 +3509,7 @@ If you want to set days_previous to take an average of the house load over all t
     - 7
     - 8
 ```
+
+## Use the modern interface
+
+Both web interfaces are always available. Use **Try the new interface** or **Classic interface** in the menu to switch; your browser remembers your choice. The `web_ui` setting is no longer needed. See [Use the modern interface](web-interface.md#use-the-modern-interface) for the optional EV and ASHP entities used by Overview.
