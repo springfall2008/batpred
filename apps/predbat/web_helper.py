@@ -10,6 +10,7 @@
 #
 # Helper functions for web pages
 
+import html
 
 """Web UI component generators for CSS and JavaScript.
 
@@ -8426,7 +8427,7 @@ def get_plan_renderer_js():
     return text
 
 
-def get_header_html(title, calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, refresh=0, codemirror=False, chat_enabled=False):
+def get_header_html(title, calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, refresh=0, codemirror=False, chat_enabled=False, plugin_pages=None):
     """
     Return the HTML header for a page
     """
@@ -8935,15 +8936,27 @@ function toggleSwitch(element, fieldName) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.9/addon/lint/lint.min.css">
     </head>"""
     text += "</head><body>"
-    text += get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled)
+    text += get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled, plugin_pages)
     return text
 
 
-def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled=False):
+def get_menu_html(calculating, default_page, arg_errors, THIS_VERSION, battery_status_icon, chat_enabled=False, plugin_pages=None):
     """
     Return the Predbat Menu page as HTML
     """
     text = ""
+    plugin_links = ""
+    for page in plugin_pages or []:
+        page_title = html.escape(str(page.get("title", "")), quote=True)
+        page_path = html.escape(str(page.get("path", "")), quote=True)
+        page_icon = page.get("icon")
+        icon_html = ""
+        if page_icon and str(page_icon).replace("-", "").isalnum():
+            icon_html = '<span class="mdi mdi-' + html.escape(str(page_icon), quote=True) + '" aria-hidden="true" style="margin-right: 8px;"></span>'
+        plugin_links += '<a href="./' + page_path.lstrip("/") + '">' + icon_html + page_title + "</a>\n"
+    plugin_menu = ""
+    if plugin_links:
+        plugin_menu = '<div class="menu-dropdown"><button class="menu-dropdown-toggle" type="button" data-menu="plugins-menu" onclick="toggleMenuDropdown(event, \'plugins-menu\')">Plugins &#9662;</button></div>'
     # Check if there are configuration errors
     config_warning = ""
     if arg_errors:
@@ -9488,6 +9501,9 @@ setTimeout(function() {
 """
         + ("<a href='./chat'>Chat</a>\n" if chat_enabled else "")
         + """<a href='./log'>Log</a>
+"""
+        + plugin_menu
+        + """
 <div class="menu-dropdown">
 <button class="menu-dropdown-toggle" type="button" data-menu="settings-menu" onclick="toggleMenuDropdown(event, 'settings-menu')">Settings"""
         + config_warning
@@ -9506,6 +9522,10 @@ setTimeout(function() {
 </div>
 </div>
 <!-- Sub-menu popups sit outside .menu-bar on purpose: WebKit clips a position: fixed child of the fixed, scrolling bar -->
+<div class="menu-dropdown-content" id="plugins-menu">
+"""
+        + plugin_links
+        + """</div>
 <div class="menu-dropdown-content" id="settings-menu">
 <a href='./apps'>Apps"""
         + config_warning

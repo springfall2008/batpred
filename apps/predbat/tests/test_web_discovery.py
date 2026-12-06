@@ -130,6 +130,7 @@ def _make_web(my_predbat, coordinator, names=("givtcp", "octopus", "gecloud")):
     shared across the whole test run, so every caller must restore it.
     """
     w = WebInterface.__new__(WebInterface)
+    w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     w.base = my_predbat
     w.log = my_predbat.log
     w.prefix = my_predbat.prefix
@@ -236,6 +237,7 @@ def test_discovery_page_without_a_coordinator(my_predbat):
     saved = getattr(my_predbat, "components", None)
     try:
         w = WebInterface.__new__(WebInterface)
+        w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
         w.base = my_predbat
         w.log = my_predbat.log
         w.prefix = my_predbat.prefix
@@ -539,6 +541,7 @@ def test_component_discovery_without_a_coordinator(my_predbat):
     saved = getattr(my_predbat, "components", None)
     try:
         w = WebInterface.__new__(WebInterface)
+        w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
         w.base = my_predbat
         w.log = my_predbat.log
         w.prefix = my_predbat.prefix

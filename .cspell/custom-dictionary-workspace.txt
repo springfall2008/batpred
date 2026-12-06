@@ -960,3 +960,4 @@ zcat
 zeroline
 zigbee
 zoneinfo
+ümlaut

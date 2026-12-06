@@ -67,6 +67,7 @@ class _StubSelectionStore:
 def _make_web(my_predbat, agent=None):
     """Build a WebInterface bound to my_predbat without standing up the aiohttp app."""
     interface = WebInterface.__new__(WebInterface)
+    interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     interface.base = my_predbat
     interface.log = my_predbat.log
     interface.prefix = my_predbat.prefix
