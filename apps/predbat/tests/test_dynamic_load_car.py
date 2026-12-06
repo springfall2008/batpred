@@ -1883,6 +1883,7 @@ def _run_stale_load(my_predbat):
         my_predbat.args.pop("clock_skew", None)
         if had_skew:
             my_predbat.args["clock_skew"] = saved_skew
+    return failed
 
 
 def _run_cancelled_for_export(my_predbat):

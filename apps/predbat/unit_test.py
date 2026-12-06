@@ -99,6 +99,7 @@ from tests.test_plugin_startup import test_plugin_startup_order
 from tests.test_plugin_system import test_plugin_system
 from tests.test_active_flag import test_active_flag
 from tests.test_time_loop_guard import test_time_loop_guard
+from tests.test_states_refresh_on_reconnect import test_states_refresh_on_reconnect, test_refresh_states_after_reconnect, test_ha_core_running
 from tests.test_plan_execute_split import test_plan_execute_split
 from tests.test_savings_bookkeeping import run_savings_bookkeeping_tests
 from tests.test_component_health_status import (
@@ -200,6 +201,7 @@ from tests.test_metrics_dashboard_soc_refresh import test_soc_chart_center_text_
 from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cost_colours
 from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests
 from tests.test_web_power_flow import run_web_power_flow_tests
+from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
 from tests.test_web_history_table import run_web_history_table_tests
@@ -373,6 +375,7 @@ from tests.test_predbat_metrics_noop import test_predbat_metrics_noop
 from tests.test_metrics_dashboard_control_conflicts import test_control_conflicts_metrics_round_trip, test_control_conflicts_dashboard_renders_section
 from tests.test_metrics_dashboard_control_failures import test_control_failures_metrics_round_trip, test_control_failures_dashboard_renders_section
 from tests.test_validate_config import test_validate_config, test_validate_config_retry, test_validate_config_secrets
+from tests.test_apps_schema_descriptions import run_apps_schema_descriptions_tests
 from tests.test_get_arg_missing_index import test_get_arg_missing_index_uses_default_quietly
 from tests.test_get_arg_combine_units import test_get_arg_combine_units
 from tests.test_plan_json_rate_adjust import run_test_plan_json_rate_adjust
@@ -508,6 +511,7 @@ from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
 from tests.test_debug_history_capture import test_debug_history_capture, test_debug_history_capture_slot_alignment, test_debug_history_count_range
+from tests.test_additional_load_forecast import run_additional_load_forecast_tests
 
 # Mock the components and plugin system
 
@@ -763,6 +767,9 @@ def main():
         ("plugin_system", test_plugin_system, "Plugin system tests (discovery strategies, hook bus, shutdown)", False),
         ("active_flag", test_active_flag, "Active flag cleared on exception tests", False),
         ("time_loop_guard", test_time_loop_guard, "Run-loop guard reports a missing HA interface and sets fatal_error (#5135)", False),
+        ("states_refresh_on_reconnect", test_states_refresh_on_reconnect, "State cache refreshed after a web socket reconnect (#6355)", False),
+        ("refresh_states_after_reconnect", test_refresh_states_after_reconnect, "Reconnect state refresh waits for HA to start and stays owed on failure (#6355)", False),
+        ("ha_core_running", test_ha_core_running, "ha_core_running() reads Home Assistant start-up state (#6355)", False),
         ("plan_execute_split", test_plan_execute_split, "plan_once/execute_once split and update_pred characterisation tests", False),
         ("savings_bookkeeping", run_savings_bookkeeping_tests, "Daily savings totals, rollover and repeated-call tests", False),
         ("component_health_status", test_component_health_status, "Component errors fail the recorded run status tests", False),
@@ -786,6 +793,7 @@ def main():
         ("octopus_charge_target", test_octopus_charge_target, "A charger-linked Octopus Intelligent target adds to the SoC at plug-in (#3034)", False),
         ("units", run_test_units, "Unit tests", False),
         ("manual_api", run_test_manual_api, "Manual API tests", False),
+        ("additional_load_forecast", run_additional_load_forecast_tests, "Additional load forecast tests", False),
         ("manual_soc", run_test_manual_soc, "Manual SOC target tests", False),
         ("manual_soc_max", run_test_manual_soc_max, "Manual SOC maximum (ceiling) target tests (issue #1578)", False),
         ("manual_times", run_test_manual_times, "Manual times tests", False),
@@ -816,6 +824,7 @@ def main():
         ("metrics_dashboard_cost_colours", test_metrics_dashboard_cost_colours, "Metrics dashboard cost cards coloured by sign", False),
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
+        ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
         ("web_logo_image", run_web_logo_image_tests, "Local logo image route tests (issue #4562)", False),
@@ -977,6 +986,7 @@ def main():
         ("teslemetry_soc_estimate", run_teslemetry_soc_estimate_tests, "Teslemetry SoC estimated between Tesla's ~5 minute percentage_charged updates", False),
         ("integer_config", test_integer_config_entities, "Integer config entities tests", False),
         ("validate_config", test_validate_config, "APPS_SCHEMA validator tests (string types, sensor boolean states)", False),
+        ("apps_schema_descriptions", run_apps_schema_descriptions_tests, "APPS_SCHEMA descriptions and added-key validation", False),
         ("get_arg_missing_index", test_get_arg_missing_index_uses_default_quietly, "get_arg missing (out-of-range index) vs malformed numeric coercion tests", False),
         ("get_arg_combine_units", test_get_arg_combine_units, "get_arg combine=True converts each entry to required_unit", False),
         ("validate_config_retry", test_validate_config_retry, "Config validation retry-after-failure tests (#4379)", False),

@@ -2663,6 +2663,9 @@ class Plan:
             load_adjust=self.manual_load_adjust,
             load_baseline=self.dynamic_load_baseline,
         )
+        load_minutes_step = self.add_additional_load_to_step_data(load_minutes_step, self.house_load_additional_forecast_adjust)
+        load_minutes_step10 = self.add_additional_load_to_step_data(load_minutes_step10, self.house_load_additional_forecast_adjust)
+        load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, self.house_load_additional_forecast_adjust)
         # The p90 refresh has to happen before the p50 series is stepped, not after it: the envelope
         # model modulates p50 toward p90, so a stale or missing p90 would silently pick the
         # amplitude for the central scenario.

@@ -125,6 +125,8 @@ class MockGECloudDirect(GECloudDirect):
         self.ems_slot_warned = set()
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
+        self.inverter_error_since = {}
+        self.inverter_error_restored = False
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
         self.device_hold = {}
@@ -331,6 +333,9 @@ def test_ge_cloud(my_predbat=None):
         ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
         ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
+        ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
+        ("inverter_error_unknown_restart", _test_inverter_error_survives_unknown_and_restart, "An inverter Error report survives Unknown status polls and restarts, and names its start day"),
+        ("inverter_error_dropped_with_device", _test_inverter_error_dropped_with_device, "A device leaving the account drops its Error start, so a re-add starts the clock again"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
         ("api_rate_limit_one_request", _test_rate_limit_retry_makes_one_request, "A 429 is not retried"),
         ("api_rate_limit_backoff", _test_rate_limit_backoff_and_status, "429 hold doubles, honours Retry-After, reported once"),
@@ -1011,6 +1016,213 @@ def _test_run_auth_denied_status_mode_aware(my_predbat):
             elif message != key_wording:
                 print("ERROR: API key mode should keep its existing wording, got {}".format(message))
                 return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_run_reports_inverter_error(my_predbat):
+    """An inverter whose GivEnergy status stays at Error makes the component unhealthy, so the run status names it.
+
+    The status comes from system-data/latest on each poll cycle. A battery that has stopped charging and
+    discharging otherwise leaves Predbat planning as normal with a clean status. A short Error is not
+    reported, a device no longer polled is not reported, and recovery clears it.
+    """
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        ge_cloud.api_started = True
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.evc_device_list = []
+        ge_cloud.pending_writes = {"inv001": [], "inv002": []}
+
+        async def benign(*args, **kwargs):
+            return {}
+
+        current = {"status": "Error"}
+
+        async def status(device, previous):
+            return dict(current)
+
+        ge_cloud.async_get_inverter_status = status
+        ge_cloud.publish_status = benign
+        ge_cloud.async_get_inverter_meter = benign
+        ge_cloud.publish_meter = benign
+        ge_cloud.async_get_device_info = benign
+        ge_cloud.publish_info = benign
+        ge_cloud.async_get_account = benign
+        ge_cloud.async_get_inverter_settings = benign
+
+        start = ge_cloud._now_utc_exact
+        await ge_cloud.run(seconds=300, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: an Error status just seen should not yet be reported, got alive={} message={}".format(ge_cloud.is_alive(), ge_cloud.health_message()))
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=29)
+        await ge_cloud.run(seconds=600, first=False)
+        if not ge_cloud.is_alive():
+            print("ERROR: an Error status under 30 minutes old should not be reported")
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=31)
+        await ge_cloud.run(seconds=900, first=False)
+        message = ge_cloud.health_message() or ""
+        if ge_cloud.is_alive():
+            print("ERROR: an inverter reporting Error for over 30 minutes should make the component unhealthy")
+            return 1
+        if "INV001" not in message or "Error" not in message or start.astimezone(ge_cloud.local_tz).strftime("%H:%M") not in message:
+            print("ERROR: the health message should name the inverter, the Error status and when it started, got {}".format(message))
+            return 1
+
+        # A device that is no longer polled is not reported, even though its last status was Error
+        ge_cloud.device_list = ["inv002"]
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=1200, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a device no longer polled should not be reported, got {}".format(ge_cloud.health_message()))
+            return 1
+
+        # Compared without case, and recovery clears it
+        ge_cloud.device_list = ["inv001"]
+        current = {"status": "ERROR"}
+        await ge_cloud.run(seconds=1500, first=False)
+        ge_cloud._now_utc_exact = start + timedelta(minutes=70)
+        await ge_cloud.run(seconds=1800, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an ERROR status should be reported like Error")
+            return 1
+        current = {"status": "Normal"}
+        # Status polls follow the clock (#6471), so move it on to the next poll mark
+        ge_cloud._now_utc_exact = start + timedelta(minutes=75)
+        await ge_cloud.run(seconds=2100, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a Normal status should clear the report, got {}".format(ge_cloud.health_message()))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _inverter_error_ge_cloud(statuses, storage=None):
+    """A MockGECloudDirect polling inv001 whose status reads are taken from statuses[0]["status"], with everything else stubbed."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.automatic = False
+    ge_cloud.api_started = True
+    ge_cloud.device_list = ["inv001"]
+    ge_cloud.evc_device_list = []
+    ge_cloud.pending_writes = {"inv001": []}
+    ge_cloud._mock_storage = storage
+
+    async def benign(*args, **kwargs):
+        return {}
+
+    async def status(device, previous):
+        return {"status": statuses[0]}
+
+    ge_cloud.async_get_inverter_status = status
+    ge_cloud.publish_status = benign
+    ge_cloud.async_get_inverter_meter = benign
+    ge_cloud.publish_meter = benign
+    ge_cloud.async_get_device_info = benign
+    ge_cloud.publish_info = benign
+    ge_cloud.async_get_account = benign
+    ge_cloud.async_get_inverter_settings = benign
+    return ge_cloud
+
+
+def _test_inverter_error_survives_unknown_and_restart(my_predbat):
+    """An Error report is not reset by a poll with no status, nor by a restart, and names the day it started.
+
+    Gateway systems intermittently answer with every value null and status "Unknown", which says nothing
+    about the fault. A restart (Predbat itself unhealthy can be restarted by a liveness check) must keep
+    when the error was first seen, or every restart would hide the fault for another 30 minutes.
+    """
+
+    async def test():
+        statuses = ["Error"]
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+
+        # "Unknown" and an empty status leave the error clock running
+        ge_cloud = _inverter_error_ge_cloud(statuses)
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.run(seconds=300, first=False)
+        for minutes, status in ((10, "Unknown"), (20, ""), (35, "Error")):
+            statuses[0] = status
+            ge_cloud._now_utc_exact = start + timedelta(minutes=minutes)
+            await ge_cloud.run(seconds=300 * (minutes // 5 + 2), first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: Unknown or empty status polls must not restart the 30 minute error clock")
+            return 1
+        statuses[0] = "Unknown"
+        ge_cloud._now_utc_exact = start + timedelta(minutes=40)
+        await ge_cloud.run(seconds=3000, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an Unknown status poll must not clear a reported error")
+            return 1
+        message = ge_cloud.health_message() or ""
+        if "3 Dec 09:26" not in message:
+            print("ERROR: the message should give the day and local time the error was first seen, got {}".format(message))
+            return 1
+
+        # A restart keeps when the error was first seen, so it is reported on the first poll rather than 30 minutes later
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = StorageLocalFiles(tmpdir, print)
+            statuses[0] = "Error"
+            first = _inverter_error_ge_cloud(statuses, storage)
+            first._now_utc_exact = start
+            await first.run(seconds=300, first=False)
+
+            restarted = _inverter_error_ge_cloud(statuses, storage)
+            restarted._now_utc_exact = start + timedelta(days=2)
+            await restarted.run(seconds=300, first=False)
+            if restarted.is_alive() or "3 Dec 09:26" not in (restarted.health_message() or ""):
+                print("ERROR: after a restart the error should be reported at once with its original start, got {}".format(restarted.health_message()))
+                return 1
+
+            # Recovery is kept in storage too, so the next restart does not bring the old error back
+            statuses[0] = "Normal"
+            # Status polls follow the clock (#6471), so move it on to the next poll mark
+            restarted._now_utc_exact = start + timedelta(days=2, minutes=5)
+            await restarted.run(seconds=600, first=False)
+            statuses[0] = "Error"
+            again = _inverter_error_ge_cloud(statuses, storage)
+            again._now_utc_exact = start + timedelta(days=3)
+            await again.run(seconds=300, first=False)
+            if not again.is_alive():
+                print("ERROR: a cleared error must not come back from storage after a restart")
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_inverter_error_dropped_with_device(my_predbat):
+    """A device that leaves the account loses its Error start, so if it comes back the 30 minute clock starts again rather than reporting at once."""
+
+    async def test():
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+
+        ge_cloud.apply_devices(_gec_devices(battery=["inv002"]), [])
+        if "inv001" in ge_cloud.inverter_error_since or "inv002" not in ge_cloud.inverter_error_since:
+            print("ERROR: only the departed device's Error start should be dropped, got {}".format(ge_cloud.inverter_error_since))
+            return 1
+
+        # Back in the account and still at Error: a new episode, not reported until it has lasted 30 minutes
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start + timedelta(hours=2)
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+        errors = ge_cloud.inverter_errors()
+        if "inv001" in errors or "inv002" not in errors:
+            print("ERROR: a re-added device should start a fresh Error clock while the device that stayed keeps its own, got {}".format(errors))
+            return 1
         return 0
 
     return run_async(test())
@@ -10361,6 +10573,44 @@ def _test_evc_control(my_predbat):
         await ge.charger_control_apply(inside)
         assert commands == [("evc-001", "start-charge")], "A charge that ended before the window should be started, got {}".format(commands)
 
+        # Test 17: a window that opens on SuspendedEV (the car has paused the session - full, or its own
+        # timer) sends no start-charge, which GE Cloud rejects every cycle, but is held as charging so the
+        # stop at the end of the window is still sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A car that has paused the session needs no start-charge, got {}".format(commands)
+        assert ge.charger_control_state == {"evc-001": True}, "It should be held as charging, got {}".format(ge.charger_control_state)
+        assert any("paused by the car" in message for message in ge.log_messages), "The skip should be logged"
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The end of the window should stop it, got {}".format(commands)
+
+        # The session ends inside the window (Preparing: plugged, no session), so the start is sent after all
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [], "The window should open with the start skipped, got {}".format(commands)
+        ge.evc_device["evc-001"]["status"] = "Preparing"
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger back at Preparing should be started, got {}".format(commands)
+
+        # Test 18: SuspendedEVSE is the session suspended at the charger end, which start-charge is for, so it is still
+        # sent - skipping it could leave a charger Predbat (or its own schedule) paused held as charging all window
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEVSE"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger that paused the session should be started, got {}".format(commands)
+
         return 0
 
     return run_async(test())
@@ -12856,8 +13106,9 @@ def _test_inverter_control_setting(my_predbat):
         print("ERROR: GECloudDirect.initialize should default inverter_control to True, got {}".format(default))
         return 1
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
-    if APPS_SCHEMA.get("ge_cloud_inverter_control") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_inverter_control") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_inverter_control as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_inverter_control")))
         return 1
     return 0
@@ -12868,6 +13119,7 @@ def _test_evc_direct_setting(my_predbat):
     import inspect
     from components import COMPONENT_LIST
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["gecloud"]
     if entry["args"].get("evc_direct") != {"required": False, "default": False, "config": "ge_cloud_evc_direct"}:
@@ -12883,7 +13135,7 @@ def _test_evc_direct_setting(my_predbat):
     if default is None or default.default is not False:
         print("ERROR: GECloudDirect.initialize should default evc_direct to False, got {}".format(default))
         return 1
-    if APPS_SCHEMA.get("ge_cloud_evc_direct") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_evc_direct") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_evc_direct as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_evc_direct")))
         return 1
     return 0
