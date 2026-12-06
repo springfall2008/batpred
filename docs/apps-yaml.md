@@ -1267,7 +1267,7 @@ Configuration keys:
 - `growatt_inverter_sn`: one serial or a list of serials authorised for this token
 - `growatt_base_url`: the OpenAPI base URL for the Growatt application registration, default `https://opencloud.growatt.com/prod-api`. It must include the `/prod-api` path, not just the host, because the endpoint paths (such as `/oauth2/getDeviceInfo`) are appended to it. A trailing slash is ignored
 - `growatt_automatic`: automatically bind all monitoring and schedule entities (recommended)
-- `growatt_automatic_ignore_pv`: preserve a manually configured `pv_power` source
+- `growatt_automatic_ignore_pv`: preserve a manually configured `pv_power` and `pv_today` source
 - `growatt_control_enable`: allow dispatch writes, default `true`; set false for monitoring only
 - `growatt_battery_rate_max`: optional W override when the reported battery rating is wrong or absent
 - `growatt_api_delay`: delay between different-device calls, default `0.2` seconds

@@ -57,6 +57,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
+from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
 from coordinator import inverter_record
 from oauth_mixin import OAuthMixin
@@ -115,6 +116,9 @@ from growatt_const import (
     parse_timed_command,
 )
 
+GROWATT_ENERGY_COUNTERS = ("load_today", "import_today", "export_today", "pv_today")  # The energy counters a device reports, bound for the site only when every device reports them
+GROWATT_INVERTER_TYPES = ("growattcloud",)  # inverter_type values of a Growatt slot written by hand in apps.yaml
+
 
 def growatt_model_hybrid(model):
     """The discovery hybrid value a getDeviceInfo model string states: True for an SPH (hybrid), False for an SPA (AC coupled), else None.
@@ -134,6 +138,11 @@ class GrowattAPI(ComponentBase, OAuthMixin):
 
     api_debug = True
     WRITE_AND_POLL_SLEEP = GROWATT_DISPATCH_INTERVAL
+
+    # Discovery opt-in state, as class defaults so a test double that skips initialize() still has them
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the inverters
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
 
     def _token_needs_refresh(self):
         """Refresh ten minutes before expiry, not OAuthMixin's generic two hours.
@@ -708,48 +717,192 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                     self.dashboard_item(self._sensor_name(sn, leaf), state=detail[field], attributes={"friendly_name": "Growatt {} {}".format(sn, leaf.replace("_", " ").title())}, app="growatt")
 
     async def automatic_config(self):
+        """Hand the Growatt devices to the discovery coordinator, which configures them from build_discovery()'s records.
+
+        Growatt writes no inverter binding itself: it opts in with _automatic_options(), and the coordinator binds what each
+        device's record names into an inverter slot after any configured by hand. growatt_automatic_ignore_pv leaves
+        pv_today and pv_power to apps.yaml, and an export_limit apps.yaml gives is kept, as before. The records bind an
+        energy counter only when every device reports it, and a rating per device: a device that reports none falls back
+        to the user's value at its slot. The previous configuration's Info line about an unknown battery size is logged
+        once, on opting in.
+
+        Returns True once opted in, so run() asks only once; a device found later is configured from that later report.
+        False with no device yet (not an error, as before), or with no coordinator (a bare base), with one Warn. Never raises.
+        """
+        if not self.automatic or not self.device_list:
+            return False
+        if self.allow_automatic_config(**self._automatic_options()):
+            self._legacy_bindings(log=self.log)
+            self.log("Growatt: discovery configures the inverters from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Growatt: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _automatic_options(self):
+        """The options Growatt opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
+        return {"skip_settings": ("pv_today", "pv_power") if self.automatic_ignore_pv else (), "keep_user_settings": ("export_limit",)}
+
+    def _legacy_bindings(self, log=None):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound with set_arg_auto, one entry per device in device_list order.
+
+        Pure: it writes nothing. {} with no device. An energy counter is bound only when every device reports it, and a
+        rating only when every device reports one above zero; export_limit is included (the previous configuration bound
+        it with overwrite=False, so an apps.yaml value won). With log (a callable) it logs the line the previous
+        automatic_config() logged for a device with no battery size.
+        """
+        log = log if callable(log) else (lambda message: None)
         devices = list(self.device_list)
         if not devices:
-            return
-        self.set_arg_auto("inverter_type", ["GrowattCloud" for _ in devices])
-        self.set_arg_auto("num_inverters", len(devices))
+            return {}
+        bindings = {"inverter_type": ["GrowattCloud" for _ in devices], "num_inverters": len(devices)}
         for arg, leaf in (("soc_percent", "soc"), ("battery_power", "battery_power"), ("grid_power", "grid_power"), ("load_power", "load_power")):
-            self.set_arg_auto(arg, [self._sensor_name(sn, leaf) for sn in devices])
+            bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
         if not self.automatic_ignore_pv:
-            self.set_arg_auto("pv_power", [self._sensor_name(sn, "pv_power") for sn in devices])
+            bindings["pv_power"] = [self._sensor_name(sn, "pv_power") for sn in devices]
         for flag in ("grid_power_invert", "battery_power_invert", "load_power_invert"):
-            self.set_arg_auto(flag, [False for _ in devices])
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
+            bindings[flag] = [False for _ in devices]
+        for leaf in self._counters_every_device_reports():
             if leaf == "pv_today" and self.automatic_ignore_pv:
                 continue
-            if all(leaf in self.device_energy.get(sn, {}) for sn in devices):
-                self.set_arg_auto(leaf, [self._sensor_name(sn, leaf) for sn in devices])
-        # A rating is bound only when every device reports it. A live SPH reports batteryCapacity 0
-        # (top level and batteryList alike), so soc_max is then left unset and Predbat estimates
-        # the battery size from charge history (battery_scaling_auto / find_battery_size).
+            bindings[leaf] = [self._sensor_name(sn, leaf) for sn in devices]
+        # A rating is bound only when every device reports it. A live SPH reports batteryCapacity 0 (top level and
+        # batteryList alike), so soc_max is then left unset and Predbat estimates the battery size from charge history
         for arg, leaf, getter in (("soc_max", "battery_capacity", self.battery_capacity), ("inverter_limit", "inverter_limit", self.inverter_limit), ("battery_rate_max", "battery_rate_max", self.battery_rate_max)):
             if all(getter(sn) > 0 for sn in devices):
-                self.set_arg_auto(arg, [self._sensor_name(sn, leaf) for sn in devices])
+                bindings[arg] = [self._sensor_name(sn, leaf) for sn in devices]
             elif arg == "soc_max":
-                self.log("Info: Growatt does not report a battery capacity for {}; soc_max is left unset so Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
-        # export_limit is bound to the limit Predbat plans with (export_limit_plan_w): none while
-        # Predbat will disable the inverter's limit before an export, the inverter's own once it is
-        # locked or Predbat is not in control. An export_limit the user wrote in apps.yaml wins.
-        self.set_arg_auto("export_limit", [self._sensor_name(sn, "export_limit") for sn in devices], overwrite=False)
+                log("Info: Growatt does not report a battery capacity for {}; soc_max is left unset so Predbat estimates the battery size from charge history".format(", ".join(sn for sn in devices if getter(sn) <= 0)))
+        # export_limit is bound to the limit Predbat plans with (export_limit_plan_w); an export_limit in apps.yaml wins
+        bindings["export_limit"] = [self._sensor_name(sn, "export_limit") for sn in devices]
+        # No reserve is bound: GrowattCloud does not claim has_reserve_soc, so inverter.py gives it a Predbat-owned reserve entity
+        for arg, domain, leaf in (
+            ("charge_start_time", "select", "battery_schedule_charge_start_time"),
+            ("charge_end_time", "select", "battery_schedule_charge_end_time"),
+            ("charge_limit", "number", "battery_schedule_charge_soc"),
+            ("charge_rate", "number", "battery_schedule_charge_power"),
+            ("scheduled_charge_enable", "switch", "battery_schedule_charge_enable"),
+            ("discharge_start_time", "select", "battery_schedule_export_start_time"),
+            ("discharge_end_time", "select", "battery_schedule_export_end_time"),
+            ("discharge_target_soc", "number", "battery_schedule_export_soc"),
+            ("discharge_rate", "number", "battery_schedule_export_power"),
+            ("scheduled_discharge_enable", "switch", "battery_schedule_export_enable"),
+            ("schedule_write_button", "switch", "battery_schedule_charge_write"),
+        ):
+            bindings[arg] = [self._control_name(domain, sn, leaf) for sn in devices]
+        return bindings
 
-        # No reserve is bound: GrowattCloud does not claim has_reserve_soc, so inverter.py gives
-        # it a Predbat-owned reserve entity instead (see INVERTER_DEF["GrowattCloud"]).
-        self.set_arg_auto("charge_start_time", [self._control_name("select", sn, "battery_schedule_charge_start_time") for sn in devices])
-        self.set_arg_auto("charge_end_time", [self._control_name("select", sn, "battery_schedule_charge_end_time") for sn in devices])
-        self.set_arg_auto("charge_limit", [self._control_name("number", sn, "battery_schedule_charge_soc") for sn in devices])
-        self.set_arg_auto("charge_rate", [self._control_name("number", sn, "battery_schedule_charge_power") for sn in devices])
-        self.set_arg_auto("scheduled_charge_enable", [self._control_name("switch", sn, "battery_schedule_charge_enable") for sn in devices])
-        self.set_arg_auto("discharge_start_time", [self._control_name("select", sn, "battery_schedule_export_start_time") for sn in devices])
-        self.set_arg_auto("discharge_end_time", [self._control_name("select", sn, "battery_schedule_export_end_time") for sn in devices])
-        self.set_arg_auto("discharge_target_soc", [self._control_name("number", sn, "battery_schedule_export_soc") for sn in devices])
-        self.set_arg_auto("discharge_rate", [self._control_name("number", sn, "battery_schedule_export_power") for sn in devices])
-        self.set_arg_auto("scheduled_discharge_enable", [self._control_name("switch", sn, "battery_schedule_export_enable") for sn in devices])
-        self.set_arg_auto("schedule_write_button", [self._control_name("switch", sn, "battery_schedule_charge_write") for sn in devices])
+    def _counters_every_device_reports(self):
+        """The energy counters (load_today, import_today, export_today, pv_today) every device in device_list reports, in that order.
+
+        The records and the previous configuration both bind a counter only when every device has it: the coordinator sums
+        the devices' counters, so one bound for some devices only would be a partial total that under-counts the site.
+        """
+        devices = list(self.device_list)
+        return [leaf for leaf in GROWATT_ENERGY_COUNTERS if devices and all(leaf in self.device_energy.get(sn, {}) for sn in devices)]
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave Growatt's devices; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th device in device_list, found in discovery_slot_map() by its device_id (slots, the coordinator's per-record
+        list, is accepted for the interface and not needed); a device with no slot, when not on standby, is one Warn.
+        Per-device settings are compared at that slot, invert flags as bools; num_inverters not at all, as
+        hand-configured slots now keep their place. export_limit is the user's where apps.yaml gives that slot a value
+        (one Info line), as the previous configuration bound it with overwrite=False. A summed setting is compared by
+        content: each entity the legacy list counts must be in the live list, once. A slot configured by hand as
+        GrowattCloud is a Warn (_check_manual_growatt_slots()). With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Growatt: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_growatt_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as GrowattCloud beside the Growatt devices discovery configures.
+
+        A hand-written slot whose entities name a device's serial is taken over by discovery (bindings._matches()), so a
+        slot still here names none: it may still be the same inverter under other entities, and if it is, it is counted
+        twice and driven twice and needs removing from apps.yaml; the previous automatic configuration overwrote it.
+        Keep this warning when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in GROWATT_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Growatt: inverter slot {} is configured by hand as {} beside the Growatt inverters discovery configures - if it is the same inverter, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        if not legacy:
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, sn in enumerate(self.device_list):
+            device_id = "growatt:{}".format(sn)
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: Growatt: discovery gave inverter {} no slot, the previous automatic configuration would configure it".format(sn))
+        if slots:
+            self._check_manual_growatt_slots(warnings, set(slot_of.values()), args)
+
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Growatt: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Growatt: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+                continue
+            for index, slot in sorted(slots.items()):
+                expected = slot_value(value, index)
+                actual = slot_value(live, slot)
+                if setting == "export_limit":
+                    user = slot_value(self.apps_yaml_value(setting), slot)
+                    if user is not None:
+                        self._log_check_once("Info: Growatt: export_limit[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(slot, user))
+                        continue
+                if setting in INVERT_SETTINGS:
+                    expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+                if actual != expected:
+                    self._warn_check(warnings, "Warn: Growatt: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Growatt: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     @staticmethod
     def _empty_schedule():
@@ -1501,7 +1654,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         except Exception as error:
             self.log("Warn: Growatt schedule apply failed for {}: {}".format(sn, error))
 
-    def _discovery_entities(self, sn):
+    def _discovery_entities(self, sn, counters):
         entities = {
             "soc_percent": {"entity_id": self._sensor_name(sn, "soc"), "access": "r", "unit": "%"},
             "battery_power": {"entity_id": self._sensor_name(sn, "battery_power"), "access": "r", "unit": "W"},
@@ -1520,9 +1673,10 @@ class GrowattAPI(ComponentBase, OAuthMixin):
             "scheduled_discharge_enable": {"entity_id": self._control_name("switch", sn, "battery_schedule_export_enable"), "access": "rw", "domain": "switch"},
             "schedule_write_button": {"entity_id": self._control_name("switch", sn, "battery_schedule_charge_write"), "access": "rw", "domain": "switch"},
         }
-        for leaf in ("load_today", "import_today", "export_today", "pv_today"):
-            if leaf in self.device_energy.get(sn, {}):
-                entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
+        # counters: the energy counters every device reports (_counters_every_device_reports()); one only some devices report
+        # is left out of every record, so the coordinator never sums a partial total
+        for leaf in counters:
+            entities[leaf] = {"entity_id": self._sensor_name(sn, leaf), "access": "r", "unit": "kWh"}
         if self.battery_capacity(sn) > 0:
             entities["soc_max"] = {"entity_id": self._sensor_name(sn, "battery_capacity"), "access": "r", "unit": "kWh"}
         if self.inverter_limit(sn) > 0:
@@ -1542,6 +1696,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         if not self.device_list:
             return None
         inverters = []
+        counters = self._counters_every_device_reports()
         for sn in self.device_list:
             detail = self.device_detail.get(sn, {})
             ratings = {}
@@ -1565,7 +1720,7 @@ class GrowattAPI(ComponentBase, OAuthMixin):
                     hardware_ids={"serial": sn},
                     info=info,
                     ratings=ratings,
-                    entities=self._discovery_entities(sn),
+                    entities=self._discovery_entities(sn, counters),
                 )
             )
         return {"automatic": self.automatic, "inverters": inverters}
@@ -1619,8 +1774,9 @@ class GrowattAPI(ComponentBase, OAuthMixin):
         if first and not live_ok:
             self.log("Warn: Growatt first telemetry poll returned nothing, deferring startup")
             return False
-        if first and self.automatic:
-            await self.automatic_config()
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery coordinator
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
         self.update_success_timestamp()
         return True
 
@@ -1732,13 +1888,13 @@ GROWATT_CLI_SAMPLE_SECONDS = 60
 
 
 def _build_cli_client(key=None, auth_method="oauth", token_expires_at=None, token_hash=None, inverter_sn=None, base_url=None, battery_rate_max=None, user_id=None, supabase_url=None, supabase_key=None, trace=True):
-    """Construct a GrowattAPI on a MockBase for a standalone run, with control off.
+    """Construct a GrowattAPI on a MockBase with a real discovery coordinator for a standalone run, with control off.
 
     supabase_url/supabase_key go into the environment, where OAuthMixin's refresh reads them;
     user_id goes into the base args, where it reads the instance id. Control stays off so run()
     and the reconcile loop never write: the write tests below write directly, after asking.
     """
-    from mock_base import MockBase
+    from mock_base import CoordinatorHarness, MockBase
 
     if supabase_url:
         os.environ["SUPABASE_URL"] = supabase_url
@@ -1750,7 +1906,12 @@ def _build_cli_client(key=None, auth_method="oauth", token_expires_at=None, toke
         kwargs["base_url"] = base_url
     if battery_rate_max:
         kwargs["battery_rate_max"] = battery_rate_max
-    client = GrowattAPI(MockBase(user_id=user_id), **kwargs)
+    # A real discovery coordinator: Growatt configures the inverters only through it
+    base = MockBase(user_id=user_id)
+    harness = CoordinatorHarness(base)
+    client = GrowattAPI(base, **kwargs)
+    client.component_name = "growatt"
+    harness.register("growatt", client)
     client.api_debug = trace
     return client
 

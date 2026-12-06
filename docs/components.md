@@ -573,7 +573,7 @@ that names the same serial (with a warning). The options above still apply - `ge
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
 the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
 does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
-does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub, SolaX Cloud and Enphase have been converted so far. See
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub, SolaX Cloud, Enphase and Growatt have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -1978,6 +1978,7 @@ Connects to Growatt's public OAuth OpenAPI, discovers the inverter authorised du
 - Device dispatch is limited to one request per five seconds per device. Predbat changes only a differing slot table and keeps six seconds between requests
 - `getDeviceData`'s endpoint page says one request per minute, while the rate-limit appendix says one per ten seconds. Predbat polls every two minutes, since a live SPH's datalogger uploads a new sample only about every five minutes
 - The API reports the inverter and battery ratings, but not the site's grid export cap. Set `export_limit` manually when the DNO limit is below the inverter rating
+- With `growatt_automatic: true` Growatt hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)): each inverter takes a slot after any you configured by hand, and one found later is configured without a restart. An energy total (`load_today`, `import_today`, `export_today`, `pv_today`) is set only when every inverter reports it, so Predbat never adds up a partial total. The battery size and power limits are set for each inverter that reports them; one that does not keeps your `apps.yaml` value for that inverter. An `export_limit` you set in `apps.yaml` still wins, and `growatt_automatic_ignore_pv` still leaves `pv_today` and `pv_power` to you. A slot you configured by hand whose entities name the inverter's serial is taken over; any other `GrowattCloud` slot you configured by hand is kept and warned about
 - With `growatt_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: on for an SPH, off for an SPA, and left alone for any other model (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
 #### Configuration Options (growatt)

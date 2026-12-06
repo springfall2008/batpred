@@ -68,7 +68,7 @@ from growatt_const import (
     parse_export_limit,
     parse_timed_command,
 )
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from tests.test_infra import run_async as run_async_local
 
 
@@ -428,7 +428,7 @@ def test_growatt_automatic_config_and_publish():
     client, sn = _ready_client(automatic=True)
     client.device_values[sn].update({"battery_power": 100, "grid_power": -50, "pv_power": 700, "load_power": 550})
     run_async_local(client.publish_data())
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert client.base.args["inverter_type"] == ["GrowattCloud"]
     assert client.base.args["soc_percent"] == ["sensor.predbat_growatt_sph123_soc"]
     assert client.base.args["grid_power_invert"] == [False]
@@ -473,7 +473,7 @@ def test_growatt_inverter_definition_is_complete():
 def test_growatt_discovery_matches_definition_and_automatic_config():
     client, _ = _ready_client(automatic=True)
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert len(records) == 1
     assert_definition_complete(records[0], GrowattAPI.WRITE_AND_POLL_SLEEP)
     assert_record_agrees(records[0], captured)
@@ -977,15 +977,17 @@ def test_growatt_zero_capacity_leaves_soc_max_unset():
     client.device_detail[sn]["batteryList"] = [{"batteryCapacity": 0, "batteryNominalPower": 3680}]
     client.device_values[sn].update({"battery_power": 0, "grid_power": 0, "pv_power": 0, "load_power": 0})
     run_async_local(client.publish_data())
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert "soc_max" not in client.base.args
     assert "sensor.predbat_growatt_sph123_battery_capacity" not in client.published
+    # automatic_config() logs the previous configuration's line on opting in
+    run_async_local(client.automatic_config())
     assert any("soc_max is left unset" in message for message in client.log_messages)
     # The discovery record carries no capacity either, and still agrees with automatic_config()
     records = validated_inverters(client.build_discovery())
     assert "soc_max" not in records[0].get("ratings", {})
     assert "soc_max" not in records[0].get("entities", {})
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert_record_agrees(records[0], captured)
     assert_record_binds_nothing_extra(records[0], captured)
 
@@ -1068,8 +1070,9 @@ def test_growatt_cli_single_cycle():
     assert "dispatch" not in endpoints, "the CLI must not write to the inverter"
     # user_id reaches the base args, where OAuthMixin's refresh reads the instance id
     assert calls[0][2]["user_id"] == "instance-1"
-    assert "Set arg inverter_type = ['GrowattCloud']" in text
-    assert "Set arg soc_percent = ['sensor.predbat_growatt_sph123_soc']" in text
+    # The discovery coordinator binds the settings, slot by slot
+    assert "Set arg inverter_type[0] = GrowattCloud" in text, text
+    assert "Set arg soc_percent[0] = sensor.predbat_growatt_sph123_soc" in text, text
     assert "=== SPH123 ===" in text
     assert "SoC 55.0%" in text
     assert "01:00-03:00 +50%" in text
@@ -1653,11 +1656,12 @@ def test_growatt_zero_export_limit_is_planned_only_once_it_holds():
     assert sensor["attributes"]["enabled"] is True
     assert sensor["attributes"]["device_limit_w"] == 0
     assert sensor["attributes"]["locked"] is False
-    run_async_local(client.automatic_config())
+    _apply_legacy(client)
     assert client.base.args["export_limit"] == [sensor_name]
     assert client.overwrite_flags["export_limit"] is False
+    assert client._automatic_options()["keep_user_settings"] == ("export_limit",)
     records = validated_inverters(client.build_discovery())
-    captured = capture_automatic_config(client)
+    captured = client._legacy_bindings()
     assert records[0]["entities"]["export_limit"]["entity_id"] == sensor_name
     assert_record_agrees(records[0], captured)
     assert_record_binds_nothing_extra(records[0], captured)
@@ -2437,10 +2441,10 @@ def test_growatt_automatic_config_gates():
 
     client, sn = _ready_client(automatic=True)
     client.automatic_ignore_pv = True
-    run_async_local(client.automatic_config())
-    assert "pv_power" not in client.base.args
-    assert "pv_today" not in client.base.args
-    assert "load_today" in client.base.args
+    legacy = client._legacy_bindings()
+    assert "pv_power" not in legacy
+    assert "pv_today" not in legacy
+    assert "load_today" in legacy
 
 
 def test_growatt_control_event_helpers():
@@ -2867,6 +2871,276 @@ def test_growatt_write_test_unconfirmed_writes():
     assert "enable_control restore" in text
 
 
+# ---------------------------------------------------------------------------
+# Automatic configuration through the discovery coordinator
+# ---------------------------------------------------------------------------
+
+GROWATT_COORDINATOR_UNAVAILABLE = "Warn: Growatt: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+
+
+def _apply_legacy(client):
+    """Write client._legacy_bindings() with set_arg_auto as the previous automatic_config() did (export_limit with overwrite=False); return the bindings."""
+    bindings = client._legacy_bindings()
+    for setting, value in bindings.items():
+        client.set_arg_auto(setting, value, overwrite=setting != "export_limit")
+    return bindings
+
+
+def _recording_opt_in(client, answer=True):
+    """Replace client's opt-in and setters with recorders: (opt-in keyword dicts, refresh count list, set_arg calls)."""
+    opt_ins, refreshes, writes = [], [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    client.allow_automatic_config = allow
+    client.refresh_discovery = lambda: refreshes.append(1)
+    client.set_arg = lambda *args, **kwargs: writes.append(args)
+    client.set_arg_auto = lambda *args, **kwargs: writes.append(args)
+    return opt_ins, refreshes, writes
+
+
+def _two_device_client():
+    """A ready client with a second device, SPH456, as the first; both report every energy counter."""
+    client, sn = _ready_client(automatic=True)
+    other = "SPH456"
+    client.device_list = [sn, other]
+    client.device_detail[other] = dict(client.device_detail[sn], deviceSn=other)
+    client.device_values[other] = {"soc": 40.0}
+    client.device_energy[other] = dict(client.device_energy[sn])
+    client.export_limit_setting[other] = (False, 0.0)
+    return client, sn, other
+
+
+def _record_entities(client):
+    """{serial: the entities its discovery record binds}."""
+    return {record["hardware_ids"]["serial"]: record["entities"] for record in validated_inverters(client.build_discovery())}
+
+
+def test_growatt_record_counters_all_or_none():
+    """An energy counter is bound in the records only when every device reports it, as the previous configuration did."""
+    client, sn, other = _two_device_client()
+    del client.device_energy[other]["load_today"]
+    entities = _record_entities(client)
+    assert all("load_today" not in entities[serial] for serial in (sn, other)), entities
+    assert all("import_today" in entities[serial] for serial in (sn, other)), entities
+
+
+def test_growatt_record_counters_bound_once_every_device_reports():
+    """Once the second device reports load_today, both records bind it."""
+    client, sn, other = _two_device_client()
+    del client.device_energy[other]["load_today"]
+    client.device_energy[other]["load_today"] = 3.0
+    entities = _record_entities(client)
+    assert all("load_today" in entities[serial] for serial in (sn, other)), entities
+
+
+def test_growatt_automatic_config_opts_in():
+    """automatic_config() opts in with _automatic_options(), files the report and writes nothing itself."""
+    client, _ = _ready_client(automatic=True)
+    opt_ins, refreshes, writes = _recording_opt_in(client)
+    assert run_async_local(client.automatic_config()) is True
+    assert opt_ins == [{"skip_settings": (), "keep_user_settings": ("export_limit",)}], opt_ins
+    assert refreshes == [1] and writes == [], (refreshes, writes)
+    client.automatic_ignore_pv = True
+    assert client._automatic_options() == {"skip_settings": ("pv_today", "pv_power"), "keep_user_settings": ("export_limit",)}
+    # No devices yet: nothing to opt in for, and no error
+    empty = MockGrowatt(automatic=True)
+    opt_ins, _, _ = _recording_opt_in(empty)
+    assert run_async_local(empty.automatic_config()) is False and opt_ins == []
+
+
+def test_growatt_no_coordinator_warns_once():
+    """With no coordinator to opt in to, one Warn and False."""
+    client, _ = _ready_client(automatic=True)
+    _recording_opt_in(client, answer=False)
+    assert run_async_local(client.automatic_config()) is False and run_async_local(client.automatic_config()) is False
+    assert client.log_messages.count(GROWATT_COORDINATOR_UNAVAILABLE) == 1, client.log_messages
+
+
+def test_growatt_run_asks_until_opted_in():
+    """run() asks automatic_config() every cycle until it has opted in, then stops asking."""
+    client, _ = _ready_client(automatic=True)
+    client.refresh_discovery = MagicMock()
+    client._tier_refreshed = {"static": time.time(), "live": time.time()}
+    _recording_dispatch(client)
+    client.automatic_config = AsyncMock(side_effect=[False, True])
+    for seconds in (60, 120, 180):
+        assert run_async_local(client.run(seconds, False))
+    assert client.automatic_config.await_count == 2, client.automatic_config.await_count
+
+
+def _growatt_site(devices=None, apps_yaml=None, ignore_pv=False, missing=None):
+    """
+    A real GrowattAPI on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, client, log lines).
+
+    devices: serials (default SPH123 and SPH456), each set up as _ready_client() sets SPH123 up. missing maps a serial to
+    the energy counters or ratings ("battery_capacity") it does not report. apps_yaml is the snapshot (and the starting args).
+    """
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    client = GrowattAPI(
+        base,
+        key="access-token",
+        auth_method="oauth",
+        token_expires_at=(datetime.now(pytz.utc) + timedelta(days=1)).isoformat(),
+        token_hash="token-hash",
+        automatic=True,
+        automatic_ignore_pv=ignore_pv,
+        api_delay=0,
+        min_write_interval=5,
+    )
+    client.component_name = "growatt"
+    harness.register("growatt", client)
+    source, sn = _ready_client(automatic=True)
+    client.device_list = list(devices or [sn, "SPH456"])
+    for serial in client.device_list:
+        client.device_detail[serial] = dict(source.device_detail[sn], deviceSn=serial)
+        client.device_values[serial] = dict(source.device_values[sn])
+        client.device_energy[serial] = dict(source.device_energy[sn])
+        client.export_limit_setting[serial] = (False, 0.0)
+        for leaf in (missing or {}).get(serial, ()):
+            if leaf == "battery_capacity":
+                client.device_detail[serial]["batteryCapacity"] = 0
+            else:
+                client.device_energy[serial].pop(leaf, None)
+    client.refresh_discovery()
+    assert run_async_local(client.automatic_config()) is True
+    return base, client, harness.log_lines
+
+
+def _assert_growatt_matches_legacy(base, client, apps_yaml=None, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, Growatt's slots starting at offset.
+
+    Summed settings are compared by what they count, invert flags as bools, export_limit only where apps.yaml gives the
+    slot none (the user's then, as with overwrite=False), inverter_type and num_inverters after the offset manual slots.
+    """
+    from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    apps_yaml = apps_yaml or {}
+    legacy = client._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    for setting, value in legacy.items():
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        else:
+            for index, entry in enumerate(value):
+                if setting == "export_limit" and slot_value(apps_yaml.get(setting), offset + index) is not None:
+                    continue
+                actual = slot_value(live, offset + index)
+                if setting in INVERT_SETTINGS:
+                    actual, entry = str(actual).lower() == "true", str(entry).lower() == "true"
+                assert actual == entry, (setting, index, live, value)
+
+
+def test_accept_growatt_two_devices():
+    """[Growatt] Two devices: the same configuration as before, checker quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site()
+    assert base.args["inverter_type"] == ["GrowattCloud", "GrowattCloud"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    _assert_growatt_matches_legacy(base, client)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+    assert "Growatt: discovery configuration matches the previous automatic configuration" in lines, lines
+
+
+def test_accept_growatt_rating_falls_back_per_slot():
+    """[Growatt] SPH456 reports no battery size: SPH123's soc_max is its sensor, SPH456's the apps.yaml value; checker quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"soc_max": [5.0, 9.5]}
+    base, client, lines = _growatt_site(apps_yaml=apps_yaml, missing={"SPH456": ["battery_capacity"]})
+    assert base.args["soc_max"] == ["sensor.predbat_growatt_sph123_battery_capacity", 9.5], base.args.get("soc_max")
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_user_export_limit_wins():
+    """[Growatt] An apps.yaml export_limit is kept, as before (overwrite=False): an Info line, no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": [3000]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["export_limit"] == [3000], base.args.get("export_limit")
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+    assert [line for line in lines if line.startswith("Info: Growatt: export_limit[0] keeps your apps.yaml value")], lines
+
+
+def test_accept_growatt_ignore_pv():
+    """[Growatt] growatt_automatic_ignore_pv: the apps.yaml pv_today and pv_power are kept."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"pv_today": ["sensor.my_pv_today"], "pv_power": ["sensor.my_pv_power"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml, ignore_pv=True)
+    assert base.args["pv_today"] == ["sensor.my_pv_today"] and base.args["pv_power"] == ["sensor.my_pv_power"], (base.args.get("pv_today"), base.args.get("pv_power"))
+    _assert_growatt_matches_legacy(base, client, apps_yaml)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_partial_counters_not_summed():
+    """[Growatt] SPH456 reports no load_today: load_today is left as apps.yaml has it (absent stays absent), never a partial total."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site(missing={"SPH456": ["load_today"]})
+    assert "load_today" not in base.args, base.args.get("load_today")
+    assert base.args["import_today"] == ["sensor.predbat_growatt_sph123_import_today", "sensor.predbat_growatt_sph456_import_today"], base.args.get("import_today")
+    _assert_growatt_matches_legacy(base, client)
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
+def test_accept_growatt_hand_written_cloud_slot_warns():
+    """[Growatt] A hand-written GrowattCloud slot naming no serial of these devices is kept, and one Warn names it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GrowattCloud"], "charge_limit": ["number.my_growatt_charge_soc"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GrowattCloud", "GrowattCloud"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: Growatt: inverter slot 0 is configured by hand as GrowattCloud")]) == 1, lines
+
+
+def test_accept_growatt_hand_written_slot_naming_the_serial_taken_over():
+    """[Growatt] A hand-written slot whose entities name the device serial is the same inverter: discovery takes it over."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GrowattCloud"], "charge_limit": ["number.predbat_growatt_sph123_battery_schedule_charge_soc"]}
+    base, client, lines = _growatt_site(devices=["SPH123"], apps_yaml=apps_yaml)
+    assert base.args["inverter_type"] == ["GrowattCloud"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert not [line for line in lines if "configured by hand" in line], lines
+
+
+def test_growatt_checker_warns_on_difference():
+    """A setting that no longer matches the previous automatic configuration is one Warn."""
+    base, client, lines = _growatt_site(devices=["SPH123"])
+    base.args["charge_limit"] = ["number.somewhere_else"]
+    warnings = client.check_automatic_config([0])
+    assert len(warnings) == 1 and "charge_limit[0]" in warnings[0] and warnings[0].startswith("Warn: Growatt: discovery"), warnings
+
+
+def test_growatt_checker_never_raises():
+    """A failing comparison is one Info line and no warnings."""
+    base, client, lines = _growatt_site(devices=["SPH123"])
+
+    def broken(log=None):
+        """Stand in for a _legacy_bindings() that fails."""
+        raise KeyError("boom")
+
+    client._legacy_bindings = broken
+    assert client.check_automatic_config([0]) == []
+    assert [line for line in lines if line.startswith("Info: Growatt: could not compare")], lines
+
+
 def run_growatt_tests(my_predbat):
     """Run the Growatt component tests in Predbat's custom test harness."""
     failed = False
@@ -2963,6 +3237,20 @@ def run_growatt_tests(my_predbat):
         ("export_limit_read_paths", test_growatt_export_limit_read_back_paths),
         ("rate_max_override", test_growatt_battery_rate_max_override),
         ("automatic_config_gates", test_growatt_automatic_config_gates),
+        ("record_counters_all_or_none", test_growatt_record_counters_all_or_none),
+        ("record_counters_once_every_device", test_growatt_record_counters_bound_once_every_device_reports),
+        ("automatic_config_opts_in", test_growatt_automatic_config_opts_in),
+        ("no_coordinator_warns_once", test_growatt_no_coordinator_warns_once),
+        ("run_asks_until_opted_in", test_growatt_run_asks_until_opted_in),
+        ("accept_two_devices", test_accept_growatt_two_devices),
+        ("accept_rating_falls_back", test_accept_growatt_rating_falls_back_per_slot),
+        ("accept_user_export_limit", test_accept_growatt_user_export_limit_wins),
+        ("accept_ignore_pv", test_accept_growatt_ignore_pv),
+        ("accept_partial_counters", test_accept_growatt_partial_counters_not_summed),
+        ("accept_hand_written_slot_warns", test_accept_growatt_hand_written_cloud_slot_warns),
+        ("accept_hand_slot_serial_taken_over", test_accept_growatt_hand_written_slot_naming_the_serial_taken_over),
+        ("checker_warns_on_difference", test_growatt_checker_warns_on_difference),
+        ("checker_never_raises", test_growatt_checker_never_raises),
         ("control_event_helpers", test_growatt_control_event_helpers),
         ("gate_reasons", test_growatt_gate_reasons_and_unrated_device),
         ("unreadable_readbacks", test_growatt_sleep_and_unreadable_readbacks),

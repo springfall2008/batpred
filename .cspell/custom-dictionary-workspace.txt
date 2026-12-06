@@ -334,6 +334,7 @@ gridconsumptionpower
 gridspec
 Groq
 growatt
+growattcloud
 growattsph
 guoxia
 guoxiatech
