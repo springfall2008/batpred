@@ -213,6 +213,12 @@ def test_solis_gs_current_hold(my_predbat, ha):
             ("an export-only reset releases only the export hold", lambda: (inv.release_current_holds(["discharge"]), rates()), 0.0, full_discharge, None),
             ("voltage unknown: a release keeps the hold, as the write after it can not happen", lambda: (setattr(inv, "battery_voltage", None), inv.release_current_holds(), setattr(inv, "battery_voltage", 50.0), rates()), 0.0, full_discharge, None),
             ("reset or calibration releases every hold before writing full rates", lambda: (inv.release_current_holds(), rates()), full_charge, full_discharge, None),
+            ("charge hold before a 100% target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            # soc_percent rounds 99.5% up to 100, so a hold at a 100% target would stop the top-up short of full (#6501)
+            ("a 100% target reading 100% keeps charging: the hold is released", lambda: at_soc(100, lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True))), full_charge, full_discharge, None),
+            ("and is not re-sent each cycle", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True)), full_charge, full_discharge, 0),
+            # A freeze charge's target is the current SoC, which also reads 100 from 99.5%: a freeze still holds there
+            ("a freeze charge reading 100% still holds at 0 A", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True, isFreezeCharge=True)), 0.0, full_discharge, None),
         ]
         for description, action, expect_charge, expect_discharge, expect_writes in steps:
             writes_before = inv.count_register_writes
@@ -1979,6 +1985,83 @@ def test_rate_tolerances(test_name, inv):
     return failed
 
 
+def test_export_cap_rounds_current_down(ha, inv):
+    """A capped write must clear the deadband and round current down instead of up."""
+    ha.dummy_items["number.discharge_rate"] = 255
+    ha.dummy_items["number.timed_discharge_current"] = 5.1
+    percent_arg = inv.base.args.pop("discharge_rate_percent", None)
+    try:
+        applied = inv.adjust_discharge_rate(248, strict_limit=True)
+    finally:
+        if percent_arg is not None:
+            inv.base.args["discharge_rate_percent"] = percent_arg
+    if not applied or ha.get_state("number.discharge_rate") != 248 or ha.get_state("number.timed_discharge_current") != 4.9:
+        print("ERROR: Expected the 248 W discharge cap to be written as 4.9 A")
+        return True
+    return False
+
+
+def test_limit_export_rate(test_name, inv):
+    """
+    limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    arg_names = ("discharge_rate", "discharge_rate_percent")
+    saved_args = {name: inv.base.args[name] for name in arg_names if name in inv.base.args}
+    attr_names = ("inv_output_charge_control", "battery_rate_min", "battery_rate_max_raw", "inv_rate_step_percent_of_capacity", "nominal_capacity", "battery_voltage", "inv_current_dp")
+    saved_attrs = {name: getattr(inv, name) for name in attr_names}
+
+    def configure(rate_entity=None, percent_entity=None, control="power", rate_min_w=0, step_percent=0, capacity=0, voltage=0):
+        """Bind only the given rate controls and set the inverter's limits for one case."""
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        if rate_entity:
+            inv.base.args["discharge_rate"] = rate_entity
+        if percent_entity:
+            inv.base.args["discharge_rate_percent"] = percent_entity
+        inv.inv_output_charge_control = control
+        inv.battery_rate_min = rate_min_w / MINUTE_WATT
+        inv.battery_rate_max_raw = 6300
+        inv.inv_rate_step_percent_of_capacity = step_percent
+        inv.nominal_capacity = capacity
+        inv.battery_voltage = voltage
+        inv.inv_current_dp = 1
+
+    # (case, configure kwargs, [(cap watts, expected)])
+    cases = (
+        # Nothing to write a rate to: the cap cannot be applied, so the export must stop
+        ("no_rate_control", dict(control="none"), [(3000, 0)]),
+        # Below battery_rate_min
+        ("rate_min", dict(rate_entity="number.discharge_rate", rate_min_w=500), [(499, 0), (500, 500)]),
+        # A watts register with no other limit still needs at least 1 W
+        ("one_watt", dict(rate_entity="number.discharge_rate"), [(0, 0), (1, 1)]),
+        # A percent register cannot hold less than 1% of battery_rate_max_raw (63 W of 6300 W)
+        ("percent_step", dict(percent_entity="number.discharge_rate_percent"), [(62, 0), (63, 63)]),
+        # A rate stored as a whole percent of capacity (GivEnergy): 1% of 13.41 kWh is 134.1 W
+        ("capacity_step", dict(rate_entity="number.discharge_rate", step_percent=1, capacity=13.41), [(134, 0), (135, 135)]),
+        # Current control: one 0.1 A step at 50 V is 5 W
+        ("current_step", dict(rate_entity="number.discharge_rate", control="current", voltage=50.0), [(4, 0), (5, 5)]),
+        # Current control without a battery voltage cannot convert the cap at all
+        ("current_no_voltage", dict(rate_entity="number.discharge_rate", control="current", voltage=0), [(3000, 0)]),
+    )
+    try:
+        for case, kwargs, checks in cases:
+            configure(**kwargs)
+            for watts, expect in checks:
+                got = inv.limit_export_rate(watts)
+                if got != expect:
+                    print("ERROR: {} {} cap {}W expected {}W got {}W".format(test_name, case, watts, expect, got))
+                    failed = True
+    finally:
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        inv.base.args.update(saved_args)
+        for name, value in saved_attrs.items():
+            setattr(inv, name, value)
+    return failed
+
+
 def test_current_reasserted_on_unchanged_rate(test_name, ha, inv, prev_current, rate, discharge=False):
     """
     Test that timed_charge_current / timed_discharge_current is re-asserted on every call to
@@ -2922,34 +3005,43 @@ def test_call_adjust_charge_immediate(test_name, my_predbat, ha, inv, dummy_item
 
 
 def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
-    """An overshot software charge target should hold, preserving native targets and stop fallbacks."""
+    """
+    An overshot software charge target should hold, preserving native targets and stop fallbacks.
+    At a 100% target a rounded 100% SoC (99.5% reads 100) keeps charging rather than freezing (#6501).
+    """
     failed = False
     original_args = dict(my_predbat.args)
     original_soc = inv.soc_percent
     original_native_target = inv.inv_has_target_soc
     original_solis_control = inv.inv_has_solis_energy_control
     original_rate = dummy_items["number.charge_rate"]
+    # name, native target SoC, soc_percent, target, explicit freeze, freeze service configured, expected service
     cases = [
-        ("software_overshoot", False, 20, False, True, "charge_freeze"),
-        ("software_overshoot_without_freeze", False, 20, False, False, "charge_stop"),
-        ("native_overshoot", True, 20, False, True, "charge_start"),
-        ("native_overshoot_without_freeze", True, 20, False, False, "charge_start"),
-        ("software_at_target", False, 22, False, True, "charge_freeze"),
-        ("software_at_target_without_freeze", False, 22, False, False, "charge_start"),
-        ("software_below_target", False, 25, False, True, "charge_start"),
-        ("explicit_freeze", False, 20, True, True, "charge_freeze"),
-        ("explicit_freeze_without_service", False, 20, True, False, "charge_stop"),
-        ("charge_ended", False, 0, False, True, "charge_stop"),
+        ("software_overshoot", False, 22, 20, False, True, "charge_freeze"),
+        ("software_overshoot_without_freeze", False, 22, 20, False, False, "charge_stop"),
+        ("native_overshoot", True, 22, 20, False, True, "charge_start"),
+        ("native_overshoot_without_freeze", True, 22, 20, False, False, "charge_start"),
+        ("software_at_target", False, 22, 22, False, True, "charge_freeze"),
+        ("software_at_target_without_freeze", False, 22, 22, False, False, "charge_start"),
+        ("software_below_target", False, 22, 25, False, True, "charge_start"),
+        ("explicit_freeze", False, 22, 20, True, True, "charge_freeze"),
+        ("explicit_freeze_without_service", False, 22, 20, True, False, "charge_stop"),
+        ("charge_ended", False, 22, 0, False, True, "charge_stop"),
+        ("native_100_at_100", True, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100", False, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100_without_freeze", False, 100, 100, False, False, "charge_start"),
+        ("explicit_freeze_at_100", False, 100, 100, True, True, "charge_freeze"),
+        ("native_99_at_99", True, 99, 99, False, True, "charge_freeze"),
     ]
     try:
         my_predbat.args.update({"charge_start_service": "charge_start", "charge_stop_service": "charge_stop", "discharge_stop_service": "discharge_stop", "charge_rate": "number.charge_rate", "device_id": "DID0"})
         my_predbat.args.pop("charge_rate_percent", None)
         dummy_items["number.charge_rate"] = 1101
-        inv.soc_percent = 22
         inv.inv_has_solis_energy_control = False
         ha.service_store_enable = True
-        for name, native_target, target, freeze, has_freeze, expected_service in cases:
+        for name, native_target, soc_percent, target, freeze, has_freeze, expected_service in cases:
             print("**** Running Test: charge_target_{} ****".format(name))
+            inv.soc_percent = soc_percent
             inv.inv_has_target_soc = native_target
             my_predbat.args["charge_freeze_service"] = "charge_freeze" if has_freeze else None
             my_predbat.last_service_hash.pop("charge", None)
@@ -2973,6 +3065,23 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
             result = ha.get_service_store()
             if result:
                 print("ERROR: charge target {} repeated commands {}".format(name, result))
+                failed = True
+
+        # #6501: SoC crossing 99.5% (rounded 99 -> 100) at a 100% target must not switch the charge to a freeze
+        my_predbat.args["charge_freeze_service"] = "charge_freeze"
+        for native_target in [True, False]:
+            print("**** Running Test: charge_target_100_rounding_crossing native={} ****".format(native_target))
+            inv.inv_has_target_soc = native_target
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            inv.soc_percent = 99
+            inv.adjust_charge_immediate(100)
+            ha.service_store = []
+            inv.soc_percent = 100
+            inv.adjust_charge_immediate(100)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target 100 crossing native={} sent {}".format(native_target, result))
                 failed = True
     finally:
         my_predbat.args = original_args
@@ -3693,15 +3802,12 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
     """
     Issue #4990: a Solis Cloud comms failure must not be reported as a GivEnergy credential problem.
 
-    inverter_type defaults to GE when apps.yaml does not set it, and on a Solis install it is
-    automatic_config() that sets it - which only runs once discovery has succeeded. So a SolisCloud
-    outage at startup leaves the type at the GE default, and the window-read warnings then tell a
-    Solis owner to "check the GivEnergy credentials", naming hardware they do not own and a
-    credential they cannot have got wrong.
-
-    With the type merely assumed the message must instead say so and list the inverter components
-    that ARE configured, with whether each is in error. An explicitly configured GE keeps the
-    original credentials wording: there the type is the user's own statement about their hardware.
+    On a Solis install it is automatic_config() that sets inverter_type - which only runs once
+    discovery has succeeded. When the type used to default to GE, a SolisCloud outage at startup left
+    the window-read warnings telling a Solis owner to "check the GivEnergy credentials". There is no
+    default now: with the type unset the inverter is not built at all, and the error names the
+    component it is waiting for rather than GivEnergy. An explicitly configured GE keeps the
+    credentials wording: there the type is the user's own statement about their hardware.
     """
     from components import Components
     from tests.test_infra import FakeComponentTask, FakeInverterComponent
@@ -3767,21 +3873,25 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
 
     try:
         # Case 1: inverter_type absent, Solis component registered and erroring - the reported case.
-        statuses = run_update("solis", FakeInverterComponent(errors=3, api_started=False, updated_recently=False))
-        charge_status, export_status = (statuses + ["", ""])[:2]
-        for status in (charge_status, export_status):
-            if "GivEnergy credentials" in status:
-                print(f"ERROR: {test_name} - an assumed inverter type must not send a Solis owner to check GivEnergy credentials, got: {status}")
+        # The inverter is not built; the error waits for the Solis component rather than naming GivEnergy.
+        my_predbat.components = Components(my_predbat)
+        my_predbat.components.components["solis"] = FakeInverterComponent(errors=3, api_started=False, updated_recently=False)
+        my_predbat.components.component_tasks["solis"] = FakeComponentTask()
+        original_record_status = my_predbat.record_status
+        my_predbat.record_status = lambda message, **kwargs: None
+        try:
+            Inverter(my_predbat, 0)
+            print(f"ERROR: {test_name} - an inverter with no inverter_type should not be built")
+            failed = True
+        except ValueError as e:
+            if "GivEnergy" in str(e):
+                print(f"ERROR: {test_name} - an unset inverter type must not send a Solis owner to GivEnergy, got: {e}")
                 failed = True
-            if "no inverter_type is set" not in status:
-                print(f"ERROR: {test_name} - status should say inverter_type was never set, got: {status}")
+            if "waiting for Solis Cloud API to configure this inverter - or set inverter_type in apps.yaml to match your inverter" not in str(e):
+                print(f"ERROR: {test_name} - the error should name the component it waits for and say how to set the type, got: {e}")
                 failed = True
-            if "Solis Cloud API" not in status:
-                print(f"ERROR: {test_name} - status should list the configured inverter component, got: {status}")
-                failed = True
-            if "in error, 3 errors so far" not in status:
-                print(f"ERROR: {test_name} - status should say whether the listed component is in error, got: {status}")
-                failed = True
+        finally:
+            my_predbat.record_status = original_record_status
 
         # Case 2: inverter_type explicitly configured - the credentials wording is still right.
         my_predbat.args["inverter_type"] = ["GE"]
@@ -3790,9 +3900,6 @@ def test_window_warning_names_components_when_type_unset(test_name, my_predbat, 
         for status in (charge_status, export_status):
             if "check the GivEnergy credentials" not in status:
                 print(f"ERROR: {test_name} - a configured GE type should still name its credentials, got: {status}")
-                failed = True
-            if "no inverter_type is set" in status:
-                print(f"ERROR: {test_name} - inverter_type was set, so the status must not claim otherwise, got: {status}")
                 failed = True
 
         if update_errors:
@@ -5199,46 +5306,117 @@ def test_battery_scaling_invalid_value_clamped(test_name, my_predbat):
     return failed
 
 
-def test_inverter_type_default_warning(test_name, my_predbat):
+def test_inverter_type_required(test_name, my_predbat):
     """
-    Verify Inverter.__init__ warns when inverter_type is not set in apps.yaml and Predbat is
-    silently assuming GivEnergy (GE) - issue #4822, where a fully custom entity-based setup with
-    no inverter_type configured had its scheduled_discharge_enable entity silently overridden by
-    the GE fallback, with nothing in the log distinguishing an assumed GE from a configured one.
+    Verify Inverter refuses to build when inverter_type is not set for its slot, rather than
+    silently assuming GivEnergy (GE).
+
+    The GE default once overrode a fully custom setup's scheduled_discharge_enable entity (#4822)
+    and sent a Solis owner to check GivEnergy credentials (#4990). An unset type is now an error:
+    a "waiting" one while an inverter component is active and may yet configure the slot, and a
+    "must be set" one otherwise. A list shorter than num_inverters leaves the later slot unset too.
     """
     failed = False
     print("**** Running Test: {} ****".format(test_name))
 
-    orig_inverter_type = my_predbat.args.get("inverter_type")
+    class StubComponents:
+        """Just enough of the component registry for Inverter's inverter-source questions."""
+
+        def __init__(self, active, names):
+            """Record whether an inverter component is active and the names it reports."""
+            self.active = active
+            self.names = names
+
+        def inverter_source_active(self):
+            """Whether any inverter component is active."""
+            return self.active
+
+        def inverter_source_names(self):
+            """Display names of the active inverter components."""
+            return self.names
+
+    saved_args = {key: (key in my_predbat.args, my_predbat.args.get(key)) for key in ("inverter_type", "givtcp_rest", "num_inverters")}
+    orig_components = my_predbat.components
     orig_log = my_predbat.log
+    orig_record_status = my_predbat.record_status
+    log_messages = []
+    statuses = []
+    my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
+    # Captured rather than recorded, so the error status this test provokes does not leak into later tests
+    my_predbat.record_status = lambda message, had_errors=False, **kwargs: statuses.append((str(message), had_errors))
     my_predbat.args["givtcp_rest"] = None
 
-    def warned(log_messages):
-        return any("inverter_type is not set" in msg for msg in log_messages)
+    def expect_error(index, expected):
+        """Build Inverter(index) and report a failure unless it raises ValueError containing expected."""
+        try:
+            Inverter(my_predbat, index)
+        except ValueError as e:
+            if expected not in str(e):
+                print("ERROR: expected ValueError containing '{}', got '{}'".format(expected, e))
+                return True
+            if not any(msg.startswith("Error: ") and expected in msg for msg in log_messages):
+                print("ERROR: expected the error '{}' to be logged".format(expected))
+                return True
+            if not any(message.startswith("Error: ") and expected in message and had_errors for message, had_errors in statuses):
+                print("ERROR: expected the error '{}' to be recorded as a status with had_errors".format(expected))
+                return True
+            return False
+        print("ERROR: Inverter {} built with no inverter_type, expected ValueError containing '{}'".format(index, expected))
+        return True
 
     try:
-        # inverter_type entirely absent - must warn
+        # 1. No type and no inverter component - the "must be set" error
+        my_predbat.components = StubComponents(False, [])
         my_predbat.args.pop("inverter_type", None)
-        log_messages = []
-        my_predbat.log = lambda msg, *args, **kwargs: log_messages.append(str(msg))
-        Inverter(my_predbat, 0)
-        if not warned(log_messages):
-            print("ERROR: expected a warning when inverter_type is not configured, got none")
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set in apps.yaml")
+
+        # 2. No type but an inverter component active - the "waiting" error naming it
+        my_predbat.components = StubComponents(True, ["GivEnergy Cloud Direct"])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set yet - waiting for GivEnergy Cloud Direct to configure this inverter - or set inverter_type in apps.yaml to match your inverter")
+
+        # 3. A type list shorter than num_inverters - slot 0 builds, slot 1 is unset
+        my_predbat.components = StubComponents(False, [])
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["inverter_type"] = ["GE"]
+        try:
+            Inverter(my_predbat, 0)
+        except ValueError as e:
+            print("ERROR: Inverter 0 with inverter_type ['GE'] should build, got ValueError({})".format(e))
+            failed = True
+        failed |= expect_error(1, "Inverter 1: inverter_type is not set in apps.yaml")
+        my_predbat.args["num_inverters"] = 1
+
+        # 4. inverter_type explicitly configured as GE - builds and assumes nothing
+        log_messages.clear()
+        inv = Inverter(my_predbat, 0)
+        if inv.inverter_type != "GE":
+            print("ERROR: inverter_type ['GE'] should give Inverter 0 type GE, got {}".format(inv.inverter_type))
+            failed = True
+        if any("assuming" in msg for msg in log_messages):
+            print("ERROR: unexpected 'assuming' log line when inverter_type is explicitly set to GE")
             failed = True
 
-        # inverter_type explicitly configured as GE - must not warn
-        my_predbat.args["inverter_type"] = ["GE"]
-        log_messages = []
-        Inverter(my_predbat, 0)
-        if warned(log_messages):
-            print("ERROR: unexpected warning when inverter_type is explicitly set to GE")
+        # 5. An empty slot below a configured one (the user's own slot with no inverter_type) gets the ordinary
+        # missing-type errors: discovery closes any gap a released device leaves, so there is nothing to restart for
+        my_predbat.args["num_inverters"] = 2
+        my_predbat.args["inverter_type"] = [None, "GEC"]
+        my_predbat.components = StubComponents(False, [])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set in apps.yaml - set inverter_type to match your inverter, see the documentation")
+        my_predbat.components = StubComponents(True, ["GivEnergy Cloud Direct"])
+        failed |= expect_error(0, "Inverter 0: inverter_type is not set yet - waiting for GivEnergy Cloud Direct to configure this inverter")
+        if any("restart Predbat" in message for message in log_messages):
+            print("ERROR: the removed restart message should not be logged")
             failed = True
+        my_predbat.args["num_inverters"] = 1
     finally:
         my_predbat.log = orig_log
-        if orig_inverter_type is None:
-            my_predbat.args.pop("inverter_type", None)
-        else:
-            my_predbat.args["inverter_type"] = orig_inverter_type
+        my_predbat.record_status = orig_record_status
+        my_predbat.components = orig_components
+        for key, (present, value) in saved_args.items():
+            if present:
+                my_predbat.args[key] = value
+            else:
+                my_predbat.args.pop(key, None)
     return failed
 
 
@@ -6404,6 +6582,8 @@ def run_inverter_tests(my_predbat_dummy):
     my_predbat.ha_interface = TestHAInterface()
     my_predbat.ha_interface.history_enable = False
     my_predbat.auto_config()
+    # inverter_type no longer defaults to GE, so name it for the tests that never set one
+    my_predbat.args["inverter_type"] = ["GE"]
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
     my_predbat.forecast_minutes = 24 * 60
@@ -6603,7 +6783,7 @@ def run_inverter_tests(my_predbat_dummy):
 
     failed |= test_battery_scaling_invalid_value_clamped("battery_scaling_invalid_value_clamped", my_predbat)
 
-    failed |= test_inverter_type_default_warning("inverter_type_default_warning", my_predbat)
+    failed |= test_inverter_type_required("inverter_type_required", my_predbat)
     if failed:
         return failed
 
@@ -6804,6 +6984,8 @@ def run_inverter_tests(my_predbat_dummy):
     # just when the rate itself changes
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
+    failed |= test_export_cap_rounds_current_down(ha, inv)
+    failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed
 

@@ -28,6 +28,10 @@ import random
 import time
 import threading
 
+# Master version, must be updated for a release
+THIS_VERSION = "v9.12.0"
+THIS_VERSION_DISPLAY = THIS_VERSION
+
 # from memory_profiler import profile
 
 IS_COMPILED = getattr(sys, "frozen", False)
@@ -47,10 +51,6 @@ if not _OPENBLAS_TIMEOUT_PRESET and "numpy" in sys.modules:
 import hass as hass
 import pytz
 import asyncio
-
-THIS_VERSION = "v9.10.3"
-THIS_VERSION_DISPLAY = THIS_VERSION
-
 from download import predbat_update_move, predbat_update_download, check_install, read_deploy_git_version, is_valid_predbat_branch, parse_predbat_branch_option, DEFAULT_PREDBAT_REPOSITORY
 from const import MINUTE_WATT
 
@@ -118,7 +118,7 @@ from energydataservice import Energidataservice
 from stromligning import Stromligning
 from components import Components, COMPONENT_LIST
 from execute import Execute
-from marginal import Marginal
+from marginal import Marginal, MARGINAL_TIME_OFFSETS
 from plan import Plan
 from fetch import Fetch, LoadSourceMissing
 from output import Output
@@ -391,6 +391,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
+        self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
         self.inverter_needs_reset_force = ""
         self.inverters = []
@@ -433,6 +434,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.plan_last_updated_minutes = 0
         self.plan_version = 0
         self.plan_version_content = None
+        self.plan_save_pending = False
         self.plugin_system = None
         self.calculate_plan_every = 5
         self.prediction_started = False
@@ -649,8 +651,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_force_hold_until = {}
         # Cars whose slots Predbat planned this cycle (plan_car_charging), so an export may cancel them
         self.car_planned_by_predbat = set()
-        # Cars a charger component can force-hold off: car_n -> the component's log name
-        self.car_force_holdable = {}
+        # Cars on a charger whose component has guest charging on: car_n -> the component's log name. Never cancelled
+        self.car_charging_guest = {}
         # (car_n, index) of the car slots an export may cancel this cycle, see calculate_plan()
         self.car_cancel_keys = frozenset()
         # car_n -> (start, end) of the car slots the plan cancels for an export, set by publish_car_plan()
@@ -854,6 +856,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.config_root = "./"
         self.inverter_can_charge_during_export = True
         self.inverter_support_feedin_first = False
+        self.min_export_minutes = 5
+        self.inverter_reserve_full_only_above_80 = False
         self.octopus_last_joined_try = None
         # None = not yet confirmed, True = the current Power Down join service is confirmed registered.
         # Deliberately never set to False - a failed probe still re-tries every join rather than being
@@ -1040,11 +1044,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.log("Control failures: {} slot(s) in the last 24h {}".format(len(recent), by_mode))
 
     def save_plan(self):
-        """Save the current best plan via the storage component so it can be restored on next startup."""
+        """Save the current best plan for startup recovery and return whether the write succeeded."""
         storage = self.components.get_component("storage") if self.components else None
         if not storage:
             self.log("Warning: Storage component unavailable, cannot save plan")
-            return
+            return False
         plan_data = {
             "charge_window_best": self.charge_window_best,
             "charge_limit_best": self.charge_limit_best,
@@ -1057,12 +1061,16 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             "predbat_version": self.plan_made_by_version,
         }
         try:
-            # No expiry: the plan is only re-saved when it changes, so an unchanged plan can be any age, and
+            # No expiry: once saved, an unchanged plan can be any age, and
             # load_plan() restores it however old it is and decides itself whether it can be executed
-            run_async(storage.save("predbat", "plan", plan_data, format="json"))
+            if not run_async(storage.save("predbat", "plan", plan_data, format="json")):
+                self.log("Warning: Failed to save plan: storage rejected the write")
+                return False
             self.log("Saved plan to storage")
+            return True
         except Exception as e:
             self.log("Warning: Failed to save plan: {}".format(e))
+            return False
 
     def plan_content(self):
         """The current plan as a comparable string, without its timestamps - what one plan_version stands for."""
@@ -1072,19 +1080,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         return json.dumps([self.charge_window_best, self.charge_limit_best, self.export_window_best, export_limits_to_stored(self.export_limits_best), preclip], sort_keys=True, default=str)
 
     def save_plan_if_changed(self):
-        """
-        Advance plan_version and save the plan, only if it differs from the plan the current version was given to.
-
-        A recompute that lands on the same plan, or a run that reuses it, changes nothing; a head window dropped
-        as time moved on, or a new plan, does. Returns True when the plan was saved.
-        """
+        """Version changed plan content and retry pending writes without bumping the version."""
         content = self.plan_content()
-        if content == self.plan_version_content:
+        if content != self.plan_version_content:
+            self.plan_version += 1
+            self.plan_version_content = content
+            self.plan_save_pending = True
+        if not self.plan_save_pending:
             return False
-        self.plan_version += 1
-        self.plan_version_content = content
-        self.save_plan()
-        return True
+        saved = self.save_plan()
+        self.plan_save_pending = not saved
+        return saved
 
     def execution_state_values(self):
         """The four execution flags as a comparable tuple."""
@@ -1230,6 +1236,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.plan_made_by_version = plan_data.get("predbat_version")
         # The restored plan is the one its version stands for, so a recompute that remakes it is not a change
         self.plan_version_content = self.plan_content()
+        self.plan_save_pending = False
         # Window minutes count from the midnight of the day the plan was made. One made on an earlier day is
         # kept, but invalid, so the first run recomputes it before anything executes it
         midnight = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1571,7 +1578,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Calculate the new plan (or re-use existing)
         recompute = self.calculate_plan(recompute=recompute)
 
-        # Persist the plan so it can be restored immediately on next startup, if a recompute or an expired head window changed it
+        # Persist new or previously unsaved plans so the next startup can restore them.
         if self.plan_valid:
             self.save_plan_if_changed()
 
@@ -2543,6 +2550,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         Shared by normal startup and headless hosts. Call once per build, never between warm
         cycles: reset discards the plan and run state. The host then attaches its adapters,
         calls initialize_config(), completes discovery, calls finalize_config() and load_plan().
+        Once its components have started, and before finalize_config(), a host calls
+        components.coordinator.configure() so automatic inverter configuration is applied.
         Populate args and provide log() before calling this method; update_time() logs during
         state preparation. This method starts no components, plugins, timers or connections.
         """
@@ -2640,6 +2649,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             if not self.components.start(phase=1):
                 self.log("Error: Some components failed to start (phase 1)")
                 self.record_status("Error: Some components failed to start (phase 1)", had_errors=True)
+            # An ordinary automatic configuration pass (a no-op until a component has opted in); it never raises
+            self.components.coordinator.configure()
 
             # Each car's own maximum charge rate, before Load ML (phase 2) first reads it
             self.car_max_rate_startup()
@@ -2650,8 +2661,11 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                 self.record_status("Error: Some components failed to start (phase 2)", had_errors=True)
 
             # Discovery barrier: every component has now started or timed out, so assemble what
-            # they reported into the catalogue. Observe only - nothing here changes configuration.
+            # they reported into the catalogue. configure() first replays any change in the opted-in
+            # components' inverters into args; with no component opted in it does nothing and the
+            # catalogue stays observe-only.
             try:
+                self.components.coordinator.configure()
                 self.components.coordinator.assemble()
                 self.components.coordinator.publish()
             except Exception as e:
@@ -2741,6 +2755,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.car_charging_now_poll()
             # The time no car charged in, which uses none of the Octopus Intelligent daily cap
             self.octopus_cap_poll()
+        if self.ha_interface.states_refresh_pending and not self.prediction_started:
+            # The web socket reconnected: once Home Assistant has finished starting, re-read every state so
+            # entities it lost in a restart are seen as missing and published again, then replan on them (#6355).
+            # Checked every tick, not only with update_pending, so a refresh held while HA starts is not lost.
+            # Under prediction_started, as run_time_loop's own state read is.
+            self.prediction_started = True
+            try:
+                if self.ha_interface.refresh_states_after_reconnect():
+                    self.update_pending = True
+            finally:
+                self.prediction_started = False
         if self.update_pending and not self.prediction_started:
             # Full update required
             self.update_pending = False

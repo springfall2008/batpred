@@ -421,7 +421,7 @@ class Plan:
             entities = [entities]
         total = 0.0
         for inverter_n in range(len(entities)):
-            inverter_type = self.get_arg("inverter_type", "GE", indirect=False, index=inverter_n)
+            inverter_type = self.get_arg("inverter_type", None, indirect=False, index=inverter_n)
             num_load_entities = INVERTER_DEF.get(inverter_type, {}).get("num_load_entities", 1)
             power = 0.0
             for arg in ["load_power"] + ["load_power_{}".format(extra_n) for extra_n in range(1, num_load_entities)]:
@@ -741,14 +741,37 @@ class Plan:
         """Whether a car slot may be cancelled for an export: the switch is on and there are cars."""
         return bool(self.get_arg("car_charging_cancel_for_export", False)) and self.num_cars > 0
 
+    def car_cancel_export_rate(self):
+        """
+        The car_charging_cancel_export_rate threshold in p/kWh, never below 0. At 0 any export rate may cancel a slot
+        and the car's energy is bought back at the margin over peak; above 0 a slot is cancellable only when its export
+        rate from now on reaches the threshold, and the car's energy is bought back at the dearest cancellable slot's
+        import rate plus the margin, or the cheapest base import rate if higher, never below 0
+        (car_cancel.build_car_cancel_table()).
+        """
+        try:
+            threshold = float(self.get_arg("car_charging_cancel_export_rate", 0.0))
+        except (TypeError, ValueError):
+            threshold = 0.0
+        return max(threshold, 0.0)
+
     def car_cancellable_cars(self):
-        """The cars whose slots an export may cancel: those Predbat plans and those a charger can force-hold off."""
+        """
+        The cars whose slots an export may cancel: every car, less any on a charger whose component has guest charging
+        on (car_charging_guest), as a guest's car is not ours to plan. A Predbat-led car's charger follows its plan, a
+        charger component holds an Octopus-led car off where it can (charger_control_can_force_hold()), and for any other
+        charger the user's own automation on binary_sensor.predbat_car_charging_cancelled must.
+        """
         if not self.car_cancel_enabled():
             return set()
-        return self.car_planned_by_predbat | set(self.car_force_holdable)
+        return set(range(self.num_cars)) - set(self.car_charging_guest)
 
-    def car_cancel_slots(self):
-        """The car slots an export may cancel this cycle, see car_cancel.cancellable_slots()."""
+    def car_cancel_slots(self, threshold=None):
+        """
+        The car slots an export may cancel this cycle, see car_cancel.cancellable_slots(). threshold is the export rate
+        threshold to gate on, read from car_cancel_export_rate() when None; calculate_plan() reads it once and passes
+        the same value to build_car_cancel_table().
+        """
         if not self.car_cancel_enabled():
             return []
         held_until = {}
@@ -762,7 +785,18 @@ class Plan:
         # would do it: its slots keep the hard block. A hold under way on it still keeps the slots it covers.
         soc, limit = self.car_charging_soc, self.car_charging_limit
         cancellable_cars = {car_n for car_n in self.car_cancellable_cars() if not (car_n < len(soc) and car_n < len(limit) and soc[car_n] >= limit[car_n])}
-        return cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        slots = cancellable_slots(self.car_charging_slots_model(), now_slot_counts, cancellable_cars, held_until, self.minutes_now)
+        if threshold is None:
+            threshold = self.car_cancel_export_rate()
+        if threshold > 0:
+            # Only slots whose export rate reaches the threshold somewhere from now on may be cancelled (an export over
+            # any part cancels the whole slot). A slot under way is judged from now, as not every source trims its
+            # start, and an event already over cannot pay for the rest. A forced one is held off already. Filtered
+            # after the CAR_CANCEL_MAX_SLOTS cap, which can only matter with more than 64 cancellable slots
+            rate_export = self.rate_export
+            minutes_now = self.minutes_now
+            slots = [slot for slot in slots if slot.forced or max((rate_export.get(minute, 0) for minute in range(max(slot.start, minutes_now), slot.end, PREDICT_STEP)), default=0) >= threshold]
+        return slots
 
     def car_cancelled_for_export_windows(self, after_plan=True):
         """
@@ -785,6 +819,10 @@ class Plan:
                     mask &= ~(1 << j)
         return cancelled_windows(slots, mask)
 
+    def car_in_cancelled_slot(self, car_n, minute):
+        """Whether minute falls inside one of car_n's slots the plan has cancelled for an export (car_cancelled_for_export)."""
+        return any(start <= minute < end for start, end in self.car_cancelled_for_export.get(car_n, []))
+
     def dynamic_load_car_target(self, car_n, minute, now, record=True):
         """
         Whether car_n's slots should be cancelled at minute and now (both on the exact clock).
@@ -795,8 +833,10 @@ class Plan:
         - Inside a slot, charging: trusted, straight away.
         - Inside a slot, not charging for the grace period (see dynamic_load_car_evidence()): cancelled.
         - Otherwise (still inside the grace period, or no evidence): unchanged, starting from the default.
-        - A car a charger is force-holding off (car_force_held()) is left alone: it is not charging because it
-          was told not to, so the check is paused and its grace clock cleared.
+        - A car a charger is force-holding off (car_force_held()), or inside one of its slots the plan cancelled for an
+          export (car_in_cancelled_slot()), is left alone: it is not charging because it was told not to - by a
+          charger component, or by the user's own automation on binary_sensor.predbat_car_charging_cancelled - so
+          the check is paused and its grace clock cleared.
 
         With record True the "not charging since" clock is started and cleared; with record False
         (compare.py runs) it is only read.
@@ -804,7 +844,7 @@ class Plan:
         active = self.dynamic_load_car_active(car_n)
         default_cancelled = active and not self.dynamic_load_car_trusted_by_default(car_n)
         cancelled = self.dynamic_load_car_cancelled.get(car_n, default_cancelled)
-        if self.car_force_held(car_n, now):
+        if self.car_force_held(car_n, now) or self.car_in_cancelled_slot(car_n, minute):
             if record:
                 self.dynamic_load_car_since.pop(car_n, None)
             return cancelled
@@ -2621,12 +2661,14 @@ class Plan:
             self.calculate_history_days()
 
         # The car slots an export may cancel this cycle, which the detailed passes' export gate lets through
-        cancel_slots = self.car_cancel_slots()
+        # The export rate threshold is read once, so the slots and the buy-back price come from the same setting
+        cancel_threshold = self.car_cancel_export_rate()
+        cancel_slots = self.car_cancel_slots(threshold=cancel_threshold)
         self.car_cancel_keys = frozenset((slot.car_n, slot.index) for slot in cancel_slots)
 
         # Creation prediction object, with the table that lets its target exports cancel those slots (None with the switch off)
         car_slots_model = self.car_charging_slots_model()
-        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots)
+        car_cancel = build_car_cancel_table(self, car_slots_model, cancel_slots, threshold=cancel_threshold)
         self.prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, pv_forecast_minute90_step, load_minutes_step90, car_charging_slots=car_slots_model, car_cancel=car_cancel)
         # The kernel spreads one batched fan-out across threads with the GIL released for the whole
         # call, so these are real cores - unlike a Python ThreadPool, which peaked at 1.15x on two
@@ -3516,6 +3558,31 @@ class Plan:
         minutes = max(end - max(start, self.minutes_now), 0)
         return self.metric_min_improvement_export * minutes * export_power_of(export_limit) / float(self.plan_interval_minutes)
 
+    def export_running_in(self, window):
+        """Whether the inverter is exporting now inside this window - an export in progress, which a minimum length never cuts."""
+        return bool(self.isExporting) and window["start"] <= self.minutes_now < window["end"]
+
+    def drop_short_exports(self):
+        """Turn off any target export with less than min_export_minutes ahead of it, except one already running (GH#6434).
+
+        optimise_export never tries one, but the levels pass enables whole windows and the swap pass moves and
+        shortens exports after it, so the final plan is checked once here. Only acts on a fleet whose minimum is
+        above the 5 minute step, so every other inverter's plan is unchanged. Returns how many windows were turned off.
+        """
+        if self.min_export_minutes <= 5:
+            return 0
+        dropped = 0
+        for window_n, window in enumerate(self.export_window_best):
+            limit = self.export_limits_best[window_n]
+            if export_mode_of(limit) != EXPORT_MODE_TARGET:
+                continue
+            remaining = window["end"] - max(window["start"], self.minutes_now)
+            if 0 < remaining < self.min_export_minutes and not self.export_running_in(window):
+                self.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_IDLE)
+                dropped += 1
+                self.log("Info: Export window {} - {} has {} minutes left, under the {} minute minimum - turned off".format(self.time_abs_str(window["start"]), self.time_abs_str(window["end"]), remaining, self.min_export_minutes))
+        return dropped
+
     def optimise_export(self, window_n, record_charge_windows, try_charge_limit, charge_window, export_window, export_limit, all_n=None, end_record=None, freeze_only=False, allow_freeze=True):
         """
         Optimise a single export window for best export %
@@ -3578,7 +3645,10 @@ class Plan:
         try_options = []
         for loop_mode, loop_power in loop_options:
             # Loop on window size
-            loop_start = window["end"] - 5  # Minimum export window size 5 minutes
+            # Minimum export window size: 5 minutes, or longer when the fleet cannot act on one that short (a Powerwall
+            # needs 10, GH#6434). Idle and freeze keep 5 so a window under the minimum is still tried off.
+            min_export_length = self.min_export_minutes if loop_mode == EXPORT_MODE_TARGET else 5
+            loop_start = window["end"] - min_export_length
             while loop_start >= window["start"]:
                 start = loop_start
 
@@ -3592,6 +3662,11 @@ class Plan:
 
                 # Can't optimise all window start slot
                 if all_n and (start != window["start"]):
+                    continue
+
+                # A new export also needs the minimum still ahead of it: one decided in a window's last minutes
+                # would run for only what is left. An export already running keeps its window (GH#6434).
+                if loop_mode == EXPORT_MODE_TARGET and min_export_length > 5 and (window["end"] - max(start, self.minutes_now)) < min_export_length and not self.export_running_in(window):
                     continue
 
                 # Don't allow slow export for small windows
@@ -5800,6 +5875,10 @@ class Plan:
         self.optimise_swap_export(record_charge_windows, record_export_windows, debug_mode=debug_mode)
         self.plan_write_debug(debug_mode, "plan_swap_final.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         self.optimise_swap_charge(record_charge_windows, debug_mode=debug_mode)
+
+        # The last word on export length: the levels and swap passes can leave an export under the minimum (GH#6434)
+        if self.drop_short_exports():
+            best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
 
         self.plan_write_debug(debug_mode, "plan_raw.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
 

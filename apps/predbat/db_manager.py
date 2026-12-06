@@ -56,7 +56,20 @@ class DatabaseManager(ComponentBase):
         while not self.api_stop:
             self.sync_event.wait()
             self.sync_event.clear()  # Clear the event to allow the loop to continue
+            self.wake_loop(loop)
+        # stop() sets api_stop before it signals, so this thread can see api_stop and exit before that
+        # signal arrives. Wake the main loop once more so it sees api_stop too, rather than waiting forever.
+        self.wake_loop(loop)
+
+    def wake_loop(self, loop):
+        """
+        Set async_event on the database loop from this thread. Once start() has returned the loop may
+        already be closed, and then there is nothing left to wake.
+        """
+        try:
             loop.call_soon_threadsafe(self.async_event.set)
+        except RuntimeError:
+            pass
 
     async def start(self):
         """

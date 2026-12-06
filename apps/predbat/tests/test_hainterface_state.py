@@ -417,6 +417,16 @@ def test_hainterface_update_states_bulk(my_predbat=None):
         else:
             print("✓ All entities cached")
 
+    # A failed read reports it, so a reconnect's refresh can be retried (#6355)
+    with patch("ha.http_get") as mock_get:
+        mock_get.return_value = create_mock_requests_response(502, None)
+        result = ha_interface.update_states()
+    if result is not False:
+        print("ERROR: a failed update_states() should return False, got {}".format(result))
+        failed += 1
+    else:
+        print("✓ failed read reported")
+
     return failed
 
 
