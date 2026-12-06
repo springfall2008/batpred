@@ -1241,7 +1241,7 @@ def test_component_registration():
     import inspect
 
     from components import COMPONENT_LIST, load_component_class
-    from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["hypervolt"]
     assert load_component_class(entry) is HypervoltAPI
@@ -1255,10 +1255,10 @@ def test_component_registration():
     parameters = inspect.signature(HypervoltAPI.initialize).parameters
     for arg_name in entry["args"]:
         assert arg_name in parameters, "initialize() has no parameter '{}'".format(arg_name)
-    assert APPS_SCHEMA["hypervolt_username"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_password"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_automatic"] == {"type": "boolean"}
-    assert APPS_SCHEMA["hypervolt_control"] == {"type": "boolean"}
+    assert validation_spec("hypervolt_username") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_password") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_automatic") == {"type": "boolean"}
+    assert validation_spec("hypervolt_control") == {"type": "boolean"}
     print("  ✓ Component is registered with matching config keys")
 
 
