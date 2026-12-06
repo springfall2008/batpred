@@ -1806,6 +1806,7 @@ To integrate your Sigenergy Sigenstor inverter with Predbat, you will need to fo
 
 - make sure the inverter is already integrated into Home Assistant. The Predbat configuration has been developed with the [SigEnergy local modbus](https://github.com/TypQxQ/Sigenergy-Local-Modbus) integration (the Python version of the Sigenergy HA integration).
 - Copy the template [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) template over your `apps.yaml`, and edit for your system.
+- The template sets `battery_size_power_source_is_dc: true` because `sensor.sigen_plant_battery_power` is measured on the battery's DC side. Keep this setting when adapting the template so automatic battery-capacity estimation does not apply inverter conversion loss twice.
 
 - All the Sigenergy entities referenced in `apps.yaml` and in the automations below need to be enabled for Predbat to use them. The following are disabled by default and will need enabling:
 

@@ -2858,6 +2858,7 @@ APPS_SCHEMA = {
     "discharge_rate": {"type": "sensor_list", "sensor_type": "float", "modify": True, "entries": "num_inverters"},
     "battery_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "battery_size_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
+    "battery_size_power_source_is_dc": {"type": "boolean|boolean_list", "entries": "num_inverters", "single_value_ok": True},
     "pv_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "load_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},
     "soc_kw": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters"},

@@ -2863,6 +2863,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             "soc_kw": sensor("battery_soc", "kWh"),
             "soc_max": sensor("battery_capacity", "kWh"),
             "battery_power": sensor("battery_power", "W"),
+            "battery_size_power_source_is_dc": {"value": True, "access": "r"},
             "battery_rate_max": sensor("battery_rate_max", "W"),
             "inverter_limit_charge": sensor("battery_charge_rate_max", "W"),
             "inverter_limit_discharge": sensor("battery_discharge_rate_max", "W"),
@@ -2981,6 +2982,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         self.set_arg("soc_kw", ["sensor.{}_sigenergy_{}_battery_soc".format(self.prefix, s) for s in slugs])
         self.set_arg("soc_max", ["sensor.{}_sigenergy_{}_battery_capacity".format(self.prefix, s) for s in slugs])
         self.set_arg("battery_power", ["sensor.{}_sigenergy_{}_battery_power".format(self.prefix, s) for s in slugs])
+        self.set_arg_auto("battery_size_power_source_is_dc", [True for _ in slugs], overwrite=False)
         self.set_arg("battery_rate_max", ["sensor.{}_sigenergy_{}_battery_rate_max".format(self.prefix, s) for s in slugs])
         # The modules are rated separately to charge and discharge, and discharge can be the higher, so
         # battery_rate_max is the larger and each direction's rating goes to inverter_limit_charge/_discharge.
