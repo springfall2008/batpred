@@ -82,6 +82,7 @@
  "chat_tools": 0.0,
  "clip_charge_slots": 0.0,
  "clip_export_slots": 0.0,
+ "clip_exposure": 2.0,
  "clock": 0.0,
  "clock_change_day": 0.0,
  "clone_windows": 0.0,
