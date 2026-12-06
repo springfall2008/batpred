@@ -177,6 +177,38 @@ def test_added_keys_edge_cases(my_predbat):
     return failed
 
 
+# The openings of the generic text web.py once made up for an APPS_SCHEMA key nobody had described
+FILLER_OPENINGS = (
+    "Home Assistant entity or list of entities supplying ",
+    "Controls whether Predbat uses the ",
+    "Structured apps.yaml configuration for ",
+    "Ordered apps.yaml values for ",
+    "Configuration value used by Predbat for ",
+)
+
+
+def test_every_key_described():
+    """Every APPS_SCHEMA entry carries a description of at least 24 characters."""
+    failed = 0
+    for name, spec in APPS_SCHEMA.items():
+        description = spec.get("description")
+        if not isinstance(description, str) or len(description.strip()) < 24:
+            print("ERROR: APPS_SCHEMA['{}'] has no usable description: {!r}".format(name, description))
+            failed += 1
+    return failed
+
+
+def test_no_filler_descriptions():
+    """No APPS_SCHEMA description is the generic filler web.py used to make up."""
+    failed = 0
+    for name, spec in APPS_SCHEMA.items():
+        description = spec.get("description") or ""
+        if description.startswith(FILLER_OPENINGS):
+            print("ERROR: APPS_SCHEMA['{}'] has a filler description: {!r}".format(name, description))
+            failed += 1
+    return failed
+
+
 def run_apps_schema_descriptions_tests(my_predbat):
     """Run the APPS_SCHEMA description and added-key tests; return the number of failures."""
     print("**** Running APPS_SCHEMA descriptions tests ****")
@@ -184,4 +216,6 @@ def run_apps_schema_descriptions_tests(my_predbat):
     failed += test_added_keys_in_schema()
     failed += test_templates_validate_added_keys(my_predbat)
     failed += test_added_keys_edge_cases(my_predbat)
+    failed += test_every_key_described()
+    failed += test_no_filler_descriptions()
     return failed
