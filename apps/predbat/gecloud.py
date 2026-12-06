@@ -3259,8 +3259,8 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                 self.api_fatal = True
                 return False
 
-            # Restore settings from storage, so a restart reads only the control registers unless the last
-            # full read is over FULL_SETTINGS_REFRESH_SECONDS old - see settings_read_due()
+            # Restore settings from storage, so a restart reads only the control registers; a full read over
+            # FULL_SETTINGS_REFRESH_SECONDS old is repeated on the next settings check - see settings_read_due()
             await self.load_settings_from_storage()
         elif seconds % DEVICE_REFRESH_SECONDS == 0:
             refreshed = await self.refresh_devices()
@@ -3647,9 +3647,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         Which registers of a device to read now and why: ("full", reason), ("control", reason) or (None, None)
 
-        Every register is read when there is no full read younger than FULL_SETTINGS_REFRESH_SECONDS, for a
-        device just found, and every cycle with ge_cloud_poll_settings. Otherwise only the control registers,
-        at start-up, when something has asked for them (control_reread_reason), or CONTROL_SETTINGS_REFRESH_SECONDS
+        Every register is read when nothing is stored for the device, for a device just found, every cycle with
+        ge_cloud_poll_settings, and on the first settings check after start-up once the last full read is over
+        FULL_SETTINGS_REFRESH_SECONDS old. Start-up itself reads only the control registers whenever settings
+        were restored from storage, however old, so it is not held up by a full read. Otherwise only the control
+        registers, when something has asked for them (control_reread_reason), or CONTROL_SETTINGS_REFRESH_SECONDS
         after they were last read. EMS and Gateway devices follow the same rules as any other.
         """
         if self.polling_mode:
@@ -3661,10 +3663,14 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             return "full", "start-up, no stored full read" if first else "no full read yet"
         if device in new_devices:
             return "full", "new device"
-        if (now - full_stamp).total_seconds() >= FULL_SETTINGS_REFRESH_SECONDS:
-            return "full", "start-up, last full read over 7 days ago" if first else "7-day full read"
         if first:
+            # Start up from the stored settings even when their full read is over 7 days old. The first run()
+            # must finish before the component counts as started and automatic configuration can use it, and a
+            # full read of a device slow to answer takes many minutes; the 7-day full read follows on the next
+            # settings check instead
             return "control", "start-up"
+        if (now - full_stamp).total_seconds() >= FULL_SETTINGS_REFRESH_SECONDS:
+            return "full", "7-day full read"
         if self.control_reread_reason:
             return "control", self.control_reread_reason
         if control_stamp is None or (now - control_stamp).total_seconds() >= CONTROL_SETTINGS_REFRESH_SECONDS:
