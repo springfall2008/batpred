@@ -209,6 +209,18 @@ def make_chat_page(web_interface):
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
+# Content type of every file extension html_modern_ui_asset() serves - keep in step with its filename pattern
+UI_ASSET_CONTENT_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+
+
 class UIFileResponse(web.FileResponse):
     """Keep compressed UI files safe for persistent ingress connections."""
 
@@ -4049,12 +4061,11 @@ chart.render();
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
-        headers = {"Cache-Control": "no-cache"}
-        if filename.endswith(".woff2"):
-            # aiohttp guesses the type from its own MimeTypes() table, which holds only Python's built-in types
-            # (it reads no system mime.types file). That table has .woff2 from Python 3.14 only, so on 3.12 and
-            # 3.13 the font would go out as application/octet-stream - name the type here (#6572)
-            headers["Content-Type"] = "font/woff2"
+        # Name the type rather than leave it to aiohttp, which guesses from its own MimeTypes() table of Python's
+        # built-in types only (it reads no system mime.types file). That table depends on the interpreter: .woff2
+        # is in it from Python 3.14 and .webp (strict) from 3.13, so on older versions those went out as
+        # application/octet-stream (#6572)
+        headers = {"Cache-Control": "no-cache", "Content-Type": UI_ASSET_CONTENT_TYPES[os.path.splitext(filename)[1]]}
         response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):
             response.headers["Vary"] = "Accept-Encoding"
