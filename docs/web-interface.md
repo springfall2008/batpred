@@ -177,6 +177,7 @@ The Compare View provides access to view Predbat's [Compare Energy Tariff featur
 ![image](images/web-interface-compare-view.png)
 
 The view gives four sets of data:
+
 - a table of compared tariffs, when the comparison was last run, the true cost (which includes valuing stored battery charge at the end of the plan), actual cost, import, export kWh, final SoC, 7 day average cost, etc.  The 'Compare now' button enables you to start running a full comparison
 - a chart showing each of the compared tariff' true cost over the past 10 days history alongwith the actual cost per day
 - a 7 day rolling average comparing each tariff
