@@ -743,11 +743,12 @@ class SolaxAPI(ComponentBase):
     def _check_manual_solax_slots(self, warnings, discovered, args):
         """Warn about each slot configured by hand as a SolaX inverter beside the SolaX Cloud plants discovery configures.
 
-        A slot left over from the SolaX Modbus template (templates/solax_sx4.yaml), or a SolaxCloud slot written by hand
-        as docs/apps-yaml.md describes, is kept as a manual slot, and its entities name the plant id rather than the
-        serial, so discovery cannot tell it is the same inverter; the previous automatic configuration overwrote it.
-        Counted twice and driven twice, it needs removing from apps.yaml. Keep this warning when the rest of the checker
-        is retired.
+        A hand-written slot whose entities name the plant's inverter serial, or its plant id as a whole word (a SolaxCloud
+        slot written as docs/apps-yaml.md describes), is taken over by discovery (bindings._matches()), so a slot still here
+        names neither: typically one left over from the SolaX Modbus template (templates/solax_sx4.yaml), whose entities
+        name neither. It may still be the same inverter, and if it is, it is counted twice and driven twice and needs
+        removing from apps.yaml; the previous automatic configuration overwrote it. Keep this warning when the rest of the
+        checker is retired.
         """
         types = args.get("inverter_type")
         for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
