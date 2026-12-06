@@ -58,6 +58,28 @@ def get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter
     return diff
 
 
+def clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, site_load, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid):
+    """
+    Reduce a battery charge (battery_draw < 0) so the site's grid import stays within site_import_limit.
+
+    site_load is everything else on the site's grid connection this step (house load and any car,
+    including a car outside the CT clamp). House and car are never reduced: if they alone reach the
+    limit the battery does not charge from the grid at all, though it can still take PV. On a hybrid
+    inverter less battery charge also means less PV goes in on the DC side, so pv_dc and pv_ac are
+    recomputed with it. Returns (battery_draw, pv_dc, pv_ac).
+    """
+    for _ in range(3):
+        grid_import = get_diff(battery_draw, pv_dc, pv_ac, site_load, inverter_loss, inverter_loss_recp)
+        over_limit = grid_import - site_import_limit
+        if over_limit <= 1e-9 or battery_draw >= 0:
+            break
+        battery_draw = min(battery_draw + over_limit * inverter_loss, 0)
+        if inverter_hybrid:
+            pv_dc = min(abs(battery_draw), pv_now)
+            pv_ac = (pv_now - pv_dc) * inverter_loss_ac
+    return battery_draw, pv_dc, pv_ac
+
+
 def get_total_inverted(battery_draw, pv_dc, pv_ac, inverter_loss, inverter_hybrid):
     """
     Get total inverter power
@@ -185,6 +207,7 @@ class Prediction(PredictionBatch):
             self.inverter_limit = base.inverter_limit
             self.export_limit = base.export_limit
             self.pv_ac_limit = base.pv_ac_limit
+            self.site_import_limit = getattr(base, "site_import_limit", 0)
             self.battery_rate_min = base.battery_rate_min
             self.battery_rate_max_charge = base.battery_rate_max_charge
             self.battery_rate_max_charge_dc = base.battery_rate_max_charge_dc
@@ -766,6 +789,7 @@ class Prediction(PredictionBatch):
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
         pv_ac_limit = self.pv_ac_limit * step
+        site_import_limit = self.site_import_limit * step
         set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
         carbon_enable = self.carbon_enable
         reserve = self.reserve
@@ -1438,6 +1462,12 @@ class Prediction(PredictionBatch):
                         battery_draw = max(battery_draw - over_limit, 0)
                     else:
                         battery_draw = min(battery_draw + over_limit * inverter_loss, 0)
+
+            # Site import limit: the battery charges with whatever import is left after the house and car (#5490)
+            if site_import_limit > 0 and battery_draw < 0:
+                battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(
+                    battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid
+                )
 
             # Export limit, clip PV output
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)

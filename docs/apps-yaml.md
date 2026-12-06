@@ -1640,6 +1640,39 @@ Example:
 NB: pv_ac_limit is ONLY used by Predbat to improve the quality of the plan, any solar clipping is done by the inverter and is not controlled by Predbat.
 See [Systems that clip](customisation.md#systems-that-clip) for how Predbat plans around clipping and the trade-offs involved.
 
+### **site_import_limit**
+
+Optional, one value for the whole site.
+
+Controls the way Predbat plans car and battery charging, this does not change the way anything is controlled.
+
+When set, defines the maximum power in watts your whole site can import from the grid, for example the rating of your main fuse
+or the import limit set in your inverter or load balancer (e.g. `14500` for a 16 kVA supply held at about 14.5 kW).
+If you do not set it, or set it to 0, import is assumed to be unlimited and Predbat plans as before.
+
+With it set, Predbat plans within the limit in every slot:
+
+- **The car comes first.** Each car slot is planned at **car_charging_rate**, reduced only if that plus the forecast house load would go over the limit.
+The car planner then adds more cheap slots so the car still reaches its target. With more than one car, car 0 is planned first and each later car gets what the cars before it leave,
+see [Multiple cars and a site import limit](car-charging.md#multiple-cars-and-a-site-import-limit).
+- **House load is never reduced.** If the house load alone is over the limit, no car or battery charging is planned in that slot.
+- **The battery uses what is left.** Where there is not room to charge the battery at its full rate, Predbat plans it to charge more slowly there and moves battery charging into other cheap slots.
+
+Example:
+
+```yaml
+  site_import_limit: 14500
+```
+
+NB: site_import_limit is ONLY used by Predbat to improve the quality of the plan. Predbat does not enforce it: it relies on your inverter's grid import limit,
+your EV charger's load balancing or your own automations to keep the site under the limit.
+Predbat does not throttle the car to make room for the battery - if the car is stopping the battery charging enough, reduce the car's rate with your charger's own controls
+and set **input_number.predbat_car_charging_rate** to match.
+
+The car planner uses the base house load forecast (load history, load scaling, **load_forecast** and manual load adjustments) as the in-day adjustment is not known when the cars are planned.
+
+The C++ prediction kernel does not model the site import limit yet, so while it is set Predbat uses its Python prediction engine instead, which makes planning slower.
+
 ### **export_limit**
 
 One per inverter (optional).

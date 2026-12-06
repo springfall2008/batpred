@@ -2256,6 +2256,7 @@ class Execute:
                 "inverter_limit": dp3(self.inverter_limit * MINUTE_WATT / 1000.0),
                 "export_limit": dp3(self.export_limit * MINUTE_WATT / 1000.0),
                 "pv_ac_limit": dp3(self.pv_ac_limit * MINUTE_WATT / 1000.0),
+                "site_import_limit": dp3(self.site_import_limit * MINUTE_WATT / 1000.0),
                 "battery_rate_max_charge": dp3(self.battery_rate_max_charge * MINUTE_WATT / 1000.0),
                 "battery_rate_max_charge_dc": dp3(self.battery_rate_max_charge_dc * MINUTE_WATT / 1000.0),
                 "battery_rate_max_discharge": dp3(self.battery_rate_max_discharge * MINUTE_WATT / 1000.0),
