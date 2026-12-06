@@ -37,6 +37,12 @@ ADDED_KEYS = (
     "geserial2",
 )
 
+
+def validation_spec(name):
+    """Return APPS_SCHEMA[name] without its description: the part validate_config acts on, for tests that pin it."""
+    return {key: value for key, value in APPS_SCHEMA[name].items() if key != "description"}
+
+
 # A Home Assistant state that is valid for each sensor_type token
 STATE_FOR_SENSOR_TYPE = {"float": "1.5", "integer": "1", "boolean": "on", "string": "on"}
 

@@ -12168,8 +12168,9 @@ def _test_inverter_control_setting(my_predbat):
         print("ERROR: GECloudDirect.initialize should default inverter_control to True, got {}".format(default))
         return 1
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
-    if APPS_SCHEMA.get("ge_cloud_inverter_control") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_inverter_control") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_inverter_control as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_inverter_control")))
         return 1
     return 0
@@ -12180,6 +12181,7 @@ def _test_evc_direct_setting(my_predbat):
     import inspect
     from components import COMPONENT_LIST
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["gecloud"]
     if entry["args"].get("evc_direct") != {"required": False, "default": False, "config": "ge_cloud_evc_direct"}:
@@ -12195,7 +12197,7 @@ def _test_evc_direct_setting(my_predbat):
     if default is None or default.default is not False:
         print("ERROR: GECloudDirect.initialize should default evc_direct to False, got {}".format(default))
         return 1
-    if APPS_SCHEMA.get("ge_cloud_evc_direct") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_evc_direct") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_evc_direct as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_evc_direct")))
         return 1
     return 0
