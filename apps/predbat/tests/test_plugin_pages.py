@@ -4,6 +4,8 @@
 # This application maybe used for personal use only and not for commercial use
 # -----------------------------------------------------------------------------
 
+import asyncio
+
 import pytest
 
 from web import WebInterface
@@ -18,7 +20,7 @@ def make_web():
     return web
 
 
-def test_register_plugin_page_requires_registered_get_endpoint():
+def test_register_plugin_page_stores_fragment_handler():
     web = make_web()
     async def page_handler(request):
         return "<h1>Plugin content</h1>"
@@ -43,7 +45,7 @@ def test_register_plugin_page_rejects_api_endpoint():
         web.register_page("example_api", "Example API", "/api/example_page", handler=page_handler)
 
 
-def test_register_plugin_page_rejects_unregistered_path_and_duplicates():
+def test_register_plugin_page_requires_handler_and_rejects_duplicates():
     web = make_web()
 
     async def page_handler(request):
@@ -95,3 +97,41 @@ def test_plugin_menu_is_omitted_when_no_pages_are_registered():
     menu = get_menu_html(False, "./dash", False, "test", "", "", plugin_pages=[])
 
     assert 'data-menu="plugins-menu"' not in menu
+
+
+
+def test_plugin_page_fragment_uses_predbat_page_shell():
+    web = make_web()
+
+    async def page_handler(request):
+        return "<section><h1>Plugin content</h1></section>"
+
+    web.get_header = lambda title: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
+    page = {
+        "id": "example_page",
+        "title": "Example Plugin Page",
+        "path": "/example_page",
+        "icon": None,
+        "handler": page_handler,
+    }
+
+    response = asyncio.run(web.html_plugin_page(None, page))
+
+    assert response.content_type == "text/html"
+    assert "<nav>Predbat</nav>" in response.text
+    assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
+    assert response.text.endswith("</body></html>")
+
+
+def test_plugin_page_rejects_non_html_response():
+    from aiohttp import web as aiohttp_web
+
+    web_interface = make_web()
+
+    async def page_handler(request):
+        return aiohttp_web.Response(text="not html", content_type="application/json")
+
+    page = {"title": "Example", "handler": page_handler}
+    response = asyncio.run(web_interface.html_plugin_page(None, page))
+
+    assert response.status == 500
