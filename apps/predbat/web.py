@@ -592,6 +592,7 @@ class WebInterface(ComponentBase):
 
         # Plugin registration system
         self.registered_endpoints = []
+        self.registered_pages = {}
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
@@ -644,6 +645,54 @@ class WebInterface(ComponentBase):
         """
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
+
+    def register_page(self, page_id, title, path, icon=None, handler=None):
+        """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
+        if not isinstance(path, str) or not path or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        path_parts = path.strip("/").split("/")
+        if not path_parts or any(part in ("", ".", "..") for part in path_parts):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        if not asyncio.iscoroutinefunction(handler):
+            raise ValueError("Plugin page handler must be asynchronous")
+        if not isinstance(page_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            raise ValueError("Plugin page IDs must contain only letters, numbers, underscores or hyphens")
+        if page_id in self.registered_pages:
+            raise ValueError("Plugin page IDs must be unique")
+        route_path = "/plugin/" + "/".join(path_parts)
+        if any(page["path"] == route_path for page in self.registered_pages.values()):
+            raise ValueError("Plugin page paths must be unique")
+        if any(endpoint["path"] == route_path for endpoint in self.registered_endpoints):
+            raise ValueError("Plugin page paths must not also be registered as an endpoint")
+        if icon is not None and (not isinstance(icon, str) or not icon or not icon.replace("-", "").isalnum()):
+            raise ValueError("Plugin page icons must be Material Design Icons names")
+        page = {"id": page_id, "title": title, "path": route_path, "icon": icon, "handler": handler}
+        self.registered_pages[page_id] = page
+        self.log(f"Registered plugin page: {title} ({route_path})")
+
+    async def html_plugin_page(self, request, page):
+        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        result = await page["handler"](request)
+
+        if isinstance(result, web.Response):
+            if result.status != 200:
+                return result
+            if result.content_type != "text/html":
+                return web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
+            fragment = result.text
+        elif isinstance(result, str):
+            fragment = result
+        else:
+            return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
+
+        lowered = fragment.lower()
+        if re.search(r"<!doctype\b|<\s*(?:html|head|body)\b", lowered):
+            return web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+
+        return web.Response(
+            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            content_type="text/html",
+        )
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -867,6 +916,10 @@ class WebInterface(ComponentBase):
         # Notify plugin system that web interface is ready
         if hasattr(self.base, "plugin_system") and self.base.plugin_system:
             self.base.plugin_system.call_hooks("on_web_start")
+
+        # Register plugin pages after plugins have declared them in on_web_start.
+        for page in self.registered_pages.values():
+            app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
         # Register any dynamically registered endpoints
         for endpoint in self.registered_endpoints:
@@ -2014,7 +2067,7 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values()))
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
