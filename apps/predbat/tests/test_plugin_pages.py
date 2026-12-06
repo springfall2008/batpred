@@ -141,3 +141,17 @@ def test_plugin_page_rejects_non_html_response():
     response = asyncio.run(web_interface.html_plugin_page(None, page))
 
     assert response.status == 500
+
+
+
+def test_plugin_page_rejects_complete_html_document():
+    web_interface = make_web()
+
+    async def page_handler(request):
+        return "<!doctype html><html><body>not a fragment</body></html>"
+
+    page = {"title": "Example", "handler": page_handler}
+    response = asyncio.run(web_interface.html_plugin_page(None, page))
+
+    assert response.status == 500
+    assert "return a fragment" in response.text
