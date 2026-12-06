@@ -1705,10 +1705,10 @@ class EnphaseAPI(ComponentBase):
         return warnings
 
     def _discovery_entities(self, site_id):
-        """Every setting automatic_config() binds for the site, as discovery entity descriptors.
+        """Every setting the previous automatic configuration bound for the site (_legacy_bindings()), as discovery entity descriptors.
 
-        Entity ids are built from the same f"{prefix}_enphase_{site_id}" stem automatic_config() uses,
-        so the two cannot drift; tests/test_enphase_api.py checks they agree both ways. Sensors are read
+        Entity ids are built from the same f"{prefix}_enphase_{site_id}" stem _legacy_bindings() uses (the
+        previous automatic configuration), so the two cannot drift; tests/test_enphase_api.py checks they agree both ways. Sensors are read
         (access "r"); the schedule controls, the reserve and the write switch are written ("rw"). The
         schedule selects carry HH:MM:SS, the option format publish_schedule_settings_ha() publishes.
         No descriptor carries invert: publish_data() already emits Predbat's sign conventions.
