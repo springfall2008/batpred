@@ -92,7 +92,7 @@ class AdditionalLoad:
         """
         Return (midnight, minutes_now) for additional load forecasts, derived from now_utc.
 
-        Select and button events rebuild forecasts on an event thread, while calculate_yesterday()
+        Select and button events anchor and remove commands on an event thread, while calculate_yesterday()
         temporarily rewrites self.midnight_utc / self.minutes_now on the shared instance (#4900).
         """
         if getattr(self, "now_utc", None) is None:
@@ -187,20 +187,26 @@ class AdditionalLoad:
         """
         return self.additional_load_entity_name(name).replace("binary_sensor.", "button.", 1) + "_delete"
 
+    def additional_load_names_match(self, name, other):
+        """
+        Return True when two forecast names are the same, or the same once made Home Assistant-safe.
+        """
+        return str(name) == str(other) or self.additional_load_safe_name(name) == self.additional_load_safe_name(other)
+
     def additional_load_name_from_entity(self, entity_id):
         """
         Return additional load forecast name from a binary sensor or button entity id.
         """
         marker = "_load_forecast_delta_"
-        if entity_id and marker in entity_id:
-            safe_name = entity_id.split(marker, 1)[1]
-            if entity_id.startswith("button.") and safe_name.endswith("_delete"):
-                safe_name = safe_name[: -len("_delete")]
-            for name in list(getattr(self, "house_load_additional_forecasts", {}).keys()) + list(getattr(self, "house_load_additional_forecast_overrides", {}).keys()):
-                if self.additional_load_safe_name(name) == safe_name:
-                    return str(name)
-            return self.resolve_additional_load_name(safe_name)
-        return None
+        if not entity_id or marker not in entity_id:
+            return None
+        safe_name = entity_id.split(marker, 1)[1]
+        if entity_id.startswith("button.") and safe_name.endswith("_delete"):
+            safe_name = safe_name[: -len("_delete")]
+        for name in list(self.house_load_additional_forecasts) + [name for name, _ in self.additional_load_api_commands()]:
+            if self.additional_load_safe_name(name) == safe_name:
+                return str(name)
+        return safe_name
 
     def additional_load_command_name(self, value):
         """
@@ -208,15 +214,12 @@ class AdditionalLoad:
         """
         return value.split("?", 1)[0].split("=", 1)[0].replace("[", "").replace("]", "")
 
-    def additional_load_state_metadata_keys(self):
-        """
-        Return metadata keys small enough to persist safely in the selector state.
-        """
-        return ["_requested_start", "_expires_at"]
-
     def additional_load_command_args(self, value):
         """
         Return a load_forecast_delta_api command name and query arguments.
+
+        Internal keys (leading underscore) are dropped, apart from _requested_start, the absolute start a stored
+        one-shot command is planned from.
         """
         value = value.replace("[", "").replace("]", "")
         if "?" not in value:
@@ -229,14 +232,49 @@ class AdditionalLoad:
                 args[arg_split[0]] = arg_split[1]
             else:
                 args[arg_split[0]] = True
-        args = {key: arg_value for key, arg_value in args.items() if not str(key).startswith("_") or key in self.additional_load_state_metadata_keys()}
+        args = {key: arg_value for key, arg_value in args.items() if not str(key).startswith("_") or key == "_requested_start"}
         return name, args
 
     def additional_load_build_api_command(self, name, args):
         """
         Build a load_forecast_delta_api command from a name and arguments.
         """
+        if not args:
+            return str(name)
         return "{}?{}".format(name, "&".join("{}={}".format(key, value) if value is not True else key for key, value in args.items()))
+
+    def additional_load_api_commands(self):
+        """
+        Return the stored load_forecast_delta_api commands as (name, args) pairs, in order.
+        """
+        item = self.config_index.get("load_forecast_delta_api")
+        values = ((item.get("value", "") or "") if item else "").replace("+", "")
+        return [self.additional_load_command_args(value) for value in values.split(",") if value and value != "off"]
+
+    def additional_load_store_api_commands(self, commands):
+        """
+        Write (name, args) pairs back as the stored load_forecast_delta_api commands.
+        """
+        values = [self.additional_load_build_api_command(name, args) for name, args in commands]
+        self.api_select_update("load_forecast_delta_api", new_value="+" + ",".join(values) if values else "off")
+
+    def has_additional_load_api_command(self, name):
+        """
+        Return True if a named forecast command is active in the load_forecast_delta_api selector.
+        """
+        return any(self.additional_load_names_match(command_name, name) for command_name, _ in self.additional_load_api_commands())
+
+    def remove_additional_load_api_commands(self, names):
+        """
+        Remove the named forecast commands from the load_forecast_delta_api selector.
+
+        Matches by name, not by the full string: a stored command carries the _requested_start it was given on
+        receipt, so the string an automation sends back to remove it no longer matches it exactly.
+        """
+        commands = self.additional_load_api_commands()
+        kept = [(command_name, args) for command_name, args in commands if not any(self.additional_load_names_match(command_name, name) for name in names)]
+        if len(kept) != len(commands):
+            self.additional_load_store_api_commands(kept)
 
     def additional_load_minutes_to_stamp(self, minutes):
         """
@@ -249,6 +287,8 @@ class AdditionalLoad:
         """
         Convert a durable timestamp string into forecast minutes from the current midnight.
         """
+        if stamp is None:
+            return None
         midnight_utc, _ = self.additional_load_time_origin()
         if str(stamp).isdigit():
             try:
@@ -271,159 +311,132 @@ class AdditionalLoad:
         midnight_utc, _ = self.additional_load_time_origin()
         return (midnight_utc + timedelta(minutes=minutes)).isoformat() if minutes is not None else None
 
-    def additional_load_forecast_record(
-        self,
-        entity_id,
-        enabled,
-        mode,
-        energy_total,
-        slot_energy,
-        duration,
-        weighting,
-        load_mode,
-        plan_interval,
-        requested_start_minutes,
-        requested_end_minutes,
-        periods,
-        weights,
-        weight_total,
-        source,
-        auto_expire,
-        expires_minutes,
-        target_times=None,
-        total_energy=0.0,
-        state=None,
-    ):
+    def additional_load_now_slot(self):
         """
-        Build the published and internal metadata for one additional load forecast.
+        Return the start of the current plan slot, in minutes from midnight.
         """
-        if target_times is None:
-            target_times = []
-        if state is None:
-            state = "on" if target_times else "off"
-        return {
-            "entity_id": entity_id,
-            "state": state,
-            "target_times": target_times,
-            "enabled": enabled,
-            "mode": mode,
-            "energy": energy_total,
-            "slot_energy": slot_energy,
-            "duration": duration,
-            "weighting": weighting,
-            "load_mode": load_mode,
-            "plan_interval_minutes": plan_interval,
-            "slots": len(target_times),
-            "total_energy": dp4(total_energy),
-            "requested_start": self.additional_load_minutes_to_iso(requested_start_minutes),
-            "requested_end": self.additional_load_minutes_to_iso(requested_end_minutes),
-            "source": source,
-            "auto_expire": auto_expire,
-            "expires_at": self.additional_load_minutes_to_iso(expires_minutes),
-            "_requested_start_minutes": requested_start_minutes,
-            "_requested_end_minutes": requested_end_minutes,
-            "_periods": periods,
-            "_weights": weights,
-            "_weight_total": weight_total,
-        }
+        plan_interval = self.get_arg("plan_interval_minutes", 30)
+        _, minutes_now = self.additional_load_time_origin()
+        return int(minutes_now / plan_interval) * plan_interval
 
-    def additional_load_api_metadata(self, name):
+    def additional_load_yaml_items(self, report=True):
         """
-        Return persisted hidden metadata for a stored load_forecast_delta_api command.
+        Return the apps.yaml house_load_additional_forecast entries, skipping any whose HA-safe name repeats an earlier one.
         """
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        if not item:
-            return {}
-        values = (item.get("value", "") or "").replace("+", "")
-        for value in values.split(",") if values else []:
-            command_name, args = self.additional_load_command_args(value)
-            if command_name == name or self.additional_load_safe_name(command_name) == self.additional_load_safe_name(name):
-                return {key: value for key, value in args.items() if key in self.additional_load_state_metadata_keys()}
-        return {}
+        config = self.get_arg("house_load_additional_forecast", [], indirect=False)
+        if not config:
+            config = []
+        if isinstance(config, dict):
+            config = [config]
+        if isinstance(config, str):
+            if report:
+                self.log("Warn: house_load_additional_forecast should be a list of dictionaries")
+            return []
 
-    def preserve_additional_load_api_metadata(self, value):
-        """
-        Preserve hidden one-shot metadata when an active API command is sent again.
-        """
-        name, args = self.additional_load_command_args(value)
-        metadata = self.additional_load_api_metadata(name)
-        # Only the frozen start of a load sent without start_time is carried across. _expires_at is derived from
-        # the window, which the new command may move or lengthen, so it is recomputed rather than kept.
-        if "start_time" in args or "_requested_start" not in metadata:
-            return value
-        args.setdefault("_requested_start", metadata["_requested_start"])
-        return self.additional_load_build_api_command(name, args)
-
-    def remove_additional_load_runtime_override(self, name):
-        """
-        Remove runtime metadata for a forecast name or HA-safe equivalent.
-        """
-        safe_name = self.additional_load_safe_name(name)
-        removed = False
-        for override_name in list(self.house_load_additional_forecast_overrides):
-            if str(override_name) == str(name) or self.additional_load_safe_name(override_name) == safe_name:
-                self.house_load_additional_forecast_overrides.pop(override_name, None)
-                removed = True
-        return removed
-
-    def update_additional_load_api_command_metadata(self, name, metadata):
-        """
-        Persist one-shot runtime metadata into the stored API selector command.
-        """
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        if not item:
-            return
-        values = (item.get("value", "") or "").replace("+", "")
-        if not values:
-            return
-        changed = False
-        new_values = []
-        for value in values.split(","):
-            if value == "off":
+        forecast_items = []
+        safe_names = {}
+        for load_item in config:
+            if not isinstance(load_item, dict):
+                if report:
+                    self.log("Warn: Bad house_load_additional_forecast item {}, expected dictionary".format(load_item))
                 continue
-            command_name, args = self.additional_load_command_args(value)
-            if command_name == name or self.additional_load_safe_name(command_name) == self.additional_load_safe_name(name):
-                for key, metadata_value in metadata.items():
-                    if key not in self.additional_load_state_metadata_keys():
-                        continue
-                    if metadata_value is not None and args.get(key) != str(metadata_value):
-                        args[key] = str(metadata_value)
-                        changed = True
-                value = self.additional_load_build_api_command(command_name, args)
-            new_values.append(value)
-        if changed:
-            self.api_select_update("load_forecast_delta_api", new_value="+" + ",".join(new_values) if new_values else "off")
+            load_item = load_item.copy()
+            name = load_item.get("name", "")
+            safe_name = self.additional_load_safe_name(name)
+            if safe_name in safe_names:
+                if report:
+                    warning = "Warn: Duplicate house_load_additional_forecast safe name {} for {} conflicts with {}, skipping".format(safe_name, name, safe_names[safe_name])
+                    self.log(warning)
+                    self.record_status(warning, had_errors=True)
+                continue
+            safe_names[safe_name] = name
+            load_item["_source"] = "yaml"
+            forecast_items.append(load_item)
+        return forecast_items
 
-    def resolve_additional_load_name(self, name):
+    def additional_load_merge(self, load_item, args):
         """
-        Resolve a forecast name or safe entity suffix to the active configured name.
+        Return a copy of a YAML load with an API command's arguments applied over it.
         """
-        name = str(name)
-        safe_name = self.additional_load_safe_name(name)
-        candidates = list(getattr(self, "house_load_additional_forecasts", {}).keys()) + list(getattr(self, "house_load_additional_forecast_overrides", {}).keys())
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        if item:
-            values = (item.get("value", "") or "").replace("+", "")
-            candidates += [self.additional_load_command_name(value) for value in values.split(",") if value and value != "off"]
-        for candidate in candidates:
-            if str(candidate) == name or self.additional_load_safe_name(candidate) == safe_name:
-                return str(candidate)
-        return name
+        merged = dict(load_item)
+        # An override that sets only one of duration / end_time replaces the YAML's other one,
+        # rather than leaving both set with the window and the slot count disagreeing
+        if "duration" in args and "end_time" not in args:
+            merged.pop("end_time", None)
+        if "end_time" in args and "duration" not in args:
+            merged.pop("duration", None)
+        merged.update(args)
+        return merged
+
+    def additional_load_api_item(self, name, args):
+        """
+        Return the load an API command describes: its arguments over the YAML entry of the same name, if any.
+        """
+        item = {"name": name}
+        for load_item in self.additional_load_yaml_items(report=False):
+            if str(load_item.get("name", "")) == str(name):
+                item = load_item
+                break
+        merged = self.additional_load_merge(item, args)
+        merged["_source"] = "api"
+        return merged
+
+    def additional_load_anchor_command(self, name, args, previous_args=None):
+        """
+        Return a one-shot API command's arguments with _requested_start, the absolute start it is planned from.
+
+        It is fixed once, when the command arrives, so the load neither moves at midnight nor repeats: without a
+        start_time that is the current plan slot, with one (its own or its YAML entry's) the occurrence running now,
+        else the next. A command re-sent while active without a start_time keeps the start it was first given.
+        """
+        args = dict(args)
+        if "start_time" not in args and previous_args and "_requested_start" in previous_args:
+            args["_requested_start"] = previous_args["_requested_start"]
+        if self.additional_load_stamp_to_minutes(args.get("_requested_start")) is not None:
+            return args
+        args.pop("_requested_start", None)
+        load_item = self.additional_load_api_item(name, args)
+        minutes_now_slot = self.additional_load_now_slot()
+        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None
+        if start_time_minutes is None:
+            start_minutes = minutes_now_slot
+        else:
+            end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
+            duration_minutes = self.additional_load_duration_minutes(self.get_additional_load_float(load_item, "duration", 0.0))
+            span = self.additional_load_window_span(start_time_minutes, end_time_minutes, duration_minutes)
+            start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot)
+        args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
+        return args
+
+    def additional_load_api_select(self, value):
+        """
+        Handle a load_forecast_delta_api selection before it is stored.
+
+        Returns the command to store, with its start anchored, or None when the selection was a removal or is invalid.
+        """
+        name = self.additional_load_command_name(value)
+        if "[" in value:
+            self.remove_additional_load_api_commands([name])
+            return None
+        if "?" not in value or not name:
+            self.log("Warn: Bad load_forecast_delta_api command {}, expected name?start_time=...&duration=...".format(value))
+            return None
+        name, args = self.additional_load_command_args(value)
+        previous_args = next((stored_args for stored_name, stored_args in self.additional_load_api_commands() if self.additional_load_names_match(stored_name, name)), None)
+        # api_select_update() keeps one command per name, so this replaces any earlier one
+        return self.additional_load_build_api_command(name, self.additional_load_anchor_command(name, args, previous_args))
 
     def delete_additional_load_forecast(self, name):
         """
-        Delete a named one-shot additional load forecast.
+        Delete a named one-shot additional load forecast; returns True if it was active.
         """
-        with self.additional_load_lock:
-            name = self.resolve_additional_load_name(name)
-            if not self.has_additional_load_api_command(name) and name not in self.house_load_additional_forecast_overrides:
-                self.log("Warn: Ignoring delete for inactive additional load forecast {}".format(name))
-                self.unpublish_additional_load_name(name)
-                return False
-            self.remove_additional_load_runtime_override(name)
-            self.remove_additional_load_api_command(name)
-            self.refresh_additional_load_forecast_api()
-            return True
+        active = self.has_additional_load_api_command(name)
+        if active:
+            self.remove_additional_load_api_commands([name])
+        else:
+            self.log("Warn: Ignoring delete for inactive additional load forecast {}".format(name))
+        self.unpublish_additional_load_name(name)
+        return active
 
     def unpublish_additional_load_name(self, name):
         """
@@ -433,44 +446,6 @@ class AdditionalLoad:
             self.unpublish_additional_load_entity(entity_id)
             if hasattr(self, "house_load_additional_forecast_entities"):
                 self.house_load_additional_forecast_entities.discard(entity_id)
-
-    def has_additional_load_api_command(self, name):
-        """
-        Return True if a named forecast command is active in the load_forecast_delta_api selector.
-        """
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        if not item:
-            return False
-        values = item.get("value", "") or ""
-        values = values.replace("+", "")
-        values_list = values.split(",") if values else []
-        for value in values_list:
-            if value == "off":
-                continue
-            command_name = self.additional_load_command_name(value)
-            if command_name == name or self.additional_load_safe_name(command_name) == self.additional_load_safe_name(name):
-                return True
-        return False
-
-    def remove_additional_load_api_command(self, name):
-        """
-        Remove a named forecast command from the load_forecast_delta_api selector.
-        """
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        if not item:
-            return
-        values = item.get("value", "") or ""
-        values = values.replace("+", "")
-        values_list = values.split(",") if values else []
-        new_values_list = []
-        for value in values_list:
-            if value == "off":
-                continue
-            command_name = self.additional_load_command_name(value)
-            if command_name != name and self.additional_load_safe_name(command_name) != self.additional_load_safe_name(name):
-                new_values_list.append(value)
-        new_value = "+" + ",".join(new_values_list) if new_values_list else "off"
-        self.api_select_update("load_forecast_delta_api", new_value=new_value)
 
     def additional_load_slot_energies(self, energy_total, slot_energy, weights, weight_total, period, slot_minutes, plan_interval):
         """
@@ -486,26 +461,27 @@ class AdditionalLoad:
     def get_additional_load_window(self, load_item, duration, minutes_now_slot):
         """
         Return start/end minutes for a fixed additional load.
+
+        A YAML load repeats daily; an API load is pinned to the absolute start it was given on receipt.
         """
-        explicit_start = "start_time" in load_item
-        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if explicit_start else None
+        start_time_minutes = self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None
         end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
         duration_minutes = self.additional_load_duration_minutes(duration)
-        anchored_start = load_item.get("_requested_start_minutes", None) if load_item.get("_source", "yaml") != "yaml" else None
-        # An API override without start_time merged into a YAML entry that has one keeps the YAML's daily start
-        use_anchor = (start_time_minutes is not None and load_item.get("_anchored_start", False)) or not explicit_start
-
-        if anchored_start is not None and use_anchor:
-            # A one-shot API load is pinned to the absolute start fixed when it was received; it never repeats,
-            # so it is not moved to another day once it ends (expiry removes it instead)
-            span_from = start_time_minutes if start_time_minutes is not None else anchored_start
-            span = self.additional_load_window_span(span_from, end_time_minutes, duration_minutes)
-            return anchored_start, anchored_start + span
-
-        start_minutes = start_time_minutes if explicit_start else load_item.get("_requested_start_minutes", None)
+        if "start_time" in load_item and start_time_minutes is None:
+            # Unparseable start_time: the load stays off
+            return None, end_time_minutes
+        if load_item.get("_source", "yaml") != "yaml":
+            start_minutes = self.additional_load_stamp_to_minutes(load_item.get("_requested_start"))
+        elif start_time_minutes is not None:
+            start_minutes = start_time_minutes
+        else:
+            return None, end_time_minutes
         if start_minutes is None:
             return None, end_time_minutes
-        return self.additional_load_occurrence(start_minutes, start_minutes + self.additional_load_window_span(start_minutes, end_time_minutes, duration_minutes), minutes_now_slot)
+        end_minutes = start_minutes + self.additional_load_window_span(start_minutes, end_time_minutes, duration_minutes)
+        if load_item.get("_source", "yaml") != "yaml":
+            return start_minutes, end_minutes
+        return self.additional_load_occurrence(start_minutes, end_minutes, minutes_now_slot)
 
     def additional_load_window_span(self, start_minutes, end_time_minutes, duration_minutes):
         """
@@ -527,206 +503,68 @@ class AdditionalLoad:
             return start_minutes + 24 * 60, end_minutes + 24 * 60
         return start_minutes, end_minutes
 
-    def parse_additional_load_api_command(self, api_command):
+    def additional_load_anchored_api_commands(self):
         """
-        Parse one load_forecast_delta_api command into a forecast override.
-        """
-        if "?" not in api_command:
-            self.log("Warn: Bad load_forecast_delta_api command {}, expected name?start_time=...&duration=...".format(api_command))
-            return None
+        Return the stored API commands, anchoring any that arrived without a _requested_start.
 
-        name, command_args = self.additional_load_command_args(api_command)
-        if not name:
-            self.log("Warn: Bad load_forecast_delta_api command {}, missing name".format(api_command))
-            return None
-
-        override = {"name": name, "_source": "api", "_auto_expire": True}
-        override.update(command_args)
-        requested_start_minutes = self.additional_load_stamp_to_minutes(override.get("_requested_start", None)) if "_requested_start" in override else None
-        expires_minutes = self.additional_load_stamp_to_minutes(override.get("_expires_at", None)) if "_expires_at" in override else None
-        if requested_start_minutes is not None:
-            override["_requested_start_minutes"] = requested_start_minutes
-        if expires_minutes is not None:
-            override["_expires_minutes"] = expires_minutes
-        if "start_time" in override:
-            # A one-shot load with a start_time is fixed to the occurrence current when it is received, so after
-            # midnight it neither drops its running part nor jumps to tonight
-            override["_anchored_start"] = True
-            if requested_start_minutes is None:
-                start_time_minutes = self.get_additional_load_time_minutes(override, "start_time")
-                if start_time_minutes is not None:
-                    plan_interval = self.get_arg("plan_interval_minutes", 30)
-                    _, minutes_now = self.additional_load_time_origin()
-                    minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
-                    end_time_minutes = self.get_additional_load_time_minutes(override, "end_time") if "end_time" in override else None
-                    duration_minutes = self.additional_load_duration_minutes(self.get_additional_load_float(override, "duration", 0.0))
-                    span = self.additional_load_window_span(start_time_minutes, end_time_minutes, duration_minutes)
-                    requested_start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot)
-                    override["_requested_start_minutes"] = requested_start_minutes
-                    requested_start = self.additional_load_minutes_to_stamp(requested_start_minutes)
-                    self.house_load_additional_forecast_overrides.setdefault(str(name), {"name": str(name)})["_requested_start"] = requested_start
-                    self.update_additional_load_api_command_metadata(str(name), {"_requested_start": requested_start})
-        else:
-            existing_override = self.house_load_additional_forecast_overrides.get(str(name), {})
-            requested_start_minutes = override.get("_requested_start_minutes", None)
-            if requested_start_minutes is None and "_requested_start" in existing_override:
-                requested_start_minutes = self.additional_load_stamp_to_minutes(existing_override["_requested_start"])
-            if requested_start_minutes is None:
-                plan_interval = self.get_arg("plan_interval_minutes", 30)
-                _, minutes_now = self.additional_load_time_origin()
-                requested_start_minutes = int(minutes_now / plan_interval) * plan_interval
-            override["_requested_start_minutes"] = requested_start_minutes
-            requested_start = self.additional_load_minutes_to_stamp(requested_start_minutes)
-            # The runtime cache holds absolute timestamps: minute offsets would be relative to a midnight that rolls over
-            self.house_load_additional_forecast_overrides.setdefault(str(name), {"name": str(name)})["_requested_start"] = requested_start
-            self.update_additional_load_api_command_metadata(str(name), {"_requested_start": requested_start})
-        return override
-
-    def expire_additional_load_api_commands(self):
+        Commands are anchored as they are selected, so this only catches ones stored by an earlier version.
         """
-        Remove expired one-shot additional load forecast API commands.
-        """
-        expired_names = []
-        plan_interval = self.get_arg("plan_interval_minutes", 30)
-        _, minutes_now = self.additional_load_time_origin()
-        minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
-        item = self.config_index.get("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else None
-        values = (item.get("value", "") or "").replace("+", "") if item else ""
-        for value in values.split(",") if values else []:
-            name, args = self.additional_load_command_args(value)
-            expires_minutes = self.additional_load_stamp_to_minutes(args.get("_expires_at", None)) if "_expires_at" in args else None
-            if expires_minutes is not None and expires_minutes <= minutes_now_slot:
-                expired_names.append(name)
-        for name, override in list(self.house_load_additional_forecast_overrides.items()):
-            expires_minutes = self.additional_load_stamp_to_minutes(override["_expires_at"]) if "_expires_at" in override else None
-            if expires_minutes is not None and expires_minutes <= minutes_now_slot:
-                expired_names.append(name)
-        for name in set(expired_names):
-            self.log("Expired additional load forecast {}".format(name))
-            self.remove_additional_load_runtime_override(name)
-            self.remove_additional_load_api_command(name)
-            self.unpublish_additional_load_name(name)
-
-    def get_additional_load_api_overrides(self):
-        """
-        Return load_forecast_delta_api overrides by name.
-        """
-        api_forecast_overrides = {}
-        api_overrides = self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
-        for api_command in api_overrides:
-            override = self.parse_additional_load_api_command(api_command)
-            if override:
-                api_forecast_overrides[str(override["name"])] = override
-        return api_forecast_overrides
-
-    def refresh_additional_load_forecast_api(self):
-        """
-        Rebuild additional load forecast data after the HA select API changes.
-        """
-        with self.additional_load_lock:
-            self.load_forecast_delta_api = self.read_additional_load_api_commands()
-            self.rebuild_additional_load_forecasts()
-
-    def read_additional_load_api_commands(self):
-        """
-        Return the stored load_forecast_delta_api commands.
-
-        api_select_update() writes the de-duplicated value back, so it runs under the lock that select events
-        and rebuilds hold while they change the same value.
-        """
-        with self.additional_load_lock:
-            return self.api_select_update("load_forecast_delta_api") if "load_forecast_delta_api" in self.config_index else []
+        commands = []
+        changed = False
+        for name, args in self.additional_load_api_commands():
+            if args and name and "_requested_start" not in args:
+                args = self.additional_load_anchor_command(name, args)
+                changed = True
+            commands.append((name, args))
+        if changed:
+            self.additional_load_store_api_commands(commands)
+        return commands
 
     def rebuild_additional_load_forecasts(self):
         """
-        Rebuild and publish the named additional load forecasts.
-
-        Called from the update cycle and from select/button events on another thread; the lock keeps one
-        rebuild, and the runtime override cache it reads and writes, from interleaving with another.
+        Rebuild and publish the named additional load forecasts, once per update cycle.
         """
-        with self.additional_load_lock:
-            self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
-            self.publish_additional_load_forecasts()
+        self.house_load_additional_forecast_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast()
+        self.publish_additional_load_forecasts()
 
     def get_additional_load_forecast_config(self):
         """
-        Return additional load forecast config with runtime API overrides applied by name.
+        Return additional load forecast config with API commands applied over the YAML entries by name.
         """
-        config = self.get_arg("house_load_additional_forecast", [], indirect=False)
-        if not config:
-            config = []
-        if isinstance(config, dict):
-            config = [config]
-        if isinstance(config, str):
-            self.log("Warn: house_load_additional_forecast should be a list of dictionaries")
-            return []
+        forecast_items = self.additional_load_yaml_items()
+        safe_names = {self.additional_load_safe_name(load_item.get("name", "")): load_item.get("name", "") for load_item in forecast_items}
 
-        forecast_items = []
-        safe_names = {}
-        for load_item in config:
-            if not isinstance(load_item, dict):
-                self.log("Warn: Bad house_load_additional_forecast item {}, expected dictionary".format(load_item))
+        for name, args in self.additional_load_anchored_api_commands():
+            if not name or "_requested_start" not in args:
+                self.log("Warn: Bad load_forecast_delta_api command {}, expected name?start_time=...&duration=...".format(self.additional_load_build_api_command(name, args)))
                 continue
-            load_item = load_item.copy()
-            name = load_item.get("name", "")
-            safe_name = self.additional_load_safe_name(name)
-            if safe_name in safe_names:
-                warning = "Warn: Duplicate house_load_additional_forecast safe name {} for {} conflicts with {}, skipping".format(safe_name, name, safe_names[safe_name])
-                self.log(warning)
-                self.record_status(warning, had_errors=True)
-                continue
-            safe_names[safe_name] = name
-            load_item["_source"] = "yaml"
-            load_item["_auto_expire"] = False
-            forecast_items.append(load_item)
-
-        self.expire_additional_load_api_commands()
-        runtime_overrides = self.get_additional_load_api_overrides()
-        cache_stamp_keys = {"_requested_start": "_requested_start_minutes", "_expires_at": "_expires_minutes"}
-        for name, cached in list(self.house_load_additional_forecast_overrides.items()):
-            override = runtime_overrides.setdefault(name, {})
-            # Values decoded from the stored command win; the cache only fills gaps, converted against today's midnight
-            for stamp_key, minutes_key in cache_stamp_keys.items():
-                if stamp_key in cached and minutes_key not in override:
-                    minutes = self.additional_load_stamp_to_minutes(cached[stamp_key])
-                    if minutes is not None:
-                        override[minutes_key] = minutes
-            for key, value in cached.items():
-                if key not in cache_stamp_keys:
-                    override.setdefault(key, value)
-        for name, override in runtime_overrides.items():
             safe_name = self.additional_load_safe_name(name)
             if safe_name in safe_names and str(safe_names[safe_name]) != str(name):
                 warning = "Warn: Duplicate load_forecast_delta_api safe name {} for {} conflicts with {}, skipping".format(safe_name, name, safe_names[safe_name])
                 self.log(warning)
                 self.record_status(warning, had_errors=True)
                 continue
-            found = False
             for index, load_item in enumerate(forecast_items):
-                if str(load_item.get("name", "")) == name:
-                    # An override that sets only one of duration / end_time replaces the YAML's other one,
-                    # rather than leaving both set with the window and the slot count disagreeing
-                    if "duration" in override and "end_time" not in override:
-                        forecast_items[index].pop("end_time", None)
-                    if "end_time" in override and "duration" not in override:
-                        forecast_items[index].pop("duration", None)
-                    forecast_items[index].update(override)
-                    found = True
+                if str(load_item.get("name", "")) == str(name):
+                    forecast_items[index] = self.additional_load_merge(load_item, args)
+                    forecast_items[index]["_source"] = "api"
                     break
-            if not found:
-                forecast_items.append(override.copy())
+            else:
+                forecast_items.append(dict(args, name=name, _source="api"))
                 safe_names[safe_name] = name
         return forecast_items
 
     def fetch_additional_load_forecast(self):
         """
         Build per-minute additional load adjustments from named forecast config.
+
+        One-shot API loads whose window has ended are removed from the selector here.
         """
         load_adjust = {}
         forecasts = {}
+        expired = []
         plan_interval = self.get_arg("plan_interval_minutes", 30)
-        _, minutes_now = self.additional_load_time_origin()
-        minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
+        minutes_now_slot = self.additional_load_now_slot()
 
         for load_item in self.get_additional_load_forecast_config():
             name = load_item.get("name")
@@ -734,7 +572,6 @@ class AdditionalLoad:
                 self.log("Warn: house_load_additional_forecast item missing name")
                 continue
             name = str(name)
-            entity_id = self.additional_load_entity_name(name)
             mode = str(self.resolve_arg("mode", load_item.get("mode", "fixed"), "fixed")).lower()
             if mode != "fixed":
                 self.log("Warn: Unsupported mode {} provided in house_load_additional_forecast {}, only fixed loads are supported".format(mode, name))
@@ -753,14 +590,11 @@ class AdditionalLoad:
                 slot_energy = 0.0
             weighting = self.additional_load_weighting_value(load_item.get("weighting", None))
             source = load_item.get("_source", "yaml")
-            auto_expire = load_item.get("_auto_expire", False)
-            expires_minutes = load_item.get("_expires_minutes", None)
-            target_times = []
-            load_mode = "total_energy" if energy_total is not None else "slot_energy"
-            total_energy = 0.0
+            auto_expire = source != "yaml"
             start_minutes, end_minutes = self.get_additional_load_window(load_item, duration, minutes_now_slot)
-            requested_start_minutes = load_item.get("_requested_start_minutes", start_minutes) if "start_time" not in load_item else start_minutes
-            requested_end_minutes = end_minutes
+            if auto_expire and end_minutes is not None and start_minutes is not None and end_minutes <= minutes_now_slot:
+                expired.append(name)
+                continue
             if start_minutes is not None and end_minutes is not None and ("end_time" in load_item or (duration <= 0 and not duration_configured)):
                 # end_time sets the window, so the slot count follows it even when a duration is also given
                 duration = (end_minutes - start_minutes) / 60.0
@@ -769,40 +603,34 @@ class AdditionalLoad:
             weights = self.parse_additional_load_weighting(weighting, periods)
             weight_total = sum(weights)
 
-            if auto_expire and expires_minutes is None and end_minutes is not None:
-                expires_minutes = end_minutes
-            if auto_expire and source != "yaml" and expires_minutes is not None:
-                expires_at = self.additional_load_minutes_to_stamp(expires_minutes)
-                self.house_load_additional_forecast_overrides.setdefault(name, {"name": name})["_expires_at"] = expires_at
-                self.update_additional_load_api_command_metadata(name, {"_expires_at": expires_at})
-
             if source == "yaml" and energy_total is None and slot_energy == 0 and duration == 0 and not duration_configured:
                 continue
 
-            # Positional arguments shared by every published record variant for this load
-            record_args = (
-                entity_id,
-                enabled,
-                mode,
-                energy_total,
-                slot_energy,
-                duration,
-                weighting,
-                load_mode,
-                plan_interval,
-                requested_start_minutes,
-                requested_end_minutes,
-                periods,
-                weights,
-                weight_total,
-                source,
-                auto_expire,
-                expires_minutes,
-            )
+            forecast = {
+                "entity_id": self.additional_load_entity_name(name),
+                "state": "off",
+                "target_times": [],
+                "enabled": enabled,
+                "mode": mode,
+                "energy": energy_total,
+                "slot_energy": slot_energy,
+                "duration": duration,
+                "weighting": weighting,
+                "load_mode": "total_energy" if energy_total is not None else "slot_energy",
+                "plan_interval_minutes": plan_interval,
+                "slots": 0,
+                "total_energy": 0.0,
+                "requested_start": self.additional_load_minutes_to_iso(start_minutes),
+                "requested_end": self.additional_load_minutes_to_iso(end_minutes),
+                "source": source,
+                "auto_expire": auto_expire,
+                "expires_at": self.additional_load_minutes_to_iso(end_minutes) if auto_expire else None,
+            }
+            forecasts[name] = forecast
             if not enabled or start_minutes is None or (energy_total is None and slot_energy == 0) or (energy_total == 0) or duration == 0 or end_minutes is None:
-                forecasts[name] = self.additional_load_forecast_record(*record_args, state="off")
                 continue
 
+            total_energy = 0.0
             for period in range(periods):
                 slot_start = start_minutes + period * plan_interval
                 slot_end = min(slot_start + plan_interval, end_minutes)
@@ -817,20 +645,22 @@ class AdditionalLoad:
                 total_energy += energy
                 for minute in range(slot_start, slot_end):
                     load_adjust[minute] = dp4(load_adjust.get(minute, 0.0) + adjustment_energy)
-                target_times.append(
+                forecast["target_times"].append(
                     {
                         "start": self.additional_load_minutes_to_iso(slot_start),
                         "end": self.additional_load_minutes_to_iso(slot_end),
                         "energy": energy,
                     }
                 )
+            forecast["slots"] = len(forecast["target_times"])
+            forecast["total_energy"] = dp4(total_energy)
+            forecast["state"] = "on" if forecast["target_times"] else "off"
 
-            forecasts[name] = self.additional_load_forecast_record(
-                *record_args,
-                target_times=target_times,
-                total_energy=total_energy,
-            )
-
+        if expired:
+            for name in expired:
+                self.log("Expired additional load forecast {}".format(name))
+                self.unpublish_additional_load_name(name)
+            self.remove_additional_load_api_commands(expired)
         return load_adjust, forecasts
 
     def publish_additional_load_forecasts(self):
@@ -843,30 +673,11 @@ class AdditionalLoad:
             self.house_load_additional_forecast_entities = self.find_existing_additional_load_entities()
         published_entities = set()
         for name, forecast in self.house_load_additional_forecasts.items():
-            attributes = {
-                "friendly_name": "Predbat load forecast delta {}".format(name),
-                "icon": "mdi:home-lightning-bolt",
-                "name": name,
-                "enabled": forecast.get("enabled", False),
-                "mode": forecast.get("mode", "fixed"),
-                "energy": forecast.get("energy", None),
-                "slot_energy": forecast.get("slot_energy", 0.0),
-                "duration": forecast.get("duration", 0.0),
-                "weighting": forecast.get("weighting", None),
-                "load_mode": forecast.get("load_mode", "total_energy"),
-                "plan_interval_minutes": forecast.get("plan_interval_minutes", self.plan_interval_minutes),
-                "slots": forecast.get("slots", 0),
-                "total_energy": forecast.get("total_energy", 0.0),
-                "requested_start": forecast.get("requested_start", None),
-                "requested_end": forecast.get("requested_end", None),
-                "source": forecast.get("source", "yaml"),
-                "auto_expire": forecast.get("auto_expire", False),
-                "expires_at": forecast.get("expires_at", None),
-                "target_times": forecast.get("target_times", []),
-            }
-            self.dashboard_item(forecast["entity_id"], state=forecast.get("state", "off"), attributes=attributes)
+            attributes = {"friendly_name": "Predbat load forecast delta {}".format(name), "icon": "mdi:home-lightning-bolt", "name": name}
+            attributes.update({key: value for key, value in forecast.items() if key not in ("entity_id", "state")})
+            self.dashboard_item(forecast["entity_id"], state=forecast["state"], attributes=attributes)
             published_entities.add(forecast["entity_id"])
-            if forecast.get("source", "yaml") != "yaml":
+            if forecast["source"] != "yaml":
                 delete_entity = self.additional_load_delete_entity_name(name)
                 self.dashboard_item(
                     delete_entity,
@@ -875,7 +686,7 @@ class AdditionalLoad:
                         "friendly_name": "Delete Predbat load forecast delta {}".format(name),
                         "icon": "mdi:delete",
                         "name": name,
-                        "source": forecast.get("source", "api"),
+                        "source": forecast["source"],
                     },
                 )
                 published_entities.add(delete_entity)

@@ -3201,6 +3201,7 @@ class Output:
         load_predict_day_stamp = {}
         load_actual_stamp = {}
         load_predict_data = {}
+        additional_predict_data = {}
         total_forecast_value_pred = 0
         total_forecast_value_pred_now = 0
 
@@ -3255,6 +3256,16 @@ class Output:
                 manual_adjust_day = max(manual_adjust_day, -load_value_pred)
             scaling_dynamic_day = self.load_scaling_dynamic.get(minute, 1.0) if self.load_scaling_dynamic else 1.0
             load_value_pred_day = (load_value_pred + manual_adjust_day) * self.load_scaling * scaling_dynamic_day
+
+            # Named loads (house_load_additional_forecast) go on top unscaled, as add_additional_load_to_step_data()
+            # adds them to the plan after load_scaling and the in-day adjustment. They count towards the predicted
+            # and adjusted totals only, not the divergence ratio below, which compares against the raw model.
+            additional_value_pred = 0.0
+            if self.house_load_additional_forecast_adjust:
+                for offset in range(step):
+                    additional_value_pred += self.house_load_additional_forecast_adjust.get(minute + offset, 0.0) / float(self.plan_interval_minutes)
+            load_value_pred_day += additional_value_pred
+            additional_predict_data[minute] = additional_value_pred
 
             # For FUTURE minutes only, apply load_scaling, load_scaling_dynamic, and
             # manual_load_adjust so the published today_remaining attribute matches
@@ -3389,7 +3400,7 @@ class Output:
         load_adjusted = actual_total_now
         for minute in range(0, 24 * 60, step):
             if minute >= minutes_now:
-                load = load_predict_data[minute] * difference_cap
+                load = load_predict_data[minute] * difference_cap + additional_predict_data.get(minute, 0.0)
                 load_adjusted += load
                 minute_timestamp = self.midnight_utc + timedelta(seconds=60 * minute)
                 stamp = minute_timestamp.strftime(TIME_FORMAT)

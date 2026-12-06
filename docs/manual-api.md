@@ -182,7 +182,7 @@ The **energy** value is the total kWh across the full duration. Predbat divides 
 
 Forecasts created through **select.predbat_load_forecast_delta_api** are one-shot dynamic loads. Predbat publishes a delete button for each of these forecasts, for example **button.predbat_load_forecast_delta_dishwasher_delete**, and automatically removes the forecast after its finish time. If you want the same forecast again, send the select command again.
 
-While a one-shot forecast is active, Predbat preserves its request and expiry timestamps in the stored selector option so the fixed window survives Home Assistant or Predbat restarts.
+When a one-shot forecast is received, Predbat fixes its start time and stores it in the selector option, so the window survives Home Assistant or Predbat restarts and does not move at midnight. The forecast expires at the end of that window.
 An omitted **start_time** means the current Predbat plan slot when the API request is received. Sending an active command again preserves that frozen request time; delete the forecast first if you need a fresh window.
 
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with **target_times**, **total_energy**, **requested_start**, **requested_end**, and **expires_at** attributes.

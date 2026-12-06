@@ -499,7 +499,6 @@ DEBUG_EXCLUDE_LIST = [
     "octopus_url_cache",
     "secrets",
     "status_lock",
-    "additional_load_lock",
     "io_slot_log_gate",
     "battery_rate_grid_samples",
     "battery_rate_grid_cache",
