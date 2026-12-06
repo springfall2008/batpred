@@ -102,8 +102,9 @@ its fragment is fetched from `/api/plugin_page?id=<page_id>`. The same handler
 serves both interfaces and the same fragment rules apply.
 
 - **Query parameters** are passed through to the handler, so
-  `request.query` works the same way in both interfaces. The modern interface
-  also adds its own `id` parameter.
+  `request.query` works the same way in both interfaces, including a `page`
+  parameter of the plugin's own. The modern interface uses `id` to choose the
+  plugin page, so do not use `id` for anything else.
 - **Scripts** in the fragment are run in document order, as on the classic page.
 - **Relative URLs:** `/plugin/<path>` with a single-segment path and
   `/ui/plugin` both sit one level below Predbat's root, so a link such as

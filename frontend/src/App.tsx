@@ -45,7 +45,8 @@ type ApiSource = 'plan' | 'status' | 'powerFlow'
 function App() {
   const themeSettings = useThemeSettings()
   const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  const currentPage = new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
+  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
 
   const API_FAILURE_THRESHOLD = 2
 
