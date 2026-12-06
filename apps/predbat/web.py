@@ -689,6 +689,9 @@ class WebInterface(ComponentBase):
         else:
             return web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
 
+        if re.search(r"<!doctype\\s+html|<html\\b|<head\\b|<body\\b", fragment, re.IGNORECASE):
+            return web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+
         page_html = self.get_header(page["title"])
         page_html += '<main class="plugin-page-content">' + fragment + "</main></body></html>"
         return web.Response(text=page_html, content_type="text/html", charset="utf-8")
