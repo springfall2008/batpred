@@ -19,7 +19,7 @@ every charging day (#6601). The prediction now costs the bypassed car energy at 
 rate, the same rate today_cost() charges it at.
 """
 
-from const import PV_SCENARIO_NOMINAL
+from const import PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10
 from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
 from tests.test_kernel_parity import kernel_available
@@ -29,33 +29,40 @@ CAR_KW = 7.0
 IMPORT_RATE = 10.0
 
 
-def _run_car(my_predbat, reported_as_load, rate, slot_rate=None):
-    """Charge one car for an hour at IMPORT_RATE with no PV, no house load and an empty battery; return the metric (pence).
+def _run_car(my_predbat, reported_as_load, rate, octopus=False, rate_in_slot=None, gone=False):
+    """Charge one car for an hour with no PV, no house load and an empty battery; return the metric (pence).
 
-    `slot_rate` overrides the slot's `average` (and marks it octopus, the only kind in_car_slot returns a
-    rate for), so the car's own rate can differ from the house's import rate.
-    """
+    The house import rate is always IMPORT_RATE (10p). `rate` is the slot's average, and `octopus`
+    makes in_car_slot() report it - only then does car_rate_slot carry the slot's own rate, as it
+    does for an Octopus Intelligent slot. `rate_in_slot` overrides the import rate reset (5p) for
+    the beyond-cap IOG case where the slot, not the house, holds the higher rate."""
     reset_inverter(my_predbat)
-    reset_rates(my_predbat, rate, 5.0)
+    reset_rates(my_predbat, rate_in_slot if rate_in_slot is not None else rate, 5.0)
     my_predbat.prediction_kernel_enable = False
     my_predbat.soc_kw = 0.0
     my_predbat.reserve = 0.0
     now = my_predbat.minutes_now
     my_predbat.num_cars = 1
-    if slot_rate is None:
-        slot = {"start": now, "end": now + 60, "kwh": CAR_KW, "average": rate, "octopus": False}
-    else:
-        slot = {"start": now, "end": now + 60, "kwh": CAR_KW, "average": slot_rate, "octopus": True}
-    my_predbat.car_charging_slots = [[slot]]
+    my_predbat.car_charging_slots = [[{"start": now, "end": now + 60, "kwh": CAR_KW, "average": rate, "octopus": octopus}]]
     my_predbat.car_charging_soc = [0.0]
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_limit_model = None
     my_predbat.car_charging_loss = 1.0
     my_predbat.car_energy_reported_load = reported_as_load
     my_predbat.car_charging_from_battery = True
+    scenario = PV_SCENARIO_NOMINAL
+    if gone:
+        # A dispatch assumed gone: PV10 with io_adjusted set for the slot's hour, as test_kernel_parity's
+        # car_dispatch_gone cases set it up. Set before Prediction is built: it copies io_adjusted
+        # at construction.
+        scenario = PV_SCENARIO_PV10
+        now = my_predbat.minutes_now
+        my_predbat.io_adjusted = {minute: 1 for minute in range(now, now + 60)}
+        my_predbat.rate_max = IMPORT_RATE
+        my_predbat.rate_import_tariff_max = IMPORT_RATE
     zero = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
     my_predbat.prediction = Prediction(my_predbat, zero, zero, zero, zero)
-    result = my_predbat.run_prediction([], [], [], [], PV_SCENARIO_NOMINAL, end_record=my_predbat.forecast_minutes)
+    result = my_predbat.run_prediction([], [], [], [], scenario, end_record=my_predbat.forecast_minutes)
     return result[0]
 
 
@@ -88,24 +95,25 @@ def run_baseline_car_cost_tests(my_predbat):
     else:
         print("  OK: car outside the clamp costed {:.2f}p".format(metric))
 
-    # The car pays the rate of its own slot when that is the dearer side of the max(): a 15p octopus slot
-    # under the house's 10p import bills at 15p - the octopus flag is what makes in_car_slot return the
-    # slot's rate at all, so without it car_rate_slot stays 0 and this case collapses to the import rate
-    metric = _run_car(my_predbat, False, IMPORT_RATE, slot_rate=15.0)
-    if abs(metric - CAR_KW * 15.0) > 0.1:
-        print("  ERROR: car outside the clamp at a 15p slot costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * 15.0))
-        failed += 1
-    else:
-        print("  OK: car outside the clamp at a 15p slot costed {:.2f}p".format(metric))
-
-    # And a slot cheaper than the house's import: the car is billed at the import rate's 10p side of the
-    # max(), matching the on-clamp path (import_rate + car_rate_premium floors at the house's rate)
-    metric = _run_car(my_predbat, False, IMPORT_RATE, slot_rate=5.0)
+    # The car pays the rate of its own slot when the slot is the more expensive side of max(), not
+    # only the house's import rate: an Octopus Intelligent slot at 10p against a 5p import must
+    # cost 70p, i.e. max(5p, 10p) per kWh, not the 5p the house rate alone would give (#6601)
+    metric = _run_car(my_predbat, False, IMPORT_RATE, octopus=True, rate_in_slot=5.0)
     if abs(metric - CAR_KW * IMPORT_RATE) > 0.1:
-        print("  ERROR: car outside the clamp at a 5p slot costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * IMPORT_RATE))
+        print("  ERROR: car outside the clamp in a 10p octopus slot on a 5p import costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * IMPORT_RATE))
         failed += 1
     else:
-        print("  OK: car outside the clamp at a 5p slot costed {:.2f}p".format(metric))
+        print("  OK: car outside the clamp in a 10p octopus slot on a 5p import costed {:.2f}p".format(metric))
+
+    # The dispatch-gone scenario costs the car too: the same car outside the clamp, with the
+    # dispatch gone, must pay the slot's own rate at the max() the gone branch charges - not
+    # go un-costed while its on-clamp counterpart pays max(dispatch_rate, car_rate_slot)
+    metric = _run_car(my_predbat, False, IMPORT_RATE, octopus=True, rate_in_slot=5.0, gone=True)
+    if abs(metric - CAR_KW * IMPORT_RATE) > 0.1:
+        print("  ERROR: car outside the clamp in a gone dispatch costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * IMPORT_RATE))
+        failed += 1
+    else:
+        print("  OK: car outside the clamp in a gone dispatch costed {:.2f}p".format(metric))
 
     if failed:
         print("\n**** baseline_car_cost tests: FAILED ({} failures) ****".format(failed))
