@@ -98,6 +98,11 @@ def test_run_parallel(my_predbat):
         counted = running_line("units", "Unit tests", "11:30:00", 12, 340)
         check("running_line counts the test against the run's total", counted, "**** Running: units - Unit tests (start 11:30:00, test 12 of 340) ****")
         check("running_line leaves the count out when the total is unknown", running_line("units", "Unit tests", "11:30:00", 1, None), "**** Running: units - Unit tests (start 11:30:00) ****")
+        check(
+            "running_line ends with the time so far and the time left when given them",
+            running_line("units", "Unit tests", "11:30:00", 12, 340, "3:05 ~4:10 left"),
+            "**** Running: units - Unit tests (start 11:30:00, test 12 of 340, 3:05 ~4:10 left) ****",
+        )
         check("a counted Running line is still a progress line", is_progress_line(counted), True)
         check("a counted Running line still names its test", RUNNING_LINE.match(counted).group(1), "units")
 
