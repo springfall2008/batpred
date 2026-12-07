@@ -570,8 +570,11 @@ def test_debug_yaml_handling(my_predbat):
         failed = True
     finally:
         my_predbat.components = original_components
-        if os.path.exists("./task6_debug_test.yaml"):
-            os.remove("./task6_debug_test.yaml")
+        # create_entity_list() writes ./predbat_dashboard.yaml into the cwd; every file a test creates
+        # under coverage/ is removed the same way (the module docstring's promise).
+        for path in ("./task6_debug_test.yaml", "./predbat_dashboard.yaml"):
+            if os.path.exists(path):
+                os.remove(path)
     return failed
 
 

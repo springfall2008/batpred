@@ -29,6 +29,7 @@ import os
 import shutil
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aiohttp import web as aiohttp_web
 
@@ -972,30 +973,48 @@ def test_web_chart_dispatch_handlers(my_predbat):
     _MISSING = object()
     prior_values = {key: my_predbat.dashboard_values.get(key, _MISSING) for key in seeded_entities}
 
-    # The PV calibration page reads the solar component's calibration attributes; stub the ones the
-    # chart's status table turns into rows, and shadow the clipping-ceiling method with a plain value.
-    components = getattr(my_predbat, "components", None)
-    solar = components.get_component("solar") if components else None
-    saved_solar = None
-    saved_get_arg = None
+    # The PV calibration page reads the solar component's calibration attributes, but create_predbat()
+    # calls reset(), which leaves components None - so stand in a components object whose
+    # get_component("solar") answers with an object carrying every attribute get_pv_calibration_chart()
+    # reads. Without the stand-in the chart takes its "component is not running" early return and the
+    # whole chart body never runs.
+    had_components = "components" in my_predbat.__dict__
+    saved_components = my_predbat.__dict__["components"] if had_components else None
+    solar_stand_in = SimpleNamespace(
+        pv_calibration_model={
+            "days_used": [1, 2, 3],
+            "down_days": [2],
+            "total": 0.95,
+            "raw_total": 1.06,
+            "spread_day": 0.2,
+            "slot_points": [{"minute": minute, "ratio": 0.9 + minute / 1000.0, "forecast_kwh": 1.5, "actual_kwh": 1.4, "weight": 0.8} for minute in (0, 30, 60, 90)],
+            "raw_adj": {minute: 1.06 for minute in (0, 30, 60, 90)},
+            "adj": {minute: 0.95 for minute in (0, 30, 60, 90)},
+            "day_points": [{"day": day, "ratio": None if day == 2 else 0.95, "forecast_kwh": 12.0, "down": day == 2} for day in (1, 2, 3)],
+        },
+        pv_calibration_evidence={"2026-12-05": {"clipped_minutes": 30}},
+        pv_calibration_settings_used={"half_life": 5, "shrink": 0.9, "shrink_slot": 0.95, "history_days": 30, "scan_days": 7, "overridden": {"shrink"}},
+        pv_calibration_next_scan=now_utc + timedelta(hours=6),
+        pv_calibration_last_success=now_utc - timedelta(hours=1),
+        pv_calibration_last_scan=now_utc - timedelta(hours=2),
+        pv_calibration_scan_status="ok: 3 days",
+        pv_calibration_worst_scaling=0.85,
+        pv_calibration_best_scaling=1.15,
+        pv_clipping_ceiling_kw=lambda: 5.0,
+    )
+    my_predbat.components = SimpleNamespace(get_component=lambda name: solar_stand_in if name == "solar" else None)
+
+    # The calibration switch off is the page's own state row; stub just that arg on the base.
+    saved_get_arg = my_predbat.get_arg
     had_instance_get_arg = "get_arg" in my_predbat.__dict__
-    if solar is not None:
-        saved_solar = (solar.pv_calibration_next_scan, solar.pv_calibration_last_scan, solar.pv_calibration_last_success, solar.pv_calibration_evidence, solar.pv_clipping_ceiling_kw)
-        solar.pv_calibration_next_scan = None
-        solar.pv_calibration_last_scan = None
-        solar.pv_calibration_evidence = {"2026-12-05": {"clipped_minutes": 30}}
-        solar.pv_clipping_ceiling_kw = lambda: 5.0
 
-        # The calibration switch off is the page's own state row; stub just that arg on the base.
-        saved_get_arg = my_predbat.get_arg
+    def _stub_get_arg(arg, default=None, **kwargs):
+        """Answer the calibration-enable arg with False and delegate everything else."""
+        if arg == "metric_pv_calibration_enable":
+            return False
+        return saved_get_arg(arg, default=default, **kwargs)
 
-        def _stub_get_arg(arg, default=None, **kwargs):
-            """Answer the calibration-enable arg with False and delegate everything else."""
-            if arg == "metric_pv_calibration_enable":
-                return False
-            return saved_get_arg(arg, default=default, **kwargs)
-
-        my_predbat.get_arg = _stub_get_arg
+    my_predbat.get_arg = _stub_get_arg
 
     legacy_charts = [
         "Battery",
@@ -1031,6 +1050,17 @@ def test_web_chart_dispatch_handlers(my_predbat):
                 print(f"  ERROR: get_chart({chart!r}) returned no HTML")
                 failed = True
 
+        # Pin the PV calibration stand-in: the status table and the chart sections only render when the
+        # solar component answers, so a regression that re-kills the stand-in fails here, not silently.
+        text = web_iface.get_chart("PVCalibration")
+        if "Solar forecast component is not running" in text:
+            print("  ERROR: the PVCalibration page took the no-solar early return - the components stand-in did not take")
+            failed = True
+        for needle in ("Days stored", "Valid days used", "Half-hour slots", "Clipping ceiling"):
+            if needle not in text:
+                print(f"  ERROR: the PVCalibration page should render {needle!r}")
+                failed = True
+
         # battery_scaling_auto renders its own note under the degradation chart, in both states.
         for scaling_auto in (True, False):
             my_predbat.battery_scaling_auto = scaling_auto
@@ -1064,9 +1094,14 @@ def test_web_chart_dispatch_handlers(my_predbat):
                 my_predbat.dashboard_values[key] = value
         my_predbat.soc_kwh_history = saved_soc_kwh_history
         my_predbat.battery_scaling_auto = saved_scaling_auto
-        if solar is not None:
-            solar.pv_calibration_next_scan, solar.pv_calibration_last_scan, solar.pv_calibration_last_success, solar.pv_calibration_evidence, solar.pv_clipping_ceiling_kw = saved_solar
-        if not had_instance_get_arg:
+        if had_components:
+            my_predbat.__dict__["components"] = saved_components
+        else:
+            my_predbat.__dict__.pop("components", None)
+        # Mirror the capture: put back whatever instance-level get_arg the fixture had, or remove the stub.
+        if had_instance_get_arg:
+            my_predbat.get_arg = saved_get_arg
+        else:
             my_predbat.__dict__.pop("get_arg", None)
 
     if not failed:
@@ -1292,18 +1327,26 @@ def test_web_browse_download_handlers(my_predbat):
                 print(f"  ERROR: downloading {name} should be {content_type}, got {response.status} {response.content_type}")
                 failed = True
 
-        # html_download_file PermissionError branch: an unreadable file under the cwd
+        # html_download_file PermissionError branch: script the open failure rather than making one
+        # real with chmod 0 - as root a chmod-000 file still opens, and on Windows chmod raises
+        # nothing at all (the technique test_chat_tools.py's read_source test rejected for the same reason).
         perm_path = os.path.join(SCRATCH_DIR, "task6_perm.txt")
         with open(perm_path, "w") as f:
             f.write("secret\n")
-        os.chmod(perm_path, 0)
-        try:
+        real_open = open
+        perm_real = os.path.realpath(perm_path)
+
+        def refusing_open(file, mode="r", *args, **kwargs):
+            """Refuse only the read of the permission-test file; everything else passes through."""
+            if os.path.realpath(str(file)) == perm_real:
+                raise PermissionError(13, "Permission denied")
+            return real_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", new=refusing_open):
             response = asyncio.run(web_iface.html_download_file(_FakeRequest(query={"path": ".", "file": "task6_perm.txt"})))
             if response.status != 403:
                 print("  ERROR: downloading an unreadable file should be denied with 403")
                 failed = True
-        finally:
-            os.chmod(perm_path, 0o644)
     finally:
         os.chdir(old_cwd)
 
