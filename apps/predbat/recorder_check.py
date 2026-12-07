@@ -81,7 +81,7 @@ class RecorderCheck:
             self.log("Info: Recorder check: skipped, as Predbat reads history from its own database (db_primary)")
             return
 
-        retry = self.recorder_check_retry
+        retry = list(self.recorder_check_retry)
         self.recorder_check_retry = []
         if retry:
             # A retry asks only about the entities the last check didn't reach, so its warnings aren't repeated
@@ -125,5 +125,8 @@ class RecorderCheck:
             self.recorder_check_retry = unchecked
             self.recorder_check_last = now - timedelta(hours=RECORDER_CHECK_INTERVAL_HOURS - RECORDER_CHECK_RETRY_HOURS)
             self.log("Info: Recorder check: Home Assistant didn't answer in time; {} of {} entities checked, {} left for a check in {} hour".format(checked, len(entities), len(unchecked), RECORDER_CHECK_RETRY_HOURS))
-        elif not not_recorded and not unknown:
+        elif not not_recorded and not unknown and not retry:
+            # Not after a retry, which asked about only some entities and may follow warnings about others
             self.log("Info: Recorder check: all {} entities Predbat reads history from are recorded by Home Assistant".format(len(entities)))
+        elif retry and not not_recorded:
+            self.log("Info: Recorder check: the {} entities left from the last check are recorded by Home Assistant".format(len(entities)))

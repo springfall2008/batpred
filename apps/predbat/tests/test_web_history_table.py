@@ -326,9 +326,13 @@ def run_web_history_table_tests(my_predbat):
     # -------------------------------------------------------------------------
     print("Test: get_history_with_now() stamps the current state at the real time and keeps its attributes")
     web = WebInterface(my_predbat, web_port=5053)
-    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: [[record(utc(10, 0), "on", {"soc": 50})]]
+    wrapper_calls = []
+    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: wrapper_calls.append(recorder_check) or [[record(utc(10, 0), "on", {"soc": 50})]]
     web.get_state_wrapper = lambda entity_id=None, attribute=None, raw=False: {"state": "off", "attributes": {"soc": 70}} if raw else ("off" if attribute is None else 70)
     history = asyncio.run(web.get_history_with_now("sensor.x", 1))
+    if wrapper_calls != [False]:
+        print(f"  ERROR: the entity page's history read should pass recorder_check=False (#6288), got {wrapper_calls}")
+        failed += 1
     latest = history[0][-1]
     if latest.get("state") != "off" or latest.get("attributes", {}).get("soc") != 70:
         print(f"  ERROR: expected the appended record to carry state 'off' and soc 70, got {latest}")

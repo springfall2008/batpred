@@ -272,7 +272,7 @@ def _make_history_stub(calls, records):
 
     def _stub(entity_id, days=30, required=True, tracked=True, recorder_check=True):
         """Record this call's arguments and return the fixed records."""
-        calls.append({"entity_id": entity_id, "days": days, "required": required, "tracked": tracked})
+        calls.append({"entity_id": entity_id, "days": days, "required": required, "tracked": tracked, "recorder_check": recorder_check})
         return [records]
 
     return _stub
@@ -474,6 +474,9 @@ def test_get_entity_history_numeric(my_predbat):
                 failed = True
         if not calls or calls[0]["tracked"] is not False:
             print("ERROR: expected get_history_wrapper to be called with tracked=False (an ad hoc lookup, not one of Predbat's own tracked series), got {}".format(calls))
+            failed = True
+        if not calls or calls[0]["recorder_check"] is not False:
+            print("ERROR: expected get_history_wrapper to be called with recorder_check=False (an entity the agent asked about, not one Predbat depends on - #6288), got {}".format(calls))
             failed = True
     finally:
         _restore_history_wrapper(my_predbat)

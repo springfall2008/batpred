@@ -155,6 +155,9 @@ def test_recorder_check_no_answer(my_predbat):
     if ha.recorder_calls[2:] != ["sensor.b", "sensor.c"] or warned(logs):
         print("ERROR: expected only the unreached sensor.b and sensor.c asked after an hour, with no repeat warning, got calls {} logs {}".format(ha.recorder_calls, logs))
         failed += 1
+    if any("all 2 entities" in line for line in logs) or not any("the 2 entities left from the last check are recorded" in line for line in logs):
+        print("ERROR: a retry should report only on the entities it asked about, not claim all are recorded, got {}".format(logs))
+        failed += 1
     my_predbat.recorder_check(now + timedelta(hours=25, minutes=2))
     if ha.recorder_calls[4:] != ["sensor.a", "sensor.b", "sensor.c"]:
         print("ERROR: expected the next daily check to ask about all three again, got {}".format(ha.recorder_calls))

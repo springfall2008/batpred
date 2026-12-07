@@ -755,7 +755,9 @@ class HAInterface(ComponentBase):
         with self.ws_pending_lock:
             self.ws_command_queue.append((WS_REQUEST, None, dict(frame), False, event, result_holder))
         self.ws_sync_event.set()
-        event.wait(timeout=timeout)
+        if not event.wait(timeout=timeout):
+            # Not answered in time; socketLoop may still be filling result_holder, so it isn't read
+            return None
         if result_holder.get("error") or result_holder.get("success") is None:
             return None
         return {"success": result_holder["success"], "result": result_holder.get("response"), "error": result_holder.get("ha_error")}
@@ -944,6 +946,8 @@ class HAInterface(ComponentBase):
                                             if raw_request:
                                                 # ws_request()'s caller reports its own failures (e.g. a command an older Home Assistant doesn't know)
                                                 self.update_success_timestamp()
+                                                if success:
+                                                    error_count = 0  # Reset error count on successful result
                                             elif not success:
                                                 self.log("Warn: Web Socket result failed {}".format(data))
                                                 error_count += 1
