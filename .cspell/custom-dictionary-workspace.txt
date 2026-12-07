@@ -320,6 +320,7 @@ getaffinity
 getall
 getattr
 getframe
+getitem
 getmembers
 getpid
 getrusage
@@ -703,6 +704,7 @@ remotecontrol
 renderable
 replayer
 repr
+representer
 resetmidnight
 resultid
 resultmid
