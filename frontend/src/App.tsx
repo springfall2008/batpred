@@ -12,7 +12,7 @@ import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
-import { navigatePlanPage } from './utils/uiNavigation'
+import { navigatePlanPage, resolvePage } from './utils/uiNavigation'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
 const ChartsPage = lazy(() => import('./pages/ChartsPage'))
@@ -51,9 +51,7 @@ function App() {
     window.addEventListener('popstate', update)
     return () => window.removeEventListener('popstate', update)
   }, [])
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const currentPage = resolvePage(window.location.pathname, window.location.search)
 
   const API_FAILURE_THRESHOLD = 2
 

@@ -127,8 +127,7 @@ test('a plugin page keeps its own ?page= parameter: the /ui/plugin path decides 
     const source = fs.readFileSync(new URL(file, import.meta.url), 'utf8')
     const expression = source.match(/const currentPage = (.+)/)[1]
     const resolve = (pathname, search) => vm.runInNewContext(expression, {
-      URLSearchParams, window: { location: { search } },
-      pathPage: pathname.replace(/\/+$/, '').split('/').pop(),
+      resolvePage: load('../src/utils/uiNavigation.ts').resolvePage, window: { location: { pathname, search } },
     })
     assert.equal(resolve('/ui/plugin', '?id=example_page&page=2'), 'plugin', file)
     // Predbat's own ?page= routing is unchanged elsewhere.
