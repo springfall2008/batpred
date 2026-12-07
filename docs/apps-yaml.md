@@ -2434,6 +2434,16 @@ The declination is the angle of the panels from horizontal (e.g. 35 for a typica
 For the UK you can use a postcode instead of latitude/longitude.
 The optional `efficiency` (default 1.0) is the panel efficiency as a fraction where 1.0 = 100% (no losses), e.g. 0.95 for 5% losses from wiring and soiling. This uses the same convention as Forecast.solar.
 The optional `open_meteo_forecast_max_age` sets the number of hours between refreshing the cached API data (default 4.0 hours).
+The optional `models` (per array) picks which [Open-Meteo weather models](https://open-meteo.com/en/docs) are used, as a list or a comma-separated string.
+When it is not set, Open-Meteo chooses its `best_match` model for your location. If you list several models, Predbat requests them all and uses their hour-by-hour average;
+a model with no value for an hour (each model has its own forecast horizon) is left out of that hour's average.
+
+Things to know when listing models:
+
+- Models have different horizons (for example the HARMONIE-based KNMI/DMI models reach about 2.5 days and the UKMO UK 2 km model less, while IFS reaches 15 days). Beyond the shortest horizon the average is taken over fewer models, so the smoothing from averaging fades with lead time rather than degrading gracefully. Treat day 3 and later as less averaged than day 1.
+- `models` only changes the central (P50) estimate. The P10/P90 band still comes from the separate `icon_seamless` ensemble request and does not follow this list.
+- Open-Meteo returns temperature and wind speed per model as well, and Predbat averages those the same way, so the panel temperature derating still sees the models' temperature and wind.
+- Each distinct `models` list is a separate request and cache entry, so changing the list triggers a fresh download.
 
 ```yaml
   open_meteo_forecast:
@@ -2468,6 +2478,17 @@ For a house with two differently oriented roof aspects, add a second entry to th
       kwp: 2.73
       declination: 45
       azimuth: 45
+```
+
+To average several weather models:
+
+```yaml
+  open_meteo_forecast:
+    - postcode: SW1A 2AB
+      kwp: 3.5
+      declination: 35
+      azimuth: 180
+      models: ecmwf_ifs025,ecmwf_aifs025_single,icon_seamless,ukmo_seamless,gfs_seamless
 ```
 
 Note you can omit any of these settings for a default value. They do not have to be exact if you use Predbat auto calibration for PV to improve the data quality.
