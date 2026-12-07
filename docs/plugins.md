@@ -109,7 +109,7 @@ serves both interfaces and the same fragment rules apply.
 - **API URLs:** Predbat provides `window.predbat` before the fragment's scripts
   run. Use `fetch(predbat.api("example_page"))` (or
   `fetch(predbat.api("example_page?period=week"))`) for API requests. The helper
-  includes the Home Assistant ingress prefix where one is in use. Do not use
+  includes the Home Assistant ingress or standard forwarded prefix where one is in use. Do not use
   `./api/...`, `../api/...`, or hard-code `/api/...`: those forms either resolve
   relative to the current shell or bypass the ingress prefix.
 - **Page-local navigation:** relative links such as `?page=2` and fragment links
