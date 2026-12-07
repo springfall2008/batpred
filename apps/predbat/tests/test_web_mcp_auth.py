@@ -860,7 +860,16 @@ def test_mcp_authorization_code_cleanup_removes_used_code(my_predbat):
 
     verifier = "a-pkce-code-verifier-that-is-long-enough-for-the-test-0123456789"
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    server.authorization_codes["cleanup-code"] = {"client_id": "connector", "redirect_uri": "https://example.com/cb", "code_challenge": challenge, "code_challenge_method": "S256", "state": "", "scope": "", "expires": datetime.now(timezone.utc) + timedelta(minutes=5), "used": False}
+    server.authorization_codes["cleanup-code"] = {
+        "client_id": "connector",
+        "redirect_uri": "https://example.com/cb",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "",
+        "scope": "",
+        "expires": datetime.now(timezone.utc) + timedelta(minutes=5),
+        "used": False,
+    }
 
     real_sleep = asyncio.sleep
 

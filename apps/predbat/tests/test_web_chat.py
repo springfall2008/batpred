@@ -4909,11 +4909,11 @@ def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
         web_chat.APPS_YAML_PATH = _apps_yaml_fixture("pred_bat:\n  battery_size: 9.5\n")
         status, body = _save_providers(inline_page, [good])
         if status != 200:
-            print("ERROR: saving into a chatless apps.yaml answered {} {}".format(status, body))
+            print("ERROR: saving into an apps.yaml with no chat block answered {} {}".format(status, body))
             failed = True
         written = open(web_chat.APPS_YAML_PATH).read()
         if "chat:" not in written or "openrouter" not in written:
-            print("ERROR: the chat block was not created in a chatless apps.yaml:\n{}".format(written))
+            print("ERROR: the chat block was not created in the no-chat apps.yaml:\n{}".format(written))
             failed = True
 
         if not failed:
