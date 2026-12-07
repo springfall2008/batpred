@@ -338,6 +338,8 @@ def _test_predbat_update(my_predbat):
             failed |= _check(len(sessions) == 1 and sessions[0]["joined"], "expected one upcoming session, got {}".format(sessions))
             item = my_predbat.ha_interface.dummy_items.get(my_predbat.prefix + ".saving_session_baseline")
             failed |= _check(item is not None and item.get("state") is not None, "baseline sensor not published with a state: {}".format(item))
+            published = (item or {}).get("sessions") or []
+            failed |= _check(len(published) == 1 and "baseline_kwh" in published[0] and "baseline" not in published[0], "published sessions should carry baseline_kwh, got {}".format(published))
             if sessions and sessions[0]["baseline"] is not None:
                 failed |= _check(all(abs(value + 1.5) < 0.01 for value in sessions[0]["baseline"]), "baseline should be -1.5 per half hour, got {}".format(sessions[0]["baseline"]))
             elif store.history_days() >= 7:

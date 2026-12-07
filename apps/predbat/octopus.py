@@ -93,6 +93,8 @@ _ATTRIBUTE_UNSET = object()
 # that second plan changes beyond what Compare already puts back. A switch between planning with and without the
 # sessions priced in needs metric_min_improvement_plan in its favour, the margin any new plan must beat the old by
 SAVING_PLAN_REEVALUATE_MINUTES = 30
+# Attribute names the sessions on predbat.saving_session_baseline are published under, where they differ from the in-memory ones
+SAVING_SESSION_PUBLISHED_NAMES = {"baseline": "baseline_kwh", "predicted_net": "predicted_net_kwh"}
 SAVING_PLAN_EXTRA_STATE = (
     "rate_import",
     "rate_export",
@@ -6643,7 +6645,8 @@ class Octopus:
                 "icon": "mdi:transmission-tower-export",
                 "history_days": self.saving_baseline.history_days() if self.saving_baseline else 0,
                 "next_expected_reward_pence": next_reward,
-                "sessions": sessions,
+                # Published with their units in the names; the in-memory sessions keep the short ones
+                "sessions": [{SAVING_SESSION_PUBLISHED_NAMES.get(key, key): value for key, value in session.items()} for session in sessions],
                 # Only meaningful once choose_saving_session_plan() has compared the two plans; otherwise unset
                 "plan_with_session": None if self.saving_plan_comparison is None else not self.saving_plan_unpriced,
                 "plan_comparison": self.saving_plan_comparison,
