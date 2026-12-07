@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url)
 const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
 
-function render(states, fetch) {
+function render(states, fetch, props = {}) {
   let index = 0
   const updates = []
   let effect
@@ -22,7 +22,7 @@ function render(states, fetch) {
     if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
     return { __esModule: true, default: () => null }
   } })
-  const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {} })
+  const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
   return { tree, effect, updates }
 }
 
@@ -46,8 +46,27 @@ test('history picker shows dated buttons and events, with yesterday selected', (
   assert.equal(buttons.length, 3)
   assert.equal(buttons[0].props.children[0], new Date('2026-12-03T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
   assert.match(buttons[1].props.children[1].props.title, /Free electricity/)
-  assert.equal(buttons[2].props.children, 'Yesterday + today')
+  assert.equal(buttons[2].props.children[0], 'Yesterday + today')
   assert.equal(buttons[2].props['aria-pressed'], true)
+})
+
+test('yesterday events mark the default history button', () => {
+  const { tree } = render(['yesterday'], () => { throw new Error('unexpected fetch') }, { yesterday: { rows: [], history_events: ['Saving session'] } })
+  const picker = find(tree, (node) => node.props?.['aria-label'] === 'History day')
+  const button = picker.props.children.flat().at(-1)
+  assert.match(button.props.children[1].props.title, /Saving session/)
+})
+
+test('a removed history day falls back to yesterday and clears its stale plan', () => {
+  const stalePlan = { rows: [], id: 'stale' }
+  const page = render(['yesterday', '2026-12-03', { day: '2026-12-03', plan: stalePlan }, 'error'], () => { throw new Error('unexpected fetch') }, { historyDays: ['2026-12-05'] })
+  const picker = find(page.tree, (node) => node.props?.['aria-label'] === 'History day')
+  assert.equal(picker.props.children.flat().at(-1).props['aria-pressed'], true)
+  assert.equal(find(page.tree, (node) => node.props?.plan?.id === 'stale'), null)
+  page.effect()
+  assert.equal(page.updates[1], 'yesterday')
+  assert.equal(page.updates[2], null)
+  assert.equal(page.updates[3], null)
 })
 
 test('selecting a history day loads its plan and handles failures', async () => {

@@ -79,6 +79,7 @@ export type Plan = {
   car_charging_from_battery: boolean
   car_energy_reported_load: boolean
   description?: string[]
+  history_events?: string[]
   totals?: {
     total_cost: number
     pv_forecast: number

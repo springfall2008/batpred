@@ -56,8 +56,15 @@ export default function PlanPage({
   const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
   const [retry, setRetry] = useState(0)
+  const historyDayAvailable = historyDay === 'yesterday' || historyDays.includes(historyDay)
 
   useEffect(() => {
+    if (!historyDayAvailable) {
+      setHistoryDay('yesterday')
+      setOlderPlan(null)
+      setHistoryStatus(null)
+      return
+    }
     if (view !== 'yesterday' || historyDay === 'yesterday') return
     const controller = new AbortController()
     fetch(`../api/plan_history?date=${encodeURIComponent(historyDay)}`, { signal: controller.signal })
@@ -68,9 +75,9 @@ export default function PlanPage({
       .then((data) => { if (!controller.signal.aborted) { setOlderPlan({ day: historyDay, plan: data }); setHistoryStatus(null) } })
       .catch(() => { if (!controller.signal.aborted) setHistoryStatus('error') })
     return () => controller.abort()
-  }, [view, historyDay, retry])
+  }, [view, historyDay, retry, historyDayAvailable])
 
-  const selectedPlan = view === 'yesterday' && historyDay !== 'yesterday'
+  const selectedPlan = view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday'
     ? olderPlan?.day === historyDay ? olderPlan.plan : null : selectPlanView(view, plan, yesterday, baseline)
   const historical = view !== 'plan'
   const showPlanDebug = shouldShowPlanDebug(view, plan, debugEnabled)
@@ -100,7 +107,7 @@ export default function PlanPage({
             key={value}
             onClick={() => {
               setView(value)
-              if (value === 'yesterday' && historyDay !== 'yesterday' && view !== value) setHistoryStatus('loading')
+              if (value === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday' && view !== value) setHistoryStatus('loading')
             }}
           >
             {label}
@@ -117,12 +124,15 @@ export default function PlanPage({
               {historyDayEvents[day]?.length > 0 && <span className="plan-history-event" title={`${historyDayEvents[day].join(', ')} on this day: the bill may not show it the way Predbat priced it`} aria-label={`Events: ${historyDayEvents[day].join(', ')}`}> ●</span>}
             </button>
           ))}
-          <button type="button" className={historyDay === 'yesterday' ? 'is-active' : ''} aria-pressed={historyDay === 'yesterday'}
-            onClick={() => { setHistoryDay('yesterday'); setHistoryStatus(null) }}>Yesterday + today</button>
+          <button type="button" className={!historyDayAvailable || historyDay === 'yesterday' ? 'is-active' : ''} aria-pressed={!historyDayAvailable || historyDay === 'yesterday'}
+            onClick={() => { setHistoryDay('yesterday'); setHistoryStatus(null) }}>
+            Yesterday + today
+            {yesterday?.history_events?.length ? <span className="plan-history-event" title={`${yesterday.history_events.join(', ')} on this day: the bill may not show it the way Predbat priced it`} aria-label={`Events: ${yesterday.history_events.join(', ')}`}> ●</span> : null}
+          </button>
         </div>
       )}
 
-      {view === 'yesterday' && historyDay !== 'yesterday' && historyStatus ? (
+      {view === 'yesterday' && historyDayAvailable && historyDay !== 'yesterday' && historyStatus ? (
         <section className="plan-view-empty" role="status">
           <p>{historyStatus === 'loading' ? 'Loading history…' : 'Unable to load this day’s history. Select another day or try again.'}</p>
           {historyStatus === 'error' && <button type="button" onClick={() => { setHistoryStatus('loading'); setRetry((value) => value + 1) }}>Try again</button>}
