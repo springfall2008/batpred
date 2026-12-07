@@ -23,7 +23,7 @@ def make_web():
     return web
 
 
-def test_plugin_api_endpoints_are_available_to_the_modern_ui():
+def test_plugin_endpoints_are_registered_once_at_the_canonical_route():
     web = make_web()
 
     async def handler(request):
@@ -48,24 +48,50 @@ def test_plugin_api_endpoints_are_available_to_the_modern_ui():
 
     assert [(method, path) for method, path, _ in app.router.routes] == [
         ("GET", "/api/tariff_savings"),
-        ("GET", "/ui/api/tariff_savings"),
         ("POST", "/api/example/run"),
-        ("POST", "/ui/api/example/run"),
         ("GET", "/metrics"),
     ]
     assert all(route_handler is handler for _, _, route_handler in app.router.routes)
 
 
-def test_modern_ui_api_alias_keeps_canonical_auth_rules():
+def test_auth_rules_only_apply_to_the_canonical_api_route():
     web = make_web()
-
-    protected = type("Request", (), {"path": "/ui/api/apps_yaml", "method": "GET"})()
-    exempt = type("Request", (), {"path": "/ui/api/login", "method": "GET"})()
-    write = type("Request", (), {"path": "/ui/api/tariff_savings", "method": "POST"})()
-
+    protected = type("Request", (), {"path": "/api/apps_yaml", "method": "GET"})()
+    exempt = type("Request", (), {"path": "/api/login", "method": "GET"})()
+    write = type("Request", (), {"path": "/api/tariff_savings", "method": "POST"})()
     assert web.web_auth_required(protected) is True
     assert web.web_auth_required(exempt) is False
     assert web.web_auth_required(write) is True
+
+
+def test_classic_plugin_page_bootstraps_ingress_aware_api_helper_without_base_tag():
+    web = make_web()
+
+    async def page_handler(request):
+        return "<section>content</section>"
+
+    web.web_root_from_request = lambda request: "/api/hassio_ingress/abc123/"
+    web.get_header = lambda title, web_root=None: (
+        '<!doctype html><html><head></head><body><a href="' + web_root + 'plan">'
+        '<img src="' + web_root + 'images/logo.svg"><a href="?page=2">'
+    )
+    page = {"title": "Example", "path": "/plugin/example", "handler": page_handler}
+    request = type("Request", (), {"headers": {}})()
+    response = asyncio.run(web.html_plugin_page(request, page))
+    assert response.status == 200
+    assert 'window.predbat={base:"/api/hassio_ingress/abc123/",api:function(route)' in response.text
+    assert '<base ' not in response.text
+    assert 'href="/api/hassio_ingress/abc123/plan"' in response.text
+    assert 'src="/api/hassio_ingress/abc123/images/logo.svg"' in response.text
+    assert 'href="?page=2"' in response.text
+
+
+def test_web_root_from_request_handles_ingress_and_direct_access():
+    web = make_web()
+    request = type("Request", (), {"headers": {"X-Ingress-Path": "/api/hassio_ingress/token"}})()
+    assert web.web_root_from_request(request) == "/api/hassio_ingress/token/"
+    request.headers = {}
+    assert web.web_root_from_request(request) == "/"
 
 
 def test_register_plugin_page_stores_namespaced_fragment_handler():
