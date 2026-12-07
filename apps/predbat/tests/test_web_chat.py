@@ -18,6 +18,8 @@ import inspect
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -67,6 +69,7 @@ class _StubSelectionStore:
 def _make_web(my_predbat, agent=None):
     """Build a WebInterface bound to my_predbat without standing up the aiohttp app."""
     interface = WebInterface.__new__(WebInterface)
+    interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     interface.base = my_predbat
     interface.log = my_predbat.log
     interface.prefix = my_predbat.prefix
@@ -77,6 +80,11 @@ def _make_web(my_predbat, agent=None):
     interface.default_page = "./dash"
     interface.chat_page = WebChat(interface)
     interface.chat_page.agent_override = agent
+    if hasattr(agent, "__dict__"):
+        # Stands in for the component's first run(), which loads the conversation index; until
+        # then the conversation routes answer 503 (see test_unknown_conversation_waits_for_the_index_to_load).
+        # A bare object() sentinel has no attributes to set and never reaches those routes.
+        agent.index_loaded = True
     return interface
 
 
@@ -3659,6 +3667,7 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
         """An agent on one provider, holding a conversation whose model was chosen on another."""
 
         active = None
+        index_loaded = True
         active_provider = "ollama"
         system_context = ""
 
@@ -4247,6 +4256,192 @@ def test_own_message_is_shown_without_waiting_for_the_server_echo(my_predbat):
     return failed
 
 
+def test_unknown_conversation_waits_for_the_index_to_load(my_predbat):
+    """Before the conversation index has loaded, a conversation the store cannot find is 503, not 404.
+
+    The web server is up (phase 0) before the chat component's first run() loads the index, so a
+    page opened during boot would otherwise be told its saved conversation is unknown - and the page
+    forgets an unknown conversation. 503 is the answer the page keeps the id on and retries later.
+    """
+    failed = False
+    print("**** Testing chat routes answer 503, not 404, until the conversation index has loaded ****")
+
+    class BootingAgent:
+        """An agent whose store has nothing in it yet because load_index() has not run."""
+
+        index_loaded = False
+        active = None
+
+        def submit_turn(self, conversation, message):
+            """Fail the test - nothing should reach the agent for an unchecked conversation."""
+            raise AssertionError("submit_turn ran for a conversation the store does not know")
+
+        class store:
+            """A store with an empty index."""
+
+            @staticmethod
+            def get_meta(cid):
+                """Know nothing, as an unloaded index does."""
+                return None
+
+    agent = BootingAgent()
+    page = _make_web(my_predbat, agent=agent).chat_page
+    agent.index_loaded = False
+
+    calls = {
+        "history": lambda: page.html_chat_history(FakeRequest(query={"conversation": "aaaabbbbccccdddd"})),
+        "send": lambda: page.html_chat_send(FakeRequest(body={"conversation": "aaaabbbbccccdddd", "message": "hello"})),
+    }
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 503:
+            print("ERROR: {} before the index loaded returned {}, expected 503: {}".format(name, response.status, response.text))
+            failed = True
+
+    agent.index_loaded = True
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 404 or "Unknown conversation" not in response.text:
+            print("ERROR: {} after the index loaded returned {} {}, expected 404 Unknown conversation".format(name, response.status, response.text))
+            failed = True
+    return failed
+
+
+def _extract_function_source(script, name):
+    """Return a top-level JS function's full source, signature included, or None if it is absent."""
+    match = re.search(r"function\s+{}\s*\(".format(re.escape(name)), script)
+    body = _extract_function_body(script, name)
+    if not match or body is None:
+        return None
+    end = script.index(body, match.start()) + len(body) + 1
+    return script[match.start() : end]
+
+
+STALE_CONVERSATION_HARNESS = r"""
+var store = {};
+var localStorage = {
+    getItem: function (key) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null; },
+    setItem: function (key, value) { store[key] = String(value); },
+    removeItem: function (key) { delete store[key]; }
+};
+var state = { conversation: null, source: null, cursor: 0 };
+var pendingUserBubble = null;
+var transcript = { innerHTML: '' };
+var created = [];
+var removed = 0;
+var responses = [];
+function byId() { return transcript; }
+function clearThinkingBubble() {}
+function updateChatTitle() {}
+function updateSystemContextToggle() {}
+function refreshConversations() {}
+function setBusy() {}
+function createAndSend(text) { created.push(text); }
+function fetch() {
+    var next = responses.shift();
+    return Promise.resolve({ ok: next.status < 400, status: next.status, json: function () { return Promise.resolve(next.body); } });
+}
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 20); }); }
+function open(id) { state.conversation = id; store.predbatChatConversation = id; transcript.innerHTML = 'old transcript'; }
+function bubble() { pendingUserBubble = { remove: function () { removed += 1; } }; }
+%FUNCTIONS%
+(async function () {
+    var out = {};
+
+    open('stale');
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    await loadConversationData('stale').catch(function () {});
+    out.history_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), transcript: transcript.innerHTML };
+
+    open('kept');
+    responses = [{ status: 404, body: { error: 'Chat is not configured' } }];
+    await loadConversationData('kept').catch(function () {});
+    out.history_not_configured = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation') };
+
+    open('gone');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('gone', 'hello');
+    await settle();
+    out.send_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), created: created, removed: removed };
+
+    open('left');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('left', 'moved on');
+    state.conversation = 'other';
+    await settle();
+    out.send_unknown_after_switch = { conversation: state.conversation, created: created, removed: removed };
+
+    open('fresh');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('fresh', 'again', true);
+    await settle();
+    out.send_unknown_fresh = { created: created, removed: removed };
+
+    console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat):
+    """A conversation the server does not know is forgotten, and a message sent to it starts a new one.
+
+    The page remembers the open conversation in localStorage. Once the server stops knowing that id
+    (pruned, expired, deleted from another browser, or a fresh install on the same address) the
+    history fetch 404s and the page used to keep the id anyway, so every send 404'd too and the
+    message bubble it had drawn was silently taken back down: type, flash, nothing.
+    """
+    failed = False
+    print("**** Testing the chat page forgets a conversation the server no longer knows ****")
+    script = web_chat.get_chat_script()
+
+    names = ["isUnknownConversation", "forgetConversation", "loadConversationData", "doSend"]
+    sources = {name: _extract_function_source(script, name) for name in names}
+    for name, source in sources.items():
+        if source is None:
+            print("ERROR: the chat script has no {} function".format(name))
+            failed = True
+    if failed:
+        return True
+    required_calls = {"loadConversationData": ["isUnknownConversation(", "forgetConversation("], "doSend": ["isUnknownConversation(", "forgetConversation(", "createAndSend("]}
+    for name, calls in required_calls.items():
+        for call in calls:
+            if call not in sources[name]:
+                print("ERROR: {} does not call {} - an unknown conversation would be kept and sent to again".format(name, call.rstrip("(")))
+                failed = True
+    create_and_send = _extract_function_source(script, "createAndSend") or ""
+    if "doSend(payload.id, text, true)" not in create_and_send:
+        print("ERROR: createAndSend must mark its send as fresh so an unknown reply cannot loop into another create")
+        failed = True
+
+    node = shutil.which("node")
+    if not node:
+        print("node not installed: skipping execution of the stale conversation handling")
+        return failed
+
+    program = STALE_CONVERSATION_HARNESS.replace("%FUNCTIONS%", "\n".join(sources[name] for name in names))
+    result = subprocess.run([node, "-e", program], capture_output=True, encoding="utf-8", timeout=30, check=False)
+    if result.returncode != 0:
+        print("ERROR: node failed: {}".format(result.stderr))
+        return True
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+
+    expected = {
+        "history_unknown": {"conversation": None, "stored": None, "transcript": ""},
+        "history_not_configured": {"conversation": "kept", "stored": "kept"},
+        "send_unknown": {"conversation": None, "stored": None, "created": ["hello"], "removed": 1},
+        "send_unknown_after_switch": {"conversation": "other", "created": [], "removed": 1},
+        "send_unknown_fresh": {"created": [], "removed": 1},
+    }
+    for case, want in expected.items():
+        if out.get(case) != want:
+            print("ERROR: {}: expected {} got {}".format(case, want, out.get(case)))
+            failed = True
+    return failed
+
+
 def run_web_chat_tests(my_predbat):
     """Run every Chat tab web layer test, returning True if any of them failed."""
     failed = False
@@ -4325,4 +4520,6 @@ def run_web_chat_tests(my_predbat):
     failed |= test_save_button_is_ghosted_until_something_changes(my_predbat)
     failed |= test_provider_selector_sits_in_the_footer_beside_the_model_picker(my_predbat)
     failed |= test_nothing_is_revealed_by_clearing_an_inline_display(my_predbat)
+    failed |= test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat)
+    failed |= test_unknown_conversation_waits_for_the_index_to_load(my_predbat)
     return failed

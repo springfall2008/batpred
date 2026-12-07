@@ -158,7 +158,7 @@ SCENARIO_STATE_ATTRS = [
     "iboost_plan",
     "end_record",
     "car_planned_by_predbat",
-    "car_force_holdable",
+    "car_charging_guest",
     "car_force_hold_until",
     "rate_import_saving_minutes",
     "rate_max_base",
@@ -169,6 +169,8 @@ SCENARIO_STATE_ATTRS = [
 # The switch that lets an export cancel a car slot - a config item rather than an attribute, so it is
 # saved and restored on its own by run_kernel_parity_tests
 CAR_CANCEL_SWITCH = "car_charging_cancel_for_export"
+# The export rate a slot must reach to be cancellable, and the buy-back price when above 0
+CAR_CANCEL_EXPORT_RATE = "car_charging_cancel_export_rate"
 
 
 def snapshot_scenario_state(my_predbat):
@@ -386,6 +388,11 @@ def set_car_cancel_switch(my_predbat, value):
     my_predbat.expose_config(CAR_CANCEL_SWITCH, value, force=True)
 
 
+def set_car_cancel_export_rate(my_predbat, value):
+    """Set the car slot cancellation export rate threshold the way the UI does"""
+    my_predbat.expose_config(CAR_CANCEL_EXPORT_RATE, value, force=True)
+
+
 def apply_random_car_cancel(my_predbat, rng):
     """With probability 0.3 when there are cars, let exports cancel car slots in this scenario.
 
@@ -396,17 +403,17 @@ def apply_random_car_cancel(my_predbat, rng):
     """
     enable = my_predbat.num_cars > 0 and rng.random() < 0.3
     set_car_cancel_switch(my_predbat, enable)
+    set_car_cancel_export_rate(my_predbat, 0.0)
+    my_predbat.car_charging_guest = {}
     if not enable:
         return None, None
 
     minutes_now = my_predbat.minutes_now
     num_cars = my_predbat.num_cars
     my_predbat.car_planned_by_predbat = {car_n for car_n in range(num_cars) if rng.random() < 0.7}
-    my_predbat.car_force_holdable = {}
     my_predbat.car_force_hold_until = {}
     if rng.random() < 0.3:
         held = rng.randrange(num_cars)
-        my_predbat.car_force_holdable = {held: "Fake"}
         my_predbat.car_force_hold_until = {held: my_predbat.midnight_utc + timedelta(minutes=minutes_now + rng.randrange(5, 8 * 60, 5))}
 
     my_predbat.rate_max_base = rng.choice([my_predbat.rate_max, round(rng.uniform(20, 60), 2)])
@@ -437,6 +444,11 @@ def apply_random_car_cancel(my_predbat, rng):
 
     # A charge rate per car, so the buy-back floor sometimes lifts a cancelled slot's energy and sometimes does not
     my_predbat.car_charging_rate = [rng.choice([3.6, 7.4, 22.0]) for _ in range(num_cars)]
+    # Sometimes an export rate threshold, which drops slots below it and sets the buy-back price. Drawn last, so the
+    # draws above stay as they were for every seed
+    set_car_cancel_export_rate(my_predbat, rng.choice([0.0, 0.0, round(rng.uniform(5, 40), 1)]))
+    # Every car is cancellable but a guest's, so sometimes one car is a guest's. Drawn last, as the threshold is
+    my_predbat.car_charging_guest = {rng.randrange(num_cars): "Fake"} if rng.random() < 0.3 else {}
 
     car_slots_model = my_predbat.car_charging_slots_model()
     return car_slots_model, build_car_cancel_table(my_predbat, car_slots_model, my_predbat.car_cancel_slots())
@@ -1036,7 +1048,7 @@ def car_cancel_edge_cases(my_predbat):
         "car_charging_from_battery": False,
         "car_charging_now_slots": [[], [], [], []],
         "car_planned_by_predbat": {0},
-        "car_force_holdable": {},
+        "car_charging_guest": {},
         "car_force_hold_until": {},
         "rate_import_saving_minutes": set(),
         "rate_max_base": 30.0,
@@ -1080,7 +1092,6 @@ def car_cancel_edge_cases(my_predbat):
     forced = dict(
         base,
         car_planned_by_predbat=set(),
-        car_force_holdable={0: "Fake"},
         car_force_hold_until={0: my_predbat.midnight_utc + timedelta(minutes=1200)},
         car_charging_slots=[[car(1080, 1140, 7.0), car(1260, 1320, 7.0)], [], [], []],
         **dispatches([(1080, 1140), (1260, 1320)]),
@@ -1129,6 +1140,7 @@ def run_car_cancel_edge_case_tests(my_predbat):
         for key, value in overrides.items():
             setattr(my_predbat, key, copy.deepcopy(value))
         set_car_cancel_switch(my_predbat, True)
+        set_car_cancel_export_rate(my_predbat, 0.0)
         car_slots_model = my_predbat.car_charging_slots_model()
         car_cancel = build_car_cancel_table(my_predbat, car_slots_model, my_predbat.car_cancel_slots())
         if car_cancel is None:
@@ -1164,6 +1176,7 @@ def run_car_cancel_edge_case_tests(my_predbat):
                 print("ERROR: Scenario {} cancels nothing: metric_keep {} with the table and without".format(case, results[0][8]))
                 failed = True
     set_car_cancel_switch(my_predbat, False)
+    set_car_cancel_export_rate(my_predbat, 0.0)
     my_predbat.io_adjusted = {}
     my_predbat.io_confirmed_credit = {}
     return failed
@@ -1276,6 +1289,7 @@ def run_random_sweep_tests(my_predbat, count=150):
         )
     )
     set_car_cancel_switch(my_predbat, False)
+    set_car_cancel_export_rate(my_predbat, 0.0)
     if not failed and count >= 100 and cancel_count < 5:
         print("ERROR: Random sweep only cancelled car slots in {} seeds - the draw no longer reaches the cancel table".format(cancel_count))
         failed = True
@@ -2426,6 +2440,7 @@ def run_kernel_parity_tests(my_predbat):
 
     state = snapshot_scenario_state(my_predbat)
     saved_switch = my_predbat.get_arg(CAR_CANCEL_SWITCH, False)
+    saved_export_rate = my_predbat.get_arg(CAR_CANCEL_EXPORT_RATE, 0.0)
     try:
         failed = run_marshalling_tests()
         failed |= run_soc_percent_table_tests()
@@ -2463,6 +2478,7 @@ def run_kernel_parity_tests(my_predbat):
             failed |= run_pool_fork_tests(my_predbat)
     finally:
         set_car_cancel_switch(my_predbat, saved_switch)
+        set_car_cancel_export_rate(my_predbat, saved_export_rate)
         restore_scenario_state(my_predbat, state)
 
     if failed:
