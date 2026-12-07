@@ -67,6 +67,7 @@ def test_load_ml(my_predbat=None):
         ("component_publish_entity", _test_component_publish_entity, "LoadMLComponent _publish_entity method"),
         ("component_stale_midnight_baseline", _test_component_stale_midnight_baseline, "LoadMLComponent baseline handling when publishing crosses midnight"),
         ("car_subtraction_direct", _test_car_subtraction_direct, "Direct car_subtraction method with interpolation and smoothing"),
+        ("component_startup_fetch_days", _test_component_startup_fetch_days, "LoadMLComponent first fetch after loading saved history only covers the days since the save"),
         ("component_run_data_merge", _test_component_run_data_merge, "LoadMLComponent run() data fetch, save and merge across two runs"),
         ("component_retrain_interval", _test_component_retrain_interval, "YAML retraining interval, boundaries, startup and prediction cadence"),
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
@@ -3087,6 +3088,116 @@ def _test_component_publish_entity():
     print("    PASS: numpy predictions published as plain floats")
 
     print("  All _publish_entity tests passed!")
+
+
+def _test_component_startup_fetch_days():
+    """Test that the first fetch after loading the saved history only asks HA for the days since the save.
+
+    The saved history is merged under the fresh fetch, so re-fetching the whole max-days window at
+    every start repeats the sensor history request the saved file already holds. A saved history
+    shorter than the window must still be topped up with a full fetch.
+    """
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from load_ml_component import LoadMLComponent
+
+    def run_async(coro):
+        """Run a coroutine on the current or a fresh event loop."""
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(coro)
+
+    class MockBase:
+        """Minimal PredBat stand-in that records the days asked of the load history."""
+
+        def __init__(self):
+            """Set up the mock at 2026-01-10 12:00."""
+            self.prefix = "predbat"
+            self.config_root = None
+            self.now_utc = datetime(2026, 1, 10, 12, 0, 0, tzinfo=timezone.utc)
+            self.midnight_utc = datetime(2026, 1, 10, 0, 0, 0, tzinfo=timezone.utc)
+            self.minutes_now = 720
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.prediction_started = False
+            self.fetch_days = []
+
+        def log(self, msg):
+            """Record a log message."""
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Return canned config values for the keys the component reads."""
+            return {
+                "load_today": ["sensor.load_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "load_scaling": 1.0,
+                "car_charging_energy_scale": 1.0,
+            }.get(key, default)
+
+        def get_state_wrapper(self, entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+            """No temperature sensor."""
+            return default
+
+        def fetch_pv_forecast(self):
+            """No PV forecast."""
+            return {}, {}, {}
+
+        def minute_data_import_export(self, days, now_utc, entity, scale=1.0, increment=False, smoothing=False, required_unit=None, pad=True, required=True):
+            """No rates or other sensors."""
+            return {}
+
+        def minute_data_load(self, now_utc, entity, days, **kwargs):
+            """Record the days asked for and return that many days of cumulative load."""
+            if entity == "load_today":
+                self.fetch_days.append(days)
+            return {minute: (days * 24 * 60 - minute) * 0.02 for minute in range(0, int(days * 24 * 60), 5)}, days
+
+    def fetched_days(saved_age_days, saved_hours_ago):
+        """Run the first cycle with a saved history and return the days fetched from the load sensor."""
+        mock_base = MockBase()
+        component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+
+        async def fake_load_database_history():
+            """Stand in for the saved file: history of the given age, saved some hours ago."""
+            component.database_history_loaded = True
+            component.load_data = {minute: 0.1 for minute in range(0, int(saved_age_days * 24 * 60), 5)}
+            component.load_data_age_days = saved_age_days
+            component.last_data_fetch = mock_base.now_utc - timedelta(hours=saved_hours_ago)
+            component.data_ready = True
+
+        component.load_database_history = fake_load_database_history
+        run_async(component.run(0, True))
+        return mock_base.fetch_days
+
+    # Saved 6 hours ago with the full window: only today and the overlap day are fetched
+    days = fetched_days(saved_age_days=28, saved_hours_ago=6)
+    assert days == [2], f"Expected a 2 day fetch on top of a full saved history, got {days}"
+
+    # Saved 3 days ago: the gap plus the overlap day
+    days = fetched_days(saved_age_days=28, saved_hours_ago=72)
+    assert days == [5], f"Expected a 5 day fetch for a history saved 3 days ago, got {days}"
+
+    # Saved a long time ago: capped at the normal window
+    days = fetched_days(saved_age_days=28, saved_hours_ago=24 * 60)
+    assert days == [28], f"Expected the fetch capped at 28 days, got {days}"
+
+    # Saved history shorter than the window must still be backfilled by a full fetch
+    days = fetched_days(saved_age_days=5, saved_hours_ago=6)
+    assert days == [28], f"Expected a full 28 day fetch to backfill a short saved history, got {days}"
+
+    # No saved history: full fetch
+    mock_base = MockBase()
+    component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+    run_async(component.run(0, True))
+    assert mock_base.fetch_days == [28], f"Expected a full 28 day fetch with no saved history, got {mock_base.fetch_days}"
+
+    print("    PASS: First fetch after loading saved history covers only the missing days")
 
 
 def _test_component_stale_midnight_baseline():
