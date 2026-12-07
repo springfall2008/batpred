@@ -314,6 +314,7 @@ funcfail
 funcs
 futurerate
 gaierror
+Gammaed
 gcoan
 gecloud
 gekey
@@ -384,6 +385,7 @@ htmlcov
 hultenvp
 husforbrukning
 hvac
+HVES
 hypervolt
 IAMMETER
 iboost

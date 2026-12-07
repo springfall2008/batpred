@@ -3307,6 +3307,19 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
 
 7. Ensure the correct entity IDs are used for your specific inverter setup. These entries should correspond to the buttons exposed by your Home Assistant Solis integration.
 
+### Solis high-voltage battery inverters (e.g. RHI-3P)
+
+Solis three-phase hybrids such as the RHI-3P-10K-HVES-5G use a high-voltage battery (several hundred volts) rather than a 48V one. Predbat sets the charge and discharge current by dividing its planned power by **battery_voltage**,
+so the template's value of 52 gives a current roughly ten times too high. A few changes to the FB00 template make it work. Thanks @Gammaed for working this out.
+
+- Set **battery_voltage** to your battery's nominal voltage, for example `480`, not the live voltage
+- Point **timed_charge_current** and **timed_discharge_current** at the time-of-use slot 1 current entities. On an RHI-3P these are named like `number.solis_rhi_3p_grid_time_of_use_charge_battery_current_slot_1` and `number.solis_rhi_3p_grid_time_of_use_discharge_battery_current_slot_1`, but check the names your integration created
+- If you set **inverter_limit_charge** or **inverter_limit_discharge**, give them as numbers in watts (for example `10000`)
+- If something else controls the inverter's battery maximum charge current, such as a load balancer protecting your main fuse, don't map **charge_rate** to that entity. The template leaves **charge_rate** out, so Predbat only writes the time-of-use slot currents
+
+Older Predbat versions didn't always write the timed charge current on this inverter type, and some users worked around that with `battery_voltage: 52`, helper entities and an automation that divided the current by about 9.2 before writing it to the inverter.
+Current Predbat writes the timed charge and discharge currents every time it sets the charge or discharge rate, so with **battery_voltage** set correctly that automation is no longer needed.
+
 ## Solis local
 
 Uses a custom inverter definition to integrate locally via [Pho3niX90's modbus integration](https://github.com/Pho3niX90/solis_modbus).
