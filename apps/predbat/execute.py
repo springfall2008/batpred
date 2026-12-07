@@ -1582,7 +1582,9 @@ class Execute:
             # the zero charge rate alone does not stop solar charging the battery (GH#3964). It skips the charge-off
             # call for the same reason exporting does. A car or iBoost hold keeps its charge freeze instead. At 100%
             # adjust_export_immediate() cannot freeze (it sends the idle stop), so the charge stop is still needed there.
-            demand_freeze_service = demand_freeze_export and self.set_export_window and inverter.inv_support_discharge_freeze and inverter.soc_percent < 100 and not (carHolding or boostHolding)
+            # Only a type whose freeze leaves Demand otherwise intact opts in (inv_demand_freeze_via_service): on others
+            # the freeze would drop the reserve (Solis FB00) or stop discharge too (Teslemetry), so they keep the idle stops.
+            demand_freeze_service = demand_freeze_export and self.set_export_window and inverter.inv_support_discharge_freeze and inverter.inv_demand_freeze_via_service and inverter.soc_percent < 100 and not (carHolding or boostHolding)
             if not isCharging and not isExporting and self.set_charge_window and not demand_freeze_service:
                 if carHolding or boostHolding:
                     self.queue_immediate(immediate_calls, partial(inverter.adjust_charge_immediate, inverter.soc_percent, freeze=True))

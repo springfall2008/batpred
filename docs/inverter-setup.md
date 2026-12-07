@@ -4169,6 +4169,18 @@ Recapture is additionally gated on the `apps.yaml` setting
 [inverter_can_charge_during_export](apps-yaml.md#inverter_can_charge_during_export), so setting that
 to `false` disables it regardless.
 
+### demand_freeze_via_service
+
+When True, [Freeze Export during Demand](customisation.md#freeze-export-during-demand) sends the inverter's
+Freeze Export call (`discharge_freeze_service`) on every Demand cycle, rather than only setting the charge
+rate to zero. Only set it True when that call stops charging and changes nothing else: the battery must
+still cover the house load and the reserve must still hold, as it does in Demand.
+
+Optional and defaults to False. FoxESS sets it, because its Freeze Export selects "Feed-in First" and
+Self Use with a zero charge rate does not stop solar charging the battery. Some inverters' Freeze Export does
+more than stop charging and must leave it False: on a Solis FB00 it drops the Battery Reserve, and the
+Teslemetry template's 0 W dispatch stops the battery discharging too.
+
 ### has_ge_inverter_mode
 
 When True, the inverter supports the GivEnergy inverter modes (ECO, Timed Export etc).

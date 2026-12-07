@@ -443,16 +443,21 @@ def test_rate_held_per_direction(test_name, my_predbat):
     return failed
 
 
-def test_demand_freeze_export_calls_freeze_service(test_name, my_predbat):
+def test_demand_freeze_export_calls_freeze_service(test_name, my_predbat, opted_in=True):
     """
     Through execute_plan() on a real service-template inverter: Freeze Export during Demand calls discharge_freeze_service (GH#3964).
 
     On FoxESS every service writes the same work mode select, so the freeze (Feed-in First) must be the last call of the
     cycle: no charge_stop (Self Use) after it. The next cycle repeats nothing, and turning the switch off stops the freeze.
+    A type that has not opted in with demand_freeze_via_service (Teslemetry's freeze is a 0 W dispatch that also stops
+    discharge) keeps the idle stops, as before the fix.
     """
     print("**** Running Test: {} ****".format(test_name))
     ha = my_predbat.ha_interface
     inv = _build_script_inverter(my_predbat)
+    # The template's type is SOLAX_SCRIPT_TEST, which says nothing about it; set the row and the value read from it
+    INVERTER_DEF[SCRIPT_TYPE]["demand_freeze_via_service"] = opted_in
+    inv.inv_demand_freeze_via_service = opted_in
     # FoxESS-style: a freeze service, but no charge freeze, so a hold would fall back to charge_stop
     my_predbat.args["discharge_freeze_service"] = "discharge_freeze"
     my_predbat.inverters = [inv]
@@ -492,12 +497,12 @@ def test_demand_freeze_export_calls_freeze_service(test_name, my_predbat):
     try:
         status, services = cycle(True)
         failed |= _check(test_name, "status in Demand freeze", status, "Demand [Freeze exporting]")
-        failed |= _check(test_name, "services in Demand freeze", services, ["charge_stop", "discharge_freeze"])
+        failed |= _check(test_name, "services in Demand freeze", services, ["charge_stop", "discharge_freeze"] if opted_in else ["charge_stop", "discharge_stop"])
         status, services = cycle(True)
         failed |= _check(test_name, "services repeated on the next Demand freeze cycle", services, [])
         status, services = cycle(False)
         failed |= _check(test_name, "status after the switch is turned off", status, "Demand")
-        failed |= _check(test_name, "services after the switch is turned off", services, ["discharge_stop"])
+        failed |= _check(test_name, "services after the switch is turned off", services, ["discharge_stop"] if opted_in else [])
     finally:
         my_predbat.set_freeze_export_during_demand = False
     return failed
@@ -505,10 +510,24 @@ def test_demand_freeze_export_calls_freeze_service(test_name, my_predbat):
 
 def run_inverter_demand_freeze_export_service_tests(my_predbat):
     """Freeze Export during Demand reaches a service-template inverter's discharge_freeze_service (GH#3964)."""
+    failed = False
     try:
-        return test_demand_freeze_export_calls_freeze_service("inverter_demand_freeze_export_service", my_predbat)
+        failed |= test_demand_freeze_export_calls_freeze_service("inverter_demand_freeze_export_service", my_predbat, opted_in=True)
     finally:
         INVERTER_DEF.pop(SCRIPT_TYPE, None)
+    try:
+        failed |= test_demand_freeze_export_calls_freeze_service("inverter_demand_freeze_export_service_not_opted_in", my_predbat, opted_in=False)
+    finally:
+        INVERTER_DEF.pop(SCRIPT_TYPE, None)
+    failed |= test_demand_freeze_opt_in_types("inverter_demand_freeze_export_service_types")
+    return failed
+
+
+def test_demand_freeze_opt_in_types(test_name):
+    """Only FoxESS opts in to the Demand freeze service; Solis FB00 and Tesla (Teslemetry) must not (GH#3964)."""
+    print("**** Running Test: {} ****".format(test_name))
+    opted_in = sorted(name for name, row in INVERTER_DEF.items() if row.get("demand_freeze_via_service", False))
+    return _check(test_name, "inverter types that send the freeze service during Demand", opted_in, ["FoxESS"])
 
 
 def run_inverter_rate_no_entity_tests(my_predbat):

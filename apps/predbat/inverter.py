@@ -103,6 +103,8 @@ class Inverter(BatteryCurve):
     # attempts per write and no per-control backoff. Only GWMQTT sets anything else.
     inv_write_max_retry = INVERTER_MAX_RETRY
     inv_write_backoff = False
+    # Set per type by refresh_config(); declared here for the same reason, so a stub keeps the Demand freeze on the idle path
+    inv_demand_freeze_via_service = False
 
     def self_test(self, minutes_now):
         self.base.log("======= INVERTER CONTROL SELF TEST START ========")
@@ -622,6 +624,11 @@ class Inverter(BatteryCurve):
         # export, then battery) - most just disable charging, so PV above the export limit is clipped
         # rather than recaptured. Defaults False so an inverter type has to opt in explicitly.
         self.inv_support_feedin_first = INVERTER_DEF[self.inverter_type].get("support_feedin_first", False)
+        # True only when the Freeze Export call leaves Demand otherwise unchanged - it stops charging, but the battery still
+        # covers the house and the reserve still holds - so Freeze Export during Demand may send it on every Demand cycle.
+        # Not so on every type: a Solis FB00 freeze drops the Battery Reserve bit, a Teslemetry freeze dispatches 0 W and
+        # stops discharge too (GH#3964). Defaults False so an inverter type has to opt in explicitly.
+        self.inv_demand_freeze_via_service = INVERTER_DEF[self.inverter_type].get("demand_freeze_via_service", False)
         self.inv_has_ge_inverter_mode = INVERTER_DEF[self.inverter_type]["has_ge_inverter_mode"]
         self.inv_has_ge_eco_toggle = INVERTER_DEF[self.inverter_type].get("has_ge_eco_toggle", False)
         self.inv_num_load_entities = INVERTER_DEF[self.inverter_type]["num_load_entities"]

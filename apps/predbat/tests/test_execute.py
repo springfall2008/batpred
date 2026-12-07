@@ -311,6 +311,8 @@ def run_execute_test(
     inverter_discharge_time_minutes_start=None,
     inverter_discharge_time_minutes_end=None,
     assert_battery_target_freeze=None,
+    demand_freeze_via_service=False,
+    assert_demand_freeze_service=False,
 ):
     if assert_immediate_charge_soc_freeze_array is None:
         assert_immediate_charge_soc_freeze_array = []
@@ -392,6 +394,8 @@ def run_execute_test(
         inverter.immediate_discharge_soc_freeze = False
         inverter.immediate_charge_power = None
         inverter.immediate_discharge_power = None
+        # Set on every scenario so an opted-in type never leaks into the next one
+        inverter.inv_demand_freeze_via_service = demand_freeze_via_service
         if soc_kw_array:
             inverter.soc_kw = soc_kw_array[inverter.id]
         else:
@@ -572,9 +576,11 @@ def run_execute_test(
             assert_immediate_soc_target = assert_immediate_soc_target_array[inverter.id]
 
         # Freeze Export during Demand asks for the freeze export service at the current SoC, as a planned freeze does,
-        # and skips the charge-off call as exporting does (GH#3964). A car/iBoost hold passes explicit arrays instead.
-        # At 100% there is nothing to freeze, so the idle stop calls go out as before.
-        demand_freeze_export = assert_status.endswith(" [Freeze exporting]") and inverter.soc_percent < 100
+        # and skips the charge-off call as exporting does (GH#3964). Whether it should is the scenario's to say
+        # (assert_demand_freeze_service), not derived here from the status: it also depends on the type opting in,
+        # Freeze Export support, the SoC, the export window and any car/iBoost hold, and a derivation that missed one of
+        # those would expect a call the code correctly does not make.
+        demand_freeze_export = assert_demand_freeze_service
         if assert_immediate_charge_soc_target_array:
             assert_soc_target_force = assert_immediate_charge_soc_target_array[inverter.id]
         elif demand_freeze_export:
@@ -607,7 +613,7 @@ def run_execute_test(
         if assert_immediate_discharge_soc_target_array:
             assert_soc_target_force_dis = assert_immediate_discharge_soc_target_array[inverter.id]
         elif demand_freeze_export:
-            assert_soc_target_force_dis = inverter.soc_percent if set_export_window else -1
+            assert_soc_target_force_dis = inverter.soc_percent
         else:
             assert_soc_target_force_dis = assert_immediate_soc_target if assert_status in ["Exporting", "Freeze exporting"] else 100
             if not set_export_window:
@@ -615,9 +621,11 @@ def run_execute_test(
         if inverter.immediate_discharge_soc_target != assert_soc_target_force_dis:
             print("ERROR: Inverter {} Immediate export SOC target should be {} got {}".format(inverter.id, assert_soc_target_force_dis, inverter.immediate_discharge_soc_target))
             failed = True
-        expect_export_freeze = assert_status == "Freeze exporting" or (demand_freeze_export and assert_soc_target_force_dis not in (-1, 100))
-        if expect_export_freeze and inverter.immediate_discharge_soc_freeze is not True:
+        if (assert_status == "Freeze exporting" or demand_freeze_export) and inverter.immediate_discharge_soc_freeze is not True:
             print("ERROR: Inverter {} Immediate export SOC freeze should be True got {}".format(inverter.id, inverter.immediate_discharge_soc_freeze))
+            failed = True
+        if assert_status.endswith(" [Freeze exporting]") and not demand_freeze_export and inverter.immediate_discharge_soc_freeze:
+            print("ERROR: Inverter {} Demand freeze should not request the freeze export service here got freeze={}".format(inverter.id, inverter.immediate_discharge_soc_freeze))
             failed = True
         # A service-driven inverter is sent {power} in the same cycle the rate is planned, so it must be
         # the rate this cycle writes - not the previous cycle's (#5252). Without a {power} service the
@@ -5918,12 +5926,30 @@ def run_execute_tests(my_predbat):
     if failed:
         return failed
 
-    # GH#3964: the Demand freeze must reach the freeze export service, as a planned Freeze Export does, so a service-controlled
-    # inverter (FoxESS: Feed-in First) leaves Self Use. The charge-off call is skipped, as it is while exporting, because
-    # adjust_export_immediate() sends its own charge stop first and a later one would put a shared mode select back to Self Use.
+    # GH#3964: on a type that opts in (FoxESS: Feed-in First), the Demand freeze reaches the freeze export service, as a planned
+    # Freeze Export does, so a service-controlled inverter leaves Self Use. The charge-off call is skipped, as it is while exporting,
+    # because adjust_export_immediate() sends its own charge stop first and a later one would put a shared mode select back to Self Use.
     failed |= run_execute_test(
         my_predbat,
         "freeze_export_demand_calls_freeze_service",
+        set_charge_window=True,
+        set_export_window=True,
+        soc_kw=5,
+        demand_freeze_via_service=True,
+        assert_demand_freeze_service=True,
+        assert_status="Demand [Freeze exporting]",
+        assert_charge_rate=1000,
+        assert_pause_charge=True,
+        assert_discharge_rate=1000,
+    )
+    if failed:
+        return failed
+
+    # A type that has not opted in keeps the idle stop calls, though it supports Freeze Export: its freeze would drop the
+    # reserve (Solis FB00, energy-control mode 64) or stop discharge too (Teslemetry, a 0 W dispatch) on every Demand cycle
+    failed |= run_execute_test(
+        my_predbat,
+        "freeze_export_demand_not_opted_in_stays_idle",
         set_charge_window=True,
         set_export_window=True,
         soc_kw=5,
@@ -5931,13 +5957,7 @@ def run_execute_tests(my_predbat):
         assert_charge_rate=1000,
         assert_pause_charge=True,
         assert_discharge_rate=1000,
-        assert_immediate_charge_soc_target_array=[-1] * len(my_predbat.inverters),
-        assert_immediate_discharge_soc_target_array=[50] * len(my_predbat.inverters),
     )
-    for inverter in my_predbat.inverters:
-        if inverter.immediate_discharge_soc_freeze is not True:
-            print("ERROR: Inverter {} Demand freeze export should request the freeze export service, got freeze={}".format(inverter.id, inverter.immediate_discharge_soc_freeze))
-            failed = True
     if failed:
         return failed
 
@@ -5948,12 +5968,11 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=10,
+        demand_freeze_via_service=True,
         assert_status="Demand [Freeze exporting]",
         assert_charge_rate=1000,
         assert_pause_charge=True,
         assert_discharge_rate=1000,
-        assert_immediate_charge_soc_target_array=[0] * len(my_predbat.inverters),
-        assert_immediate_discharge_soc_target_array=[100] * len(my_predbat.inverters),
     )
     if failed:
         return failed
@@ -5968,12 +5987,11 @@ def run_execute_tests(my_predbat):
             set_charge_window=True,
             set_export_window=True,
             soc_kw=5,
+            demand_freeze_via_service=True,
             assert_status="Demand [Freeze exporting]",
             assert_charge_rate=1000,
             assert_pause_charge=True,
             assert_discharge_rate=1000,
-            assert_immediate_charge_soc_target_array=[0] * len(my_predbat.inverters),
-            assert_immediate_discharge_soc_target_array=[100] * len(my_predbat.inverters),
         )
     finally:
         for inverter in my_predbat.inverters:
@@ -5986,6 +6004,7 @@ def run_execute_tests(my_predbat):
         my_predbat,
         "freeze_export_demand_monitor_no_service",
         soc_kw=5,
+        demand_freeze_via_service=True,
         assert_status="Demand [Freeze exporting]",
         assert_charge_rate=1000,
         assert_pause_charge=True,
@@ -5996,7 +6015,7 @@ def run_execute_tests(my_predbat):
 
     # The same single pause write leaves a car hold unable to pause discharge here too, so no hold is published;
     # the charge freeze service call the hold drives (immediate target = current SoC) still goes out, and the
-    # hold keeps it rather than the Demand freeze export service
+    # hold keeps it rather than the Demand freeze export service, even on a type that opts in
     failed |= run_execute_test(
         my_predbat,
         "freeze_export_demand_timed_pause_car",
@@ -6004,6 +6023,7 @@ def run_execute_tests(my_predbat):
         set_charge_window=True,
         set_export_window=True,
         soc_kw=1,
+        demand_freeze_via_service=True,
         assert_status="Demand [Freeze exporting]",
         assert_charge_rate=1000,
         assert_pause_charge=True,
@@ -6011,7 +6031,6 @@ def run_execute_tests(my_predbat):
         assert_discharge_rate=1000,
         assert_immediate_soc_target=10,
         assert_immediate_charge_soc_target_array=[10] * len(my_predbat.inverters),
-        assert_immediate_discharge_soc_target_array=[100] * len(my_predbat.inverters),
     )
     if failed:
         return failed
