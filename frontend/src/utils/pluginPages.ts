@@ -23,7 +23,7 @@ export function predbatWebRoot(pathname: string): string {
 /** Build an API URL under Predbat's browser-visible root, preserving ingress prefixes. */
 export function predbatApiUrl(base: string, route: string): string {
   const root = base.endsWith('/') ? base : base + '/'
-  return root + 'api/' + route.replace(/^\\/+/, '')
+  return root + 'api/' + route.replace(/^\/+/, '')
 }
 
 export function pluginFragmentUrl(search: string, base: string): string {
