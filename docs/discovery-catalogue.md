@@ -257,7 +257,8 @@ site id) also takes over the manual slot whose entities name that account id, lo
 (casefolded, six characters or more, in a per-inverter entry) but only as a whole word, so `220712` is not found inside
 another inverter's serial `2207120345`. This is how an older hand-written or saved copy of the
 cloud configuration is recognised. An account id counts only when exactly one discovered inverter reports it, so an
-account covering several devices never takes a slot over:
+account covering several devices never takes a slot over. Only the integrations whose entities are named this way use it
+(SolaX Cloud and Enphase today); another integration's account or station id never takes a slot over:
 
 ```text
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot

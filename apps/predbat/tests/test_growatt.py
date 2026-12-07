@@ -3071,6 +3071,22 @@ def test_accept_growatt_rating_falls_back_per_slot():
     assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
 
 
+def test_accept_growatt_mixed_ratings_no_apps_yaml():
+    """[Growatt] The last device reports no battery size and apps.yaml gives none: soc_max still has an entry per inverter, None for SPH456.
+
+    The list was one short (["...sph123_battery_capacity"] for two inverters), so inverter 1 read past its end and
+    logged "Out of range index" every cycle. A later pass writes nothing.
+    """
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, client, lines = _growatt_site(missing={"SPH456": ["battery_capacity"]})
+    assert base.args["num_inverters"] == 2 and base.args["soc_max"] == ["sensor.predbat_growatt_sph123_battery_capacity", None], base.args.get("soc_max")
+    before = len(lines)
+    client.refresh_discovery()
+    assert not [line for line in lines[before:] if line.startswith("Set arg")], lines[before:]
+    assert not _checker_warnings(lines, "Growatt"), _checker_warnings(lines, "Growatt")
+
+
 def test_accept_growatt_user_export_limit_wins():
     """[Growatt] An apps.yaml export_limit is kept, as before (overwrite=False): an Info line, no Warn."""
     from tests.test_discovery_automatic import _checker_warnings
@@ -3293,6 +3309,7 @@ def run_growatt_tests(my_predbat):
         ("run_asks_until_opted_in", test_growatt_run_asks_until_opted_in),
         ("accept_two_devices", test_accept_growatt_two_devices),
         ("accept_rating_falls_back", test_accept_growatt_rating_falls_back_per_slot),
+        ("accept_mixed_ratings_no_apps_yaml", test_accept_growatt_mixed_ratings_no_apps_yaml),
         ("accept_user_export_limit", test_accept_growatt_user_export_limit_wins),
         ("accept_ignore_pv", test_accept_growatt_ignore_pv),
         ("accept_partial_counters", test_accept_growatt_partial_counters_not_summed),

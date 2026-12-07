@@ -648,7 +648,8 @@ class SolaxAPI(ComponentBase):
                 self.no_plant_warned = True
                 self.log("Warn: SolaX API: No plants with inverters and batteries found, cannot configure")
             return False
-        if self.allow_automatic_config():
+        # SolaX's entities are named by the plant id (predbat_solax_<plant>_...): a hand-written slot naming it is that plant
+        if self.allow_automatic_config(match_account_ids=True):
             self.log("SolaX API: discovery configures the plants from this component's report")
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
