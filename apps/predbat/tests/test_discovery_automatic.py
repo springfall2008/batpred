@@ -2133,6 +2133,27 @@ def test_accept_givtcp_user_load_today():
     return 0
 
 
+def test_accept_givtcp_user_load_today_two_inverters():
+    """
+    [6b] Two endpoints reporting their daily totals and one whole-house sensor per *_today key in apps.yaml (#6562): each list is
+    kept exactly as written, not padded with the second inverter's own counter, which Predbat would add to the house total. A key
+    apps.yaml leaves out is still bound from both inverters.
+    """
+    blobs = []
+    for serial in ("AB123456", "CD654321"):
+        blob = _blob(serial)
+        blob["Energy"] = {"Today": {"Load_Energy_Today_kWh": 10.0, "Import_Energy_Today_kWh": 5.0, "Export_Energy_Today_kWh": 2.0, "PV_Energy_Today_kWh": 7.0}}
+        blobs.append(blob)
+    apps_yaml = {"load_today": ["sensor.total_calculated_load"], "import_today": ["sensor.meter_import_today"], "export_today": ["sensor.meter_export_today", 0]}
+    base, _, _ = _givtcp_site(blobs, apps_yaml=apps_yaml)
+    assert base.args["num_inverters"] == 2, base.args.get("num_inverters")
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    print("PASS: accept user *_today kept whole on two inverters")
+    return 0
+
+
 def test_accept_gecloud_ems_keeps_givtcp_standby():
     """[10] GE Cloud reports an EMS for the inverter GivTCP reads directly: GE Cloud configures it, GivTCP waits, one line says why."""
     base, _, lines = _givtcp_site([_blob("AB123456")], gecloud_records=[_ge_record("AB123456", composition="ems")])
@@ -3281,6 +3302,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_automatic_off()
     failures += test_accept_givtcp_power_ignore()
     failures += test_accept_givtcp_user_load_today()
+    failures += test_accept_givtcp_user_load_today_two_inverters()
     failures += test_accept_gecloud_ems_keeps_givtcp_standby()
     failures += test_accept_gateway_two_aios_local_wins()
     failures += test_accept_gateway_beats_aio_endpoint()

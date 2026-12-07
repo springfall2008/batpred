@@ -1015,6 +1015,30 @@ def test_replay_keep_single_value_whole_key():
     return 0
 
 
+def test_replay_keep_summed_list_whole_key():
+    """
+    A kept summed setting apps.yaml gives as a list is the user's for the whole key (#6562): one whole-house load_today sensor on
+    two discovered inverters is not padded with the second inverter's own counter, which Predbat would add to the total. Nothing is
+    written to it on any pass, a list with a 0 entry is kept as it is, and a list of only None entries is bound from the records.
+    """
+    records = [_full("a11111"), _full("b22222")]
+    for user in (["sensor.total_calculated_load"], ["sensor.total_calculated_load", 0], ["sensor.house_a", "sensor.house_b", "sensor.house_c"]):
+        apps = {"load_today": user}
+        results, args = _passes(apps, [_src(records, keep_user_settings={"load_today"})])
+        assert args["load_today"] == user, (user, args["load_today"])
+        assert "load_today" not in desired_args(results[0][0], apps, args), user
+        for _, _, written in results:
+            assert "load_today" not in [setting for setting, _ in written], (user, written)
+        assert args["num_inverters"] == 2 and args["charge_rate"] == ["number.a11111_rate", "number.b22222_rate"], (user, args)
+        _assert_settled(results, 1)
+    # No entry of the user's: each slot is bound from its record, as when apps.yaml does not give load_today at all
+    for apps in ({"load_today": [None]}, {}):
+        _, args = _passes(apps, [_src(records, keep_user_settings={"load_today"})])
+        assert args["load_today"] == ["sensor.a11111_load_today", "sensor.b22222_load_today"], (apps, args.get("load_today"))
+    print("PASS: a kept summed list owns the whole key")
+    return 0
+
+
 def test_replay_skip_keep_keep_live():
     """A skipped setting, or a kept non-summed one, keeps whatever live args hold, even when that differs from apps.yaml - a skipped summed one too, for its whole key."""
     apps = {"soc_percent": ["re:sensor.givtcp_(.+)_soc"], "inverter_mode": ["select.user_mode"], "load_today": ["sensor.user_load_today"]}
@@ -1992,6 +2016,7 @@ def test_bindings_all(my_predbat=None):
     failures += test_replay_skip_summed_whole_key()
     failures += test_replay_keep_user_setting()
     failures += test_replay_keep_single_value_whole_key()
+    failures += test_replay_keep_summed_list_whole_key()
     failures += test_replay_skip_keep_keep_live()
     failures += test_replay_scalar_becomes_list()
     failures += test_replay_value_binding()

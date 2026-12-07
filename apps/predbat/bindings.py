@@ -919,7 +919,13 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
     list, and not None or absent; 0 and False count - is the user's for the whole key: nothing is decided for
     it, so args keep it exactly as they hold it, for every slot, manual or discovered. That is what
     set_arg_auto(..., overwrite=False) did: it kept the user's whole value, never only its first entry. A list
-    value is per slot, as _discovered_value() describes.
+    value is per slot, as _discovered_value() describes - except for a SUMMED_SETTINGS member.
+
+    A kept SUMMED_SETTINGS member the snapshot gives as a list with any entry other than None is the user's for the
+    whole key as well (#6562). Its list is a site total, not one entry per inverter: one whole-house load_today
+    sensor is the documented setup for two inverters, and filling the slots it does not reach from the records
+    would add each other inverter's own counter to that total. set_arg_auto(..., overwrite=False) kept the whole
+    list too. A list of only None entries is no value of the user's, and the records bind the key.
 
     A SUMMED_SETTINGS member that any discovered slot skips is the user's for the whole key too, whatever apps.yaml
     gives: nothing is decided for it, for any slot, extra or PV-only device. Its list is a site total, not indexed
@@ -942,6 +948,7 @@ def desired_args(bindings: dict, apps_yaml: dict, args: dict) -> dict:
         return _pv_only_beside_manual(entries, apps_yaml, args, extras)
     kept = {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("keep_user_settings", ())}
     user_owned = {setting for setting in kept if apps_yaml.get(setting) is not None and not isinstance(apps_yaml.get(setting), (list, tuple))}
+    user_owned |= {setting for setting in kept if setting in SUMMED_SETTINGS and isinstance(apps_yaml.get(setting), (list, tuple)) and any(value is not None for value in apps_yaml.get(setting))}
     user_owned |= {setting for entry in entries if entry.get("origin") == "discovered" for setting in entry.get("skip_settings", ()) if setting in SUMMED_SETTINGS}
     desired = {"num_inverters": len(entries)}
     for setting in sorted((BINDING_SETTINGS | {"inverter_type"}) - user_owned):
