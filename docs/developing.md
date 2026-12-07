@@ -976,7 +976,7 @@ For coverage analysis install the 'coverage' library with Python, or use the ver
 1. `./run_cov --quick`
 2. Open `htmlcov/index.html` in your web browser
 
-The suite runs in one process under coverage, so the terminal shows only the line each test starts and ends with, numbered against the run's total (`test 12 of 340`). Everything the tests print goes to `run_cov.log`, which is where to look when one fails.
+The suite runs in one process under coverage, so the terminal shows only the line each test starts and ends with. As with `./run_all`, each starts with the time so far, an estimate of the time left and `[N/M]`, which here is the test's place in the run. Everything the tests print goes to `run_cov.log`, which is where to look when one fails.
 
 ### The scripts and files in the coverage directory
 
