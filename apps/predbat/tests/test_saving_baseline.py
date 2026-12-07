@@ -639,6 +639,98 @@ def _test_saving_plan_end_to_end(my_predbat):
             failed |= _check(comparison.get("priced_reward_pence") == 0, "a baseline the battery can't beat should earn nothing, got {}".format(comparison))
         else:
             failed |= _check(comparison.get("priced_reward_pence", 0) > comparison.get("unpriced_reward_pence", 0), "the priced plan should earn more reward, got {}".format(comparison))
+            # Publishing the plan (#2090): the published rates value the session at its real reward - in each half hour
+            # (published rate - tariff rate) x net import = -reward - and the planner's own rates are back in force afterwards
+            predbat.saving_baseline.baseline_for = lambda start_local, slots, baseline=baseline: (list(baseline), {"days_used": 10})
+            full_import = predbat.rate_import[session_start]
+            applied = 0.0 if predbat.saving_session_unpriced(slot["start"]) else 100.0
+            with contextlib.redirect_stdout(io.StringIO()):
+                predbat.calculate_plan(recompute=False)
+            display = predbat.rate_import_display
+            net = predicted_session_net(predbat.import_kwh_time_best, predbat.export_kwh_time_best, start, 2, predbat.now_utc)
+            for index in range(2):
+                reward = 100.0 * max(0.0, baseline[index] - net[index])
+                shown = (display[session_start + 30 * index] - (full_import - applied)) if display else 0.0
+                failed |= _check(
+                    abs(shown * net[index] + reward) < 0.05, "baseline {} half hour {}: the published rate should add {}p for net {} (reward {}p), added {}p".format(baseline, index, -reward / net[index] if net[index] else 0, net[index], reward, shown)
+                )
+            failed |= _check(predbat.rate_import[session_start] == full_import and predbat.prediction.rate_import[session_start] == full_import, "the planner's rates should be back in force after publishing")
+    return failed
+
+
+def _test_saving_display_rates(my_predbat):
+    """
+    saving_display_rates() (#2090): in each half hour of a joined session with a baseline, the published rates
+    replace the full session rate the planner added with the real reward over the net export - from the plan
+    for half hours to come, from the recorded net for those over - or nothing when the baseline isn't beaten.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    names = ("args", "saving_baseline", "octopus_saving_slots", "saving_plan_unpriced", "rate_import", "rate_export", "rate_export_max", "now_utc", "import_today", "export_today")
+    saved = {name: getattr(my_predbat, name, None) for name in names}
+    saved_args = dict(my_predbat.args)
+    real_get_arg = my_predbat.get_arg
+    try:
+        switch = {"on": True}
+        my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
+        my_predbat.args["octopus_saving_session"] = "event.test_saving_session"
+        midnight = my_predbat.midnight_utc
+        # Session 17:00-18:00 today; the clock is at 17:30, so the first half hour is over and the second is to come
+        start = midnight + timedelta(hours=17)
+        my_predbat.now_utc = start + timedelta(minutes=30)
+        my_predbat.import_today, my_predbat.export_today = {}, {}
+        store = SavingBaseline()
+        store.baseline_for = lambda start_local, slots: ([-2.0, -2.0], {"days_used": 10})
+        local_start = start.astimezone(my_predbat.local_tz)
+        day = store.net.setdefault(local_start.date().isoformat(), [None] * 48)
+        day[local_start.hour * 2 + local_start.minute // 30] = -2.5  # recorded: beat the baseline by 0.5 kWh
+        my_predbat.saving_baseline = store
+        rate = 16.0
+        my_predbat.rate_export_max = 15.0
+        first = int((start - midnight).total_seconds() // 60)
+        # The rates as fetch leaves them: the session rate added to both for the hour
+        my_predbat.rate_import = {minute: 30.0 + (rate if first <= minute < first + 60 else 0.0) for minute in range(0, 48 * 60)}
+        my_predbat.rate_export = {minute: 15.0 + (rate if first <= minute < first + 60 else 0.0) for minute in range(0, 48 * 60)}
+        my_predbat.octopus_saving_slots = [{"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(), "rate": rate, "state": True, "event_type": "TURN_DOWN"}]
+        my_predbat.saving_plan_unpriced = set()
+        # The plan exports 4 kWh in the second half hour: beats the -2.0 baseline by 2 kWh
+        end = start + timedelta(hours=1)
+        export_series = _plan_series(my_predbat.now_utc, lambda at: (4.0 / 6) if start + timedelta(minutes=30) <= at < end else 0.0, 60)
+        import_series = _plan_series(my_predbat.now_utc, lambda at: 0.0, 60)
+        rate_import, rate_export = my_predbat.saving_display_rates(import_series, export_series)
+        # Recorded half hour: reward 16 x 0.5 = 8p over 2.5 kWh = 3.2p/kWh; planned: 16 x 2 = 32p over 4 kWh = 8p/kWh
+        expected = {first: 3.2, first + 29: 3.2, first + 30: 8.0, first + 59: 8.0}
+        for minute, adjusted in expected.items():
+            failed |= _check(
+                rate_import and abs(rate_import[minute] - (30.0 + adjusted)) < 0.001 and abs(rate_export[minute] - (15.0 + adjusted)) < 0.001,
+                "minute {}: expected the session rate replaced by {}p, got {} / {}".format(minute, adjusted, rate_import and rate_import[minute], rate_export and rate_export[minute]),
+            )
+        failed |= _check(rate_import[first - 1] == 30.0 and rate_import[first + 60] == 30.0, "rates outside the session should be unchanged")
+        failed |= _check(my_predbat.rate_import[first] == 46.0, "the planner's own rates should not be changed")
+
+        # A plan that doesn't beat the baseline in the half hour to come: the session adds nothing there
+        export_series = _plan_series(my_predbat.now_utc, lambda at: (1.5 / 6) if start + timedelta(minutes=30) <= at < end else 0.0, 60)
+        rate_import, rate_export = my_predbat.saving_display_rates(import_series, export_series)
+        failed |= _check(abs(rate_import[first + 30] - 30.0) < 0.001 and abs(rate_export[first + 30] - 15.0) < 0.001, "missing the baseline should leave the tariff rate, got {}".format(rate_import[first + 30]))
+
+        # A session the plan was made without (stage 2b): the planner added nothing, so only the reward is added
+        my_predbat.saving_plan_unpriced = {start}
+        my_predbat.rate_import = {minute: 30.0 for minute in range(0, 48 * 60)}
+        my_predbat.rate_export = {minute: 15.0 for minute in range(0, 48 * 60)}
+        export_series = _plan_series(my_predbat.now_utc, lambda at: (4.0 / 6) if start + timedelta(minutes=30) <= at < end else 0.0, 60)
+        rate_import, rate_export = my_predbat.saving_display_rates(import_series, export_series)
+        failed |= _check(abs(rate_import[first + 30] - 38.0) < 0.001, "an unpriced session should show only its reward, got {}".format(rate_import[first + 30]))
+
+        # Switched off: nothing published differently
+        switch["on"] = False
+        failed |= _check(my_predbat.saving_display_rates(import_series, export_series) == (None, None), "switched off, there should be no display rates")
+    finally:
+        my_predbat.__dict__.pop("get_arg", None)
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
     return failed
 
 
@@ -650,7 +742,7 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end):
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True

@@ -529,6 +529,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.saving_plan_evaluated = None
         self.saving_plan_comparison = None
         self.saving_plan_force_replan = False
+        self.rate_import_display = None
+        self.rate_export_display = None
+        self.saving_display_saved = None
         self.car_charging_slots = []
         self.car_charging_now_slots = []
         self.reserve = 0

@@ -2035,7 +2035,15 @@ class Fetch:
 
         # Work out cost today
         if self.import_today:
-            self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            # Today's saving sessions are costed at the reward actually earned when planning against the baseline (#2090)
+            rate_import_display, rate_export_display = self.saving_display_rates(self.import_kwh_time_best, self.export_kwh_time_best)
+            rates = (self.rate_import, self.rate_export)
+            if rate_import_display is not None:
+                self.rate_import, self.rate_export = rate_import_display, rate_export_display
+            try:
+                self.cost_today_sofar, self.carbon_today_sofar = self.today_cost(self.import_today, self.export_today, self.car_charging_energy, self.load_minutes, save=save)
+            finally:
+                self.rate_import, self.rate_export = rates
 
         if self.load_minutes and not self.load_forecast_only and not self.load_forecast_history:
             # Apply modal filter to historical data. Skipped for days_previous_auto: the weighted-bucket

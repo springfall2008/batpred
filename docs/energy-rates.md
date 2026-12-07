@@ -286,6 +286,13 @@ be cheaper - for example when the baseline is a large export that the battery ca
 - `plan_with_session` on **predbat.saving_session_baseline** shows which plan is in use (empty when no comparison applies, such as with no joined session in the plan), and `plan_comparison` shows the last comparison: the true cost and expected
   reward of each plan, in pence, and when it was made.
 
+With the switch On, what Predbat publishes also values each joined session with a baseline at its real reward. The planner still optimises with the full
+session rate added to the import and export rates, because once the baseline is beaten every extra kWh does earn the full rate. But the plan, its Cost and
+Total Cost columns, the predicted cost sensors, **predbat.rates** and **predbat.rates_export**, and **predbat.cost_today** use an adjusted rate instead: in each
+half hour of the session, the reward Octopus would pay divided by the net export, or nothing extra when the half hour doesn't beat the baseline. Half hours
+still to come use the plan's prediction; half hours already over use the net import Predbat recorded, so cost today shows the reward actually earned. So a
+session whose headline rate is 16p/kWh might show as only a few pence extra on the export rate, when most of the export would have happened anyway.
+
 With the switch On, Predbat handles a saving session in two stages:
 
 1. **Joining.** With **switch.predbat_octopus_saving_auto_join** On, Predbat joins a session if its headline rate is at least `octopus_saving_session_min_octopoints_per_kwh`,

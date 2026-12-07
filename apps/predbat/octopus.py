@@ -6650,6 +6650,96 @@ class Octopus:
             },
         )
 
+    def saving_display_rates(self, import_kwh_time, export_kwh_time):
+        """
+        The import and export rates Predbat publishes, with each joined saving session valued at its real reward (#2090).
+
+        The planner prices a joined session at its full rate on every kWh, which is the right incentive for
+        the kWh beyond the baseline but credits the session with export Octopus doesn't pay for. Everything
+        Predbat publishes - the plan, its costs, the rate sensors and cost today - uses these rates instead:
+        in each half hour of a session with a baseline, the full rate the planner added (none for a session
+        planned without it) is replaced by the reward Octopus would pay for that half hour divided by its net
+        export, or nothing when it doesn't beat the baseline. A half hour already over uses the net import
+        Predbat recorded, so cost today shows the reward actually earned; the rest use the plan's prediction
+        (import_kwh_time/export_kwh_time). Returns (rate_import, rate_export), or (None, None) when there is
+        nothing to adjust or octopus_saving_session_baseline is off.
+        """
+        if not self.get_arg("octopus_saving_session_baseline", False) or self.saving_baseline is None or "octopus_saving_session" not in self.args:
+            return None, None
+        if not self.rate_import or not self.octopus_saving_slots:
+            return None, None
+        horizon_end = self.now_utc + timedelta(minutes=self.forecast_minutes)
+        rate_import = None
+        rate_export = None
+        for slot in self.octopus_saving_slots:
+            try:
+                start_time = str2time(slot["start"])
+                end_time = str2time(slot["end"])
+                rate = float(slot.get("rate") or 0.0)
+            except (ValueError, TypeError, KeyError):
+                continue
+            # Today's sessions (for cost today) and those in the plan
+            if end_time <= self.midnight_utc or start_time >= horizon_end or rate <= 0:
+                continue
+            slots = max(1, int((end_time - start_time).total_seconds() // 1800))
+            baseline, _ = self.saving_baseline.baseline_for(start_time.astimezone(self.local_tz).replace(tzinfo=None), slots)
+            if not baseline:
+                continue
+            turn_up = slot.get("event_type") == "TURN_UP"
+            predicted = predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc, self.import_today, self.export_today)
+            applied = 0.0 if self.saving_session_unpriced(slot["start"]) else (-rate if turn_up else rate)
+            for index in range(slots):
+                slot_start = start_time + timedelta(minutes=30 * index)
+                net = predicted[index]
+                if net is None:
+                    slot_local = slot_start.astimezone(self.local_tz)
+                    recorded = self.saving_baseline.net.get(slot_local.date().isoformat())
+                    position = slot_local.hour * 2 + slot_local.minute // 30
+                    net = recorded[position] if recorded and recorded[position] is not None else None
+                base = baseline[index]
+                if net is None or base is None:
+                    continue
+                reward = rate * max(0.0, (net - base) if turn_up else (base - net))
+                # The rate that makes the plan's cost for this half hour come out at its real reward: rate x net = -reward
+                adjusted = -reward / net if abs(net) >= 0.01 else 0.0
+                if rate_import is None:
+                    rate_import, rate_export = dict(self.rate_import), dict(self.rate_export)
+                first = int((slot_start - self.midnight_utc).total_seconds() // 60)
+                for minute in range(first, first + 30):
+                    if minute in rate_import:
+                        rate_import[minute] = rate_import[minute] - applied + adjusted
+                    if minute in rate_export and self.rate_export_max > 0:
+                        rate_export[minute] = rate_export[minute] - applied + adjusted
+        return rate_import, rate_export
+
+    def saving_display_begin(self):
+        """
+        Switch the rates to saving_display_rates() for the runs that publish the plan (calculate_plan()), keeping
+        the planner's own rates to put back with saving_display_end(). The plan's energy flows don't depend on
+        its rates, so they are predicted once with the planner's rates to work out the display rates.
+        """
+        self.rate_import_display = None
+        self.rate_export_display = None
+        if self.saving_display_saved is not None:
+            return
+        if not self.get_arg("octopus_saving_session_baseline", False) or self.saving_baseline is None:
+            return
+        self.run_prediction(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, False, end_record=self.end_record, save="saving")
+        rate_import, rate_export = self.saving_display_rates(self.import_kwh_time_saving, self.export_kwh_time_saving)
+        if rate_import is None:
+            return
+        self.saving_display_saved = (self.rate_import, self.rate_export, self.prediction.rate_import, self.prediction.rate_export)
+        self.rate_import_display, self.rate_export_display = rate_import, rate_export
+        self.rate_import, self.rate_export = rate_import, rate_export
+        self.prediction.rate_import, self.prediction.rate_export = rate_import, rate_export
+
+    def saving_display_end(self):
+        """Put back the planner's own rates after saving_display_begin(); safe to call when nothing was switched."""
+        if self.saving_display_saved is None:
+            return
+        self.rate_import, self.rate_export, self.prediction.rate_import, self.prediction.rate_export = self.saving_display_saved
+        self.saving_display_saved = None
+
     def saving_session_unpriced(self, start):
         """True when the plan is made without the session that starts at start priced into the rates (#2090)."""
         if not self.saving_plan_unpriced or not start:

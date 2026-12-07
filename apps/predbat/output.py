@@ -4908,14 +4908,15 @@ class Output:
             if self.rate_best_cost_threshold_export:
                 self.rate_export_cost_threshold = self.rate_best_cost_threshold_export
                 self.log("Export threshold used for optimisation was {}{}".format(self.rate_export_cost_threshold, curr))
-            self.publish_rates(self.rate_export, True)
+            # With saving sessions valued at their real reward when planning against the baseline (#2090)
+            self.publish_rates(self.rate_export_display or self.rate_export, True)
 
         # Find charging windows
         if self.rate_import:
             if self.rate_best_cost_threshold_charge:
                 self.rate_import_cost_threshold = self.rate_best_cost_threshold_charge
                 self.log("Import threshold used for optimisation was {}{}".format(self.rate_import_cost_threshold, curr))
-            self.publish_rates(self.rate_import, False)
+            self.publish_rates(self.rate_import_display or self.rate_import, False)
 
         # And gas
         if self.rate_gas:
