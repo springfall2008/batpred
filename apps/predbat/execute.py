@@ -1844,6 +1844,16 @@ class Execute:
 
         # For each inverter get the details
         for id in range(self.num_inverters):
+            # While the battery SoC reads unknown or unavailable (an inverter integration that has just started, say) the
+            # inverter would read as 0%, and a plan made from that forces a charge. Skip this run until it reads again.
+            soc = self.get_arg("soc_percent" if "soc_percent" in self.args else "soc_kw", index=id)
+            try:
+                float(soc)
+            except TypeError:
+                pass
+            except ValueError:
+                self.log("Warn: Inverter {} battery SoC reads {}, not using the inverter data this run".format(id, soc))
+                return False
             if create:
                 try:
                     inverter = Inverter(self, id, quiet=quick)
