@@ -976,6 +976,8 @@ For coverage analysis install the 'coverage' library with Python, or use the ver
 1. `./run_cov --quick`
 2. Open `htmlcov/index.html` in your web browser
 
+The suite runs in one process under coverage, so the terminal shows only the line each test starts and ends with. As with `./run_all`, each starts with the time so far, an estimate of the time left and `[N/M]`, which here is the test's place in the run. Everything the tests print goes to `run_cov.log`, which is where to look when one fails.
+
 ### The scripts and files in the coverage directory
 
 Everything here is run from the `coverage/` directory. Scripts that don't set up the Python environment themselves are marked with an asterisk (\*) - activate the environment first (see
@@ -987,7 +989,7 @@ Everything here is run from the `coverage/` directory. Scripts that don't set up
 | --- | --- |
 | `run_all` | Sets up the Python environment, removes any old `predbat.log` (the log file that Predbat writes as it runs), then runs `../apps/predbat/unit_test.py`, passing on any options you give it. See [running the tests](#running-the-tests) |
 | `run_pre_commit` | Sets up the environment, runs the pre-commit checks on all files, then the quick tests. `--checks-only` runs just the checks. See [running the checks locally](#running-the-checks-locally) |
-| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
+| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Shows each test's progress lines and writes the full output to `run_cov.log`. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
 | `run_shuffle` | Sets up the environment, then runs `../tools/shuffle_fuzz.py` with your options. See [finding test order dependencies](#finding-test-order-dependencies) |
 | `setup.csh` | Creates the virtual environment in `coverage/venv` and installs `../requirements.txt` into it. Run by the scripts above, or by hand |
 | `setup.cfg` | Settings for the coverage analysis (it leaves out the installed packages in `site-packages`) |
