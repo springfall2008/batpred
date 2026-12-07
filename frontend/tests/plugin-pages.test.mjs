@@ -51,7 +51,7 @@ function fakeScript(attributes, text) {
 test('PluginPage installs the API helper before activating fragment scripts', () => {
   const source = fs.readFileSync(new URL('../src/pages/PluginPage.tsx', import.meta.url), 'utf8')
   assert.ok(source.indexOf('window.predbat =') < source.indexOf('activatePluginScripts(container)'))
-  assert.match(source, /predbatApiUrl\\(base, route\\)/)
+  assert.match(source, /predbatApiUrl\(base, route\)/)
 })
 
 test('scripts in a plugin fragment are recreated so the browser runs them, in order', () => {
