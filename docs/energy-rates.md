@@ -267,6 +267,36 @@ The baseline of each upcoming session is published in **predbat.saving_session_b
 you normally export at that time), and the `sessions` attribute lists every upcoming joined or available session with its per-half-hour baseline. A session shows no baseline
 until there is enough history (about a week of weekdays, or four weekends); on a new install Predbat starts from whatever import/export history Home Assistant already holds.
 
+##### Filling in the baseline history
+
+Home Assistant usually keeps only 7 to 10 days of history, and every session day is left out of the baseline, so after a run of sessions it can take weeks before
+Predbat has enough eligible days. You can fill in the missing history from the half-hourly meter data in your Octopus account with the
+[saving_baseline_backfill.py](https://github.com/springfall2008/batpred/blob/main/tools/saving_baseline_backfill.py) tool. It is a single Python file that needs
+Python 3.8 or later and nothing else, so you can run it on any computer (on Windows, install Python from [python.org](https://www.python.org/downloads/) and use `py`
+in place of `python3` below).
+
+1. **Download your meter data.** In your Octopus account online, download your half-hourly electricity data as CSV for the last 60 days, once for your import meter
+   and once for your export meter. Save them as `import.csv` and `export.csv`. If you have no export meter, leave out `export.csv` and `--export` below.
+2. **Download the tool.** Open the link above, use **Download raw file**, and save `saving_baseline_backfill.py` in the same folder.
+3. **List your past saving sessions (recommended).** Octopus leaves every saving session day out of the baseline, but Predbat only knows about the sessions it has
+   seen since it started recording. With the Octopus Energy integration, open **Developer tools** > **States** in Home Assistant, find the
+   `event.octopus_energy_..._octoplus_power_down_events` entity, copy all its attributes and save them as `sessions.txt`. Otherwise, write each session's start time
+   on its own line, for example `2026-11-24T17:00:00+00:00`.
+4. **Stop Predbat**, then copy `octopus_saving_session_baseline.json` from the `cache` folder next to your `apps.yaml` (for the Home Assistant add-on,
+   `/addon_configs/6adb4f0d_predbat/cache`) into the same folder. Predbat creates this file once it has run with saving session baselines, so it must have run
+   at least once. Predbat must stay stopped until step 6, or it saves its own copy over the new one.
+5. **Run the tool** in that folder:
+
+   ```sh
+   python3 saving_baseline_backfill.py --import import.csv --export export.csv --sessions sessions.txt --store octopus_saving_session_baseline.json
+   ```
+
+   It keeps every half hour Predbat already recorded and fills in only the missing ones, marks the session days, backs up the original store
+   (`octopus_saving_session_baseline.json.bak-<date-time>`) and prints the baselines the next weekday and weekend 17:00 sessions would get. It also compares
+   Predbat's own records with the meter data where both exist; a large difference usually means the import and export files are swapped. Add `--dry-run` to see
+   the result without changing anything, and `--exclude 2026-11-21,2026-11-25` to leave out other days, such as days with a short-notice Axle event.
+6. **Copy the file back** into the `cache` folder and start Predbat. `history_days` on **predbat.saving_session_baseline** should now show about 60.
+
 The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
 
 Once a plan has been made, each session in `sessions` also shows how the plan would do against its baseline: the plan's net import per half hour

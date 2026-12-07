@@ -41,6 +41,12 @@ repos:
     entry: python tools/test_triage_daemon.py
     files: ^tools/(triage_daemon\.py|test_triage_daemon\.py|issue_attachment_nudge\.py)$
     pass_filenames: false
+  - id: saving-baseline-backfill-tests
+    name: saving session baseline backfill tool tests
+    language: python
+    entry: python tools/test_saving_baseline_backfill.py
+    files: ^(tools/(saving_baseline_backfill\.py|test_saving_baseline_backfill\.py)|apps/predbat/saving_baseline\.py)$
+    pass_filenames: false
   - id: triage-replay-tests
     name: triage replay wrapper unit tests
     language: python
