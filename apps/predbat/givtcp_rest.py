@@ -1192,7 +1192,7 @@ class GivTCPRest:
                 reported = int(float(control.get("EMS_Charge_Target_SOC_1", None)))
             except (ValueError, TypeError):
                 reported = None
-            if reported == target or getattr(response, "status_code", None) == 200:
+            if reported == target or (response is not None and response.status_code == 200):
                 control["EMS_Charge_Target_SOC_1"] = target
                 inverter.count_register_writes += 1
                 self.base.log("GivTCP: Inverter {} set EMS charge target {} via REST successful after retry {}".format(inverter.id, data, retry))

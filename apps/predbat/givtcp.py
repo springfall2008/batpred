@@ -36,7 +36,7 @@ that owns it now rather than Inverter.
 import asyncio
 import copy
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
@@ -890,7 +890,7 @@ class GivTCPComponent(ComponentBase):
 
                 # A GivEnergy EMS reports a different shape from an inverter, and has none of its controls (#6497)
                 if rest.is_ems():
-                    self._publish_ems(n, rest, published)
+                    await self._publish_ems(n, rest, published)
                     continue
 
                 # The rate entities carry the inverter's real maximum rate as their "max" attribute, not
@@ -1107,7 +1107,7 @@ class GivTCPComponent(ComponentBase):
         self.dashboard_item(self._entity_id("sensor", n, "firmware_version"), state=rest.firmware_version, attributes=self._attributes(n, "firmware_version"), app="givtcp")
         self.dashboard_item(self._entity_id("sensor", n, "serial_number"), state=rest.serial_number, attributes=self._attributes(n, "serial_number"), app="givtcp")
 
-    def _publish_ems(self, n, rest, published):
+    async def _publish_ems(self, n, rest, published):
         """
         Publish a GivEnergy EMS endpoint's entities (#6497), adding the discovery keys published to published.
 
@@ -1145,7 +1145,7 @@ class GivTCPComponent(ComponentBase):
 
         counters = rest.ems_today_counters()
         if counters is not None:
-            self.ems_load_state[n], load = ems_load_step(self.ems_load_state.get(n), counters, self.now_utc_exact)
+            load = await self.ems_load_today(n, counters, self.now_utc_exact)
             self.dashboard_item(self._entity_id("sensor", n, "load_today"), state=load, attributes=self._attributes(n, "load_today"), app="givtcp")
             published.add("load_today")
 
@@ -1158,6 +1158,55 @@ class GivTCPComponent(ComponentBase):
         if export_limit is not None:
             self.dashboard_item(self._entity_id("sensor", n, "export_limit"), state=export_limit, attributes=self._attributes(n, "export_limit"), app="givtcp")
             published.add("export_limit")
+
+    async def ems_load_today(self, n, counters, now):
+        """
+        EMS endpoint n's derived load_today in kWh from one read of its daily counters, advancing its ems_load_step() state.
+
+        A midnight reset in progress is kept in storage, as GE Cloud's publish_ems_load_today() does, so a restart part-way
+        through one carries on holding at 0 rather than taking the partly reset counters as today's. Outside a reset, the
+        counters a fresh start first sees are today's, so nothing else needs keeping.
+        """
+        state = self.ems_load_state.get(n)
+        if state is None:
+            state = await self.restore_ems_load_reset(n, now)
+        was_resetting = state is not None and state["reset_from"] is not None
+        state, load = ems_load_step(state, counters, now)
+        self.ems_load_state[n] = state
+        if (state["reset_from"] is not None) != was_resetting:
+            await self.save_ems_load_reset()
+        return load
+
+    async def save_ems_load_reset(self):
+        """Keep the EMS load resets in progress in storage, by endpoint index, the counters each started from and when; an empty map when there are none."""
+        storage = self.storage
+        if not storage:
+            return
+        resets = {str(n): {"reset_from": state["reset_from"], "reset_since": state["reset_since"].isoformat()} for n, state in self.ems_load_state.items() if state["reset_from"] is not None}
+        await storage.save("givtcp", "ems_load_reset", resets, format="json", expiry=None)
+
+    async def restore_ems_load_reset(self, n, now):
+        """
+        The ems_load_step() state of an EMS load reset that was in progress for endpoint n when the component last stopped,
+        or None when there was none, it has run its GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES, or storage holds nothing usable.
+        """
+        storage = self.storage
+        if not storage:
+            return None
+        resets = await storage.load("givtcp", "ems_load_reset")
+        entry = resets.get(str(n)) if isinstance(resets, dict) else None
+        if not isinstance(entry, dict):
+            return None
+        try:
+            reset_since = datetime.fromisoformat(entry["reset_since"])
+            reset_from = {name: float(entry["reset_from"][name]) for name in ("import", "export", "solar", "discharge", "charge")}
+            age = now - reset_since
+        except (KeyError, TypeError, ValueError):
+            return None
+        if age < timedelta(0) or age >= timedelta(minutes=GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES):
+            return None
+        self.log("GivTCP: EMS {} restarted part-way through its midnight counter reset (started {}), holding load_today at 0 until it completes".format(n, reset_since))
+        return {"latched": dict(reset_from), "day": reset_since.date(), "reset_from": reset_from, "reset_since": reset_since}
 
     def _configured_value(self, key):
         """

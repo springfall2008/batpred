@@ -8,6 +8,7 @@ apps.yaml entity keys at them via automatic_config().
 
 import copy
 import json
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 from unittest.mock import AsyncMock, MagicMock
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
+from storage import StorageLocalFiles
 from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
@@ -4057,6 +4059,18 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
     return 0
 
 
+class _StorageOnly:
+    """Stand-in for base.components that serves only the storage component, as ComponentBase.storage looks it up."""
+
+    def __init__(self, storage):
+        """Hold the storage to serve."""
+        self.storage = storage
+
+    def get_component(self, name):
+        """The storage for "storage", nothing for any other component."""
+        return self.storage if name == "storage" else None
+
+
 def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
     """
     The derived load_today reads 0 while the EMS's daily counters reset one by one around midnight, never a jump (#6497).
@@ -4086,6 +4100,40 @@ def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
     state, load = ems_load_step(None, counters, noon)
     state, load = ems_load_step(state, dict(counters, **{"import": 2.0}), noon + timedelta(minutes=1))
     assert abs(load - 21.2) < 1e-6 and state["reset_from"] is None, (load, state)
+
+    # A restart part-way through the reset: the hold is kept in storage, so the new process carries on at 0 rather than
+    # latching the partly reset counters' balance (37.9) as today's load, which history would count as an increase
+    with tempfile.TemporaryDirectory() as tmpdir:
+        storage = StorageLocalFiles(tmpdir, print)
+
+        def fresh():
+            """A newly started component whose base serves this storage, as a restart would build it."""
+            base, component = _make_component()
+            base.components = _StorageOnly(storage)
+            return component
+
+        component = fresh()
+        assert abs(run_async(component.ems_load_today(0, counters, day)) - 21.2) < 1e-6
+        assert run_async(component.ems_load_today(0, split, day + timedelta(minutes=12))) == 0.0
+        assert "0" in run_async(storage.load("givtcp", "ems_load_reset")), "a reset in progress is kept in storage"
+
+        component = fresh()
+        load = run_async(component.ems_load_today(0, split, day + timedelta(minutes=13)))
+        assert load == 0.0, "after a restart mid-reset load_today must not rise to {}".format(load)
+        load = run_async(component.ems_load_today(0, {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}, day + timedelta(minutes=14)))
+        assert abs(load - 0.3) < 1e-6, "the restored reset completes as it would have, got {}".format(load)
+        assert run_async(storage.load("givtcp", "ems_load_reset")) == {}, "a completed reset is cleared from storage"
+
+        # A reset kept from long ago has run its window: a restart takes the counters as they are
+        run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": counters, "reset_since": day.isoformat()}}, format="json"))
+        component = fresh()
+        load = run_async(component.ems_load_today(0, split, day + timedelta(hours=3)))
+        assert abs(load - 37.9) < 1e-6, "a stale reset in storage is ignored, got {}".format(load)
+
+        # Nothing usable in storage: the counters are taken as they are
+        run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": "bad", "reset_since": "bad"}}, format="json"))
+        component = fresh()
+        assert abs(run_async(component.ems_load_today(0, counters, day)) - 21.2) < 1e-6
     print("PASS: the EMS load_today holds through a split midnight reset")
     return 0
 
