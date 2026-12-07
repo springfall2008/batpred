@@ -3099,7 +3099,7 @@ def _test_component_startup_fetch_days():
     """
     import asyncio
     from datetime import datetime, timedelta, timezone
-    from load_ml_component import LoadMLComponent
+    from load_ml_component import LoadMLComponent, PREDICTION_INTERVAL_SECONDS
 
     def run_async(coro):
         """Run a coroutine on the current or a fresh event loop."""
@@ -3140,6 +3140,10 @@ def _test_component_startup_fetch_days():
                 "car_charging_energy_scale": 1.0,
             }.get(key, default)
 
+        def car_rate_capped(self, car_n, rate):
+            """Pass-through: no car_charging_max_rate cap in this test."""
+            return rate
+
         def get_state_wrapper(self, entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
             """No temperature sensor."""
             return default
@@ -3159,36 +3163,51 @@ def _test_component_startup_fetch_days():
             return {minute: (days * 24 * 60 - minute) * 0.02 for minute in range(0, int(days * 24 * 60), 5)}, days
 
     def fetched_days(saved_age_days, saved_hours_ago):
-        """Run the first cycle with a saved history and return the days fetched from the load sensor."""
+        """Run the first cycle with a saved history and return the days fetched from the load sensor and the component."""
         mock_base = MockBase()
         component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
 
         async def fake_load_database_history():
             """Stand in for the saved file: history of the given age, saved some hours ago."""
             component.database_history_loaded = True
-            component.load_data = {minute: 0.1 for minute in range(0, int(saved_age_days * 24 * 60), 5)}
+            component.load_data = {minute: 0.1 for minute in range(0, int(saved_age_days * 24 * 60) + 1, 5)}
             component.load_data_age_days = saved_age_days
             component.last_data_fetch = mock_base.now_utc - timedelta(hours=saved_hours_ago)
             component.data_ready = True
 
         component.load_database_history = fake_load_database_history
         run_async(component.run(0, True))
-        return mock_base.fetch_days
+        return mock_base.fetch_days, component
 
     # Saved 6 hours ago with the full window: only today and the overlap day are fetched
-    days = fetched_days(saved_age_days=28, saved_hours_ago=6)
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=6)
     assert days == [2], f"Expected a 2 day fetch on top of a full saved history, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # The short fetch is one-shot: the next refresh asks for the full window again
+    component.initial_training_done = True
+    component.last_train_time = component.base.now_utc
+    component.base.now_utc = component.base.now_utc + timedelta(seconds=PREDICTION_INTERVAL_SECONDS)
+    run_async(component.run(PREDICTION_INTERVAL_SECONDS, False))
+    assert component.base.fetch_days == [2, 28], f"Expected the refresh after the first fetch to cover 28 days, got {component.base.fetch_days}"
 
     # Saved 3 days ago: the gap plus the overlap day
-    days = fetched_days(saved_age_days=28, saved_hours_ago=72)
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=72)
     assert days == [5], f"Expected a 5 day fetch for a history saved 3 days ago, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # Saved ahead of the clock (it went backwards across the restart): treated as just saved, never a negative or short window
+    for hours_ahead in (1, 72):
+        days, component = fetched_days(saved_age_days=28, saved_hours_ago=-hours_ahead)
+        assert days == [2], f"Expected a 2 day fetch for a history saved {hours_ahead} hours in the future, got {days}"
+        assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
 
     # Saved a long time ago: capped at the normal window
-    days = fetched_days(saved_age_days=28, saved_hours_ago=24 * 60)
+    days, _ = fetched_days(saved_age_days=28, saved_hours_ago=24 * 60)
     assert days == [28], f"Expected the fetch capped at 28 days, got {days}"
 
     # Saved history shorter than the window must still be backfilled by a full fetch
-    days = fetched_days(saved_age_days=5, saved_hours_ago=6)
+    days, _ = fetched_days(saved_age_days=5, saved_hours_ago=6)
     assert days == [28], f"Expected a full 28 day fetch to backfill a short saved history, got {days}"
 
     # No saved history: full fetch

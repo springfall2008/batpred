@@ -784,7 +784,7 @@ class LoadMLComponent(ComponentBase):
             should_fetch = True
             # A saved history that already spans the whole window needs only the days since it was saved, plus one of overlap
             if self.data_ready and self.last_data_fetch and self.load_data_age_days >= max(self.ml_max_days_history, self.ml_min_days):
-                self.startup_fetch_days = (self.now_utc - self.last_data_fetch).days + 2
+                self.startup_fetch_days = max(0, (self.now_utc - self.last_data_fetch).days) + 2
 
         if should_fetch:
             # Shift existing data to keep it anchored to 'minutes ago from now' before fetching new data, so that we can merge them and preserve historical depth even if the fetch returns limited history
