@@ -740,6 +740,50 @@ def _test_saving_display_rates(my_predbat):
     return failed
 
 
+def _test_saving_plan_late_recompute(my_predbat):
+    """
+    update_pred() runs the saving session comparison after the late recompute of an ageing plan too (#2090).
+    choose_saving_session_plan() only compares freshly optimised plans, and in most cycles the late recompute,
+    which comes after plan_once(), is the only fresh plan, so without this the comparison would rarely run.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    calls = []
+    stubbed = ("plan_once", "execute_once", "calculate_plan", "save_plan_if_changed", "_post_run_bookkeeping", "update_saving_session_plan")
+    saved = {name: my_predbat.__dict__[name] for name in stubbed if name in my_predbat.__dict__}
+    saved_state = {name: getattr(my_predbat, name) for name in ("plan_last_updated", "calculate_plan_every", "plan_valid")}
+    try:
+        my_predbat.plan_once = lambda scheduled=True, plan_at=None: {"recomputed": False}
+        my_predbat.execute_once = lambda refetch_inverter=True: ("Idle", "")
+        my_predbat.calculate_plan = lambda recompute=True: calls.append(("calculate_plan", recompute)) or recompute
+        my_predbat.save_plan_if_changed = lambda: calls.append(("save",))
+        my_predbat._post_run_bookkeeping = lambda *args: None
+        my_predbat.update_saving_session_plan = lambda recomputed: calls.append(("saving_plan", recomputed))
+        my_predbat.plan_valid = True
+        my_predbat.calculate_plan_every = 10
+
+        # A fresh plan: no late recompute, so nothing more for the saving sessions
+        my_predbat.plan_last_updated = my_predbat.now_utc
+        my_predbat.update_pred(scheduled=True)
+        failed |= _check(calls == [], "a fresh plan should not be recomputed late, got {}".format(calls))
+
+        # An ageing plan: recomputed, then the saving session comparison sees it before it is saved
+        my_predbat.plan_last_updated = my_predbat.now_utc - timedelta(minutes=10)
+        result = my_predbat.update_pred(scheduled=True)
+        failed |= _check(calls == [("calculate_plan", True), ("saving_plan", True), ("save",)], "the late recompute should be followed by the saving session comparison, got {}".format(calls))
+        failed |= _check(result == {"recomputed": True, "executed": True}, "update_pred should report the late recompute, got {}".format(result))
+    finally:
+        for name in stubbed:
+            if name in saved:
+                my_predbat.__dict__[name] = saved[name]
+            else:
+                my_predbat.__dict__.pop(name, None)
+        for name, value in saved_state.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
 def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
@@ -748,7 +792,7 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates):
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True

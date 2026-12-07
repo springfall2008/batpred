@@ -1611,10 +1611,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Calculate the new plan (or re-use existing)
         recompute = self.calculate_plan(recompute=recompute)
 
-        # Value upcoming saving sessions against their baseline using the plan just made (#2090)
-        self.update_saving_session_reward()
-        # And, when planning against the baseline is on, check the plan should price the sessions in (#2090)
-        self.choose_saving_session_plan(recomputed=recompute)
+        self.update_saving_session_plan(recomputed=recompute)
 
         # Persist the plan so it can be restored immediately on next startup, if a recompute or an expired head window changed it
         if self.plan_valid:
@@ -1653,6 +1650,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         except Exception as e:
             self.log("Warning: Failed to save execution state: {}".format(e))
         return result
+
+    def update_saving_session_plan(self, recomputed):
+        """
+        Value upcoming saving sessions against their baselines using the plan just made, then, when planning against
+        the baseline is on, check whether the plan should price the sessions in (#2090).
+
+        Called after every plan calculation in a cycle, including the late recompute of an ageing plan in update_pred(),
+        as choose_saving_session_plan() only compares plans when recomputed is True.
+        """
+        self.update_saving_session_reward()
+        self.choose_saving_session_plan(recomputed=recomputed)
 
     def update_pred(self, scheduled=True, plan_at=None, *, scheduled_bookkeeping=None, timings=None):
         """
@@ -1711,6 +1719,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
                     time.sleep(delay)
                 # Calculate an updated plan, fetch the inverter data again and execute the plan
                 timed("plan_s", self.calculate_plan, recompute=True)
+                # The saving session comparison only runs on a freshly optimised plan, and this is often the only one in the cycle (#2090)
+                timed("plan_s", self.update_saving_session_plan, recomputed=True)
                 if self.plan_valid:
                     timed("plan_s", self.save_plan_if_changed)
                 executed = timed("execute_s", self.execute_once, refetch_inverter=True)
