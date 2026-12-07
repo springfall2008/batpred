@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { PluginPageSummary } from '../types/status'
 import { activatePluginScripts, pluginFragmentUrl, predbatApiUrl, predbatWebRoot } from '../utils/pluginPages'
 
+import './PluginPage.css'
+
 declare global {
   interface Window {
     predbat?: {
@@ -11,8 +13,6 @@ declare global {
     }
   }
 }
-
-import './PluginPage.css'
 
 type FragmentState =
   | { status: 'loading' }
