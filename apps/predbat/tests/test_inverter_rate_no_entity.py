@@ -443,6 +443,74 @@ def test_rate_held_per_direction(test_name, my_predbat):
     return failed
 
 
+def test_demand_freeze_export_calls_freeze_service(test_name, my_predbat):
+    """
+    Through execute_plan() on a real service-template inverter: Freeze Export during Demand calls discharge_freeze_service (GH#3964).
+
+    On FoxESS every service writes the same work mode select, so the freeze (Feed-in First) must be the last call of the
+    cycle: no charge_stop (Self Use) after it. The next cycle repeats nothing, and turning the switch off stops the freeze.
+    """
+    print("**** Running Test: {} ****".format(test_name))
+    ha = my_predbat.ha_interface
+    inv = _build_script_inverter(my_predbat)
+    # FoxESS-style: a freeze service, but no charge freeze, so a hold would fall back to charge_stop
+    my_predbat.args["discharge_freeze_service"] = "discharge_freeze"
+    my_predbat.inverters = [inv]
+    my_predbat.set_read_only = False
+    my_predbat.inverter_needs_reset = False
+    my_predbat.set_charge_window = True
+    my_predbat.set_export_window = True
+    my_predbat.set_soc_enable = True
+    my_predbat.set_reserve_enable = False
+    my_predbat.balance_inverters_enable = False
+    my_predbat.car_charging_slots = [[]]
+    my_predbat.car_charging_now = [False]
+    my_predbat.num_cars = 1
+    my_predbat.iboost_running_full = False
+    my_predbat.soc_max = inv.soc_max = 10
+    my_predbat.soc_kw = inv.soc_kw = 5
+    inv.soc_percent = 50
+    my_predbat.battery_rate_max_charge = my_predbat.battery_rate_max_discharge = my_predbat.battery_rate_max_export = my_predbat.battery_rate_max_charge_dc = RATE_MAX / 60000
+    my_predbat.pv_forecast_minute = {}
+    my_predbat.charge_window_best, my_predbat.charge_limit_best = [], []
+    my_predbat.export_window_best, my_predbat.export_limits_best = [], []
+    inv.charge_start_time_minutes = inv.charge_end_time_minutes = my_predbat.forecast_minutes
+    my_predbat.last_service_hash.clear()
+
+    def cycle(freeze_during_demand):
+        """Run one idle execute_plan() cycle and return the names of the services it called, in order."""
+        my_predbat.set_freeze_export_during_demand = freeze_during_demand
+        ha.service_store_enable = True
+        ha.service_store = []
+        try:
+            status, _ = my_predbat.execute_plan()
+            return status, [service for service, _ in ha.get_service_store() if service.endswith(("_start", "_stop", "_freeze"))]
+        finally:
+            ha.service_store_enable = False
+
+    failed = False
+    try:
+        status, services = cycle(True)
+        failed |= _check(test_name, "status in Demand freeze", status, "Demand [Freeze exporting]")
+        failed |= _check(test_name, "services in Demand freeze", services, ["charge_stop", "discharge_freeze"])
+        status, services = cycle(True)
+        failed |= _check(test_name, "services repeated on the next Demand freeze cycle", services, [])
+        status, services = cycle(False)
+        failed |= _check(test_name, "status after the switch is turned off", status, "Demand")
+        failed |= _check(test_name, "services after the switch is turned off", services, ["discharge_stop"])
+    finally:
+        my_predbat.set_freeze_export_during_demand = False
+    return failed
+
+
+def run_inverter_demand_freeze_export_service_tests(my_predbat):
+    """Freeze Export during Demand reaches a service-template inverter's discharge_freeze_service (GH#3964)."""
+    try:
+        return test_demand_freeze_export_calls_freeze_service("inverter_demand_freeze_export_service", my_predbat)
+    finally:
+        INVERTER_DEF.pop(SCRIPT_TYPE, None)
+
+
 def run_inverter_rate_no_entity_tests(my_predbat):
     """Run the no-rate-entity read-back tests; each rebuilds the inverter and its args."""
     try:
