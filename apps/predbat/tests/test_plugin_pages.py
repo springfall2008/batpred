@@ -23,6 +23,51 @@ def make_web():
     return web
 
 
+def test_plugin_api_endpoints_are_available_to_the_modern_ui():
+    web = make_web()
+
+    async def handler(request):
+        return aiohttp_web.Response(text="ok")
+
+    web.register_endpoint("/api/tariff_savings", handler, "GET")
+    web.register_endpoint("/api/example/run", handler, "POST")
+    web.register_endpoint("/metrics", handler, "GET")
+
+    class Router:
+        def __init__(self):
+            self.routes = []
+
+        def add_get(self, path, route_handler):
+            self.routes.append(("GET", path, route_handler))
+
+        def add_post(self, path, route_handler):
+            self.routes.append(("POST", path, route_handler))
+
+    app = type("App", (), {"router": Router()})()
+    web.register_plugin_endpoint_routes(app)
+
+    assert [(method, path) for method, path, _ in app.router.routes] == [
+        ("GET", "/api/tariff_savings"),
+        ("GET", "/ui/api/tariff_savings"),
+        ("POST", "/api/example/run"),
+        ("POST", "/ui/api/example/run"),
+        ("GET", "/metrics"),
+    ]
+    assert all(route_handler is handler for _, _, route_handler in app.router.routes)
+
+
+def test_modern_ui_api_alias_keeps_canonical_auth_rules():
+    web = make_web()
+
+    protected = type("Request", (), {"path": "/ui/api/apps_yaml", "method": "GET"})()
+    exempt = type("Request", (), {"path": "/ui/api/login", "method": "GET"})()
+    write = type("Request", (), {"path": "/ui/api/tariff_savings", "method": "POST"})()
+
+    assert web.web_auth_required(protected) is True
+    assert web.web_auth_required(exempt) is False
+    assert web.web_auth_required(write) is True
+
+
 def test_register_plugin_page_stores_namespaced_fragment_handler():
     web = make_web()
 
