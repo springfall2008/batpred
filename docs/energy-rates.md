@@ -265,7 +265,12 @@ From this it calculates each upcoming session's baseline the way Octopus does (N
 
 The baseline of each upcoming session is published in **predbat.saving_session_baseline**: the state is the next session's total baseline (kWh of net import - negative means
 you normally export at that time), and the `sessions` attribute lists every upcoming joined or available session with its per-half-hour baseline. A session shows no baseline
-until there is enough history (about a week of weekdays, or four weekends); on a new install Predbat starts from whatever import/export history Home Assistant already holds.
+until there is enough history: at least 5 eligible weekdays for a weekday session, or 4 eligible weekend or bank holiday days for a weekend one.
+
+Building that history takes time. On a new install Predbat starts from whatever import and export history Home Assistant already holds, usually only 7 to 10 days,
+and then adds each day as it goes. Every session day is left out, so when Octoplus runs sessions on most weekdays, as it often does in cold spells, it can take
+several weeks to collect 5 eligible weekdays. Until then sessions are planned as before, with the session rate on every kWh, and the sensor shows the baseline as
+unknown.
 
 The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
 
