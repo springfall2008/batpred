@@ -27,6 +27,7 @@ from tests.run_parallel import (
     AUTO_JOBS,
     BLAS_THREAD_VARIABLES,
     Progress,
+    RUNNING_LINE,
     format_duration,
     is_progress_line,
     resolve_jobs,
@@ -35,6 +36,7 @@ from tests.run_parallel import (
     make_worker_dir,
     merge_timings,
     repeat_command,
+    running_line,
     run_workers,
     tracked_entries,
     worker_commands,
@@ -91,6 +93,13 @@ def test_run_parallel(my_predbat):
             worker_timings_paths(worker_commands("unit_test.py", 2, log_dir, ["--plot"])),
             [os.path.join(log_dir, "timings_1.json"), os.path.join(log_dir, "timings_2.json")],
         )
+
+        # The line each test starts with: the count goes last, so everything reading the test's name off the front still does
+        counted = running_line("units", "Unit tests", "11:30:00", 12, 340)
+        check("running_line counts the test against the run's total", counted, "**** Running: units - Unit tests (start 11:30:00, test 12 of 340) ****")
+        check("running_line leaves the count out when the total is unknown", running_line("units", "Unit tests", "11:30:00", 1, None), "**** Running: units - Unit tests (start 11:30:00) ****")
+        check("a counted Running line is still a progress line", is_progress_line(counted), True)
+        check("a counted Running line still names its test", RUNNING_LINE.match(counted).group(1), "units")
 
         # Every test runs once, between the workers, and only the runner's own lines reach the console
         lines = []

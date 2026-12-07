@@ -514,7 +514,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, running_line, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -1491,17 +1491,22 @@ def main():
     total_time = 0
     skipped_count = 0
     timings = {}
+    # How many of the tests will actually run, for the "test N of M" on each Running line. A worker's tests arrive one
+    # at a time on stdin, so it can't know; the --jobs parent already prints its own progress
+    run_total = None if args.worker else sum(1 for entry in tests_to_run if not (args.quick and entry[3]))
+    run_index = 0
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
             skipped_count += 1
             continue
+        run_index += 1
 
         # Show descriptive message for keyword/specific tests, simple for full suite.
         # The wall-clock stamps bracket each test so a run that stalls can be read straight
         # from the log: the elapsed figure below only appears once a test returns, so a test
         # still running (or one that hung) is identified by its unmatched start stamp.
-        print(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
+        print(running_line(name, desc, time.strftime("%H:%M:%S"), run_index, run_total))
 
         # Each test gets a PredBat of its own, so state an earlier test left behind cannot
         # reach it. Sharing one instance across the whole run made a test that mutated it

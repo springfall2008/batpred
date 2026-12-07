@@ -63,6 +63,15 @@ RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")
 RESULT_TIME = re.compile(r"(?:PASSED|FAILED) in ([0-9.]+)s")
 
 
+def running_line(name, desc, start, index=None, total=None):
+    """Return the line printed as a test starts: its name, description and start time, then "test N of M" when the run
+    knows its total. The count goes last so RUNNING_LINE, PROGRESS_LINE and tools/shuffle_fuzz.py, which all read the
+    name from the start of the line, read it unchanged.
+    """
+    count = ", test {} of {}".format(index, total) if index is not None and total else ""
+    return "**** Running: {} - {} (start {}{}) ****".format(name, desc, start, count)
+
+
 def format_duration(seconds):
     """Return seconds as minutes:seconds, such as 1:05."""
     seconds = max(0, int(round(seconds)))

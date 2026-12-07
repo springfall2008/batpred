@@ -1,2 +1,13 @@
-python3 -m coverage run ../apps/predbat/unit_test.py $*
+#!/bin/bash
+# The suite runs in one process here, so coverage.py measures all of it - and every test's own logging comes to the
+# terminal with it, burying the line each test starts with. The whole output goes to run_cov.log; the terminal shows
+# only the runner's progress lines (the ones tests/run_parallel.py's PROGRESS_LINE matches), plus "Running N test(s)"
+LOG=run_cov.log
+echo "**** Full test output in $(pwd)/$LOG ****"
+python3 -m coverage run ../apps/predbat/unit_test.py "$@" 2>&1 | tee "$LOG" | grep --line-buffered -E '^\*\*\*\* (Running: |Running [0-9]+ test|Skipping: |ERROR|All tests passed)|^\*\*\*\* .*(PASSED|FAILED) in [0-9.]+s'
+status=${PIPESTATUS[0]}
+if [ "$status" -ne 0 ]; then
+    echo "**** The run failed: the full output, with the failing test's own messages, is in $(pwd)/$LOG ****"
+fi
 python3 -m coverage html --omit='../apps/predbat/tests/*,../apps/predbat/unit_test.py,../apps/predbat/gateway_status_pb2.py,../apps/predbat/enphase_livestream_pb2.py'
+exit $status
