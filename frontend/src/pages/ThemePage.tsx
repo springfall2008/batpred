@@ -8,9 +8,9 @@ import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../h
 import './ThemePage.css'
 
 type Props = {
-  defaultPage?: string
-  onDefaultPageChange?: (value: string) => void
-  defaultPageOptions?: { value: string; label: string }[]
+  defaultPage: string
+  onDefaultPageChange: (value: string) => void
+  defaultPageOptions: { value: string; label: string }[]
   saved: ThemeSettings | null
   draft: ThemeSettings
   setDraft: (value: ThemeSettings) => void
@@ -43,7 +43,7 @@ function contrast(a: string, b: string) {
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, defaultPage = 'dash', onDefaultPageChange, defaultPageOptions = [] }: Props) {
+export default function ThemePage({ saved, draft, setDraft, dirty, error, conflict, save, reload, cancel, defaultPage, onDefaultPageChange, defaultPageOptions }: Props) {
   const [mode, setMode] = useState<'light' | 'dark'>('light')
   const [saving, setSaving] = useState(false)
   const [, refreshDefaults] = useState(0)
@@ -84,7 +84,7 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     <section className="theme-section"><h2>Interface preferences</h2>
       <label htmlFor="default-page">Default page</label>
       <p id="default-page-description">Select the page displayed when opening Predbat. This preference is saved automatically in this browser.</p>
-      <select id="default-page" aria-describedby="default-page-description" value={defaultPage} onChange={event => onDefaultPageChange?.(event.target.value)}>
+      <select id="default-page" aria-describedby="default-page-description" value={defaultPage} onChange={event => onDefaultPageChange(event.target.value)}>
         {defaultPageOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
     </section>

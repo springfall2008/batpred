@@ -45,14 +45,14 @@ test('house image shortcut scrolls to the editor after theme settings load', () 
     }
   })
   const draft = theme.exports.DEFAULT_THEME
-  component.exports.default({ saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} })
+  component.exports.default({ defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} })
   effects.forEach(effect => effect())
   assert.equal(scrolled, 1)
 })
 
 test('theme editor exposes separate palettes, thresholds and contrast warnings', () => {
   const draft = { ...theme.exports.DEFAULT_THEME, preset: 'custom', colours: { light: { 'battery-low': '#123456', charge: '#112233' }, dark: { 'flow-home': '#445566' } } }
-  const props = { saved: draft, draft, setDraft() {}, dirty: true, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} }
+  const props = { defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft() {}, dirty: true, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} }
   const html = renderToStaticMarkup(React.createElement(page.exports.default, props))
   assert.match(html, /<h1>UI Settings<\/h1>/)
   assert.match(html, /Light/)
@@ -117,7 +117,7 @@ test('editing either colour column updates only that palette and selects its sli
   })
   let next
   const draft = { ...theme.exports.DEFAULT_THEME, preset: 'custom', colours: { light: { 'battery-low': '#112233' }, dark: { 'battery-low': '#445566' } } }
-  const tree = component.exports.default({ saved: draft, draft, setDraft: value => { next = value }, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
+  const tree = component.exports.default({ defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft: value => { next = value }, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   for (const palette of ['light', 'dark']) {
     const input = nodes(tree).find(node => node.props?.['aria-label'] === `Battery low ${palette}`)
@@ -144,7 +144,7 @@ test('the two SOC handles cannot cross and keep whole-percent ranges', () => {
   })
   let next
   const draft = { ...theme.exports.DEFAULT_THEME, socBoundaries: { low: 20, medium: 50 } }
-  const tree = component.exports.default({ saved: draft, draft, setDraft: value => { next = value }, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
+  const tree = component.exports.default({ defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft: value => { next = value }, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   const low = nodes(tree).find(node => node.props?.['aria-label'] === 'Low SOC boundary')
   const medium = nodes(tree).find(node => node.props?.['aria-label'] === 'Medium SOC boundary')
@@ -169,7 +169,7 @@ test('the SOC slider previews the palette being edited, independent of the page 
     }
   })
   const draft = { ...theme.exports.DEFAULT_THEME, preset: 'custom', colours: { light: { 'battery-low': '#112233' }, dark: { 'battery-low': '#445566' } } }
-  const props = { saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} }
+  const props = { defaultPage: 'dash', defaultPageOptions: [], onDefaultPageChange() {}, saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {} }
   const html = renderToStaticMarkup(React.createElement(component.exports.default, props))
   assert.match(html, /--soc-preview-low:#445566/)
   assert.match(html, /Showing the dark palette/)
@@ -191,4 +191,30 @@ test('built-in preview bars match their light and dark energy colours', () => {
       }
     }
   }
+})
+
+
+test('default page selector renders options and reports selection changes', () => {
+  const component = { exports: {} }
+  vm.runInNewContext(compile(source), {
+    module: component, exports: component.exports, document: { documentElement: {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+    require(specifier) {
+      if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
+      if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor') || specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
+      return require(specifier)
+    }
+  })
+  let selected
+  const draft = theme.exports.DEFAULT_THEME
+  const props = { saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save() {}, reload() {}, cancel() {}, defaultPage: 'plan', defaultPageOptions: [{ value: 'dash', label: 'Dashboard' }, { value: 'plan', label: 'Plan' }], onDefaultPageChange: value => { selected = value } }
+  const tree = component.exports.default(props)
+  const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
+  const select = nodes(tree).find(node => node.type === 'select' && node.props.id === 'default-page')
+  assert.equal(select.props.value, 'plan')
+  assert.deepEqual(Array.from(select.props.children, option => [option.props.value, option.props.children]), [['dash', 'Dashboard'], ['plan', 'Plan']])
+  select.props.onChange({ target: { value: 'dash' } })
+  assert.equal(selected, 'dash')
 })

@@ -11,3 +11,9 @@ export function resolveCurrentPage(pathname: string, search: string, preferred: 
   const fallback = allowed.includes(preferred) ? preferred : 'dash'
   return pathPage === 'plugin' ? 'plugin' : new URLSearchParams(search).get('page') ?? (pathPage === 'ui' || !pathPage ? fallback : pathPage)
 }
+
+/** Scope the default-page preference to one Predbat installation. */
+export function defaultPageStorageKey(pathname: string): string {
+  const prefix = pathname.match(/^(.*\/)ui(?:\/|$)/)?.[1] ?? '/'
+  return `predbat-default-page:${prefix}`
+}

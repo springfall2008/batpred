@@ -12,7 +12,7 @@ import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { resolveCurrentPage } from './utils/defaultPage'
+import { defaultPageStorageKey, resolveCurrentPage } from './utils/defaultPage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
@@ -46,7 +46,7 @@ const defaultPages = defaultPageOptions.map(option => option.value)
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
   const themeSettings = useThemeSettings()
-  const [defaultPage, setDefaultPage] = useStoredState('predbat-default-page', 'dash', defaultPages)
+  const [defaultPage, setDefaultPage] = useStoredState(defaultPageStorageKey(window.location.pathname), 'dash', defaultPages)
   const currentPage = resolveCurrentPage(window.location.pathname, window.location.search, defaultPage, defaultPages)
 
   const API_FAILURE_THRESHOLD = 2
