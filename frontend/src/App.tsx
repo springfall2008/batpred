@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
-import AppNavigation from './components/AppNavigation'
+import AppNavigation, { defaultPageOptions } from './components/AppNavigation'
 import PlanSummary from './components/PlanSummary'
 import { PlanDescription } from './components/PlanDescription'
 import StatusCard from './components/StatusCard'
@@ -12,6 +12,7 @@ import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
+import { resolveCurrentPage } from './utils/defaultPage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
@@ -40,13 +41,13 @@ import './App.css'
 import { snapshotState } from './utils/dataFreshness'
 
 type ApiSource = 'plan' | 'status' | 'powerFlow'
+const defaultPages = defaultPageOptions.map(option => option.value)
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
   const themeSettings = useThemeSettings()
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const [defaultPage, setDefaultPage] = useStoredState('predbat-default-page', 'dash', defaultPages)
+  const currentPage = resolveCurrentPage(window.location.pathname, window.location.search, defaultPage, defaultPages)
 
   const API_FAILURE_THRESHOLD = 2
 
@@ -523,6 +524,7 @@ function App() {
           aria-busy={updating}
         >
           <AppNavigation
+            currentPage={currentPage}
             collapsed={navigationCollapsed}
             onCollapsedChange={setNavigationCollapsed}
             layout={navigationLayout}
@@ -538,7 +540,7 @@ function App() {
           <div className="app-content">
             <main id="main-content" tabIndex={-1}>
               <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+                {currentPage === 'theme' ? <ThemePage {...themeSettings} defaultPage={defaultPage} onDefaultPageChange={setDefaultPage} defaultPageOptions={defaultPageOptions} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
               </Suspense>
             </main>
           </div>
@@ -589,6 +591,7 @@ function App() {
         aria-busy={updating}
       >
         <AppNavigation
+          currentPage={currentPage}
           collapsed={navigationCollapsed}
           onCollapsedChange={setNavigationCollapsed}
           layout={navigationLayout}

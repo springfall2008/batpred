@@ -54,6 +54,7 @@ test('theme editor exposes separate palettes, thresholds and contrast warnings',
   const draft = { ...theme.exports.DEFAULT_THEME, preset: 'custom', colours: { light: { 'battery-low': '#123456', charge: '#112233' }, dark: { 'flow-home': '#445566' } } }
   const props = { saved: draft, draft, setDraft() {}, dirty: true, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} }
   const html = renderToStaticMarkup(React.createElement(page.exports.default, props))
+  assert.match(html, /<h1>UI Settings<\/h1>/)
   assert.match(html, /Light/)
   assert.match(html, /Dark/)
   assert.match(html, /Battery SOC levels/)

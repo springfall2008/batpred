@@ -69,11 +69,12 @@ function renderNavigation(pluginPagesProp, search = '') {
       if (specifier === 'react') return { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
+      if (specifier === '../utils/defaultPage') return load('../src/utils/defaultPage.ts')
       return require(specifier)
     },
   })
   const tree = navigation.default({
-    collapsed: false, layout: 'side', onCollapsedChange() {}, onLayoutChange() {},
+    currentPage: 'plugin', collapsed: false, layout: 'side', onCollapsedChange() {}, onLayoutChange() {},
     planStatus: 'ready', batterySoc: null, chatEnabled: false, version: '', socBoundaries: { low: 20, medium: 50 },
     pluginPages: pluginPagesProp,
   })
@@ -122,18 +123,11 @@ test('the app routes /ui/plugin to the plugin page and feeds the navigation from
 })
 
 test('a plugin page keeps its own ?page= parameter: the /ui/plugin path decides the current page', () => {
-  for (const file of ['../src/App.tsx', '../src/components/AppNavigation.tsx']) {
-    const source = fs.readFileSync(new URL(file, import.meta.url), 'utf8')
-    const expression = source.match(/const currentPage = (.+)/)[1]
-    const resolve = (pathname, search) => vm.runInNewContext(expression, {
-      URLSearchParams, window: { location: { search } },
-      pathPage: pathname.replace(/\/+$/, '').split('/').pop(),
-    })
-    assert.equal(resolve('/ui/plugin', '?id=example_page&page=2'), 'plugin', file)
-    // Predbat's own ?page= routing is unchanged elsewhere.
-    assert.equal(resolve('/ui/dash', '?page=cards'), 'cards', file)
-    assert.equal(resolve('/ui/', ''), 'dash', file)
-  }
+  const { resolveCurrentPage } = load('../src/utils/defaultPage.ts')
+  const pages = ['dash', 'cards']
+  assert.equal(resolveCurrentPage('/ui/plugin', '?id=example_page&page=2', 'dash', pages), 'plugin')
+  assert.equal(resolveCurrentPage('/ui/dash', '?page=cards', 'dash', pages), 'cards')
+  assert.equal(resolveCurrentPage('/ui/', '', 'dash', pages), 'dash')
   const nodes = renderNavigation([{ id: 'example_page', title: 'Example', icon: null }], '?id=example_page&page=2')
   const link = nodes.find(node => node.type === 'a' && node.props.href === './plugin?id=example_page')
   assert.equal(link.props['aria-current'], 'page')

@@ -51,8 +51,10 @@ import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
 import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
+import { pageFromLink } from '../utils/defaultPage'
 
 type AppNavigationProps = {
+  currentPage: string
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
   layout: 'side' | 'horizontal'
@@ -142,7 +144,7 @@ const navigationGroups: NavigationGroup[] = [
         href: './config',
         icon: faSliders
       },
-      { label: 'Theme', href: './theme', icon: faCircleHalfStroke },
+      { label: 'UI Settings', href: './theme', icon: faCircleHalfStroke },
       {
         label: 'Apps',
         href: './apps',
@@ -212,6 +214,11 @@ const navigationGroups: NavigationGroup[] = [
   }
 ]
 
+export const defaultPageOptions = navigationGroups.flatMap(group => group.items.flatMap(item => {
+  const page = pageFromLink(item.href)
+  return page ? [{ value: page, label: item.label }] : []
+}))
+
 const horizontalShortcuts = navigationGroups[0].items.slice(0, 3)
 
 /*
@@ -260,6 +267,7 @@ function getBatteryIcon(soc: number) {
 }
 
 export default function AppNavigation({
+  currentPage,
   collapsed,
   onCollapsedChange,
   layout,
@@ -357,9 +365,6 @@ export default function AppNavigation({
   const themeLabel = theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'
   const nextThemeLabel = nextTheme === 'light' ? 'Light' : nextTheme === 'dark' ? 'Dark' : 'Auto'
 
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // Matches App: a plugin page's own ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
