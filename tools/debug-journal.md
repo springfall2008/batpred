@@ -81,6 +81,11 @@ Pull the non-default list first: `combine_export_slots`, `metric_min_improvement
 - From `coverage/`: `./run_shuffle --hunt --quick` bisects to a (culprit, victim) repro. Also `--bisect <seed>`, `--campaign N`, `./run_all --shuffle`.
 - Victims cluster in `model`/`kernel_parity`. `run_pre_commit` runs the quick suite only after the hooks pass, so a log ending at the hooks is not a green suite.
 
+## Test registration and the coverage floor
+
+- **A test file with no `TEST_REGISTRY` entry in `unit_test.py` never runs**, so its module drifts below the floor unnoticed: #5393 left `tests/test_web_house.py` and `tests/test_web_curve_data.py` unregistered, and `web_house.py`/`web_curve_data.py` sit below 90% as a result. When a module is below floor, check its registry entry first; the nightly `coverage-floor` job (code-quality.yml) is the backstop for new drift. (PR #6578, 2026-12-07)
+- **Seeding `my_predbat.args[...]` does not drive an entity-backed `CONFIG_ITEMS` entry in a test**: `get_arg` resolves `can_override`/`CONFIG_API_OVERRIDE`, then `get_ha_config` (answered from the fake HA state), and only then falls back to `args`. Shadow `get_arg` on the instance, or seed the HA entity state, to exercise such an item. (PR #6578, 2026-12-07)
+
 ## The shared clock is rewound for ~0.8s every hour
 
 `calculate_yesterday()` sets `midnight_utc` back a day and `minutes_now = 0` on the shared `PredBat`, unlocked, while other threads read it live.
