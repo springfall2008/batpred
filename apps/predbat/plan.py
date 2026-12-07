@@ -2620,6 +2620,20 @@ class Plan:
 
         return preclip_plan
 
+    def initialise_best_plan_windows(self):
+        """Seed a full optimisation from the original candidate windows, before any pruning or merging."""
+        if self.low_rates and self.calculate_best_charge and self.set_charge_window:
+            self.charge_window_best = clone_windows(self.low_rates)
+        else:
+            self.charge_window_best = clone_windows(self.charge_window)
+        if self.calculate_best_export and self.set_export_window:
+            self.export_window_best = clone_windows(self.high_export_rates)
+        else:
+            self.export_window_best = clone_windows(self.export_window)
+        self.prefill_charge_limit_best()
+        self.export_limits_best = [pack_export_limit(EXPORT_MODE_IDLE) for _ in self.export_window_best]
+        self.end_record = self.forecast_minutes
+
     def calculate_plan(self, recompute=True, debug_mode=False, publish=True):
         """
         Calculate the new plan (best)
@@ -2685,27 +2699,7 @@ class Plan:
 
             self.plan_valid = False  # In case of crash, plan is now invalid
 
-            # Calculate best charge windows
-            if self.low_rates and self.calculate_best_charge and self.set_charge_window:
-                # If we are using calculated windows directly then save them
-                self.charge_window_best = clone_windows(self.low_rates)
-            else:
-                # Default best charge window as this one
-                self.charge_window_best = clone_windows(self.charge_window)
-
-            # Calculate best export windows
-            if self.calculate_best_export and self.set_export_window:
-                self.export_window_best = clone_windows(self.high_export_rates)
-            else:
-                self.export_window_best = clone_windows(self.export_window)
-
-            # Pre-fill best charge limit with the current charge limit
-            self.prefill_charge_limit_best()
-
-            # Pre-fill best export enable with Off
-            self.export_limits_best = [pack_export_limit(EXPORT_MODE_IDLE) for i in range(len(self.export_window_best))]
-
-            self.end_record = self.forecast_minutes
+            self.initialise_best_plan_windows()
         # Show best windows
         self.log("Best charge window {}".format(self.window_as_text(self.charge_window_best, calc_percent_limit(self.charge_limit_best, self.soc_max))))
         self.log("Best export window {}".format(self.window_as_text(self.export_window_best, self.export_limits_best)))
@@ -2908,17 +2902,9 @@ class Plan:
             self.plan_last_updated_minutes = self.minutes_now
 
         if self.calculate_best and recompute:
-            additional_load_adjust_before = self.house_load_additional_forecast_adjust.copy()
             flexible_selected, load_minutes_step, load_minutes_step10 = self.select_flexible_additional_loads(load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step)
             if flexible_selected:
-                selected_load_adjust = getattr(self, "house_load_additional_selected_forecast_adjust", {})
-                if not selected_load_adjust:
-                    selected_load_adjust = {
-                        minute: self.house_load_additional_forecast_adjust.get(minute, 0.0) - additional_load_adjust_before.get(minute, 0.0)
-                        for minute in self.house_load_additional_forecast_adjust.keys() | additional_load_adjust_before.keys()
-                        if self.house_load_additional_forecast_adjust.get(minute, 0.0) != additional_load_adjust_before.get(minute, 0.0)
-                    }
-                load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, selected_load_adjust)
+                load_minutes_step90 = self.add_additional_load_to_step_data(load_minutes_step90, self.house_load_additional_selected_forecast_adjust, allow_negative=True)
                 self.load_minutes_step = load_minutes_step
                 self.load_minutes_step10 = load_minutes_step10
                 self.load_minutes_step90 = load_minutes_step90
@@ -2928,6 +2914,7 @@ class Plan:
                 self.log("Re-optimising plan after flexible additional load selection")
                 plan_prev = (self.charge_limit_best.copy(), clone_windows(self.charge_window_best), clone_windows(self.export_window_best), self.export_limits_best.copy())
                 preclip_prev = self.plan_preclip
+                self.initialise_best_plan_windows()
                 metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = self.run_prediction(
                     self.charge_limit,
                     self.charge_window,

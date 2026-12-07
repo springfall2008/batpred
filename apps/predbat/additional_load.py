@@ -223,7 +223,7 @@ class AdditionalLoad:
         """
         Return metadata keys small enough to persist safely in the selector state.
         """
-        return ["_requested_start", "_selected_start", "_expires_at"]
+        return ["_requested_start", "_requested_end", "_selected_start", "_expires_at"]
 
     def additional_load_command_args(self, value):
         """
@@ -500,6 +500,7 @@ class AdditionalLoad:
             if start_minutes is not None:
                 args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
             if end_minutes is not None:
+                args["_requested_end"] = self.additional_load_minutes_to_stamp(end_minutes)
                 args["_expires_at"] = self.additional_load_minutes_to_stamp(end_minutes)
             return args
         if "start_time" not in args and previous_args and "_requested_start" in previous_args:
@@ -592,18 +593,20 @@ class AdditionalLoad:
                 start_minutes = self.additional_load_stamp_to_minutes(load_item.get("_requested_start"))
                 if start_minutes is None:
                     return None, None
-                end_minutes = start_minutes + self.additional_load_window_span(start_minutes, end_time_minutes, self.forecast_minutes)
+                end_minutes = self.additional_load_stamp_to_minutes(load_item.get("_requested_end"))
+                if end_minutes is None:
+                    end_minutes = start_minutes + self.additional_load_window_span(start_minutes, end_time_minutes, self.forecast_minutes)
                 return start_minutes, end_minutes
+
+            if end_time_minutes is None:
+                # No daily done-by window: the earliest start is today, never yesterday's occurrence.
+                return max(start_time_minutes if start_time_minutes is not None else minutes_now_slot, minutes_now_slot), minutes_now_slot + self.forecast_minutes
 
             start_minutes = start_time_minutes
             end_minutes = end_time_minutes
             explicit_start = start_minutes is not None
-            if start_minutes is None and end_minutes is None:
-                return minutes_now_slot, minutes_now_slot + self.forecast_minutes
             if start_minutes is None:
                 start_minutes = minutes_now_slot
-            if end_minutes is None:
-                end_minutes = start_minutes + self.forecast_minutes
 
             if not explicit_start:
                 usable_start = max(start_minutes, minutes_now_slot)
@@ -733,6 +736,33 @@ class AdditionalLoad:
                 safe_names[safe_name] = name
         return forecast_items
 
+    def additional_load_yaml_selection(self, name, profile, selection, start_minutes, end_minutes, duration_minutes, minutes_now_slot):
+        """Keep a YAML selection across update cycles, with absolute times and a matching resolved profile."""
+        selections = self.house_load_additional_flexible_selections
+        if selection is not None and start_minutes is not None and end_minutes is not None:
+            selected_start = selection["_selected_start_minutes"]
+            selections[name] = {
+                "profile": profile,
+                "requested_start": self.additional_load_minutes_to_iso(selection.get("_requested_start_minutes", start_minutes)),
+                "requested_end": self.additional_load_minutes_to_iso(selection.get("_requested_end_minutes", end_minutes)),
+                "selected_start": self.additional_load_minutes_to_iso(selected_start),
+                "selected_end": self.additional_load_minutes_to_iso(selected_start + duration_minutes),
+                "metadata": {key: value for key, value in selection.items() if key not in ("_requested_start_minutes", "_requested_end_minutes", "_selected_start_minutes", "_expires_minutes")},
+            }
+        saved = selections.get(name)
+        if saved is None:
+            return {}
+        selected_end = self.additional_load_stamp_to_minutes(saved["selected_end"])
+        if saved["profile"] != profile or selected_end is None or selected_end <= minutes_now_slot:
+            selections.pop(name)
+            return {}
+        return {
+            **saved["metadata"],
+            "_requested_start_minutes": self.additional_load_stamp_to_minutes(saved["requested_start"]),
+            "_requested_end_minutes": self.additional_load_stamp_to_minutes(saved["requested_end"]),
+            "_selected_start_minutes": self.additional_load_stamp_to_minutes(saved["selected_start"]),
+        }
+
     def fetch_additional_load_forecast(self, selected_flexible=None):
         """
         Build per-minute additional load adjustments from named forecast config.
@@ -744,6 +774,7 @@ class AdditionalLoad:
         load_adjust = {}
         forecasts = {}
         expired = []
+        yaml_flexible_names = set()
         plan_interval = self.get_arg("plan_interval_minutes", 30)
         minutes_now_slot = self.additional_load_now_slot()
 
@@ -780,8 +811,20 @@ class AdditionalLoad:
             load_mode = "total_energy" if energy_total is not None else "slot_energy"
             total_energy = 0.0
             start_minutes, end_minutes = self.get_additional_load_window(load_item, mode, duration, plan_interval, minutes_now_slot)
-            requested_start_minutes = start_minutes
-            requested_end_minutes = end_minutes
+            if mode == "flexible" and source == "yaml" and enabled:
+                yaml_flexible_names.add(name)
+                profile = (
+                    self.get_additional_load_time_minutes(load_item, "start_time") if "start_time" in load_item else None,
+                    self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None,
+                    duration,
+                    energy_total,
+                    slot_energy,
+                    weighting,
+                    plan_interval,
+                )
+                load_item.update(self.additional_load_yaml_selection(name, profile, selected_flexible.get(name), start_minutes, end_minutes, self.additional_load_duration_minutes(duration), minutes_now_slot))
+            requested_start_minutes = load_item.get("_requested_start_minutes", start_minutes)
+            requested_end_minutes = load_item.get("_requested_end_minutes", end_minutes)
             if mode == "fixed" and start_minutes is not None and end_minutes is not None and ("end_time" in load_item or (duration <= 0 and not duration_configured)):
                 # Preserve the fixed-load rule: an explicit end_time determines the slot count.
                 duration = (end_minutes - start_minutes) / 60.0
@@ -852,6 +895,11 @@ class AdditionalLoad:
                     baseline_metric=load_item.get("_baseline_metric", None),
                     state="off",
                 )
+                # The sensor remains a suggestion, but every prediction (including a fast cycle) needs its load.
+                selected_adjust, _, _ = self.additional_load_candidate_profile(forecasts[name], start_minutes)
+                forecasts[name]["_selected_adjust"] = selected_adjust
+                for minute, adjustment in selected_adjust.items():
+                    load_adjust[minute] = dp4(load_adjust.get(minute, 0.0) + adjustment)
                 continue
 
             # Fixed YAML loads repeat on every day the plan covers; a selected flexible window is one run.
@@ -889,6 +937,8 @@ class AdditionalLoad:
                 selection_locked=combined_selection_locked,
             )
 
+        for name in set(self.house_load_additional_flexible_selections) - yaml_flexible_names:
+            self.house_load_additional_flexible_selections.pop(name)
         if expired:
             for name in expired:
                 self.log("Expired additional load forecast {}".format(name))
@@ -986,9 +1036,11 @@ class AdditionalLoad:
 
         return load_adjust, target_times, dp4(total_energy)
 
-    def add_additional_load_to_step_data(self, load_minutes_step, load_adjust):
+    def add_additional_load_to_step_data(self, load_minutes_step, load_adjust, allow_negative=False):
         """
         Add absolute-minute additional load adjustment into prediction step data.
+
+        allow_negative is used only for replacing an already-injected flexible profile.
         """
         modified_load = copy.deepcopy(load_minutes_step)
         if not load_adjust:
@@ -998,16 +1050,15 @@ class AdditionalLoad:
             bucket_energy = 0
             for offset in range(PREDICT_STEP):
                 bucket_energy += load_adjust.get(minute_absolute + offset, 0.0) / float(self.plan_interval_minutes)
-            if bucket_energy <= 0:
+            if bucket_energy == 0 or (bucket_energy < 0 and not allow_negative):
                 continue
-            modified_load[minute_relative] = dp4(modified_load.get(minute_relative, 0.0) + bucket_energy)
+            modified_load[minute_relative] = dp4(max(0.0, modified_load.get(minute_relative, 0.0) + bucket_energy))
         return modified_load
 
     def select_flexible_additional_loads(self, load_minutes_step, load_minutes_step10, pv_forecast_minute_step, pv_forecast_minute10_step):
         """
         Select flexible additional load start times using full prediction metric impact.
         """
-        self.house_load_additional_flexible_selection_changed = False
         self.house_load_additional_selected_forecast_adjust = {}
         flexible_forecasts = {name: forecast for name, forecast in self.house_load_additional_forecasts.items() if forecast.get("enabled") and forecast.get("mode") == "flexible" and not forecast.get("selection_locked", False)}
         if not flexible_forecasts:
@@ -1015,8 +1066,6 @@ class AdditionalLoad:
 
         selected_flexible = {}
         selected_load_adjust = {}
-        working_load_step = load_minutes_step
-        working_load_step10 = load_minutes_step10
         kernel_static_cache = {}
 
         # Cap how far ahead a flexible load may be searched/placed, defaults to the forecast horizon (typically 48 hours).
@@ -1024,6 +1073,8 @@ class AdditionalLoad:
         flexible_max_hours = self.get_arg("house_load_additional_flexible_max_hours", int(self.forecast_minutes / 60))
         flexible_max_minutes = min(max(int(flexible_max_hours * 60), self.plan_interval_minutes), self.forecast_minutes)
 
+        eligible_forecasts = []
+        previous_load_adjust = {}
         for name, forecast in flexible_forecasts.items():
             start_minutes = forecast.get("_requested_start_minutes", None)
             end_minutes = forecast.get("_requested_end_minutes", None)
@@ -1037,7 +1088,16 @@ class AdditionalLoad:
             latest_start = min(end_minutes - duration_minutes, self.minutes_now + flexible_max_minutes - duration_minutes)
             if latest_start < candidate:
                 continue
+            eligible_forecasts.append((name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start))
+            for minute, adjustment in forecast.get("_selected_adjust", {}).items():
+                previous_load_adjust[minute] = dp4(previous_load_adjust.get(minute, 0.0) + adjustment)
 
+        # Replace the previous suggestions rather than adding a second copy of their demand on a replan.
+        remove_previous = {minute: -adjustment for minute, adjustment in previous_load_adjust.items()}
+        working_load_step = self.add_additional_load_to_step_data(load_minutes_step, remove_previous, allow_negative=True)
+        working_load_step10 = self.add_additional_load_to_step_data(load_minutes_step10, remove_previous, allow_negative=True)
+
+        for name, forecast, start_minutes, end_minutes, duration_minutes, plan_interval, candidate, latest_start in eligible_forecasts:
             baseline_prediction = Prediction(self, pv_forecast_minute_step, pv_forecast_minute10_step, working_load_step, working_load_step10, kernel_static_cache=kernel_static_cache)
             baseline_metric = self.score_flexible_additional_load_prediction(baseline_prediction)
             best_start = None
@@ -1057,11 +1117,6 @@ class AdditionalLoad:
                 candidate += plan_interval
 
             if best_start is not None:
-                existing_start = forecast.get("_selected_start_minutes", None)
-                if existing_start is None and forecast.get("suggested_start"):
-                    existing_start = self.additional_load_stamp_to_minutes(forecast.get("suggested_start"))
-                if existing_start != best_start:
-                    self.house_load_additional_flexible_selection_changed = True
                 best_adjust, _, _ = self.additional_load_candidate_profile(forecast, best_start)
                 for minute, adjustment in best_adjust.items():
                     selected_load_adjust[minute] = dp4(selected_load_adjust.get(minute, 0.0) + adjustment)
@@ -1093,7 +1148,9 @@ class AdditionalLoad:
 
         load_adjust, self.house_load_additional_forecasts = self.fetch_additional_load_forecast(selected_flexible=selected_flexible)
         self.house_load_additional_forecast_adjust = self.additional_load_keep_elapsed(load_adjust)
-        self.house_load_additional_selected_forecast_adjust = selected_load_adjust
+        self.house_load_additional_selected_forecast_adjust = {
+            minute: dp4(selected_load_adjust.get(minute, 0.0) - previous_load_adjust.get(minute, 0.0)) for minute in selected_load_adjust.keys() | previous_load_adjust.keys() if selected_load_adjust.get(minute, 0.0) != previous_load_adjust.get(minute, 0.0)
+        }
         self.publish_additional_load_forecasts()
         return True, working_load_step, working_load_step10
 

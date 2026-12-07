@@ -2960,7 +2960,9 @@ You can also restrict a flexible load to a same-day or overnight done-by window:
       energy: 1.2
 ```
 
-If this is enabled at 16:00, the example above means the load may start any time from 22:00 and must finish by 07:00. If **start_time** is omitted, for example `end_time: "07:00"`, the YAML load may start any time from now and must finish by 07:00. Because YAML entries are static configuration, this "now" rolls forward on each forecast refresh.
+If this is enabled at 16:00, the example above means the load may start any time from 22:00 and must finish by 07:00. If **start_time** is omitted, for example `end_time: "07:00"`, an unselected YAML load may start any time from now and must finish by 07:00. If only **start_time** is given, that is the earliest allowed start today and the window ends at the remaining forecast horizon.
+
+While Predbat is running, a selected YAML window is retained across forecast refreshes, including fast updates that do not recompute the plan. A full replan may move it before its suggested start; once that start is reached, the remaining part of the same run is kept rather than starting its full duration again. Changing or disabling the YAML profile clears its saved selection. Selected future loads remain in the prediction even while their binary sensor is off and publishes a suggestion rather than confirmed target slots.
 
 Predbat publishes each named load as a binary sensor, for example **binary_sensor.predbat_load_forecast_delta_dishwasher**, with a **target_times** attribute showing the generated slots. The sensor attributes also show **enabled**, **mode**, **energy**, **slot_energy**, **load_mode**, **plan_interval_minutes**, **slots**, **total_energy**, **source**, **auto_expire**, **expires_at**, and for flexible loads **requested_start**, **requested_end**, **suggested_start**, **suggested_end**, **selection_reason**, and **candidate_count** so you can confirm how much load will be added and when.
 
@@ -2996,7 +2998,7 @@ data:
   option: "dishwasher_eco?enabled=true&mode=flexible&end_time=07:00&duration=2.0&energy=1.2"
 ```
 
-For one-shot forecasts created through **select.predbat_load_forecast_delta_api**, an omitted **start_time** is frozen to the current Predbat plan slot when the command is received. This prevents the published **requested_start** drifting forward on later replans. Sending the command again creates a fresh request and freezes a new start time.
+For one-shot forecasts created through **select.predbat_load_forecast_delta_api**, an omitted **start_time** is frozen to the current Predbat plan slot when the command is received. This prevents the published **requested_start** drifting forward on later replans. Repeating an active command preserves its frozen request time; delete it first to create a fresh request. Flexible requests also retain their original done-by horizon when no **end_time** is supplied.
 
 ## Balance Inverters
 
