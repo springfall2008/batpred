@@ -261,15 +261,26 @@ def _test_fetch_load_data_variants():
     assert pv_data is not None and len(pv_data) > 0
     assert all(value >= 0 for value in pv_data.values())
 
-    # A non-empty PV forecast adds negative (future) keys at the forecast offsets
+    # A non-empty PV forecast adds negative (future) keys, each holding the energy of the whole 5-minute step.
+    # fetch_pv_forecast() returns kWh per minute, so step -5 (now .. now+4) is the sum of five minutes, not one (GH#6588)
     base = _make_base(load_today=["sensor.load_today"])
     base.minute_data_load = MagicMock(return_value=(load_minutes, 7))
     component = LoadMLComponent(base, load_ml_enable=True, load_ml_max_days_history=7)
-    forecast_minutes = {component.minutes_now + PREDICT_STEP: 0.5, component.minutes_now + 2 * PREDICT_STEP: 0.25}
+    now = component.minutes_now
+    forecast_minutes = {now - 1: 9.0}  # the minute before now is history, never part of a future step
+    for offset in range(0, PREDICT_STEP):
+        forecast_minutes[now + offset] = 0.1  # step -5: 5 x 0.1 = 0.5 kWh
+        forecast_minutes[now + PREDICT_STEP + offset] = 0.05  # step -10: 5 x 0.05 = 0.25 kWh
+    forecast_minutes[now + 2 * PREDICT_STEP] = 0.2  # a lone final minute still lands in step -15
     base.fetch_pv_forecast = MagicMock(return_value=(forecast_minutes, {}, {}))
     pv_data = _run_async(component._fetch_load_data())[3]
-    assert pv_data[-PREDICT_STEP] == 0.5
-    assert pv_data[-2 * PREDICT_STEP] == 0.25
+    assert pv_data[-PREDICT_STEP] == 0.5, pv_data[-PREDICT_STEP]
+    assert pv_data[-2 * PREDICT_STEP] == 0.25, pv_data[-2 * PREDICT_STEP]
+    assert pv_data[-3 * PREDICT_STEP] == 0.2, pv_data.get(-3 * PREDICT_STEP)
+    assert -4 * PREDICT_STEP not in pv_data
+    # The future steps carry the forecast's total energy, nothing more and nothing less
+    future_total = sum(value for key, value in pv_data.items() if key < 0)
+    assert abs(future_total - 0.95) < 1e-9, future_total
 
 
 def _test_get_predictions_guards():
