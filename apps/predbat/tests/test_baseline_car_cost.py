@@ -29,8 +29,12 @@ CAR_KW = 7.0
 IMPORT_RATE = 10.0
 
 
-def _run_car(my_predbat, reported_as_load, rate):
-    """Charge one car for an hour at IMPORT_RATE with no PV, no house load and an empty battery; return the metric (pence)."""
+def _run_car(my_predbat, reported_as_load, rate, slot_rate=None):
+    """Charge one car for an hour at IMPORT_RATE with no PV, no house load and an empty battery; return the metric (pence).
+
+    `slot_rate` overrides the slot's `average` (and marks it octopus, the only kind in_car_slot returns a
+    rate for), so the car's own rate can differ from the house's import rate.
+    """
     reset_inverter(my_predbat)
     reset_rates(my_predbat, rate, 5.0)
     my_predbat.prediction_kernel_enable = False
@@ -38,7 +42,11 @@ def _run_car(my_predbat, reported_as_load, rate):
     my_predbat.reserve = 0.0
     now = my_predbat.minutes_now
     my_predbat.num_cars = 1
-    my_predbat.car_charging_slots = [[{"start": now, "end": now + 60, "kwh": CAR_KW, "average": rate, "octopus": False}]]
+    if slot_rate is None:
+        slot = {"start": now, "end": now + 60, "kwh": CAR_KW, "average": rate, "octopus": False}
+    else:
+        slot = {"start": now, "end": now + 60, "kwh": CAR_KW, "average": slot_rate, "octopus": True}
+    my_predbat.car_charging_slots = [[slot]]
     my_predbat.car_charging_soc = [0.0]
     my_predbat.car_charging_limit = [100.0]
     my_predbat.car_charging_limit_model = None
@@ -80,10 +88,21 @@ def run_baseline_car_cost_tests(my_predbat):
     else:
         print("  OK: car outside the clamp costed {:.2f}p".format(metric))
 
-    # The car pays the rate of its own slot, not the house's rate at the time
-    metric = _run_car(my_predbat, False, 5.0)
-    if abs(metric - CAR_KW * 5.0) > 0.1:
-        print("  ERROR: car outside the clamp at a 5p slot costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * 5.0))
+    # The car pays the rate of its own slot when that is the dearer side of the max(): a 15p octopus slot
+    # under the house's 10p import bills at 15p - the octopus flag is what makes in_car_slot return the
+    # slot's rate at all, so without it car_rate_slot stays 0 and this case collapses to the import rate
+    metric = _run_car(my_predbat, False, IMPORT_RATE, slot_rate=15.0)
+    if abs(metric - CAR_KW * 15.0) > 0.1:
+        print("  ERROR: car outside the clamp at a 15p slot costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * 15.0))
+        failed += 1
+    else:
+        print("  OK: car outside the clamp at a 15p slot costed {:.2f}p".format(metric))
+
+    # And a slot cheaper than the house's import: the car is billed at the import rate's 10p side of the
+    # max(), matching the on-clamp path (import_rate + car_rate_premium floors at the house's rate)
+    metric = _run_car(my_predbat, False, IMPORT_RATE, slot_rate=5.0)
+    if abs(metric - CAR_KW * IMPORT_RATE) > 0.1:
+        print("  ERROR: car outside the clamp at a 5p slot costed {:.2f}p, expected {:.2f}p".format(metric, CAR_KW * IMPORT_RATE))
         failed += 1
     else:
         print("  OK: car outside the clamp at a 5p slot costed {:.2f}p".format(metric))
