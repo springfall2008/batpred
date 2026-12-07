@@ -169,9 +169,15 @@ def test_plugin_page_fragment_uses_predbat_page_shell():
     response = asyncio.run(web.html_plugin_page(None, page))
 
     assert response.content_type == "text/html"
+    assert '<base href="../">' in response.text
     assert "<nav>Predbat</nav>" in response.text
     assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
     assert response.text.endswith("</body></html>")
+
+    # Nested plugin routes need to walk back to the web root too.
+    page["path"] = "/plugin/reports/monthly"
+    nested_response = asyncio.run(web.html_plugin_page(None, page))
+    assert '<base href="../../">' in nested_response.text
 
 
 def test_plugin_page_rejects_non_html_response():
