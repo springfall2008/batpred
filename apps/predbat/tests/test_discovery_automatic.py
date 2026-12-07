@@ -2150,6 +2150,10 @@ def test_accept_givtcp_user_load_today_two_inverters():
     for key, value in apps_yaml.items():
         assert base.args.get(key) == value, (key, base.args.get(key))
     assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    # PV is each inverter's own: a pv_today naming inverter 0's sensor, as the template does, still counts inverter 1's PV
+    base, _, _ = _givtcp_site(blobs, apps_yaml=dict(apps_yaml, pv_today=["sensor.givtcp_ab123456_pv_energy_today_kwh"]))
+    assert base.args["load_today"] == ["sensor.total_calculated_load"], base.args.get("load_today")
+    assert base.args["pv_today"] == ["sensor.givtcp_ab123456_pv_energy_today_kwh", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
     print("PASS: accept user *_today kept whole on two inverters")
     return 0
 
