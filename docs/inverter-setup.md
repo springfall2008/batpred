@@ -899,7 +899,10 @@ modbus:
       port: 1502                          # Port to Modbus-server
 ```
 
-- Next, create the automation that sends the modbus commands to the Kostal inverter integration, when each input_boolean is activated from Predbat:
+- Next, create the automation that sends the modbus commands to the Kostal inverter integration, when each input_boolean is activated from Predbat.
+Inside a charge slot it chooses between charging and holding from the `run_state` attribute of `predbat.status`, which starts with `Charging` only while Predbat is actually charging the battery.
+Do not use `binary_sensor.predbat_charging` for this: it is on for the whole charge slot, including `Hold charging` and `Freeze charging`, so the automation would keep charging through a planned hold.
+`run_state` needs Predbat v9.4.3 or later:
 
 ```yaml
 alias: Predbat Charge / Discharge Control
@@ -941,9 +944,9 @@ actions:
           - repeat:
               sequence:
                 - if:
-                    - condition: state
-                      entity_id: binary_sensor.predbat_charging
-                      state: "on"
+                    - condition: template
+                      value_template: >-
+                        {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                       enabled: true
                   then:
                     - delay:
@@ -990,9 +993,9 @@ actions:
                           - condition: state
                             entity_id: input_boolean.charge_start_service
                             state: "on"
-                          - condition: state
-                            entity_id: binary_sensor.predbat_charging
-                            state: "on"
+                          - condition: template
+                            value_template: >-
+                              {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                             enabled: true
                       enabled: true
                   else:
@@ -1042,10 +1045,9 @@ actions:
                               {{ states('sensor.scb_battery_soc') | float <=
                               (states('predbat.best_charge_limit') | float +
                               1.0) }}
-                          - condition: state
-                            entity_id: binary_sensor.predbat_charging
-                            state:
-                              - "off"
+                          - condition: template
+                            value_template: >-
+                              {{ not (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                             enabled: true
                       enabled: true
               while:
@@ -2901,6 +2903,11 @@ action:
 mode: single
 ```
 
+- This automation switches grid charge from `binary_sensor.predbat_charging`, which stays on for the whole charge slot, including `Hold charging` and `Freeze charging` (see the [Kostal Plenticore](#kostal-plenticore) section).
+  Grid charge therefore stays enabled through a planned hold.
+  That is expected to be harmless here, because the template binds `charge_limit` to `number.sunsynk_set_soc_timezone1`, so the inverter stops grid charging at the target SoC Predbat wrote for the slot.
+  This has not been confirmed on Sunsynk hardware.
+  If your battery keeps charging past the planned level during a hold, switch grid charge from whether the `run_state` attribute of `predbat.status` starts with `Charging` instead (Predbat v9.4.3 or later), as the Kostal automation does.
 - Optional: create the following automation to prevent export when the current export price is negative.
     - On negative price, it sets Sunsynk to `Zero export to CT` and turns off `switch.sunsynk_solar_sell`
     - On positive price, it only turns `switch.sunsynk_solar_sell` back on (it does not restore work mode)
