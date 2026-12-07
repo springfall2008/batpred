@@ -15,8 +15,43 @@ export function shouldShowPlanDebug(view: PlanView, plan: Plan, dashboardDebugEn
   return view === 'plan' && (dashboardDebugEnabled || plan.plan_debug === true)
 }
 
-export function isCarCharging(row: PlanRow) {
-  return (row.car_charging ?? 0) > 0.001
+export type ActionType = 'charge' | 'hold-charge' | 'freeze-charge' | 'export' | 'hold-export' | 'freeze-export' | 'hold-car' | 'hold-car-export' | 'hold-iboost' | 'no-charge' | 'demand' | 'unknown'
+
+/** Translate Predbat's state names into the actions used by the plan views. */
+export function getActionType(state: string): ActionType {
+  switch (state) {
+    case 'Chrg': return 'charge'
+    case 'HoldChrg': return 'hold-charge'
+    case 'FrzChrg': return 'freeze-charge'
+    case 'Exp': return 'export'
+    case 'HoldExp': return 'hold-export'
+    case 'FrzExp': return 'freeze-export'
+    case 'Hold for car':
+    case 'Demand, Hold for car': return 'hold-car'
+    case 'Hold for iBoost':
+    case 'Demand, Hold for iBoost': return 'hold-iboost'
+    case 'No Charge': return 'no-charge'
+    case 'Demand': return 'demand'
+    default: return 'unknown'
+  }
+}
+
+/** Return the label for an action, using the caller's unknown-state label. */
+export function getActionLabel(action: ActionType, unknown = 'Unknown'): string {
+  switch (action) {
+    case 'charge': return 'Charge'
+    case 'hold-charge': return 'Hold Charge'
+    case 'freeze-charge': return 'Freeze Charge'
+    case 'export': return 'Export'
+    case 'hold-export': return 'Hold Export'
+    case 'freeze-export': return 'Freeze Export'
+    case 'hold-car': return 'Hold for Car'
+    case 'hold-car-export': return 'Hold for Car → Export'
+    case 'hold-iboost': return 'Hold for iBoost'
+    case 'no-charge': return 'No Charge'
+    case 'demand': return 'Demand'
+    default: return unknown
+  }
 }
 
 /**
@@ -37,8 +72,4 @@ export function getEffectivePlanState(row: PlanRow): string {
  */
 export function hasCarHoldBeforeExport(row: PlanRow) {
   return row.reasons?.some((reason) => reason.code === 'hold_for_car_before_export') ?? false
-}
-
-export function isCarBatteryProtected(row: PlanRow, plan: Plan) {
-  return isCarCharging(row) && !plan.car_charging_from_battery && plan.car_energy_reported_load
 }

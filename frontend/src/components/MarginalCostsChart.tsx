@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useThemeRevision } from '../hooks/useThemeRevision'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   Chart,
   Legend,
@@ -56,18 +57,13 @@ function nowMarker(now: number, colour: string): Plugin<'line'> {
 export default function MarginalCostsChart({ data }: { data: MarginalCostsChartData }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [rangeHours, setRangeHours] = useStoredState<number>('predbat-chart-marginal-range', 24, [24, 72, 168])
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const now = Date.parse(data.generated_at)
   const window = useMemo(() => ({
     start: now - (rangeHours - 12) * 60 * 60 * 1000,
     end: now + 12 * 60 * 60 * 1000
   }), [now, rangeHours])
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) return

@@ -1,19 +1,13 @@
 import { Fragment, useEffect, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 
 import {
-  faArrowRight,
   faArrowDown,
   faArrowUpFromBracket,
   faArrowUp,
-  faArrowTrendUp,
   faBatteryThreeQuarters,
-  faBan,
   faBolt,
   faCar,
   faCircleInfo,
@@ -22,11 +16,9 @@ import {
   faGaugeSimpleHigh,
   faFlag,
   faHouse,
-  faPause,
   faPlay,
   faSolarPanel,
   faSnowflake,
-  faWater,
   faCheck,
   faChevronDown,
   faRotateLeft
@@ -38,7 +30,8 @@ import NordPoolIcon from './NordPoolIcon'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getActionLabel, getActionType, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanTable.css'
 
@@ -99,18 +92,6 @@ function cellColour(colour?: string): CSSProperties | undefined {
   return colour ? { '--plan-cell-colour': colour } as CSSProperties : undefined
 }
 
-type ActionType =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
 
 type OverrideAction =
   | 'Manual Demand'
@@ -922,51 +903,6 @@ function TargetCell({
   )
 }
 
-/*
- * Convert Predbat's raw state into a UI action type.
- *
- * Keep the detailed states separate here. Unlike the dashboard
- * summary, this view should distinguish Charge from Hold Charge,
- * Freeze Charge, etc.
- */
-function getActionType(state: string): ActionType {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 /*
  * A charge and export plan can share one half-hour slot. Predbat supplies
@@ -1007,101 +943,7 @@ function getPlannedActions(row: PlanRow): ActionType[] {
   return [getActionType(getEffectivePlanState(row))]
 }
 
-/*
- * Friendly action label.
- */
-function getActionLabel(action: ActionType) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
 
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Unknown'
-  }
-}
-
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: ActionType) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 /*
  * CSS class for the action badge.

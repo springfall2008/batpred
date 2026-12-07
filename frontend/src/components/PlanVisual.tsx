@@ -1,25 +1,12 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 
-import {
-  FontAwesomeIcon,
-  FontAwesomeLayers
-} from '@fortawesome/react-fontawesome'
-
-import {
-  faArrowTrendUp,
-  faArrowRight,
-  faBan,
-  faBolt,
-  faCar,
-  faHouse,
-  faPause,
-  faSnowflake,
-  faWater
-} from '@fortawesome/free-solid-svg-icons'
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
+import { faBolt } from '@fortawesome/free-solid-svg-icons'
 
 import type { Plan } from '../types/plan'
 import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getActionLabel as getPlanActionLabel, getActionType as getTimelineAction, getEffectivePlanState, hasCarHoldBeforeExport, type ActionType as TimelineAction } from '../utils/plan'
+import { getActionIcon } from './planActionIcon'
 
 import './PlanVisual.css'
 
@@ -30,19 +17,6 @@ type PlanVisualProps = {
 
 type PlanRow = Plan['rows'][number]
 
-type TimelineAction =
-  | 'charge'
-  | 'hold-charge'
-  | 'freeze-charge'
-  | 'export'
-  | 'hold-export'
-  | 'freeze-export'
-  | 'hold-car'
-  | 'hold-car-export'
-  | 'hold-iboost'
-  | 'no-charge'
-  | 'demand'
-  | 'unknown'
 
 type TimelineEvent = {
   id: string
@@ -181,51 +155,6 @@ function getTimelineBlockLabel(action: TimelineAction, width: number): string | 
   }
 }
 
-/*
- * Predbat's detailed states are converted into the
- * user-facing action windows we want on the timeline.
- *
- * Hold states stay distinct from active charging/exporting. Event grouping
- * combines consecutive rows only while this action remains unchanged.
- */
-function getTimelineAction(state: string): TimelineAction {
-  switch (state) {
-    case 'Chrg':
-      return 'charge'
-
-    case 'HoldChrg':
-      return 'hold-charge'
-
-    case 'FrzChrg':
-      return 'freeze-charge'
-
-    case 'Exp':
-      return 'export'
-
-    case 'HoldExp':
-      return 'hold-export'
-
-    case 'FrzExp':
-      return 'freeze-export'
-
-    case 'Hold for car':
-    case 'Demand, Hold for car':
-      return 'hold-car'
-
-    case 'Hold for iBoost':
-    case 'Demand, Hold for iBoost':
-      return 'hold-iboost'
-
-    case 'No Charge':
-      return 'no-charge'
-
-    case 'Demand':
-      return 'demand'
-
-    default:
-      return 'unknown'
-  }
-}
 
 function getTimelineActionForRow(row: PlanRow): TimelineAction {
   return hasCarHoldBeforeExport(row)
@@ -234,101 +163,9 @@ function getTimelineActionForRow(row: PlanRow): TimelineAction {
 }
 
 function getActionLabel(action: TimelineAction) {
-  switch (action) {
-    case 'charge':
-      return 'Charge'
-
-    case 'hold-charge':
-      return 'Hold Charge'
-
-    case 'freeze-charge':
-      return 'Freeze Charge'
-
-    case 'export':
-      return 'Export'
-
-    case 'hold-export':
-      return 'Hold Export'
-
-    case 'freeze-export':
-      return 'Freeze Export'
-
-    case 'hold-car':
-      return 'Hold for Car'
-
-    case 'hold-car-export':
-      return 'Hold for Car → Export'
-
-    case 'hold-iboost':
-      return 'Hold for iBoost'
-
-    case 'no-charge':
-      return 'No Charge'
-
-    case 'demand':
-      return 'Demand'
-
-    default:
-      return 'Other'
-  }
+  return getPlanActionLabel(action, 'Other')
 }
 
-/**
- * Return the Font Awesome icon associated with an action.
- *
- * Icons are deliberately semantic:
- * - bolt: battery charging
- * - bolt + export arrow: battery exporting
- * - snowflake: freeze behaviour
- * - pause: hold behaviour
- * - car: EV hold
- * - water: iBoost hold
- * - ban: charging disabled
- * - house: normal household demand
- */
-function getActionIcon(action?: TimelineAction) {
-  switch (action) {
-    case 'charge':
-    case 'hold-charge':
-      return <FontAwesomeIcon icon={faBolt} />
-
-    case 'freeze-charge':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'export':
-      return (
-        <FontAwesomeLayers>
-          <FontAwesomeIcon icon={faBolt} />
-          <FontAwesomeIcon
-            icon={faArrowTrendUp}
-            transform="shrink-4 right-6 up-6"
-          />
-        </FontAwesomeLayers>
-      )
-
-    case 'hold-export':
-      return <FontAwesomeIcon icon={faPause} />
-
-    case 'freeze-export':
-      return <FontAwesomeIcon icon={faSnowflake} />
-
-    case 'hold-car':
-    case 'hold-car-export':
-      return <FontAwesomeIcon icon={faCar} />
-
-    case 'hold-iboost':
-      return <FontAwesomeIcon icon={faWater} />
-
-    case 'no-charge':
-      return <FontAwesomeIcon icon={faBan} />
-
-    case 'demand':
-      return <FontAwesomeIcon icon={faHouse} />
-
-    default:
-      return <FontAwesomeIcon icon={faArrowRight} />
-  }
-}
 
 function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
   if (soc <= boundaries.low) {
