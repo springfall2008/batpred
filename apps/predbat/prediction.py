@@ -1028,7 +1028,12 @@ class Prediction(PredictionBatch):
                                 car_gone_kwh += car_load_scale / self.car_charging_loss
                                 car_gone_cost += car_load_scale / self.car_charging_loss * max(dispatch_rate, car_rate_slot[car_n])
                             else:
+                                # Outside the clamp the dispatch-gone car still pays its slot's rate, as the
+                                # on-clamp path above pays max(dispatch_rate, car_rate_slot): the bypass energy
+                                # joins the grid balance and car_bypass_cost bills it, so the worst-case
+                                # scenario cannot cost the car nothing while the nominal case pays for it
                                 car_load_energy_bypass += car_load_scale / self.car_charging_loss
+                                car_bypass_cost += (car_load_scale / self.car_charging_loss) * max(dispatch_rate, car_rate_slot[car_n])
                             continue
 
                         # Work out the premium rate for car charging

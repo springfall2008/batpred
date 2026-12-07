@@ -1250,7 +1250,12 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                             car_gone_kwh += car_load_scale / c->car_charging_loss;
                             car_gone_cost += car_load_scale / c->car_charging_loss * std::max(dispatch_rate, c->car_rate_flat[car_n * n_steps + k]);
                         } else {
+                            // Outside the clamp the dispatch-gone car still pays its slot's rate, as the
+                            // on-clamp path above pays max(dispatch_rate, car_rate_flat): the bypass energy
+                            // joins the grid balance and car_bypass_cost bills it, so the worst-case
+                            // scenario cannot cost the car nothing while the nominal case pays for it
                             car_load_energy_bypass += car_load_scale / c->car_charging_loss;
+                            car_bypass_cost += (car_load_scale / c->car_charging_loss) * std::max(dispatch_rate, c->car_rate_flat[car_n * n_steps + k]);
                         }
                         continue;
                     }
