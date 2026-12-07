@@ -19,14 +19,6 @@
   transform: translateY(0);
 }
 
-.dashboard-loading {
-  display: grid;
-  min-height: 100dvh;
-  place-items: center;
-  padding: 1rem;
-  color: var(--color-text-secondary);
-}
-
 .dashboard-loading-status {
   padding: 0.8rem 1rem;
   border: 1px solid var(--color-border);

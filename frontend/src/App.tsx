@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import AppNavigation from './components/AppNavigation'
 import PlanSummary from './components/PlanSummary'
@@ -113,7 +114,7 @@ function App() {
    * This is different from the non-blocking warning shown when
    * already-loaded dashboard data becomes temporarily stale.
    */
-  const [initialError, setInitialError] = useState<string | null>(null)
+  const [requestAvailability, setRequestAvailability] = useState<Partial<Record<ApiSource, boolean>>>({})
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
 
   /*
@@ -153,6 +154,7 @@ function App() {
    */
   function recordFetchSuccess(source: ApiSource) {
     failedFetchesRef.current[source] = 0
+    setRequestAvailability((current) => current[source] === true ? current : { ...current, [source]: true })
 
     setApiErrors((current) => {
       if (!current[source]) {
@@ -179,6 +181,7 @@ function App() {
    */
   function recordFetchFailure(source: ApiSource, error: unknown) {
     failedFetchesRef.current[source] += 1
+    setRequestAvailability((current) => current[source] === false ? current : { ...current, [source]: false })
 
     const failureCount = failedFetchesRef.current[source]
 
@@ -376,19 +379,7 @@ function App() {
   async function retryAll() {
     setControlError(null)
 
-    const results = await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
-
-    /*
-     * Plan and Status are the two essential APIs needed to draw
-     * the main dashboard.
-     */
-    const planSucceeded = results[0].status === 'fulfilled'
-
-    const statusSucceeded = results[1].status === 'fulfilled'
-
-    if (planSucceeded && statusSucceeded) {
-      setInitialError(null)
-    }
+    await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
   }
 
   useEffect(() => {
@@ -402,31 +393,9 @@ function App() {
      * Plan or Status from loading.
      */
     async function initialLoad() {
-      const results = await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      await Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
 
-      if (cancelled) {
-        return
-      }
-
-      setInitialLoadComplete(true)
-
-      const planFailed = results[0].status === 'rejected'
-
-      const statusFailed = results[1].status === 'rejected'
-
-      /*
-       * Plan and Status are essential.
-       *
-       * Power Flow is optional, so a failure there should not
-       * prevent the rest of the dashboard appearing.
-       */
-      if (planFailed || statusFailed) {
-        setInitialError(
-          'Predbat dashboard data could not be loaded. Predbat may still be starting.'
-        )
-      } else {
-        setInitialError(null)
-      }
+      if (!cancelled) setInitialLoadComplete(true)
     }
 
     initialLoad()
@@ -511,11 +480,10 @@ function App() {
     </div>
   ) : null
 
-  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+  function renderShell(content: ReactNode) {
     return (
       <>
         <a className="skip-link" href="#main-content">Skip to main content</a>
-
         <div
           className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`}
           inert={updating}
@@ -534,56 +502,43 @@ function App() {
             pluginPages={pluginPages}
             version={statusData?.version ?? ''}
           />
-          <div className="app-content">
-            <main id="main-content" tabIndex={-1}>
-              <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
-              </Suspense>
-            </main>
-          </div>
+          <div className="app-content">{content}</div>
         </div>
-
         {activityOverlay}
       </>
     )
   }
 
-  // Keep the navigation and diagnostic tools available even before a plan exists.
+  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
+    return renderShell(
+            <main id="main-content" tabIndex={-1}>
+              <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
+                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+              </Suspense>
+            </main>
+    )
+  }
+
+  // Keep navigation and diagnostics available before a plan exists.
   if (!planData?.plan || !statusData) {
-    return (
-      <>
-        <a className="skip-link" href="#main-content">Skip to main content</a>
-        <div className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`} inert={updating} aria-busy={updating}>
-          <AppNavigation
-            collapsed={navigationCollapsed}
-            onCollapsedChange={setNavigationCollapsed}
-            layout={navigationLayout}
-            onLayoutChange={setNavigationLayout}
-            planStatus={navigationPlanStatus}
-            batterySoc={livePowerFlow?.soc_percent ?? null}
-            batteryStale={powerFreshness === 'stale'}
-            socBoundaries={themeSettings.draft.socBoundaries}
-            chatEnabled={statusData?.chat_enabled ?? false}
-            pluginPages={pluginPages}
-            version={statusData?.version ?? ''}
-          />
-          <div className="app-content">
+    return renderShell(
             <main id="main-content" tabIndex={-1} className="dashboard-main">
               {!initialLoadComplete ? (
                 <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
               ) : (
                 <div className="dashboard-load-error" role="status">
-                  <strong>{initialError ? 'Unable to load Predbat data' : 'No plan available'}</strong>
-                  <span>{initialError ?? 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
+                  <strong>{requestAvailability.plan === false || requestAvailability.status === false ? 'Unable to load Predbat data' : 'No plan available'}</strong>
+                  <span>{requestAvailability.plan === false || requestAvailability.status === false ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
                   <button type="button" onClick={retryAll}>Retry</button>
                 </div>
               )}
+              {apiWarning && <div className="api-error-notice" role="alert">{apiWarning}</div>}
               {statusData && (
                 <>
                   <StatusCard
                     status={statusData.status} mode={statusData.mode} version={statusData.version}
                     latestVersion={statusData.latest_version} updateAvailable={statusData.update_available}
-                    updating={updating || updateRequested} lastUpdated={null} configOk={statusData.config_ok}
+                    updating={updating || updateRequested} lastUpdated={planFreshness === 'unavailable' ? null : planData?.plan?.timestamp ?? null} configOk={statusData.config_ok}
                     active={statusData.active} readOnly={statusData.read_only} debugEnabled={statusData.debug_enable}
                     onModeChange={(value) => updateControl('mode', value)}
                     onActiveChange={(value) => updateControl('active', value)}
@@ -595,37 +550,10 @@ function App() {
                 </>
               )}
             </main>
-          </div>
-        </div>
-        {activityOverlay}
-      </>
     )
   }
 
-  return (
-    <>
-      <a className="skip-link" href="#main-content">Skip to main content</a>
-
-      <div
-        className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`}
-        inert={updating}
-        aria-busy={updating}
-      >
-        <AppNavigation
-          collapsed={navigationCollapsed}
-          onCollapsedChange={setNavigationCollapsed}
-          layout={navigationLayout}
-          onLayoutChange={setNavigationLayout}
-          planStatus={navigationPlanStatus}
-          batterySoc={livePowerFlow?.soc_percent ?? null}
-          batteryStale={powerFreshness === 'stale'}
-          socBoundaries={themeSettings.draft.socBoundaries}
-          chatEnabled={statusData.chat_enabled}
-          pluginPages={pluginPages}
-          version={statusData.version}
-        />
-
-        <div className="app-content">
+  return renderShell(
           <main id="main-content" tabIndex={-1} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
             {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
 
@@ -713,11 +641,6 @@ function App() {
               </>
             )}
           </main>
-        </div>
-      </div>
-
-      {activityOverlay}
-    </>
   )
 }
 
