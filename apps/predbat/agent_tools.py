@@ -21,6 +21,7 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
+from const import MANUAL_TIME_MAX_MINUTES
 from utils import (
     PackedRates,
     SECRET_MASK,
@@ -903,8 +904,8 @@ class PredbatTools:
                 return {"success": False, "error": "Invalid time format. Use 'Day HH:MM' format e.g. Sat 14:30", "data": None}
 
             minutes_from_now = (override_time - now_utc).total_seconds() / 60
-            if minutes_from_now >= 17 * 60:
-                return {"success": False, "error": "Override time must be within 17 hours from now.", "data": None}
+            if minutes_from_now >= MANUAL_TIME_MAX_MINUTES:
+                return {"success": False, "error": "Override time must be within {} hours from now.".format(MANUAL_TIME_MAX_MINUTES // 60), "data": None}
 
             # Same "Ddd HH:MM" form as the select options and the web plan override, which manual_times() can parse (#6600)
             selection_option = "{}".format(override_time.strftime("%a %H:%M"))
