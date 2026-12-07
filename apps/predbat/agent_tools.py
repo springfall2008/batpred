@@ -925,9 +925,6 @@ class PredbatTools:
                 else:
                     return {"success": False, "error": "Unknown action {}".format(action), "data": None}
 
-            # Refresh plan
-            self.base.update_pending = True
-            self.base.plan_valid = False
             return {"success": True, "error": None, "data": {"action": action, "time": override_time.isoformat()}, "timestamp": datetime.now().isoformat(), "description": f"Plan override applied: {action} at {override_time.isoformat()}"}
         except Exception as e:
             return {"success": False, "error": f"Error applying plan override: {str(e)}", "data": None}

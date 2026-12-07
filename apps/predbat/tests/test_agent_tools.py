@@ -1839,9 +1839,15 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         failed = True
 
     for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):
+        my_predbat.update_pending = False
+        my_predbat.plan_valid = True
         result = asyncio.run(tools.execute("set_plan_override", {"action": action, "time": "{} 12:30".format(today)}))
         if not result.get("success") or (result.get("data") or {}).get("action") != action:
             print("ERROR: set_plan_override did not accept action '{}': {}".format(action, result))
+            failed = True
+        # manual_select() requests the re-plan for every caller (#6597)
+        if not my_predbat.update_pending or my_predbat.plan_valid:
+            print("ERROR: set_plan_override '{}' did not request a re-plan: update_pending={} plan_valid={}".format(action, my_predbat.update_pending, my_predbat.plan_valid))
             failed = True
 
     result = asyncio.run(tools.execute("set_plan_override", {"action": "bogus", "time": "{} 13:00".format(today)}))
