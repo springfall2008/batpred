@@ -9,5 +9,8 @@ status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ]; then
     echo "**** The run failed: the full output, with the failing test's own messages, is in $(pwd)/$LOG ****"
 fi
-python3 -m coverage html --omit='../apps/predbat/tests/*,../apps/predbat/unit_test.py,../apps/predbat/gateway_status_pb2.py,../apps/predbat/enphase_livestream_pb2.py'
+# The system temp directory is left out too: tests write fixture modules there and import them (test_plugin_system's
+# plugins, for one), which coverage.py measures like any other file it sees run
+TEMP_DIR=$(python3 -c 'import os, tempfile; print(os.path.realpath(tempfile.gettempdir()))')
+python3 -m coverage html --omit="../apps/predbat/tests/*,../apps/predbat/unit_test.py,../apps/predbat/gateway_status_pb2.py,../apps/predbat/enphase_livestream_pb2.py,$TEMP_DIR/*"
 exit $status
