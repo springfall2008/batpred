@@ -451,11 +451,12 @@ class LoadMLComponent(ComponentBase):
 
             pv_forecast_minute, pv_forecast_minute10, _ = self.base.fetch_pv_forecast()
             # Add future PV forecast as per-5-min energy with negative keys (negative = future)
-            # key -5 = first future step, -10 = second, etc.
+            # key -5 = first future step (minutes_now .. minutes_now+4), -10 = second, etc.
+            # pv_forecast_minute holds kWh per minute, so each step sums the PREDICT_STEP minutes it covers
             if pv_forecast_minute:
-                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP
+                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP + 1
                 for minute in range(self.minutes_now + PREDICT_STEP, max_minute, PREDICT_STEP):
-                    step_energy = pv_forecast_minute.get(minute, 0.0)
+                    step_energy = sum(pv_forecast_minute.get(step_minute, 0.0) for step_minute in range(minute - PREDICT_STEP, minute))
                     pv_data[-(minute - self.minutes_now)] = dp4(step_energy)
 
             # Temperature predictions
