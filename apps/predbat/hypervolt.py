@@ -33,7 +33,7 @@ from typing import Callable, Optional, Union
 
 import aiohttp
 
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -902,6 +902,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         # Chargers Predbat stopped and still owes a release
         self.released_by_predbat = set()
         self.control_state_loaded = False
+        # The force hold part of the last document saved, so charger_control_save() only writes when it changes
+        self.force_state_saved = {}
         self.control_state_dirty = False
         self.release_announced = False
         self.refusal_warned = False
@@ -1276,6 +1278,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_enabled = bool(saved["control_enabled"])
         if isinstance(saved.get("released"), list):
             self.released_by_predbat.update(str(charger_id) for charger_id in saved["released"])
+        # Holds for a slot cancelled for an export, so one under way at a restart is still handed back
+        self.charger_control_restore_force_holds(saved.get("force_holds"))
+        self.charger_control_restore_force_hold_ended(saved.get("force_hold_ended"))
 
     async def save_control_state(self):
         """Persist the control switch and the released list. A failed write leaves control_state_dirty set, so the next cycle tries again."""
@@ -1283,6 +1288,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.control_state_dirty = False
             return True
         state = {"control_enabled": self.charger_control_enabled, "released": sorted(self.released_by_predbat)}
+        # As charger_control_save() writes them, and only while there is one, so the document is unchanged otherwise
+        force_state = self.force_hold_state()
+        state.update(force_state)
         try:
             saved = await self.storage.save(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE, state)
         except Exception as exc:  # pylint: disable=broad-except
@@ -1290,12 +1298,35 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.log("Warn: hypervolt: could not save the charge control state: {}".format(exc))
         self.control_state_dirty = saved is False
         if not self.control_state_dirty:
+            self.force_state_saved = force_state
             # What is on disk is now this session's state, so there is nothing older left to read
             self.control_state_loaded = True
         return not self.control_state_dirty
 
     async def charger_control_save_enabled(self):
         """Save the control switch together with the released list, which share one stored document."""
+        await self.save_control_state()
+
+    def force_hold_state(self):
+        """The force holds and the holds the user ended, as charger_control_save() would write them - each only while there is one."""
+        state = {}
+        if self.charger_control_force_holds:
+            state["force_holds"] = {key: dict(hold) for key, hold in self.charger_control_force_holds.items()}
+        ended = {key: end.isoformat() for key, end in self.charger_control_force_hold_ended.items() if end is not None}
+        if ended:
+            state["force_hold_ended"] = ended
+        return state
+
+    async def charger_control_save(self):
+        """Save the force holds in Hypervolt's own document, as it has no charger_control_storage.
+
+        Only when they have changed since the last save: the rest of the shared loop's state is Hypervolt's own to save
+        (released_by_predbat), so its other saves stay no-ops as they were. A failed write leaves control_state_dirty
+        set, and run() tries again each cycle.
+        """
+        if self.force_hold_state() == self.force_state_saved:
+            return
+        self.control_state_dirty = True
         await self.save_control_state()
 
     def charger_control_read_only_now(self):
@@ -1388,6 +1419,54 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         await self.charger_control_release_one(charger, charge)
 
+    def charger_control_can_force_hold(self, charger):
+        """Can a Hypervolt be force-held off for a slot cancelled for an export: stopped, with automatic configuration on.
+
+        Automatic configuration is what makes charger N car N, as for Predbat-led control, so without it a slot
+        cancelled for one car could hold off a charger another car is on.
+        """
+        return bool(self.automatic) and bool(self.car_order)
+
+    @writes
+    async def charger_control_force_pause(self, charger, saved):
+        """Take one step towards stopping a force-held Hypervolt: record its release state, then stop it.
+
+        The first call only records that, so it is saved before the stop goes out and the hand-back lets the charger
+        charge again only if the hold stopped it - one the user had stopped stays stopped. The hold keeps that record
+        itself, apart from released_by_predbat, which is Predbat-led control's. A charger not heard from recently is
+        left for the next cycle.
+        """
+        if is_stale(charger, time.time()) or charger.release_state not in RELEASE_STATES:
+            # Fresh from session messages but no snapshot yet: what the hold would have to undo is not known
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "release_state" not in saved:
+            return {"release_state": charger.release_state}
+        if charger.release_state != "released":
+            self.log("Info: hypervolt: stopping {} for a hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(False))
+        return saved
+
+    def charger_control_force_stopped(self, charger, saved):
+        """Is a force-held Hypervolt confirmed stopped: heard from recently and released."""
+        return not is_stale(charger, time.time()) and charger.release_state == "released"
+
+    @writes
+    async def charger_control_force_resume(self, charger, saved):
+        """Take one step towards handing back a force-held Hypervolt: let it charge again, only if the hold stopped it."""
+        if saved.get("release_state") != "default":
+            return
+        if is_stale(charger, time.time()):
+            raise ChargerControlDeferred()
+        if charger.release_state == "released":
+            self.log("Info: hypervolt: letting {} charge again after its hold for an export".format(charger.name or charger.charger_id))
+            await self.send_command(charger, release_command(True))
+
+    async def charger_control_force_handed_back(self, charger, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or heard from recently and back in default."""
+        if saved.get("release_state") != "default":
+            return True
+        return not is_stale(charger, time.time()) and charger.release_state == "default"
+
     def forget(self, charger):
         """Drop a charger from the released list."""
         if charger.charger_id in self.released_by_predbat:
@@ -1457,6 +1536,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         self.log("Info: hypervolt: releasing the chargers because charge control is not enabled")
                         self.release_announced = True
                     await self.guarded(self.charger_control_release())
+                # An Octopus-led car's charger: only a hold for a slot cancelled for an export runs
+                if self.charger_control_force_tick_wanted():
+                    await self.guarded(self.charger_control_force_tick(now))
                 return
             await self.guarded(self.charger_control_tick(now))
             if self.charger_control_released is not None and self.released_by_predbat:

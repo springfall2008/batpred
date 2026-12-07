@@ -18,9 +18,11 @@ aiomqtt
 aios
 Alertfeed
 allclose
+allinone
 alphaess
 am2
 anker
+ANMF
 annualform
 Anson
 antiphase
@@ -36,6 +38,7 @@ appsyaml
 argname
 armhf
 armv
+ascontiguousarray
 ASHP
 asn
 asname
@@ -62,6 +65,9 @@ Backpropagate
 backpropagation
 backsteps
 backtest
+badcreated
+badexpiry
+badjson
 Basepath
 bathighcap
 Batpred
@@ -79,13 +85,16 @@ boostable
 Bottlecap
 brickatius
 britkat1980
+bunx
 bwignore
 byok
 cadata
 calcsize
 calib
 callees
+calvind
 Cantarell
+casefolded
 cbat
 CDLL
 cdn
@@ -95,6 +104,7 @@ ceyyyy
 CGNAT
 Chae
 Chaf
+charg
 chargedischarge
 chargeenergytotal
 chargefreeze
@@ -102,6 +112,7 @@ chargehold
 chargelater
 chargelimit
 chargepower
+chartjs
 CHECKCODE
 chg
 Chrg
@@ -124,15 +135,18 @@ configform
 connack
 Consolas
 cooldown
+copyto
 coro
 corruptleg
 corruptplans
 cprofile
+cpuset
 CREAT
 creds
 crosscharge
 ctrdis
 ctypes
+cubone
 customauthorizer
 customisation
 Customise
@@ -176,6 +190,7 @@ deye
 deyecloud
 digestmod
 dimport
+dirdata
 dischargeenergytotal
 dischargefreeze
 Dischg
@@ -230,6 +245,7 @@ enlm
 ENOTFOUND
 enph
 enphase
+enphasecloud
 enphaseenergy
 Enpower
 entityfilter
@@ -238,6 +254,7 @@ eonnext
 epod
 epvtoday
 errno
+esac
 ESSAPI
 etime
 ETIMEDOUT
@@ -248,6 +265,7 @@ euids
 EVAC
 evc
 EVDC
+evenodd
 evergen
 evilspringfall
 evse
@@ -258,6 +276,7 @@ exportlimit
 exportvalue
 facecolor
 faketime
+fcntl
 fdpwr
 fdsoc
 feedin
@@ -285,6 +304,7 @@ fromisoformat
 fronius
 frozenlist
 fsmonitor
+funcfail
 funcs
 futurerate
 gaierror
@@ -301,6 +321,7 @@ getall
 getattr
 getframe
 getmembers
+getpid
 getrusage
 Ginlong
 githubusercontent
@@ -321,6 +342,7 @@ gridconsumptionpower
 gridspec
 Groq
 growatt
+growattcloud
 growattsph
 guoxia
 guoxiatech
@@ -349,6 +371,7 @@ heatpump
 heatsink
 holdout
 homeassistant
+hookfail
 houseb
 hovertemplate
 htmlcov
@@ -358,16 +381,21 @@ hvac
 hypervolt
 iboost
 idag
+IDAT
 idef
 idetails
 idxs
+IEND
 iess
 iflux
+IHDR
+IIBBBBB
 importlimit
 importtime
 inday
 Indevolt
 indra
+initfail
 inteless
 INTELLI
 intelligentdevice
@@ -378,11 +406,14 @@ inva
 invb
 invbatpower
 invname
+invopop
 iot
 IPPROTO
 isinstance
+isneginf
 isoformat
 isort
+isposinf
 itemsize
 itemtype
 ivtime
@@ -394,6 +425,7 @@ kaiming
 keepalive
 kellerza
 keydb
+keymap
 khtml
 killall
 Kiritimati
@@ -421,6 +453,8 @@ libfaketime
 libyaml
 LIFEPO
 linebreak
+linecap
+linejoin
 linestyle
 Liskov
 lmt
@@ -442,6 +476,7 @@ luxpython
 malloc
 mallopt
 markdownlint
+markerfail
 matplotlib
 maximise
 maxrss
@@ -453,6 +488,8 @@ mdlrc
 measurand
 measurands
 memray
+metacharacters
+metafail
 Meteo
 Meteoalarm
 meterpoint
@@ -495,11 +532,13 @@ mpxn
 mqtt
 mtok
 mult
+multiareaentries
 multiarray
 multidict
 myaccount
 myenergi
 mypy
+namebased
 nanmean
 nanosleep
 nanstd
@@ -515,10 +554,12 @@ newtok
 njpwerner
 nobat
 nocharge
+nocreated
 NODETAIL
 nodischarge
 nohup
 NONAME
+nonfinite
 noopener
 nord
 nordpool
@@ -529,6 +570,8 @@ notgithub
 notsn
 nrgheat
 numpy
+nums
+Nunito
 OCPP
 octo
 octoplus
@@ -549,6 +592,7 @@ oninput
 onmouseout
 onmouseover
 openapi
+OPENBLAS
 openrouter
 openweathermap
 Opticaster
@@ -557,10 +601,13 @@ overfitting
 oversizing
 overvoltage
 ownerapi
+oxlint
 pac
 packettypes
 paho
 parseable
+partlycloudy
+pathlib
 pava
 pbat
 pbgw
@@ -580,9 +627,11 @@ pitem
 pkwh
 plenticore
 pload
+plotly
 plugncharge
 pmeter
 poinv
+popleft
 popv
 postdata
 powercontrolmode
@@ -604,6 +653,7 @@ prevs
 procps
 propcache
 protobuf
+PRRT
 pseudonymisation
 pseudonymise
 pseudonymised
@@ -628,6 +678,7 @@ pyproject
 pytest
 pythonhashseed
 PYTHONPATH
+PYTHONUNBUFFERED
 pytz
 Quattro
 Qwen
@@ -689,6 +740,8 @@ setstate
 SFMB
 sg05lp1
 sharex
+shiki
+shikijs
 showlegend
 SIGALRM
 sigcloud
@@ -746,6 +799,7 @@ suback
 subclassing
 submessage
 substep
+subvalue
 sunspec
 sunsynk
 supabase
@@ -789,8 +843,10 @@ timestr
 timezone
 tmpfs
 tmrw
+tobytes
 tojson
 topbar
+TOTL
 tottime
 tracemalloc
 trapezoidally
@@ -798,6 +854,7 @@ trapz
 Trefor
 treforsiphone
 treforsouthwell
+TRGT
 triggerable
 trydan
 tunables
@@ -808,6 +865,10 @@ tzdata
 tzfile
 tzpath
 tzset
+udfff
+ufeff
+ufffe
+uffff
 unasserted
 uncalibrated
 uncancellable
@@ -832,8 +893,10 @@ unregisters
 unrelate
 unrepresentable
 unreproduced
+unserialisable
 unsmoothed
 unstaged
+unstarted
 untriaged
 urandom
 urlsafe
@@ -844,8 +907,10 @@ userinterface
 utcoffset
 Vallery
 varh
+VECLIB
 venv
 Victron
+VIEWBOX
 Viridis
 visibilitychange
 vvwwxxabcdefyyzzuu
@@ -874,6 +939,7 @@ xaxistooltip
 xlabel
 xlim
 xload
+Xmark
 xrtkq
 xtest
 xticks
@@ -895,3 +961,4 @@ zcat
 zeroline
 zigbee
 zoneinfo
+ümlaut

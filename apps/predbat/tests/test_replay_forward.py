@@ -8,10 +8,14 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import tests.replay_forward as replay_forward_module
+
+import pytz
+
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
 from battery_rate_grid import combine_rate_grid, forecast_grid_temperatures, rate_grid_curve
-from tests.replay_forward import apply_logged_rate_grids, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, run_soc, chart_replay, simulate_soc, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
+from tests.replay_forward import apply_logged_rate_grids, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
 
 SAMPLE_LOG = """2026-10-01 08:30:00.575570: --------------- PredBat - update at 2026-10-01 08:30:00+01:00 with clock skew 0 minutes, minutes now 510
 2026-10-01 08:30:00.577646: Predbat /config/github.py repository springfall2008/batpred version v9.3.3 currently running, latest version is v9.3.3, latest beta is v9.3.3
@@ -206,21 +210,54 @@ def test_chart_replay():
 
 
 def test_simulate_soc(my_predbat):
-    """With no PV and no plan the battery covers the actual load, losing it plus its losses; no time means no change."""
+    """simulate_soc steps the battery under the plan with the actual PV and load, and totals the gap's grid flows.
+
+    With no plan the battery covers the load until it reaches reserve, then the grid does; surplus PV over a full
+    battery is exported. The day counters the engine's own running totals start from must not reach the gap's.
+    """
     if simulate_soc(my_predbat, 5.0, 0, 0.0, 1.0) != 5.0:
         print("ERROR: a zero-minute simulation should not move the SoC")
         return 1
     missing = object()
-    saved = {key: getattr(my_predbat, key, missing) for key in ("charge_limit_best", "charge_window_best", "export_window_best", "export_limits_best", "soc_max", "reserve", "pv_forecast_minute_step", "load_minutes_step", "inverter_limit")}
+    keys = (
+        "charge_limit_best",
+        "charge_window_best",
+        "export_window_best",
+        "export_limits_best",
+        "soc_max",
+        "reserve",
+        "pv_forecast_minute_step",
+        "load_minutes_step",
+        "inverter_limit",
+        "export_limit",
+        "cost_today_sofar",
+        "export_today_now",
+        "import_today_now",
+        "rate_import",
+        "rate_export",
+    )
+    saved = {key: getattr(my_predbat, key, missing) for key in keys}
+    results = {}
     try:
         my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best = [], [], [], []
         my_predbat.soc_max = 10.0
         my_predbat.reserve = 0.5
-        # The bare fixture has a zero inverter limit, which would stop the battery discharging at all
+        # The bare fixture has zero inverter and export limits, which would stop the battery discharging or exporting at all
         my_predbat.inverter_limit = 5000 / 60000.0
+        my_predbat.export_limit = 5000 / 60000.0
         my_predbat.pv_forecast_minute_step = {}
         my_predbat.load_minutes_step = {}
-        soc = simulate_soc(my_predbat, 5.0, 30, 0.0, 1.0)
+        # Day counters already under way, which the gap's totals must not include
+        my_predbat.cost_today_sofar = 123.0
+        my_predbat.export_today_now = 7.0
+        my_predbat.import_today_now = 9.0
+        my_predbat.rate_import = {minute: 20.0 for minute in range(0, 3 * 24 * 60)}
+        my_predbat.rate_export = {minute: 15.0 for minute in range(0, 3 * 24 * 60)}
+        # (start SoC, PV kWh, load kWh) over 30 minutes
+        for name, start, pv, load in (("covered", 5.0, 0.0, 1.0), ("import", 0.5, 0.0, 1.0), ("export", 10.0, 2.0, 0.0)):
+            totals = {}
+            soc = simulate_soc(my_predbat, start, 30, pv, load, totals=totals)
+            results[name] = (soc, totals, simulate_soc(my_predbat, start, 30, pv, load))
     finally:
         # Restore exactly, removing what the fixture did not have, so no later test sees this one's state
         for key, value in saved.items():
@@ -228,11 +265,105 @@ def test_simulate_soc(my_predbat):
                 delattr(my_predbat, key)
             else:
                 setattr(my_predbat, key, value)
+    failed = 0
+    for name, (soc, totals, soc_plain) in results.items():
+        if soc_plain != soc:
+            print("ERROR: asking for totals changed the simulated SoC for the {} gap, {} against {}".format(name, soc, soc_plain))
+            failed += 1
+    soc, totals, _ = results["covered"]
     # 1 kWh of load drawn from the battery, divided by the discharge loss, so a little over 1 kWh
     if not (3.8 <= soc <= 4.0):
         print("ERROR: simulate_soc gave {} for 1 kWh of load from 5 kWh, expected a little under 4".format(soc))
+        failed += 1
+    # The battery covers the load, so the gap itself imports, exports and costs nothing, whatever the day counters say
+    if set(totals) - {"cost", "import", "export"} or any(abs(value) > 0.01 for value in totals.values()):
+        print("ERROR: simulate_soc totals {} for a gap the battery covers, expected zero cost, import and export".format(totals))
+        failed += 1
+    soc, totals, _ = results["import"]
+    # The battery is at reserve, so the grid supplies the 1 kWh, at 20p
+    if abs(totals.get("import", 0) - 1.0) > 0.02 or abs(totals.get("cost", 0) - 20.0) > 0.4 or totals.get("export", 0) > 0.001:
+        print("ERROR: simulate_soc totals {} for 1 kWh of load with the battery at reserve, expected about 1 kWh imported for about 20p".format(totals))
+        failed += 1
+    soc, totals, _ = results["export"]
+    # The battery is full, so the 2 kWh of PV goes out at 15p (less any inverter loss)
+    if not (1.8 <= totals.get("export", 0) <= 2.0) or abs(totals.get("cost", 0) + 15.0 * totals.get("export", 0)) > 0.01 or totals.get("import", 0) > 0.001:
+        print("ERROR: simulate_soc totals {} for 2 kWh of PV over a full battery, expected about 2 kWh exported at 15p".format(totals))
+        failed += 1
+    return failed
+
+
+def test_add_gap_totals():
+    """Only the gap's steps count, import and export are split by the grid power's sign, and each is priced at its own minute's rate."""
+    # kW per 5-minute step: import 1.2 kW, export 0.6 kW, then a step past the gap that must not count
+    grid_power = {"t0": 1.2, "t1": -0.6, "t2": 9.0}
+    rate_import = {600: 20.0, 605: 30.0}
+    rate_export = {600: 10.0, 605: 15.0}
+    totals = {"cost": 1.0}
+    add_gap_totals(totals, grid_power, 2, 600, rate_import, rate_export)
+    expected = {"import": 0.1, "export": 0.05, "cost": 1.0 + 0.1 * 20.0 - 0.05 * 15.0}
+    if set(totals) != set(expected) or any(abs(totals[key] - value) > 1e-9 for key, value in expected.items()):
+        print("ERROR: add_gap_totals gave {}, expected {}".format(totals, expected))
         return 1
     return 0
+
+
+def test_pv_outcome_helpers(my_predbat):
+    """The outcome's PV series, its total over a gap, output filenames and the comparison table."""
+    failed = 0
+    saved = (my_predbat.pv_forecast_minute, my_predbat.pv_forecast_minute10, my_predbat.pv_forecast_minute90)
+    try:
+        my_predbat.pv_forecast_minute = {0: 0.05, 1: 0.05}
+        my_predbat.pv_forecast_minute10 = {0: 0.01, 1: 0.02}
+        my_predbat.pv_forecast_minute90 = {0: 0.1, 1: 0.1}
+        if pv_outcome_series(my_predbat, "actual") is not None or pv_outcome_series(my_predbat, None) is not None:
+            print("ERROR: the actual outcome should keep the logged PV (no series)")
+            failed += 1
+        series = pv_outcome_series(my_predbat, "pv10")
+        if series != {0: 0.01, 1: 0.02} or series is my_predbat.pv_forecast_minute10:
+            print("ERROR: pv_outcome_series should copy the PV10 forecast, got {}".format(series))
+            failed += 1
+        if pv_outcome_series(my_predbat, "pv90") != {0: 0.1, 1: 0.1} or pv_outcome_series(my_predbat, "pv50") != {0: 0.05, 1: 0.05}:
+            print("ERROR: pv_outcome_series picked the wrong forecast for pv50 or pv90")
+            failed += 1
+        try:
+            pv_outcome_series(my_predbat, "pv75")
+            print("ERROR: an unknown PV outcome should be refused")
+            failed += 1
+        except ValueError:
+            pass
+        if pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 1):
+            print("ERROR: a forecast that covers the replay should give no notes")
+            failed += 1
+        if not any("ends at 00:01" in note for note in pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 600)):
+            print("ERROR: a replay past the forecast's end should say so")
+            failed += 1
+        # An older dump with no p90 falls back to p50, as live does, and says so
+        my_predbat.pv_forecast_minute90 = {}
+        series = pv_outcome_series(my_predbat, "pv90")
+        notes = pv_outcome_notes(my_predbat, "pv90", series, 1)
+        if series != {0: 0.05, 1: 0.05} or not any("no separate PV90" in note for note in notes):
+            print("ERROR: a dump with no PV90 should fall back to PV50 with a note, got {} and {}".format(series, notes))
+            failed += 1
+        my_predbat.pv_forecast_minute10 = {}
+        # Past the replay's end too, so only the no-forecast note should appear, not a misleading "ends at" one
+        notes = pv_outcome_notes(my_predbat, "pv10", pv_outcome_series(my_predbat, "pv10"), 600)
+        if len(notes) != 1 or "no pv10 PV forecast" not in notes[0]:
+            print("ERROR: an outcome with no forecast should give just the note that it feeds no PV, got {}".format(notes))
+            failed += 1
+    finally:
+        my_predbat.pv_forecast_minute, my_predbat.pv_forecast_minute10, my_predbat.pv_forecast_minute90 = saved
+    if abs(outcome_pv_kwh({600: 0.5, 601: 0.25, 650: 9.0}, 600, 5) - 0.75) > 1e-9:
+        print("ERROR: outcome_pv_kwh should total only the gap's minutes")
+        failed += 1
+    if outcome_filename("out/replay.json", "pv10") != "out/replay_pv10.json" or outcome_filename("replay.png", None) != "replay.png":
+        print("ERROR: outcome_filename gave {} / {}".format(outcome_filename("out/replay.json", "pv10"), outcome_filename("replay.png", None)))
+        failed += 1
+    summary = {"until": "16:00", "cost_p": -69.4, "import_kwh": 0.94, "export_kwh": 4.46, "pv_kwh": 4.82, "end_soc_kwh": 5.09, "end_value_p": 68.0, "cost_less_end_value_p": -137.4}
+    table = format_outcome_table([("pv10", summary)])
+    if len(table) != 4 or not table[2].startswith("pv10") or "-137.4" not in table[2] or table[3] != "until 16:00":
+        print("ERROR: format_outcome_table gave {}".format(table))
+        failed += 1
+    return failed
 
 
 def test_logged_load_divergence(my_predbat):
@@ -610,6 +741,72 @@ def test_clocks_go_back():
         print("ERROR: apply_run should take live's minutes_now and move the clock 20 minutes: {} {}".format(bat.minutes_now, bat.now_utc))
         failed += 1
     return failed
+
+
+def test_outcome_minutes_across_clock_change():
+    """The outcome series is read by real time elapsed since the yaml, which a clock change does not shift.
+
+    The series is a copy of the yaml's forecast, so its keys are the forecast source's: real minutes from the yaml's
+    midnight_utc (solcast.py subtracts it from each period's UTC start). The replay reads gap PV at minutes_now at the
+    yaml plus the run_gap()s since, so on the day the clocks go back noon GMT must land on the key solcast gave it,
+    an hour past the run's own wall-clock minute.
+    """
+    zone = pytz.timezone("Europe/London")
+    # update_time(): midnight is the yaml moment with the time zeroed, keeping its tzinfo
+    yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
+    midnight = yaml_now.replace(hour=0, minute=0)
+    minutes_now = int((yaml_now - midnight).total_seconds() / 60)
+    noon_key = int((datetime(2026, 10, 25, 12, 0, tzinfo=timezone.utc) - midnight).total_seconds() / 60)
+    prev = {"time": yaml_now.isoformat(sep=" ")}
+    run = {"time": "2026-10-25 12:00:00+00:00"}
+    elapsed = minutes_now + run_gap(prev, run)
+    if elapsed != noon_key or noon_key != 13 * 60:
+        print("ERROR: after the clocks go back the outcome should be read at {} (noon GMT, 13 real hours from midnight BST), got {}".format(noon_key, elapsed))
+        return 1
+    return 0
+
+
+def test_replay_runs_reads_outcome_by_real_time():
+    """replay_runs feeds each gap the outcome PV at real minutes since the yaml, not at the run's wall-clock minute.
+
+    On the day the clocks go back, from a 00:30 BST yaml, runs at 11:00 and 12:00 GMT. The series has PV only at keys
+    720-779: real 12:00-13:00 BST, which is 11:00-12:00 GMT, so the second gap. Read by wall-clock minutes (660 and
+    720 for the two runs) the first gap would take that hour instead. The plan and the battery model are stubbed out,
+    so only replay_runs' own stepping is under test.
+    """
+    zone = pytz.timezone("Europe/London")
+    yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
+    today = (0.0, 0.0, 0.0, 0.0)
+    runs = [
+        {"time": "2026-10-25 11:00:00+00:00", "minute": 11 * 60, "minutes_now": 11 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
+        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
+    ]
+    series = {minute: 1.0 for minute in range(12 * 60, 13 * 60)}
+    bat = SimpleNamespace(soc_kw=5.0, soc_max=10.0, soc_percent=50, minutes_now=30, now_utc=yaml_now, inverters=[], reserve_percent=4, num_cars=0, car_charging_slots=[], replay_rates_logged=True, log=lambda *args: None)
+    fed = []
+
+    def fake_simulate_soc(my_predbat, soc, gap, pv_kwh, load_kwh, totals=None):
+        """Record the PV the gap is fed and leave the battery alone."""
+        fed.append((gap, pv_kwh))
+        return soc
+
+    def fake_apply_run(my_predbat, prev, run):
+        """Move the clock to the run's own wall-clock minute, as apply_run does."""
+        my_predbat.minutes_now = run["minutes_now"]
+
+    stubs = {"simulate_soc": fake_simulate_soc, "apply_run": fake_apply_run, "rebuild_load_pv_models": lambda my_predbat: None, "model_car_charging_now": lambda my_predbat: None, "refresh_load_forecast": lambda my_predbat, run: None}
+    saved = {name: getattr(replay_forward_module, name) for name in stubs}
+    try:
+        for name, stub in stubs.items():
+            setattr(replay_forward_module, name, stub)
+        replay_forward_module.replay_runs(bat, runs, None, None, today, True, True, pv_series=series)
+    finally:
+        for name, original in saved.items():
+            setattr(replay_forward_module, name, original)
+    if fed != [(690, 0.0), (60, 60.0)]:
+        print("ERROR: across the clock change replay_runs should feed the PV hour to the second gap (690 real minutes, then 60), got {}".format(fed))
+        return 1
+    return 0
 
 
 STATE_RATES_LOG = """2026-10-04 11:50:00.000000: --------------- PredBat - update at 2026-10-04 11:50:00+01:00 with clock skew 0 minutes, minutes now 710
@@ -1301,6 +1498,8 @@ def run_replay_forward_tests(my_predbat):
     failed += test_plan_state_now()
     failed += test_chart_replay()
     failed += test_simulate_soc(my_predbat)
+    failed += test_add_gap_totals()
+    failed += test_pv_outcome_helpers(my_predbat)
     failed += test_logged_load_divergence(my_predbat)
     failed += test_soc_rms_error()
     failed += test_version_change()
@@ -1316,6 +1515,8 @@ def run_replay_forward_tests(my_predbat):
     failed += test_parse_log_invalid_plan()
     failed += test_apply_run_clears_p90_signatures()
     failed += test_clocks_go_back()
+    failed += test_outcome_minutes_across_clock_change()
+    failed += test_replay_runs_reads_outcome_by_real_time()
     failed += test_replay_state_and_rates()
     failed += test_apply_logged_rates_from_before_midnight()
     failed += test_load_exact()

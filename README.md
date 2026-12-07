@@ -31,7 +31,8 @@ It also explains how you can contribute to the project.
 
 ## Support
 
-For support, please raise a GitHub ticket or use the Facebook Group: [Predbat](https://www.facebook.com/groups/1477599886299106)
+* For support, please raise a GitHub ticket: the AI bot will read your logfiles and debug yaml and try to figure out what is wrong.
+* For more general discussion use the Facebook Group: [Predbat](https://www.facebook.com/groups/1477599886299106)
 
 Some inverters have their own groups also, e.g.:
 
