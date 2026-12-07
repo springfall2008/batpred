@@ -808,11 +808,15 @@ class WebInterface(ComponentBase):
 
     def web_auth_required(self, request):
         """Return True if this request must carry the web login: any write, or a read of a settings/advanced page."""
-        if request.path in WEB_AUTH_EXEMPT_PATHS:
+        # Plugin API endpoints are also exposed below /ui/api/ for relative URLs
+        # used by fragments rendered inside the React interface. Apply the same
+        # protection rules as the canonical /api/ route.
+        path = request.path[3:] if request.path.startswith("/ui/api/") else request.path
+        if path in WEB_AUTH_EXEMPT_PATHS:
             return False
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             return True
-        return request.path.startswith(WEB_AUTH_PROTECTED_PREFIXES)
+        return path.startswith(WEB_AUTH_PROTECTED_PREFIXES)
 
     def web_auth_valid(self, request):
         """Check the request's HTTP Basic credentials against web_username and web_password in constant time."""
@@ -850,6 +854,36 @@ class WebInterface(ComponentBase):
         """
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
+
+    def register_plugin_endpoint_routes(self, app):
+        """Register plugin endpoints, including /ui/api aliases for React plugin pages.
+
+        The modern UI is hosted at /ui/plugin. Plugin fragments use relative API
+        URLs such as ./api/example, which the browser resolves below /ui/. Keep
+        the canonical /api route and expose an equivalent /ui/api route so the
+        same plugin works in both interfaces.
+        """
+        for endpoint in self.registered_endpoints:
+            path = endpoint["path"]
+            method = endpoint["method"]
+            handler = endpoint["handler"]
+
+            if method == "GET":
+                app.router.add_get(path, handler)
+            elif method == "POST":
+                app.router.add_post(path, handler)
+            else:
+                continue
+
+            if path == "/api" or path.startswith("/api/"):
+                ui_path = "/ui" + path
+                if method == "GET":
+                    app.router.add_get(ui_path, handler)
+                elif method == "POST":
+                    app.router.add_post(ui_path, handler)
+                self.log(f"Added React UI API alias: {method} {ui_path}")
+
+            self.log(f"Added registered endpoint: {method} {path}")
 
     def register_page(self, page_id, title, path, icon=None, handler=None):
         """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
@@ -1185,14 +1219,9 @@ class WebInterface(ComponentBase):
         for page in self.registered_pages.values():
             app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
-        # Register any dynamically registered endpoints
-        for endpoint in self.registered_endpoints:
-            if endpoint["method"] == "GET":
-                app.router.add_get(endpoint["path"], endpoint["handler"])
-            elif endpoint["method"] == "POST":
-                app.router.add_post(endpoint["path"], endpoint["handler"])
-            # Add more methods as needed
-            self.log(f"Added registered endpoint: {endpoint['method']} {endpoint['path']}")
+        # Register plugin endpoints at their canonical paths and add /ui/api aliases
+        # so relative API URLs in plugin fragments also work in the modern React interface.
+        self.register_plugin_endpoint_routes(app)
 
         runner = web.AppRunner(app)
         await runner.setup()
