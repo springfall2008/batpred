@@ -918,10 +918,22 @@ class WebInterface(ComponentBase):
         return fragment, None
 
     def web_root_from_request(self, request):
-        """Return the browser-visible Predbat root, including a Home Assistant ingress prefix."""
-        ingress_path = request.headers.get("X-Ingress-Path", "").strip()
-        if ingress_path and ingress_path.startswith("/") and not ingress_path.startswith("//"):
-            return ingress_path.rstrip("/") + "/"
+        """Return the browser-visible Predbat root, including a reverse-proxy prefix."""
+        # Home Assistant currently sends both headers with the same value. Prefer its
+        # ingress-specific header, while supporting the standard header for other proxies
+        # and for newer Home Assistant releases.
+        for header in ("X-Ingress-Path", "X-Forwarded-Prefix"):
+            prefix = request.headers.get(header, "").strip()
+            if not prefix:
+                continue
+            parts = [part for part in prefix.split("/") if part]
+            if (
+                prefix.startswith("/")
+                and not prefix.startswith("//")
+                and not re.search(r"[?#\\\\\\x00]", prefix)
+                and all(part not in (".", "..") for part in parts)
+            ):
+                return "/" + "/".join(parts) + "/" if parts else "/"
         return "/"
 
     async def html_plugin_page(self, request, page):
