@@ -2320,7 +2320,7 @@ def test_teslemetry_component_registry_config():
     that already bit this branch once (GH#4892).
     """
     from components import COMPONENT_LIST
-    from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["teslemetry"]
     assert entry["args"]["automatic"]["config"] == "teslemetry_automatic"
@@ -2332,8 +2332,8 @@ def test_teslemetry_component_registry_config():
     # else keeps it in step with the class constant initialize() and the getattr fallbacks read.
     assert entry["args"]["tbc_control"]["default"] is TeslemetryAPI.DEFAULT_TBC_CONTROL
     assert entry.get("can_restart") is True
-    assert APPS_SCHEMA["teslemetry_automatic"] == {"type": "boolean"}
-    assert APPS_SCHEMA["teslemetry_tbc_control"] == {"type": "boolean"}
+    assert validation_spec("teslemetry_automatic") == {"type": "boolean"}
+    assert validation_spec("teslemetry_tbc_control") == {"type": "boolean"}
 
 
 def test_teslemetry_time_to_minutes():
@@ -2714,13 +2714,13 @@ def test_teslemetry_hybrid_registered_as_an_optional_apps_yaml_key():
     """teslemetry_hybrid is a registry arg with no default (unset must reach the component as None, not
     False) and a boolean in the apps.yaml schema."""
     from components import COMPONENT_LIST
-    from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     arg = COMPONENT_LIST["teslemetry"]["args"]["hybrid"]
     assert arg["config"] == "teslemetry_hybrid"
     assert arg["required"] is False
     assert "default" not in arg
-    assert APPS_SCHEMA["teslemetry_hybrid"] == {"type": "boolean"}
+    assert validation_spec("teslemetry_hybrid") == {"type": "boolean"}
 
 
 def _site_info_without_net_meter_mode(net_meter_mode=None):
@@ -3040,12 +3040,13 @@ def test_teslemetry_battery_export_registered_as_an_optional_apps_yaml_key():
     inverter-side battery_export_permitted arg are in the apps.yaml schema."""
     from components import COMPONENT_LIST
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     arg = COMPONENT_LIST["teslemetry"]["args"]["battery_export"]
     assert arg["config"] == "teslemetry_battery_export"
     assert arg["required"] is False
     assert "default" not in arg
-    assert APPS_SCHEMA["teslemetry_battery_export"] == {"type": "boolean"}
+    assert validation_spec("teslemetry_battery_export") == {"type": "boolean"}
     assert APPS_SCHEMA["battery_export_permitted"]["sensor_type"] == "boolean"
 
 
