@@ -458,10 +458,12 @@ Note that if you have configured [battery scaling](apps-yaml.md#battery-size-sca
 
 The following sensors are set based on what Predbat is currently controlling the battery to do:
 
-- binary_sensor.predbat_charging - Set to 'on' when Predbat is force charging the battery (from solar, or if that is insufficient, from grid import), or 'off' otherwise
+- binary_sensor.predbat_charging - Set to 'on' while Predbat is running a charge slot, or 'off' otherwise.
+It stays on for the whole slot, whether the battery is being charged (from solar, or if that is insufficient, from grid import) or held at a level (`Freeze charging` or `Hold charging`).
+To tell whether the battery is actually being charged right now, test the `run_state` attribute of `predbat.status` instead (see above), e.g. `(state_attr('predbat.status', 'run_state') or '').startswith('Charging')`
 - binary_sensor.predbat_exporting - Set to 'on' when Predbat is force discharging the battery for export income, 'off' otherwise.
 - binary_sensor.predbat_force_export_slot - Set to 'on' when the plan has a force export slot running now, 'off' otherwise.
-Unlike the two sensors above this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
+Unlike binary_sensor.predbat_exporting this comes from the plan rather than from what is being commanded, so it stays on for the whole slot,
 includes freeze export slots, and still reports when Predbat is in read-only mode - see [charging from solar surplus](car-charging.md#charging-from-solar-surplus)
 
 These are useful for automations if for example, you want to turn off car charging when the battery is being exported.
