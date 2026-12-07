@@ -44,7 +44,7 @@ from pv_calibration import band_scaling, clean_pv_calibration_evidence, evidence
 from utils import dp2, dp4, history_attribute_to_minute_data, minute_data, history_attribute, prune_today, str2time, strptime_aware
 from predbat_metrics import record_api_call, metrics
 from component_base import ComponentBase
-from solar_model import convert_azimuth, gti_hourly_to_period_kwh, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
+from solar_model import convert_azimuth, gti_hourly_to_period_kwh, merge_open_meteo_models, pvwatts_cell_temperature  # noqa: F401 - re-exported for tests/test_open_meteo.py parity checks
 
 """
 Solcast class deals with fetching solar predictions, processing the data and publishing the results.
@@ -442,6 +442,10 @@ class SolarAPI(ComponentBase):
             kwp = config.get("kwp", 3.0)
             system_loss = 1.0 - config.get("efficiency", 0.95)
             shading_factors = config.get("shading_factors", None)
+            # Optional list (or comma-separated string) of Open-Meteo models; several are averaged hour by hour
+            models = config.get("models", None)
+            if isinstance(models, (list, tuple)):
+                models = ",".join(str(model).strip() for model in models if str(model).strip())
 
             if shading_factors and len(shading_factors) == 12:
                 self.log("SolarAPI: Open-Meteo: Using per-month shading factors for lat {} lon {}".format(lat, lon))
@@ -462,12 +466,16 @@ class SolarAPI(ComponentBase):
             url = "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&hourly=global_tilted_irradiance,temperature_2m,wind_speed_10m&wind_speed_unit=ms&tilt={tilt}&azimuth={az}&forecast_days=4&timezone=UTC".format(
                 lat=lat, lon=lon, tilt=tilt, az=az
             )
+            if models:
+                url += "&models={}".format(models)
             data = await self.cache_get_url(url, params={}, max_age=self.open_meteo_forecast_max_age * 60)
             if not data:
                 self.log("Warn: SolarAPI: Open-Meteo data for lat {} lon {} could not be downloaded".format(lat, lon))
                 continue
 
             hourly = data.get("hourly", {})
+            if models:
+                hourly = merge_open_meteo_models(hourly, ["global_tilted_irradiance", "temperature_2m", "wind_speed_10m"])
             times = hourly.get("time", [])
             gti_values = hourly.get("global_tilted_irradiance", [])
             temp_values = hourly.get("temperature_2m", [])
