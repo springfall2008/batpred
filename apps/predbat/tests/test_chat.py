@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -55,6 +56,14 @@ from chat import (
     EVENT_BUFFER_MAX,
     PRIMER,
     append_message_cache_control,
+    append_title_instruction,
+    detect_provider,
+    format_clock,
+    format_window,
+    is_local_endpoint,
+    model_catalogue_headers,
+    snapshot_inverter_types,
+    snapshot_version,
     STALE_TURN_GRACE_SECONDS,
     SYSTEM_PROMPT_CACHE_CONTROL,
     TITLE_INSTRUCTION,
@@ -4595,6 +4604,858 @@ def test_ollama_zero_context_length_is_treated_as_absent(my_predbat):
     return failed
 
 
+class _CannedResponse:
+    """One canned HTTP response: a status, a JSON body or text, and optional SSE lines.
+
+    Stands in for the aiohttp response the component's session would hand back, shaped the way
+    chat.py consumes it: .status, .json(), .text(), .headers and an async-iterable .content.
+    """
+
+    def __init__(self, status=200, body=None, json_raises=False, headers=None, lines=()):
+        """Hold the canned answer."""
+        self.status = status
+        self._body = body
+        self._json_raises = json_raises
+        self.headers = headers if headers is not None else {}
+        self._lines = list(lines)
+
+    async def json(self):
+        """Return the canned body, or raise like a response whose body is not JSON."""
+        if self._json_raises:
+            raise ValueError("no JSON here")
+        return self._body
+
+    async def text(self):
+        """Return the canned body as text."""
+        if isinstance(self._body, str):
+            return self._body
+        return json.dumps(self._body) if self._body is not None else ""
+
+    @property
+    def content(self):
+        """Yield the canned SSE lines as bytes, the way an aiohttp content stream does."""
+
+        async def _stream():
+            """Yield each canned line in order."""
+            for line in self._lines:
+                yield line
+
+        return _stream()
+
+    async def __aenter__(self):
+        """Enter the response context."""
+        return self
+
+    async def __aexit__(self, *exc):
+        """Leave the response context."""
+        return None
+
+
+class _FakeHttpSession:
+    """A session whose GET and POST answers are canned responses queued up front.
+
+    Every request is answered from the queue (or raises the canned transport error instead), and
+    what was asked for is recorded, so a test can assert the URL the component chose rather than
+    merely that something came back.
+    """
+
+    def __init__(self, gets=(), posts=(), get_raises=None, post_raises=None):
+        """Take the canned answer queues and the transport errors to raise instead."""
+        self._gets = list(gets)
+        self._posts = list(posts)
+        self._get_raises = get_raises
+        self._post_raises = post_raises
+        self.get_urls = []
+        self.post_calls = []
+
+    async def __aenter__(self):
+        """Enter the session context."""
+        return self
+
+    async def __aexit__(self, *exc):
+        """Leave the session context."""
+        return None
+
+    def get(self, url, **kwargs):
+        """Answer one GET from the queue, or raise the canned transport error."""
+        self.get_urls.append(url)
+        if self._get_raises is not None:
+            raise self._get_raises
+        return self._gets.pop(0) if self._gets else _CannedResponse(status=404)
+
+    def post(self, url, **kwargs):
+        """Answer one POST from the queue, or raise the canned transport error."""
+        self.post_calls.append((url, kwargs))
+        if self._post_raises is not None:
+            raise self._post_raises
+        return self._posts.pop(0) if self._posts else _CannedResponse(status=404)
+
+
+def _factory_returning(session):
+    """Return an http_session_factory that hands out one canned session."""
+
+    def factory(**kwargs):
+        """Hand back the canned session."""
+        return session
+
+    return factory
+
+
+def _factory_raising(error):
+    """Return an http_session_factory that raises the given transport error when called."""
+
+    def factory(**kwargs):
+        """Raise instead of building a session."""
+        raise error
+
+    return factory
+
+
+def test_chat_pure_helper_edges(my_predbat):
+    """The defensive tails of the module-level helpers: malformed input degrades, never raises."""
+    failed = False
+    print("**** Testing chat module helper edges ****")
+
+    # A malformed IPv6 literal makes urlparse's hostname parsing raise; the helper must absorb it.
+    if is_local_endpoint("http://[:::") is not False:
+        print("ERROR: is_local_endpoint did not absorb a malformed IPv6 literal")
+        failed = True
+    # An empty URL has no host at all - that is not local, it is nothing.
+    if is_local_endpoint("") is not False:
+        print("ERROR: is_local_endpoint treated an empty URL as local")
+        failed = True
+
+    # detect_provider falls back to openrouter for an empty URL and for one it cannot parse.
+    if detect_provider("") != "openrouter":
+        print("ERROR: detect_provider did not default an empty URL to openrouter")
+        failed = True
+    if detect_provider(None) != "openrouter":
+        print("ERROR: detect_provider did not default None to openrouter")
+        failed = True
+    if detect_provider("http://[:::") != "openrouter":
+        print("ERROR: detect_provider did not absorb a malformed URL")
+        failed = True
+
+    # A provider entry written as a scalar is skipped, not guessed at.
+    if build_providers({"openrouter": "scalar"}) != []:
+        print("ERROR: build_providers did not skip a non-dict provider entry")
+        failed = True
+    # A block that is not a dict at all yields no providers.
+    if extract_providers("scalar") != {}:
+        print("ERROR: extract_providers did not return {} for a non-dict block")
+        failed = True
+
+    # An unparseable price is not free - it stays metered-looking rather than raising.
+    if is_free_model({"metered": True}, "abc", "0") is not False:
+        print("ERROR: is_free_model did not treat an unparseable price as not-free")
+        failed = True
+
+    # An /api/tags entry with no model and no name carries nothing to list.
+    catalogue = ollama_tags_to_catalogue({"models": [{"remote_model": True}, {"model": "x"}]})
+    if catalogue != {"data": [{"id": "x", "remote": False}]}:
+        print("ERROR: ollama_tags_to_catalogue did not skip the nameless entry, got {}".format(catalogue))
+        failed = True
+
+    # No key means no Authorization header at all - not "Bearer None".
+    if model_catalogue_headers(None) != {}:
+        print("ERROR: model_catalogue_headers sent a header for an absent key")
+        failed = True
+    if model_catalogue_headers("key") != {"Authorization": "Bearer key"}:
+        print("ERROR: model_catalogue_headers did not carry the bearer token")
+        failed = True
+
+    # A window key too large for a timedelta falls back to the raw value rather than raising.
+    if format_clock(10**15, datetime.min) != str(10**15):
+        print("ERROR: format_clock did not fall back for an overflowing window")
+        failed = True
+    # A window that is not a dict renders as its raw value.
+    if format_window("scalar", datetime.min) != "scalar":
+        print("ERROR: format_window did not render a non-dict window as-is")
+        failed = True
+
+    # detail() carries the error_type marker when the provider sent one.
+    detail = ChatRequestError(429, "{}", error_type="rate_limit").detail()
+    if detail is None or "type rate_limit" not in detail or "code 429" not in detail:
+        print("ERROR: detail() lost the error_type marker: {!r}".format(detail))
+        failed = True
+    # ...and the provider metadata OpenRouter wraps the real cause in.
+    detail = ChatRequestError(500, json.dumps({"metadata": {"provider_name": "Prov", "provider_code": "pc1"}})).detail()
+    if detail is None or "provider Prov" not in detail or "provider code pc1" not in detail:
+        print("ERROR: detail() lost the provider metadata: {!r}".format(detail))
+        failed = True
+    # A body that is not JSON and carries no structure falls back to the body itself.
+    detail = ChatRequestError(0, "garbage body").detail()
+    if detail != "garbage body":
+        print("ERROR: detail() did not fall back to the raw body: {!r}".format(detail))
+        failed = True
+
+    return failed
+
+
+def test_chat_snapshot_and_message_edges(my_predbat):
+    """The snapshot helpers' failure paths and the message-copy helpers' no-user-message tails."""
+    failed = False
+    print("**** Testing snapshot and message-list edges ****")
+
+    def raiser(*args, **kwargs):
+        """Raise like a base that has not finished starting."""
+        raise RuntimeError("not started")
+
+    # snapshot_version reads the version off the predbat module; make that import fail.
+    class Bare:
+        """A base with no this_version attribute."""
+
+    saved = sys.modules.get("predbat")
+    try:
+        sys.modules["predbat"] = None
+        if snapshot_version(Bare()) != "unknown":
+            print("ERROR: snapshot_version did not fall back to 'unknown' when predbat cannot be imported")
+            failed = True
+    finally:
+        if saved is not None:
+            sys.modules["predbat"] = saved
+
+    # The apps.yaml fallback reads inverter_type through get_arg; a raising get_arg must not escape.
+    if snapshot_inverter_types(SimpleNamespace(inverters=[], get_arg=raiser)) != "unknown":
+        print("ERROR: snapshot_inverter_types did not survive a raising get_arg")
+        failed = True
+
+    # build_snapshot tolerates a base whose every argument read raises.
+    try:
+        snapshot = build_snapshot(SimpleNamespace(get_arg=raiser))
+    except Exception as error:
+        print("ERROR: build_snapshot raised against a raising get_arg: {}".format(error))
+        return True
+    if not isinstance(snapshot, str) or not snapshot:
+        print("ERROR: build_snapshot did not return a usable snapshot")
+        failed = True
+
+    # append_message_cache_control marks a list-content user message's last block, and leaves a
+    # conversation with no user message alone rather than raising.
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": [{"type": "text", "text": "hi"}]}, {"role": "assistant", "content": "a"}]
+    copied = append_message_cache_control(messages)
+    if copied[1]["content"][-1].get("cache_control") != SYSTEM_PROMPT_CACHE_CONTROL:
+        print("ERROR: the list-content user message was not marked: {}".format(copied[1]))
+        failed = True
+    if "cache_control" in messages[1]["content"][-1]:
+        print("ERROR: append_message_cache_control mutated the caller's message")
+        failed = True
+    untouched = append_message_cache_control([{"role": "assistant", "content": "a"}])
+    if untouched != [{"role": "assistant", "content": "a"}]:
+        print("ERROR: append_message_cache_control did not pass through a conversation with no user message")
+        failed = True
+
+    # append_title_instruction returns the messages unchanged when there is no user message.
+    titled = append_title_instruction([{"role": "assistant", "content": "a"}])
+    if titled != [{"role": "assistant", "content": "a"}]:
+        print("ERROR: append_title_instruction did not pass through a conversation with no user message")
+        failed = True
+
+    return failed
+
+
+def test_chat_run_lifecycle(my_predbat):
+    """The component run() lifecycle: loop recording, index load, flush failure, and the not-ready gate."""
+    failed = False
+    print("**** Testing component run lifecycle ****")
+
+    # Work handed over before the component loop exists is refused, and the coroutine is closed
+    # rather than left pending.
+    agent = _make_agent(my_predbat)
+    ran = []
+
+    async def marker():
+        """Record that it ran, which it must not."""
+        ran.append(True)
+
+    try:
+        asyncio.run(agent.run_on_agent_loop(marker()))
+        print("ERROR: run_on_agent_loop accepted work with no component loop")
+        failed = True
+    except chat.AgentNotReadyError:
+        pass
+    if ran:
+        print("ERROR: the handed-over coroutine ran despite the agent not being ready")
+        failed = True
+
+    # The first run() records the loop and loads the index once.
+    asyncio.run(agent.run(60, True))
+    if agent.loop is None:
+        print("ERROR: run() did not record the component loop")
+        failed = True
+    if not agent.index_loaded:
+        print("ERROR: run() did not mark the index loaded")
+        failed = True
+
+    # A store whose index load raises is logged as a warning, and the component stays up.
+    agent2 = _make_agent(my_predbat)
+
+    async def boom_load(*args, **kwargs):
+        """Raise like a corrupted index file."""
+        raise RuntimeError("index broken")
+
+    agent2.store.load_index = boom_load
+    asyncio.run(agent2.run(60, True))
+    if agent2.count_errors != 0:
+        print("ERROR: a failed index load incremented count_errors to {}".format(agent2.count_errors))
+        failed = True
+
+    # The flush path only runs once the index is loaded; a raising flush is logged and counted.
+    agent3 = _make_agent(my_predbat)
+    asyncio.run(agent3.run(60, True))
+
+    async def boom_flush(*args, **kwargs):
+        """Raise like a full disk."""
+        raise RuntimeError("disk full")
+
+    agent3.store.flush = boom_flush
+    asyncio.run(agent3.run(60, False))
+    if agent3.count_errors != 1:
+        print("ERROR: a failed flush did not increment count_errors, got {}".format(agent3.count_errors))
+        failed = True
+
+    return failed
+
+
+def test_chat_frozen_system_prompt_legacy_digest(my_predbat):
+    """A conversation frozen before the context-hash feature keeps its prompt instead of being rebuilt."""
+    failed = False
+    print("**** Testing legacy frozen system prompt reuse ****")
+    agent = _make_agent(my_predbat)
+    cid = asyncio.run(agent.store.create())
+
+    # Populate the store's body cache, then freeze a prompt the legacy way: no context hash.
+    asyncio.run(agent.store.get_system_prompt(cid))
+    agent.store.set_system_prompt(cid, "the legacy prompt", "2026-01-01T00:00:00+00:00")
+    agent.system_context = ""
+
+    # The frozen prompt has no hash and there is no context to digest, so it is reused as-is -
+    # rebuilding it would break the cache the conversation has already built up.
+    result = asyncio.run(agent._frozen_system_prompt(cid))
+    if result != "the legacy prompt":
+        print("ERROR: the legacy prompt was rebuilt instead of reused: {!r}".format(result))
+        failed = True
+    meta = agent.store.get_meta(cid)
+    if meta.get("system_context_hash") is not None:
+        print("ERROR: reusing the legacy prompt still stamped a context hash on it")
+        failed = True
+
+    return failed
+
+
+def test_chat_catalogue_network_paths(my_predbat):
+    """The catalogue download paths: refused, unavailable, served, unreachable, and the native Ollama shape."""
+    failed = False
+    print("**** Testing catalogue network paths ****")
+    agent = _make_agent(my_predbat)
+
+    # A rejected key is recorded on the agent, not raised - Storage treats None as "nothing cached".
+    session = _FakeHttpSession(gets=[_CannedResponse(status=401, body={"error": "nope"})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._fetch_model_catalogue())
+    finally:
+        del my_predbat.http_session_factory
+    if result is not None:
+        print("ERROR: a 401 catalogue fetch returned {!r} instead of None".format(result))
+        failed = True
+    if "rejected the API key" not in str(agent.catalogue_error) or "401" not in str(agent.catalogue_error):
+        print("ERROR: catalogue_error does not name the refusal: {!r}".format(agent.catalogue_error))
+        failed = True
+
+    # An unavailable endpoint says which URL failed.
+    session = _FakeHttpSession(gets=[_CannedResponse(status=500, body={"error": "boom"})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._fetch_model_catalogue())
+    finally:
+        del my_predbat.http_session_factory
+    if result is not None:
+        print("ERROR: a 500 catalogue fetch returned {!r} instead of None".format(result))
+        failed = True
+    if "returned HTTP 500" not in str(agent.catalogue_error):
+        print("ERROR: catalogue_error does not carry the status: {!r}".format(agent.catalogue_error))
+        failed = True
+
+    # A served catalogue is returned as-is for an OpenAI-compatible endpoint.
+    body = {"data": [{"id": "m1", "supported_parameters": ["tools"]}]}
+    session = _FakeHttpSession(gets=[_CannedResponse(status=200, body=body)])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._fetch_model_catalogue())
+    finally:
+        del my_predbat.http_session_factory
+    if result != body:
+        print("ERROR: the served catalogue did not come back as-is: {!r}".format(result))
+        failed = True
+    if session.get_urls != ["https://openrouter.ai/api/v1/models"]:
+        print("ERROR: the catalogue was asked for at {!r}".format(session.get_urls))
+        failed = True
+
+    # An unreachable endpoint records why and re-raises for the caller to log.
+    session = _FakeHttpSession(get_raises=aiohttp.ClientError("connection refused"))
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        asyncio.run(agent._fetch_model_catalogue())
+        print("ERROR: an unreachable endpoint did not raise")
+        failed = True
+    except aiohttp.ClientError:
+        pass
+    finally:
+        del my_predbat.http_session_factory
+    if "Could not reach" not in str(agent.catalogue_error):
+        print("ERROR: catalogue_error does not name the unreachable endpoint: {!r}".format(agent.catalogue_error))
+        failed = True
+
+    # A native Ollama endpoint is asked at /api/tags and its answer converted to the catalogue shape.
+    ollama_agent = _make_agent(my_predbat, providers={"ollama": {"type": "ollama", "url": "http://localhost:11434/v1"}})
+    session = _FakeHttpSession(gets=[_CannedResponse(status=200, body={"models": [{"model": "x", "remote_model": True}]})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(ollama_agent._fetch_model_catalogue())
+    finally:
+        del my_predbat.http_session_factory
+    if result != {"data": [{"id": "x", "remote": True}]}:
+        print("ERROR: the native Ollama catalogue was not converted: {!r}".format(result))
+        failed = True
+    if not session.get_urls or not session.get_urls[0].endswith("/api/tags"):
+        print("ERROR: the native catalogue was not asked at /api/tags: {!r}".format(session.get_urls))
+        failed = True
+
+    # A storage layer that cannot serve the catalogue is logged, and the configured model is
+    # offered regardless - the picker never ends up empty because of a cache failure.
+    class _RaisingStorage:
+        """A storage stand-in whose cache fetch always raises."""
+
+        async def fetch_cached(self, *args, **kwargs):
+            """Raise like an endpoint that cannot be reached."""
+            raise aiohttp.ClientError("catalogue endpoint unreachable")
+
+    list_agent = _make_agent(my_predbat)
+    with patch.object(chat.ChatAgent, "storage", new=_RaisingStorage()):
+        models = asyncio.run(list_agent.list_models())
+    if len(models) != 1 or models[0].get("id") != "test/model":
+        print("ERROR: list_models did not fall back to the configured model: {!r}".format(models))
+        failed = True
+
+    # probe_models separates "your key is wrong" from "your URL is wrong" from "it serves nothing".
+    probe_agent = _make_agent(my_predbat)
+    cases = [
+        ("401", [_CannedResponse(status=401, body={})], None, None, "rejected the API key"),
+        ("500", [_CannedResponse(status=500, body={})], None, None, "returned HTTP 500"),
+        (
+            "json",
+            [
+                _CannedResponse(status=200, body={"data": [{"id": "m1", "supported_parameters": ["tools"]}]}),
+            ],
+            None,
+            None,
+            None,
+        ),
+        ("not json", [_CannedResponse(status=200, json_raises=True)], None, None, "did not return JSON"),
+        ("unreachable", [], None, aiohttp.ClientError("connection refused"), "Could not reach"),
+        ("empty", [_CannedResponse(status=200, body={"data": []})], None, None, "served no tool-capable models"),
+    ]
+    for label, gets, _unused, get_raises, expected in cases:
+        session = _FakeHttpSession(gets=gets, get_raises=get_raises)
+        my_predbat.http_session_factory = _factory_returning(session)
+        try:
+            models, error = asyncio.run(probe_agent.probe_models("openai", "https://example.com/v1", "key"))
+        finally:
+            del my_predbat.http_session_factory
+        if label == "json":
+            if error is not None or len(models) != 1 or models[0].get("id") != "m1":
+                print("ERROR: probe_models did not return the served model: {!r}".format((models, error)))
+                failed = True
+            if session.get_urls != ["https://example.com/v1/models"]:
+                print("ERROR: probe_models asked {!r}".format(session.get_urls))
+                failed = True
+        elif expected and expected not in str(error or ""):
+            print("ERROR: probe_models({}) error does not say {!r}: {!r}".format(label, expected, error))
+            failed = True
+        elif expected and models is not None:
+            print("ERROR: probe_models({}) returned models alongside an error".format(label))
+            failed = True
+
+    return failed
+
+
+def test_chat_ollama_details_failure_paths(my_predbat):
+    """The /api/show enrichment keeps a model it cannot enrich and drops one that cannot use tools."""
+    failed = False
+    print("**** Testing Ollama detail failure paths ****")
+    agent = _make_agent(my_predbat, providers={"ollama": {"type": "ollama", "url": "http://localhost:11434/v1"}})
+    models = [{"id": "qwen3.8:27b", "remote": False, "context_length": 262144}]
+    ps_ok = _CannedResponse(status=200, body={"models": []})
+
+    # A non-200 /api/show keeps the model rather than dropping the whole catalogue.
+    session = _FakeHttpSession(gets=[ps_ok], posts=[_CannedResponse(status=500, body={"error": "no"})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._add_ollama_details(models))
+    finally:
+        del my_predbat.http_session_factory
+    if result != models:
+        print("ERROR: a refused /api/show lost the model: {!r}".format(result))
+        failed = True
+
+    # A transport error mid-enrichment keeps the model the same way.
+    session = _FakeHttpSession(gets=[ps_ok], post_raises=aiohttp.ClientError("connection refused"))
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._add_ollama_details(models))
+    finally:
+        del my_predbat.http_session_factory
+    if result != models:
+        print("ERROR: a transport error lost the model: {!r}".format(result))
+        failed = True
+
+    # A model that advertises capabilities without tools cannot drive this agent, so it is dropped.
+    session = _FakeHttpSession(gets=[ps_ok], posts=[_CannedResponse(status=200, body={"capabilities": ["chat"], "model_info": {"qwen35.context_length": 262144}})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        result = asyncio.run(agent._add_ollama_details(models))
+    finally:
+        del my_predbat.http_session_factory
+    if result != []:
+        print("ERROR: a tool-incapable model was kept: {!r}".format(result))
+        failed = True
+
+    # A session that cannot be built at all leaves the catalogue exactly as it arrived.
+    my_predbat.http_session_factory = _factory_raising(aiohttp.ClientError("boom"))
+    try:
+        result = asyncio.run(agent._add_ollama_details(models))
+    finally:
+        del my_predbat.http_session_factory
+    if result != models:
+        print("ERROR: the outer failure path lost the models: {!r}".format(result))
+        failed = True
+
+    return failed
+
+
+async def _drain(chunks):
+    """Collect every chunk an async generator yields."""
+    collected = []
+    async for chunk in chunks:
+        collected.append(chunk)
+    return collected
+
+
+def test_chat_stream_chunks_real_post(my_predbat):
+    """The real _stream_chunks: a non-200 raises with Retry-After honoured, and a 200 SSE stream is parsed."""
+    failed = False
+    print("**** Testing the real _stream_chunks POST path ****")
+    agent = _make_agent(my_predbat)
+
+    # A 429 raises a ChatRequestError carrying the provider's own Retry-After.
+    session = _FakeHttpSession(posts=[_CannedResponse(status=429, body="slow down", headers={"Retry-After": "30"})])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        asyncio.run(_drain(agent._stream_chunks({"model": "test/model"})))
+        print("ERROR: a 429 response did not raise")
+        failed = True
+    except ChatRequestError as error:
+        if error.status != 429:
+            print("ERROR: the raised error carries status {!r}".format(error.status))
+            failed = True
+        if error.retry_after != 30:
+            print("ERROR: the Retry-After header was not honoured: {!r}".format(error.retry_after))
+            failed = True
+        if error.body != "slow down":
+            print("ERROR: the error body is not the response text: {!r}".format(error.body))
+            failed = True
+    finally:
+        del my_predbat.http_session_factory
+    if not session.post_calls or not session.post_calls[0][0].endswith("/chat/completions"):
+        print("ERROR: the completion was not posted to the chat-completions endpoint: {!r}".format(session.post_calls))
+        failed = True
+    elif session.post_calls[0][1].get("headers", {}).get("Authorization") != "Bearer test-key":
+        print("ERROR: the completion was not posted with the configured key")
+        failed = True
+
+    # A 200 SSE stream: data lines are parsed, everything else is skipped without complaint.
+    lines = [
+        b'data: {"choices": [{"delta": {"content": "hi"}}]}\n',
+        b": keep-alive\n",
+        b"data: \n",
+        b"data: [DONE]\n",
+        b"data: {bad json\n",
+        b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n',
+    ]
+    session = _FakeHttpSession(posts=[_CannedResponse(status=200, lines=lines)])
+    my_predbat.http_session_factory = _factory_returning(session)
+    try:
+        chunks = asyncio.run(_drain(agent._stream_chunks({"model": "test/model"})))
+    finally:
+        del my_predbat.http_session_factory
+    if len(chunks) != 2:
+        print("ERROR: the SSE stream yielded {} chunks, expected 2".format(len(chunks)))
+        failed = True
+    else:
+        if chunks[0].get("choices", [{}])[0].get("delta", {}).get("content") != "hi":
+            print("ERROR: the content chunk did not survive parsing: {!r}".format(chunks[0]))
+            failed = True
+        if chunks[1].get("choices", [{}])[0].get("finish_reason") != "stop":
+            print("ERROR: the finish chunk did not survive parsing: {!r}".format(chunks[1]))
+            failed = True
+
+    return failed
+
+
+def test_chat_completion_chunk_edges(my_predbat):
+    """The chunk fields the accumulation path treats specially: max_tokens, finish errors, reasoning ids, citations, extra_content."""
+    failed = False
+    print("**** Testing completion chunk edges ****")
+
+    # max_tokens reaches the payload when the conversation configures one.
+    agent = _agent_with_fake(my_predbat, _text_response("hi"), max_tokens=100)
+    cid = asyncio.run(agent.store.create())
+    asyncio.run(agent.run_turn(cid, "hello"))
+    if agent.fake.payloads[0].get("max_tokens") != 100:
+        print("ERROR: max_tokens did not reach the payload: {!r}".format(agent.fake.payloads[0].get("max_tokens")))
+        failed = True
+
+    # A choice finishing with "error" fails the completion loudly, carrying the provider's wording.
+    agent2 = _agent_with_fake(my_predbat, [{"choices": [{"delta": {}, "finish_reason": "error"}]}])
+    agent2.deadline = time.monotonic() + 30
+    try:
+        asyncio.run(agent2._run_completion("cid-error", [{"role": "user", "content": "hi"}], "test/model"))
+        print("ERROR: finish_reason 'error' did not fail the completion")
+        failed = True
+    except ChatRequestError as error:
+        if "The provider ended the response with an error" not in error.friendly():
+            print("ERROR: the finish-error friendly() lost the provider wording: {!r}".format(error.friendly()))
+            failed = True
+
+    # reasoning_details fragments carrying an id merge onto their block, not appended one per fragment.
+    agent3 = _agent_with_fake(my_predbat, [{"choices": [{"delta": {"reasoning_details": [{"id": "r1", "text": "ba"}, {"id": "r2", "text": "cd"}, {"id": "r1", "text": "se"}]}}]}])
+    agent3.deadline = time.monotonic() + 30
+    message, _usage, _sources = asyncio.run(agent3._run_completion("cid-reasoning", [{"role": "user", "content": "hi"}], "test/model"))
+    blocks = message.get("reasoning_details") or []
+    if len(blocks) != 2:
+        print("ERROR: the id-keyed reasoning fragments produced {} blocks, expected 2".format(len(blocks)))
+        failed = True
+    else:
+        by_id = {block.get("id"): block for block in blocks}
+        if by_id.get("r1", {}).get("text") != "base":
+            print("ERROR: the r1 fragments did not merge: {!r}".format(by_id.get("r1")))
+            failed = True
+        if by_id.get("r2", {}).get("text") != "cd":
+            print("ERROR: the r2 block is wrong: {!r}".format(by_id.get("r2")))
+            failed = True
+
+    # url_citation annotations surface as sources beside the answer.
+    agent4 = _agent_with_fake(my_predbat, [{"choices": [{"delta": {"content": "x", "annotations": [{"url_citation": {"url": "http://example.com/a", "title": "A"}}]}}]}])
+    agent4.deadline = time.monotonic() + 30
+    _message, _usage, sources = asyncio.run(agent4._run_completion("cid-sources", [{"role": "user", "content": "hi"}], "test/model"))
+    if sources != [{"url": "http://example.com/a", "title": "A"}]:
+        print("ERROR: the citation did not become a source: {!r}".format(sources))
+        failed = True
+
+    # extra_content on a tool-call fragment survives onto the stored call.
+    agent5 = _agent_with_fake(my_predbat, [{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "get_state", "arguments": "{}"}, "extra_content": {"google": {"sig": "x"}}}]}}]}])
+    agent5.deadline = time.monotonic() + 30
+    message, _usage, _sources = asyncio.run(agent5._run_completion("cid-extra", [{"role": "user", "content": "hi"}], "test/model"))
+    calls = message.get("tool_calls") or []
+    if len(calls) != 1 or calls[0].get("extra_content") != {"google": {"sig": "x"}}:
+        print("ERROR: extra_content did not survive onto the tool call: {!r}".format(calls))
+        failed = True
+
+    return failed
+
+
+def test_chat_turn_error_handlers(my_predbat):
+    """The three ways a turn can fail at the handler level: transport, generic, and persistence."""
+    failed = False
+    print("**** Testing turn error handlers ****")
+
+    # A transport error from the store reaches the ClientError handler, not the generic one.
+    agent = _agent_with_fake(my_predbat, _text_response("hi"))
+    cid = asyncio.run(agent.store.create())
+
+    async def raise_client_error(*args, **kwargs):
+        """Raise like a dropped connection."""
+        raise aiohttp.ClientError("connection reset")
+
+    agent.store.append = raise_client_error
+    asyncio.run(agent.run_turn(cid, "hello"))
+    if agent.count_errors != 1:
+        print("ERROR: a transport failure left count_errors at {}".format(agent.count_errors))
+        failed = True
+    errors = [event for event in agent.events_since(0, cid)[0] if event["type"] == "error"]
+    if not errors:
+        print("ERROR: a transport failure produced no error event")
+        return True
+    message = str(errors[0]["data"].get("message") or "")
+    if "Could not reach" not in message or "connection reset" not in message:
+        print("ERROR: the transport failure was not reported as unreachable: {!r}".format(message))
+        failed = True
+    if errors[0]["data"].get("detail") != "ClientError":
+        print("ERROR: the transport failure detail is not the error class name: {!r}".format(errors[0]["data"].get("detail")))
+        failed = True
+
+    # A generic failure reaches the generic handler, with a traceback as its detail.
+    agent2 = _agent_with_fake(my_predbat, _text_response("hi"))
+    cid2 = asyncio.run(agent2.store.create())
+
+    async def raise_runtime(*args, **kwargs):
+        """Raise like a bug."""
+        raise RuntimeError("kaboom")
+
+    agent2.store.append = raise_runtime
+    asyncio.run(agent2.run_turn(cid2, "hello"))
+    if agent2.count_errors != 1:
+        print("ERROR: a generic failure left count_errors at {}".format(agent2.count_errors))
+        failed = True
+    errors2 = [event for event in agent2.events_since(0, cid2)[0] if event["type"] == "error"]
+    if not errors2 or "The chat turn failed: kaboom" not in str(errors2[0]["data"].get("message") or ""):
+        print("ERROR: the generic failure was not reported: {!r}".format(errors2))
+        failed = True
+    elif not str(errors2[0]["data"].get("detail") or ""):
+        print("ERROR: the generic failure carried no traceback detail")
+        failed = True
+
+    # A flush failure in the finally block is counted, and the turn's own content still survives.
+    agent3 = _agent_with_fake(my_predbat, _text_response("hello there"))
+    cid3 = asyncio.run(agent3.store.create())
+
+    async def raise_flush(*args, **kwargs):
+        """Raise like a full disk."""
+        raise OSError("disk on fire")
+
+    agent3.store.flush = raise_flush
+    asyncio.run(agent3.run_turn(cid3, "hello"))
+    if agent3.count_errors != 1:
+        print("ERROR: a failed flush left count_errors at {}".format(agent3.count_errors))
+        failed = True
+    messages = asyncio.run(agent3.store.get_messages(cid3))
+    roles = [message.get("role") for message in messages]
+    if roles != ["user", "assistant"]:
+        print("ERROR: the failed flush lost the transcript: {!r}".format(roles))
+        failed = True
+
+    return failed
+
+
+def test_chat_turn_stop_at_start(my_predbat):
+    """A turn whose stop was pressed before its first completion ends immediately, with no request made."""
+    failed = False
+    print("**** Testing a turn stopped before its first completion ****")
+    agent = _agent_with_fake(my_predbat, _text_response("never streamed"))
+    cid = asyncio.run(agent.store.create())
+    turn_id = agent.claim_turn(cid)
+    agent.stop_requested = turn_id
+    agent.deadline = time.monotonic() + 30
+    asyncio.run(agent._turn_loop(cid, turn_id, "hello"))
+    errors = [event for event in agent.events_since(0, cid)[0] if event["type"] == "error"]
+    if not errors or errors[0]["data"].get("message") != "Stopped.":
+        print("ERROR: the stopped turn did not report 'Stopped.': {!r}".format(errors))
+        failed = True
+    if agent.fake.payloads:
+        print("ERROR: a stopped turn still requested {} completion(s)".format(len(agent.fake.payloads)))
+        failed = True
+    return failed
+
+
+def test_chat_tool_dispatch_edges(my_predbat):
+    """The dispatch layer's refusal paths: unknown title target, bad arguments, a crashing handler, and the config gates."""
+    failed = False
+    print("**** Testing tool dispatch edges ****")
+    agent = _agent_with_fake(my_predbat, _text_response("hi"))
+    cid = asyncio.run(agent.store.create())
+
+    # set_chat_title for a conversation that no longer exists says so.
+    result = asyncio.run(agent._dispatch("no-such-cid", "set_chat_title", {"title": "x"}))
+    if result != {"success": False, "error": "This conversation no longer exists", "data": None}:
+        print("ERROR: set_chat_title for an unknown conversation returned {!r}".format(result))
+        failed = True
+
+    # read_source reads a real file from the installed source tree.
+    result = asyncio.run(agent._dispatch(cid, "read_source", {"file": "chat.py"}))
+    if not result.get("success") or result.get("data", {}).get("file") != "chat.py":
+        print("ERROR: read_source did not return the source slice: {!r}".format(result))
+        failed = True
+
+    # Arguments that are valid JSON but not an object are refused as a tool result.
+    call = {"id": "call_bad", "function": {"name": "get_state", "arguments": "[1, 2, 3]"}}
+    asyncio.run(agent._run_one_tool(cid, 1, call))
+    messages = asyncio.run(agent.store.get_messages(cid))
+    tool_messages = [message for message in messages if message.get("role") == "tool"]
+    if not tool_messages:
+        print("ERROR: the non-object arguments produced no tool result")
+        failed = True
+    else:
+        content = json.loads(tool_messages[-1]["content"])
+        if content.get("success") is not False or "Could not read the tool argument JSON" not in str(content.get("error")):
+            print("ERROR: the non-object arguments were not refused as described: {!r}".format(content))
+            failed = True
+
+    # A tool whose dispatch explodes becomes a failed result, not a dead turn.
+    async def raise_dispatch(*args, **kwargs):
+        """Raise like a handler bug."""
+        raise RuntimeError("dispatch exploded")
+
+    agent._dispatch = raise_dispatch
+    call = {"id": "call_crash", "function": {"name": "get_state", "arguments": "{}"}}
+    asyncio.run(agent._run_one_tool(cid, 1, call))
+    del agent._dispatch
+    messages = asyncio.run(agent.store.get_messages(cid))
+    tool_messages = [message for message in messages if message.get("role") == "tool"]
+    if not tool_messages:
+        print("ERROR: the crashing dispatch produced no tool result")
+        failed = True
+    else:
+        content = json.loads(tool_messages[-1]["content"])
+        if content.get("success") is not False or "dispatch exploded" not in str(content.get("error")):
+            print("ERROR: the crashing dispatch was not reported as a tool result: {!r}".format(content))
+            failed = True
+
+    # confirm_writes_enabled reads the live switch: absent means on, False means off.
+    original = my_predbat.config_index.get("chat_confirm_writes")
+    try:
+        my_predbat.config_index.pop("chat_confirm_writes", None)
+        if agent.confirm_writes_enabled() is not True:
+            print("ERROR: an absent confirm-writes switch did not default to on")
+            failed = True
+        my_predbat.config_index["chat_confirm_writes"] = {"name": "chat_confirm_writes", "type": "switch", "value": False}
+        if agent.confirm_writes_enabled() is not False:
+            print("ERROR: a switched-off confirm-writes did not disable confirmation")
+            failed = True
+        my_predbat.config_index["chat_confirm_writes"] = {"name": "chat_confirm_writes", "type": "switch", "value": True}
+        if agent.confirm_writes_enabled() is not True:
+            print("ERROR: a switched-on confirm-writes did not enable confirmation")
+            failed = True
+    finally:
+        if original is not None:
+            my_predbat.config_index["chat_confirm_writes"] = original
+
+    # The web search plugin is sent only to OpenRouter, and only when the switch is on.
+    original_search = my_predbat.config_index.get("chat_web_search")
+    try:
+        my_predbat.config_index["chat_web_search"] = {"name": "chat_web_search", "type": "switch", "value": True}
+        agent2 = _agent_with_fake(my_predbat, _text_response("hi"))
+        cid2 = asyncio.run(agent2.store.create())
+        asyncio.run(agent2.run_turn(cid2, "hello"))
+        if not agent2.fake.payloads or agent2.fake.payloads[0].get("plugins") != [{"id": "web"}]:
+            print("ERROR: the web search plugin did not reach the payload: {!r}".format(agent2.fake.payloads[0] if agent2.fake.payloads else None))
+            failed = True
+    finally:
+        if original_search is not None:
+            my_predbat.config_index["chat_web_search"] = original_search
+
+    # confirm() for an unknown call id, and await_confirmation() for one that never arrived.
+    if agent2.confirm("no-such-call", cid2, True) is not False:
+        print("ERROR: confirm() accepted an unknown call id")
+        failed = True
+    agent2.deadline = time.monotonic() + 30
+    if asyncio.run(agent2.await_confirmation("unknown-id")) is not False:
+        print("ERROR: await_confirmation() did not give up on an unknown id")
+        failed = True
+
+    return failed
+
+
 def run_chat_tests(my_predbat):
     """Run every chat agent test, returning True if any of them failed."""
     failed = False
@@ -4677,4 +5538,15 @@ def run_chat_tests(my_predbat):
     failed |= test_retry_never_sleeps_past_the_turn_deadline(my_predbat)
     failed |= test_retried_attempt_does_not_duplicate_the_failed_attempts_partial_content(my_predbat)
     failed |= test_empty_completion_is_retried_and_recovers(my_predbat)
+    failed |= test_chat_pure_helper_edges(my_predbat)
+    failed |= test_chat_snapshot_and_message_edges(my_predbat)
+    failed |= test_chat_run_lifecycle(my_predbat)
+    failed |= test_chat_frozen_system_prompt_legacy_digest(my_predbat)
+    failed |= test_chat_catalogue_network_paths(my_predbat)
+    failed |= test_chat_ollama_details_failure_paths(my_predbat)
+    failed |= test_chat_stream_chunks_real_post(my_predbat)
+    failed |= test_chat_completion_chunk_edges(my_predbat)
+    failed |= test_chat_turn_error_handlers(my_predbat)
+    failed |= test_chat_turn_stop_at_start(my_predbat)
+    failed |= test_chat_tool_dispatch_edges(my_predbat)
     return failed

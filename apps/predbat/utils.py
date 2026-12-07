@@ -2012,7 +2012,11 @@ def minute_data(
                     mdata[minute] = state
             else:
                 if smoothing:
-                    near_midnight = (last_updated_time.time() < time(0, 6)) or (last_updated_time.time() > time(23, 58))
+                    near_midnight = False
+                    if clean_increment and state < last_state and last_state - state < 1:
+                        # A daily counter resets at local midnight (now's time zone), though some reset on UTC midnight,
+                        # and Home Assistant stamps the record in UTC: near midnight on either clock counts
+                        near_midnight = any(clock.time() < time(0, 6) or clock.time() > time(23, 58) for clock in (last_updated_time, last_updated_time.astimezone(now.tzinfo)))
                     if clean_increment and state < last_state and (near_midnight or (last_state - state >= 1)):
                         # If there is a large drop in the data or we are near midnight where the sensor resets to zero,
                         # then smooth out the drop.
@@ -3973,4 +3977,37 @@ def intelligent_device_is_charger_explicit(dispatch_attribute, target_attribute=
             return True
         if device_type == INTELLIGENT_DEVICE_TYPE_CAR:
             return False
+    return None
+
+
+def givenergy_model_is_hybrid(model):
+    """
+    Whether a GivEnergy inverter model name is a hybrid (PV on its own DC inputs): None when it cannot tell.
+
+    True when the lower-cased model contains the word "hybrid" ("Hybrid HV Gen3", "Gen 1 Hybrid"; it is checked
+    first, so the firmware's reserved "AIO Hybrid" class counts as hybrid). Otherwise False when it contains "ac" or "aio", or any spelling of
+    all-in-one ("All-in-One", "All in One", "all_in_one", "AllInOne": matched with spaces, hyphens and underscores
+    removed), and True when it has an "HY" model token as GE Cloud and GivEnergy's part numbers write it
+    ("GIV-HY5.0", "GIV-3HY-11", "ALPS HY-6.0-GL"). One rule for every component that reads a GivEnergy model name
+    (GE Cloud's device model, GivTCP's Invertor_Type, the Gateway's inv.model), so they cannot disagree about the
+    same box.
+
+    Unknown (None) for an empty or non-string model, for a coordinator's own model - one containing "gateway", or
+    "ems" as a whole word ("Plant EMS", not "Systems") - since a Gateway or EMS says nothing about whether the
+    inverters it fronts are hybrid, and for any other model that names neither, such as a PV-only unit, a Polar
+    (not supported), "Unknown", or a Gateway hub reporting its network-scan name ("GivEnergy WJ2330G027"). Unknown
+    leaves the inverter_hybrid switch as the user set it, rather than guessing hybrid.
+    """
+    if not isinstance(model, str) or not model:
+        return None
+    model = model.lower()
+    if "gateway" in model or re.search(r"\bems\b", model):
+        return None
+    if "hybrid" in model:
+        return True
+    compact = model.replace(" ", "").replace("-", "").replace("_", "")
+    if ("ac" in model) or ("aio" in model) or ("allinone" in compact):
+        return False
+    if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
+        return True
     return None

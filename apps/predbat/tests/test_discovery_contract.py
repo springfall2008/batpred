@@ -4,7 +4,7 @@
 
 from coordinator import CAPABILITY_KEYS
 from config import INVERTER_DEF
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, dummied_settings, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_summed_settings_agree, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, dummied_settings, validated_inverters
 
 
 def _sunsynk_like_record():
@@ -13,6 +13,7 @@ def _sunsynk_like_record():
     return {
         "device_id": "test:SN1",
         "inverter_type": "SunsynkCloud",
+        "connection": "cloud",
         "capabilities": {key: row.get(key, key == "target_soc_used_for_discharge") for key in CAPABILITY_KEYS},
         "entities": {
             "soc_percent": {"entity_id": "sensor.soc", "access": "r", "unit": "%"},
@@ -198,18 +199,71 @@ def test_reverse_check_names_extra_settings_and_honours_allowed_extra():
     return 0
 
 
+def test_record_binding_an_unowned_setting_fails():
+    """validated_inverters() fails, naming the setting, when a record binds a name outside BINDING_SETTINGS."""
+    validated_inverters({"inverters": [_sunsynk_like_record()]})
+    record = _sunsynk_like_record()
+    record["entities"]["made_up_setting"] = {"entity_id": "sensor.made_up", "access": "r"}
+    try:
+        validated_inverters({"inverters": [record]})
+    except AssertionError as error:
+        assert "made_up_setting" in str(error), error
+    else:
+        raise AssertionError("a record binding an unowned setting must fail")
+    print("PASS: unowned setting fails")
+    return 0
+
+
+def test_driven_record_without_connection_fails():
+    """validated_inverters() refuses a driven record with no connection, naming the device."""
+    try:
+        validated_inverters({"inverters": [{"device_id": "x:1", "inverter_type": "GE"}]})
+    except AssertionError as error:
+        assert "x:1" in str(error) and "connection" in str(error), error
+    else:
+        raise AssertionError("a record without connection passed")
+    print("PASS: driven record without connection fails the contract")
+    return 0
+
+
+def test_summed_agree_counts_extras():
+    """A record's own PV plus its extra_entities must account for every entity automatic_config() summed."""
+    record = {"device_id": "fox:A", "inverter_type": "FoxCloud", "entities": {"pv_today": {"entity_id": "sensor.a_pv_today", "access": "r"}}, "extra_entities": {"pv_today": [{"entity_id": "sensor.a_feedin2", "access": "r"}]}}
+    assert_summed_settings_agree([record], {"pv_today": ["sensor.a_pv_today", "sensor.a_feedin2"]})
+    try:
+        assert_summed_settings_agree([record], {"pv_today": ["sensor.a_pv_today"]})
+    except AssertionError as error:
+        assert "pv_today" in str(error) and "sensor.a_feedin2" in str(error), str(error)
+    else:
+        raise AssertionError("a record naming an extra automatic_config() did not sum passed")
+    print("PASS: summed settings agree counts extras")
+    return 0
+
+
+def test_summed_agree_ignores_zero_stand_ins():
+    """A [0] stand-in against a record's value-0 descriptor agrees: neither adds anything."""
+    record = {"device_id": "fox:A", "inverter_type": "FoxCloud", "entities": {"pv_today": {"value": 0, "access": "r"}}}
+    assert_summed_settings_agree([record], {"pv_today": [0]})
+    print("PASS: summed settings agree ignores zero stand-ins")
+    return 0
+
+
 def run_discovery_contract_tests(my_predbat=None):
     """Run every discovery contract test, returning the number of failures."""
     failures = 0
     failures += test_complete_record_passes()
+    failures += test_driven_record_without_connection_fails()
     failures += test_incomplete_record_fails_with_the_field_named()
     failures += test_capture_records_both_setters_and_restores_them()
     failures += test_agreement_accepts_matching_record_and_skips_exclusions()
     failures += test_agreement_names_each_disagreement()
+    failures += test_summed_agree_counts_extras()
+    failures += test_summed_agree_ignores_zero_stand_ins()
     failures += test_dummied_settings_follow_the_row()
     failures += test_validated_inverters_refuses_a_dropped_record()
     failures += test_named_exception_is_skipped_and_must_still_differ()
     failures += test_site_setting_expected_only_on_the_first_record()
     failures += test_upper_case_serial_entity_id_is_an_entity_id()
     failures += test_reverse_check_names_extra_settings_and_honours_allowed_extra()
+    failures += test_record_binding_an_unowned_setting_fails()
     return failures
