@@ -34,6 +34,8 @@ type InDayLegendItem = {
   dashed?: boolean
 }
 
+const adjustmentFactorDescription = 'The factor Predbat applies to the remaining load forecast: 100% means no change, below 100% means less load than originally forecast, above 100% means more.'
+
 const legendItems: InDayLegendItem[] = [
   {
     key: 'actual',
@@ -59,7 +61,7 @@ const legendItems: InDayLegendItem[] = [
     label: 'Adjustment factor',
     colour: '#7c3aed',
     dashed: true,
-    description: 'The factor Predbat applies to the remaining load forecast: 100% means no change, below 100% means less load than originally forecast, above 100% means more.'
+    description: adjustmentFactorDescription
   }
 ]
 
@@ -280,7 +282,7 @@ export default function InDayChart({ data }: InDayChartProps) {
         <div>
           <span className="battery-chart-summary-help" tabIndex={0}>
             Adjustment factor
-            <span className="battery-chart-help-popup" role="tooltip">The factor Predbat applies to the remaining load forecast based on today’s usage so far: 100% means no change, below 100% means less load than originally forecast, above 100% means more.</span>
+            <span className="battery-chart-help-popup" role="tooltip">{adjustmentFactorDescription}</span>
           </span>
           <strong>{formatAdjustmentFactor(currentAdjustment)}</strong>
         </div>
@@ -299,7 +301,7 @@ export default function InDayChart({ data }: InDayChartProps) {
       <details className="battery-chart-comparisons">
         <summary>Show adjustment detail</summary>
         <div>
-          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? legendItems[3].description : 'No adjustment history is available today'}>
+          <label className={adjustmentAvailable ? '' : 'is-unavailable'} title={adjustmentAvailable ? adjustmentFactorDescription :'No adjustment history is available today'}>
             <input
               type="checkbox"
               checked={showAdjustment}
