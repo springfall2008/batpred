@@ -100,6 +100,7 @@ SCENARIO_STATE_ATTRS = [
     "inverter_limit",
     "export_limit",
     "pv_ac_limit",
+    "site_import_limit",
     "inverter_can_charge_during_export",
     "inverter_support_feedin_first",
     "inverter_reserve_full_only_above_80",
@@ -254,6 +255,10 @@ def apply_random_scenario(my_predbat, rng, cancel_rng=None):
     my_predbat.inverter_limit = rng.uniform(1, 10) / 60.0
     my_predbat.export_limit = rng.uniform(0, 10) / 60.0
     my_predbat.pv_ac_limit = rng.choice([0.0, rng.uniform(1, 5) / 60.0])
+    # A separate generator, seeded from a draw already made, so the main scenario stream is unchanged:
+    # no limit in about a third of scenarios, otherwise one between 0.5 and 8 kW (#5490)
+    site_rng = random.Random(int(my_predbat.inverter_limit * 1e9))
+    my_predbat.site_import_limit = site_rng.choice([0.0, site_rng.uniform(0.5, 8) / 60.0, site_rng.uniform(0.5, 8) / 60.0])
     my_predbat.inverter_can_charge_during_export = rng.choice([True, False])
     # Derived from an existing draw rather than a new one, so the seeded scenario stream is
     # unchanged (see the inverter_freeze_export_discharge_rate note below). battery_loss's third
@@ -728,6 +733,9 @@ def run_edge_case_tests(my_predbat):
         ),
         ("intersecting_windows", {"soc_kw": 50.0}, [100.0], full_window, half_window, [0.0], 1.0, 0.5, forecast_minutes),
         ("pv_ac_limit_clip", {"pv_ac_limit": 1 / 60.0}, [], [], [], [], 3.0, 0.2, forecast_minutes),
+        ("site_import_limit_charge", {"soc_kw": 5.0, "site_import_limit": 1.5 / 60.0}, [100.0], full_window, [], [], 1.0, 0.5, forecast_minutes),
+        ("site_import_limit_house_over", {"soc_kw": 5.0, "site_import_limit": 0.5 / 60.0}, [100.0], full_window, [], [], 1.0, 0.2, forecast_minutes),
+        ("site_import_limit_hybrid", {"soc_kw": 5.0, "site_import_limit": 1.0 / 60.0, "inverter_hybrid": True, "inverter_loss": 0.95}, [100.0], full_window, [], [], 0.5, 2.0, forecast_minutes),
         ("small_inverter", {"soc_kw": 50.0, "inverter_limit": 0.5 / 60.0}, [], [], [], [], 2.0, 2.0, forecast_minutes),
         ("keep_metric", {"best_soc_keep": 10.0, "best_soc_keep_weight": 0.5, "soc_kw": 5.0}, [], [], [], [], 0, 1.0, forecast_minutes),
         ("end_record_zero", {"soc_kw": 20.0}, [], [], [], [], 1.0, 1.0, 0),

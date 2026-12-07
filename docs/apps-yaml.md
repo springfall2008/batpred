@@ -1692,8 +1692,6 @@ and set **input_number.predbat_car_charging_rate** to match.
 
 The car planner uses the base house load forecast (load history, load scaling, **load_forecast** and manual load adjustments) as the in-day adjustment is not known when the cars are planned.
 
-The C++ prediction kernel does not model the site import limit yet, so while it is set Predbat uses its Python prediction engine instead, which makes planning slower.
-
 ### **export_limit**
 
 One per inverter (optional).

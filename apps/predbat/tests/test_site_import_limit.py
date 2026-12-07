@@ -12,7 +12,7 @@ Site import limit tests (#5490).
 
 The model's battery clamp is covered by the site_import_limit_* scenarios in test_model.py.
 These cover the car planner (cars share the headroom left after the house load, in car-number
-order), the slot merge, the battery clamp helper and the C++ kernel fallback.
+order), the slot merge, the battery clamp helper and that the C++ kernel is still used with a limit set.
 """
 
 from types import SimpleNamespace
@@ -244,7 +244,7 @@ def run_site_import_limit_step_tests(my_predbat):
 
 
 def run_site_import_limit_unit_tests():
-    """Battery clamp helper, slot merge and the kernel fallback."""
+    """Battery clamp helper, slot merge and kernel use with a limit set."""
     failed = False
 
     # AC charge of 1 kWh with 0.25 kWh of house load and a 0.75 kWh limit: the battery keeps 0.5 kWh
@@ -278,11 +278,11 @@ def run_site_import_limit_unit_tests():
     failed |= _check("merge", [(slot["start"], slot["end"], slot["kwh"]) for slot in merged] == [(0, 60, 6.0), (60, 90, 2.0), (120, 150, 2.0)], "got {}".format(merged))
     failed |= _check("merge", slots[0]["end"] == 30, "merge changed its input")
 
-    # The C++ kernel does not model the limit yet, so a run with it set falls back to Python
+    # The C++ kernel models the limit, so a run with it set stays on the kernel (test_kernel_parity checks the two engines agree)
     pred = SimpleNamespace(debug_enable=False, kernel_handle=1, site_import_limit=0)
     failed |= _check("kernel", kernel_supported(pred, None, PREDICT_STEP), "kernel refused without a limit")
     pred.site_import_limit = 10.0 / 60.0
-    failed |= _check("kernel", not kernel_supported(pred, None, PREDICT_STEP), "kernel used with a site import limit set")
+    failed |= _check("kernel", kernel_supported(pred, None, PREDICT_STEP), "kernel refused with a site import limit set")
 
     return failed
 
