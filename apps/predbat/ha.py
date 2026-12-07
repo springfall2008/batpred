@@ -41,8 +41,6 @@ HA_STARTUP_API_RETRY_TIMEOUT = 10 * 60
 HA_SERVICE_CALL_TIMEOUT = 2 * 60
 # Queue marker for a Home Assistant web socket command sent as given (a frame), rather than a service call or fired event
 WS_REQUEST = "ws_request"
-# How long the recorder check waits for Home Assistant to answer one entity
-RECORDER_CHECK_TIMEOUT = 30
 
 # How long Home Assistant may be continuously unreachable before Predbat gives up and stops (#5437).
 # A Home Assistant restart takes minutes to serve its API again, so the limit is a duration,
@@ -762,19 +760,20 @@ class HAInterface(ComponentBase):
             return None
         return {"success": result_holder["success"], "result": result_holder.get("response"), "error": result_holder.get("ha_error")}
 
-    def recorder_records_entity(self, entity_id):
+    def recorder_records_entity(self, entity_id, timeout=HA_SERVICE_CALL_TIMEOUT):
         """
         Ask Home Assistant's recorder whether it records an entity, from its include and exclude settings (#6288).
 
         Uses the recorder/entity_options/get web socket command, added in Home Assistant 2026.7, which answers
         from the recorder's own entity filter. It needs an admin user, which the Supervisor's own user is.
 
-        :param entity_id: The entity to ask about.
+        :param entity_id: The entity to ask about, in lower case (Home Assistant rejects capitals here).
+        :param timeout: How long to wait for the answer, in seconds.
         :return: (recorded, reason): recorded is True or False when Home Assistant answered, else None with reason
                  "unsupported" (Home Assistant older than 2026.7), "unauthorized" (ha_key isn't an admin's),
                  "no_answer", or Home Assistant's error message.
         """
-        response = self.ws_request({"type": "recorder/entity_options/get", "entity_id": entity_id}, timeout=RECORDER_CHECK_TIMEOUT)
+        response = self.ws_request({"type": "recorder/entity_options/get", "entity_id": entity_id}, timeout=timeout)
         if response is None:
             return None, "no_answer"
         if not response["success"]:
@@ -1047,8 +1046,10 @@ class HAInterface(ComponentBase):
                                         req_info["result_holder"]["error"] = "timeout"
                                         req_info["result_holder"]["success"] = False
                                         req_info["event"].set()
-                                        self.log("Warn: Service call timeout for request id {}".format(req_id))
-                                        error_count += 1
+                                        if not req_info.get("raw"):
+                                            # A ws_request() caller has given up already and reports it itself
+                                            self.log("Warn: Service call timeout for request id {}".format(req_id))
+                                            error_count += 1
 
                 except (ClientError, asyncio.TimeoutError, ConnectionError) as e:
                     if isinstance(e, WSServerHandshakeError) and e.status not in HA_RESTARTING_STATUSES:

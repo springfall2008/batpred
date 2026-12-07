@@ -767,6 +767,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.recorder_check_entities = set()  # entities Predbat reads history from, which the recorder check asks Home Assistant about
         self.recorder_check_lock = threading.Lock()  # held while an entity is added to recorder_check_entities, or the set is copied
         self.recorder_check_last = None  # when the recorder check last ran
+        self.recorder_check_retry = []  # entities the last recorder check didn't reach, which the next one asks about
         self.isCharging = False
         self.isCharging_Target = 0
         self.isExporting = False

@@ -25,6 +25,7 @@ def setup_check(my_predbat, entities=("sensor.load_today", "sensor.pv_today")):
     my_predbat.ha_interface = ha
     my_predbat.recorder_check_entities = set(entities)
     my_predbat.recorder_check_last = None
+    my_predbat.recorder_check_retry = []
     logs = []
     my_predbat.log = logs.append
     return ha, logs
@@ -43,8 +44,9 @@ def test_recorder_check_notes_reads(my_predbat):
     my_predbat.get_history_wrapper("sensor.some_user_chart", 1, required=False, tracked=False, recorder_check=False)
     my_predbat.note_history_read("not an entity")
     my_predbat.note_history_read(None)
-    if my_predbat.recorder_check_entities != {"sensor.load_today"}:
-        print("ERROR: expected only sensor.load_today noted, got {}".format(my_predbat.recorder_check_entities))
+    my_predbat.get_history_wrapper("sensor.GivTCP_Load_Today", 1, required=False)
+    if my_predbat.recorder_check_entities != {"sensor.load_today", "sensor.givtcp_load_today"}:
+        print("ERROR: expected sensor.load_today and the lower-cased sensor.givtcp_load_today noted, got {}".format(my_predbat.recorder_check_entities))
         failed += 1
     return failed
 
@@ -60,6 +62,9 @@ def test_recorder_check_reports(my_predbat):
         failed += 1
     if sorted(ha.recorder_calls) != ["sensor.load_today", "sensor.pv_today"]:
         print("ERROR: expected both entities asked about, got {}".format(ha.recorder_calls))
+        failed += 1
+    if not ha.recorder_timeouts or any(timeout is None or timeout > 30 for timeout in ha.recorder_timeouts):
+        print("ERROR: each question should wait at most 30 s, got timeouts {}".format(ha.recorder_timeouts))
         failed += 1
 
     ha, logs = setup_check(my_predbat)
@@ -90,7 +95,7 @@ def test_recorder_check_daily(my_predbat):
 def test_recorder_check_skips(my_predbat):
     """Old Home Assistant and a non-admin key stop the check after one question with an Info line; db_primary, no key and nothing noted ask nothing."""
     failed = 0
-    for reason, expect in (("unsupported", "older than 2026.7"), ("unauthorized", "isn't an admin")):
+    for reason, expect in (("unsupported", "2026.7 or later"), ("unauthorized", "isn't an admin")):
         ha, logs = setup_check(my_predbat)
         ha.recorder_answers = {entity: (None, reason) for entity in ("sensor.load_today", "sensor.pv_today")}
         my_predbat.recorder_check(my_predbat.now_utc)
@@ -109,8 +114,17 @@ def test_recorder_check_skips(my_predbat):
     ha, logs = setup_check(my_predbat)
     ha.ha_key = None
     my_predbat.recorder_check(my_predbat.now_utc)
-    if ha.recorder_calls or logs or my_predbat.recorder_check_last is not None:
-        print("ERROR: no key: expected nothing asked, logged or recorded as run, got calls {} logs {}".format(ha.recorder_calls, logs))
+    if ha.recorder_calls or logs:
+        print("ERROR: no key: expected nothing asked or logged, got calls {} logs {}".format(ha.recorder_calls, logs))
+        failed += 1
+
+    # An interface without the attributes the check reads (e.g. another host's adapter) fails once a day, not every cycle
+    _, logs = setup_check(my_predbat)
+    my_predbat.ha_interface = object()
+    my_predbat.recorder_check(my_predbat.now_utc)
+    my_predbat.recorder_check(my_predbat.now_utc + timedelta(minutes=5))
+    if len([line for line in logs if "Recorder check: failed" in line]) != 1:
+        print("ERROR: a failing check should be logged once and not retried next cycle, got {}".format(logs))
         failed += 1
 
     ha, logs = setup_check(my_predbat, entities=())
@@ -131,14 +145,27 @@ def test_recorder_check_no_answer(my_predbat):
     if ha.recorder_calls != ["sensor.a", "sensor.b"] or not any("2 left for a check in 1 hour" in line for line in logs):
         print("ERROR: expected sensor.c left after sensor.b went unanswered, got calls {} logs {}".format(ha.recorder_calls, logs))
         failed += 1
-    ha.recorder_answers = {}
+    ha.recorder_answers = {"sensor.a": (False, None)}
     my_predbat.recorder_check(now + timedelta(minutes=59))
     if len(ha.recorder_calls) != 2:
         print("ERROR: expected no retry within the hour, got {}".format(ha.recorder_calls))
         failed += 1
+    logs.clear()
     my_predbat.recorder_check(now + timedelta(minutes=61))
-    if len(ha.recorder_calls) != 5:
-        print("ERROR: expected all three asked again after an hour, got {}".format(ha.recorder_calls))
+    if ha.recorder_calls[2:] != ["sensor.b", "sensor.c"] or warned(logs):
+        print("ERROR: expected only the unreached sensor.b and sensor.c asked after an hour, with no repeat warning, got calls {} logs {}".format(ha.recorder_calls, logs))
+        failed += 1
+    my_predbat.recorder_check(now + timedelta(hours=25, minutes=2))
+    if ha.recorder_calls[4:] != ["sensor.a", "sensor.b", "sensor.c"]:
+        print("ERROR: expected the next daily check to ask about all three again, got {}".format(ha.recorder_calls))
+        failed += 1
+
+    # A definite error for one entity skips just that one, with no hourly retry
+    ha, logs = setup_check(my_predbat, entities=("sensor.a", "sensor.b", "sensor.c"))
+    ha.recorder_answers = {"sensor.a": (None, "Entity ID sensor.a is not a valid entity ID"), "sensor.c": (False, None)}
+    my_predbat.recorder_check(my_predbat.now_utc)
+    if ha.recorder_calls != ["sensor.a", "sensor.b", "sensor.c"] or not warned(logs, "sensor.c") or my_predbat.recorder_check_retry or not any("couldn't say whether its recorder records sensor.a" in line for line in logs):
+        print("ERROR: expected sensor.a skipped, the others asked, sensor.c warned and nothing left to retry, got calls {} logs {}".format(ha.recorder_calls, logs))
         failed += 1
 
     # Out of time before the first question: nothing asked, everything left for the retry

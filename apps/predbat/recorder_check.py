@@ -30,8 +30,10 @@ from utils import is_entity_id
 RECORDER_CHECK_INTERVAL_HOURS = 24
 # After Home Assistant didn't answer, the check runs again this much sooner than the full interval
 RECORDER_CHECK_RETRY_HOURS = 1
-# No more entities are asked about once the check has taken this long, so a slow Home Assistant can't hold up a cycle for long
+# The check stops once it has taken this long, so a slow Home Assistant can't hold up a cycle for long
 RECORDER_CHECK_BUDGET_SECONDS = 60
+# How long one question waits for Home Assistant's answer, at most (and never past the budget)
+RECORDER_CHECK_TIMEOUT = 30
 
 
 class RecorderCheck:
@@ -44,9 +46,11 @@ class RecorderCheck:
         :param entity_id: The entity read.
         """
         if is_entity_id(entity_id):
-            # Under the lock, as web pages read history from their own threads while the check copies the set
+            # Lower case, as Home Assistant's history and state reads accept any case but the recorder command
+            # rejects an entity id with capitals (#6288). Under the lock, as web pages read history from their
+            # own threads while the check copies the set
             with self.recorder_check_lock:
-                self.recorder_check_entities.add(entity_id)
+                self.recorder_check_entities.add(entity_id.lower())
 
     def recorder_check(self, now=None):
         """Run the recorder check when it is due: after the first plan cycle, then daily. It never raises."""
@@ -64,44 +68,62 @@ class RecorderCheck:
         last = self.recorder_check_last
         if last is not None and (now - last) < timedelta(hours=RECORDER_CHECK_INTERVAL_HOURS):
             return
-        ha_interface = self.ha_interface
-        if not ha_interface or not ha_interface.ha_key or not self.recorder_check_entities:
-            # No Home Assistant to ask, or nothing read from it yet
+        if not self.recorder_check_entities:
+            # Nothing read yet
             return
+        # Set first, so whatever fails below is retried in a day, not every cycle
         self.recorder_check_last = now
+        ha_interface = self.ha_interface
+        if not ha_interface or not ha_interface.ha_key:
+            # No Home Assistant to ask
+            return
         if ha_interface.db_primary and ha_interface.db_enable:
             self.log("Info: Recorder check: skipped, as Predbat reads history from its own database (db_primary)")
             return
 
-        with self.recorder_check_lock:
-            entities = sorted(self.recorder_check_entities)
+        retry = self.recorder_check_retry
+        self.recorder_check_retry = []
+        if retry:
+            # A retry asks only about the entities the last check didn't reach, so its warnings aren't repeated
+            entities = retry
+        else:
+            with self.recorder_check_lock:
+                entities = sorted(self.recorder_check_entities)
         not_recorded = []
+        unknown = []
         unchecked = []
         started = time.monotonic()
         for index, entity_id in enumerate(entities):
-            if time.monotonic() - started > RECORDER_CHECK_BUDGET_SECONDS:
+            remaining = RECORDER_CHECK_BUDGET_SECONDS - (time.monotonic() - started)
+            if remaining <= 0:
                 unchecked = entities[index:]
                 break
-            recorded, reason = ha_interface.recorder_records_entity(entity_id)
+            recorded, reason = ha_interface.recorder_records_entity(entity_id, timeout=min(RECORDER_CHECK_TIMEOUT, remaining))
             if recorded is None:
                 if reason == "unsupported":
-                    self.log("Info: Recorder check: skipped, as Home Assistant is older than 2026.7 and can't say which entities its recorder records")
+                    self.log("Info: Recorder check: skipped, as Home Assistant can't say which entities its recorder records: it needs Home Assistant 2026.7 or later, with the recorder running")
                     return
                 if reason == "unauthorized":
                     self.log("Info: Recorder check: skipped, as Home Assistant only tells an admin user which entities its recorder records, and ha_key belongs to a user who isn't an admin")
                     return
-                self.log("Info: Recorder check: Home Assistant didn't answer for {} ({})".format(entity_id, reason))
-                unchecked = entities[index:]
-                break
+                if reason == "no_answer":
+                    unchecked = entities[index:]
+                    break
+                # A definite answer that a retry won't change (e.g. an entity id Home Assistant rejects): skip just this entity
+                unknown.append("{} ({})".format(entity_id, reason))
+                continue
             if not recorded:
                 not_recorded.append(entity_id)
 
         for entity_id in not_recorded:
             self.log("Warn: Recorder check: Home Assistant's recorder doesn't record {}, so Predbat can't read its history. Add it to the recorder's include settings, or take it off the exclude settings (see the Predbat FAQ)".format(entity_id))
+        if unknown:
+            self.log("Info: Recorder check: Home Assistant couldn't say whether its recorder records {}".format(", ".join(unknown)))
         checked = len(entities) - len(unchecked)
         if unchecked:
-            # Try again in an hour rather than a day: Home Assistant may have been restarting
+            # Try again in an hour rather than a day, as Home Assistant may have been restarting; only the rest are asked about then
+            self.recorder_check_retry = unchecked
             self.recorder_check_last = now - timedelta(hours=RECORDER_CHECK_INTERVAL_HOURS - RECORDER_CHECK_RETRY_HOURS)
-            self.log("Info: Recorder check: {} of {} entities read for history checked; {} left for a check in {} hour".format(checked, len(entities), len(unchecked), RECORDER_CHECK_RETRY_HOURS))
-        elif not not_recorded:
+            self.log("Info: Recorder check: Home Assistant didn't answer in time; {} of {} entities checked, {} left for a check in {} hour".format(checked, len(entities), len(unchecked), RECORDER_CHECK_RETRY_HOURS))
+        elif not not_recorded and not unknown:
             self.log("Info: Recorder check: all {} entities Predbat reads history from are recorded by Home Assistant".format(len(entities)))

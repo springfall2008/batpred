@@ -319,10 +319,10 @@ recorder:
       - predbat.status
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
-      - predheat.external_temperature
+      - predheat.external_temp
       - predheat.heating_energy
-      - predheat.internal_temperature
-      - predheat.target_temperature
+      - predheat.internal_temp
+      - predheat.target_temp
 
 ```
 
@@ -339,12 +339,13 @@ calibration, the PV chart and the PV accuracy chart compare against their histor
 whole *domain*, which here is `predbat`, not `sensor`.
 
 Predbat checks this for you on Home Assistant 2026.7 or later. After its first plan cycle, and then once a day, it asks
-Home Assistant's recorder about every entity it has read history from, and logs
-`Warn: Recorder check: Home Assistant's recorder doesn't record <entity>` for each one the recorder's `include` and
-`exclude` settings leave out. Add those to `include`, or take them off `exclude`, and restart Home Assistant. When all are
-recorded it logs `Info: Recorder check: all N entities Predbat reads history from are recorded by Home Assistant`. On older
-Home Assistant versions, when `ha_key` belongs to a user who isn't an administrator, or with `db_primary`, the check is
-skipped and says so in the log.
+Home Assistant's recorder about every entity it has read history from since it started (including those its web pages
+chart, once a page has been opened), and logs `Warn: Recorder check: Home Assistant's recorder doesn't record <entity>`
+for each one the recorder's `include` and `exclude` settings leave out. Add those to `include`, or take them off
+`exclude`, and restart Home Assistant. When all are recorded it logs
+`Info: Recorder check: all N entities Predbat reads history from are recorded by Home Assistant`. On older Home Assistant
+versions, when `ha_key` belongs to a user who isn't an administrator, or with `db_primary`, the check is skipped and an
+`Info: Recorder check: skipped` line says why.
 
 When the serialized attributes payload for a Predbat entity state exceeds 16384 bytes, the recorder will not store any attributes for that state (only the state value itself is stored). States whose serialized attributes payload is below this limit are stored normally.
 You can suppress these warnings by adding the following to your `configuration.yaml` file:
