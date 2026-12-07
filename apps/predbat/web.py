@@ -930,7 +930,7 @@ class WebInterface(ComponentBase):
             if (
                 prefix.startswith("/")
                 and not prefix.startswith("//")
-                and not re.search(r"[?#\\\\\\x00]", prefix)
+                and not any(ord(char) < 32 or char in ("?", "#", chr(92)) for char in prefix)
                 and all(part not in (".", "..") for part in parts)
             ):
                 return "/" + "/".join(parts) + "/" if parts else "/"
