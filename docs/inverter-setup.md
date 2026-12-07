@@ -2903,6 +2903,11 @@ action:
 mode: single
 ```
 
+- This automation switches grid charge from `binary_sensor.predbat_charging`, which stays on for the whole charge slot, including `Hold charging` and `Freeze charging` (see the [Kostal Plenticore](#kostal-plenticore) section).
+  Grid charge therefore stays enabled through a planned hold.
+  That is expected to be harmless here, because the template binds `charge_limit` to `number.sunsynk_set_soc_timezone1`, so the inverter stops grid charging at the target SoC Predbat wrote for the slot.
+  This has not been confirmed on Sunsynk hardware.
+  If your battery keeps charging past the planned level during a hold, switch grid charge from whether the `run_state` attribute of `predbat.status` starts with `Charging` instead (Predbat v9.4.3 or later), as the Kostal automation does.
 - Optional: create the following automation to prevent export when the current export price is negative.
     - On negative price, it sets Sunsynk to `Zero export to CT` and turns off `switch.sunsynk_solar_sell`
     - On positive price, it only turns `switch.sunsynk_solar_sell` back on (it does not restore work mode)
