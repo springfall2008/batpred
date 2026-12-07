@@ -6909,7 +6909,9 @@ class Octopus:
         if same_net:
             # Pricing the sessions in made no difference to what the plans do in them, so a gap in cost comes from the
             # optimiser settling differently elsewhere in the plan, and switching would only churn the plan
-            self.log("Octopus: Saving session plan: keeping the plan {} the session priced in, both plans predict the same net import in the sessions (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced)))
+            self.log(
+                "Octopus: Saving session plan: keeping the plan {} the session priced in, both plans predict the same net import in the sessions (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced))
+            )
         elif priced_now and cost_unpriced < cost_priced - margin:
             self.set_saving_plan_unpriced(candidates, "planning without the session priced in is cheaper against the baseline ({}p v {}p), replanning without it".format(dp2(cost_unpriced), dp2(cost_priced)))
         elif not priced_now and cost_priced < cost_unpriced - margin:
