@@ -27,14 +27,27 @@ def test_unknown_soc(my_predbat):
     try:
         my_predbat.inverters = [ActiveTestInverter(0, soc_kw=5, soc_max=10, now_utc=my_predbat.now_utc)]
         my_predbat.args["num_inverters"] = 1
-        my_predbat.args["soc_percent"] = "sensor.test_soc"
-        my_predbat.args.pop("soc_kw", None)
-        for state, expected in (("unknown", False), ("unavailable", False), ("50", True), (50, True), (0, True)):
-            ha.dummy_items["sensor.test_soc"] = state
-            result = my_predbat.fetch_inverter_data()
-            if bool(result) != expected:
-                print("ERROR: SoC {!r} should give fetch_inverter_data() {}, got {}".format(state, expected, result))
-                failed = True
+        # None is an entity with no state in the cache; a missing key from dummy_items is the same
+        for key in ("soc_percent", "soc_kw"):
+            my_predbat.args.pop("soc_percent", None)
+            my_predbat.args.pop("soc_kw", None)
+            my_predbat.args[key] = "sensor.test_soc"
+            for state, expected in (("unknown", False), ("unavailable", False), (None, False), ("50", True), (50, True), (0, True)):
+                if state is None:
+                    ha.dummy_items.pop("sensor.test_soc", None)
+                else:
+                    ha.dummy_items["sensor.test_soc"] = state
+                result = my_predbat.fetch_inverter_data()
+                if bool(result) != expected:
+                    print("ERROR: {} {!r} should give fetch_inverter_data() {}, got {}".format(key, state, expected, result))
+                    failed = True
+        # One entity string for two inverters is a valid setup (index 1 reads the same entity), so it must still run
+        my_predbat.inverters = [ActiveTestInverter(i, soc_kw=5, soc_max=10, now_utc=my_predbat.now_utc) for i in range(2)]
+        my_predbat.args["num_inverters"] = 2
+        ha.dummy_items["sensor.test_soc"] = "50"
+        if not my_predbat.fetch_inverter_data():
+            print("ERROR: one SoC entity shared by two inverters should still give fetch_inverter_data() True")
+            failed = True
     finally:
         my_predbat.inverters, num_inverters, soc_percent, soc_kw, soc_state = saved
         for key, value in (("num_inverters", num_inverters), ("soc_percent", soc_percent), ("soc_kw", soc_kw)):
