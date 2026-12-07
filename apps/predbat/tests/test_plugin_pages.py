@@ -234,22 +234,19 @@ def test_plugin_page_fragment_uses_predbat_page_shell():
     async def page_handler(request):
         return "<section><h1>Plugin content</h1></section>"
 
-    web.get_header = lambda title: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
+    web.web_root_from_request = lambda request: "/"
+    web.get_header = lambda title, web_root=None: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
     page = {"id": "example_page", "title": "Example Plugin Page", "path": "/plugin/example_page", "icon": None, "handler": page_handler}
+    request = type("Request", (), {"headers": {}})()
 
-    response = asyncio.run(web.html_plugin_page(None, page))
+    response = asyncio.run(web.html_plugin_page(request, page))
 
     assert response.content_type == "text/html"
-    assert '<base href="../">' in response.text
+    assert 'window.predbat={base:"/",api:function(route)' in response.text
+    assert '<base ' not in response.text
     assert "<nav>Predbat</nav>" in response.text
     assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
     assert response.text.endswith("</body></html>")
-
-    # Nested plugin routes need to walk back to the web root too.
-    page["path"] = "/plugin/reports/monthly"
-    nested_response = asyncio.run(web.html_plugin_page(None, page))
-    assert '<base href="../../">' in nested_response.text
-
 
 def test_plugin_page_rejects_non_html_response():
     web_interface = make_web()
