@@ -114,6 +114,7 @@ function App() {
    * already-loaded dashboard data becomes temporarily stale.
    */
   const [initialError, setInitialError] = useState<string | null>(null)
+  const [initialLoadComplete, setInitialLoadComplete] = useState(false)
 
   /*
    * Control errors are shown immediately.
@@ -233,11 +234,7 @@ function App() {
     const response = await fetchJson<PlanDataResponse>('plan', '../api/plan_data')
     const data = resolvePlanData(response, planDataRef.current)
 
-    if (!data) {
-      const error = new Error('Predbat has not published a plan yet')
-      recordFetchFailure('plan', error)
-      throw error
-    }
+    if (!data) return null
 
     if (data !== planDataRef.current) {
       planDataRef.current = data
@@ -411,6 +408,8 @@ function App() {
         return
       }
 
+      setInitialLoadComplete(true)
+
       const planFailed = results[0].status === 'rejected'
 
       const statusFailed = results[1].status === 'rejected'
@@ -549,34 +548,58 @@ function App() {
     )
   }
 
-  /*
-   * If the initial load couldn't obtain the essential data,
-   * show a useful error rather than leaving "Loading..." forever.
-   *
-   * Polling continues in the background, so the dashboard can
-   * recover automatically once Predbat becomes available.
-   */
-  if (initialError && (!planData?.plan || !statusData)) {
-    return (
-      <main id="main-content" className="dashboard-loading">
-        <div className="dashboard-load-error">
-          <strong>Unable to load Predbat</strong>
-
-          <span>{initialError}</span>
-
-          <button type="button" onClick={retryAll}>
-            Retry
-          </button>
-        </div>
-      </main>
-    )
-  }
-
-  /*
-   * Normal first-load state.
-   */
+  // Keep the navigation and diagnostic tools available even before a plan exists.
   if (!planData?.plan || !statusData) {
-    return <main id="main-content" className="dashboard-loading"><div className="dashboard-loading-status" role="status" aria-live="polite">Loading Predbat dashboard…</div></main>
+    return (
+      <>
+        <a className="skip-link" href="#main-content">Skip to main content</a>
+        <div className={`app-shell ${navigationCollapsed ? 'navigation-collapsed' : ''} ${navigationLayout === 'horizontal' ? 'navigation-horizontal' : ''} ${updating ? 'is-calculating' : ''}`} inert={updating} aria-busy={updating}>
+          <AppNavigation
+            collapsed={navigationCollapsed}
+            onCollapsedChange={setNavigationCollapsed}
+            layout={navigationLayout}
+            onLayoutChange={setNavigationLayout}
+            planStatus={navigationPlanStatus}
+            batterySoc={livePowerFlow?.soc_percent ?? null}
+            batteryStale={powerFreshness === 'stale'}
+            socBoundaries={themeSettings.draft.socBoundaries}
+            chatEnabled={statusData?.chat_enabled ?? false}
+            pluginPages={pluginPages}
+            version={statusData?.version ?? ''}
+          />
+          <div className="app-content">
+            <main id="main-content" tabIndex={-1} className="dashboard-main">
+              {!initialLoadComplete ? (
+                <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
+              ) : (
+                <div className="dashboard-load-error" role="status">
+                  <strong>{initialError ? 'Unable to load Predbat data' : 'No plan available'}</strong>
+                  <span>{initialError ?? 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
+                  <button type="button" onClick={retryAll}>Retry</button>
+                </div>
+              )}
+              {statusData && (
+                <>
+                  <StatusCard
+                    status={statusData.status} mode={statusData.mode} version={statusData.version}
+                    latestVersion={statusData.latest_version} updateAvailable={statusData.update_available}
+                    updating={updating || updateRequested} lastUpdated={null} configOk={statusData.config_ok}
+                    active={statusData.active} readOnly={statusData.read_only} debugEnabled={statusData.debug_enable}
+                    onModeChange={(value) => updateControl('mode', value)}
+                    onActiveChange={(value) => updateControl('active', value)}
+                    onReadOnlyChange={(value) => updateControl('set_read_only', value)}
+                    onDebugChange={(value) => updateControl('debug_enable', value)} onUpdate={installLatestUpdate}
+                  />
+                  {livePowerFlow && <PowerFlow data={livePowerFlow} stale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />}
+                  {statusData.debug_enable && <DebugPanel planData={planData} statusData={statusData} powerFlowData={powerFlowData} />}
+                </>
+              )}
+            </main>
+          </div>
+        </div>
+        {activityOverlay}
+      </>
+    )
   }
 
   return (
