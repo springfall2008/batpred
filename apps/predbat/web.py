@@ -2355,7 +2355,7 @@ class WebInterface(ComponentBase):
         if web_root:
             # Re-anchor shared navigation and image assets without changing page-local
             # query strings or fragment links.
-            header = re.sub(r'((?:href|src)=["\\'])\\./', lambda match: match.group(1) + web_root, header)
+            header = re.sub(r"""((?:href|src)=["'])\\./""", lambda match: match.group(1) + web_root, header)
         return header
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
