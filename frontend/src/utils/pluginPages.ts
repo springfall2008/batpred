@@ -13,8 +13,21 @@
  * is passed on, so the plugin handler sees its own parameters as it would on
  * the classic page.
  */
-export function pluginFragmentUrl(search: string): string {
-  return '../api/plugin_page' + search
+export function predbatWebRoot(pathname: string): string {
+  const uiPath = pathname.lastIndexOf('/ui/')
+  if (uiPath >= 0) return pathname.slice(0, uiPath + 1)
+  if (pathname.endsWith('/ui')) return pathname.slice(0, -2) + '/'
+  return '/'
+}
+
+/** Build an API URL under Predbat's browser-visible root, preserving ingress prefixes. */
+export function predbatApiUrl(base: string, route: string): string {
+  const root = base.endsWith('/') ? base : base + '/'
+  return root + 'api/' + route.replace(/^\\/+/, '')
+}
+
+export function pluginFragmentUrl(search: string, base: string): string {
+  return predbatApiUrl(base, 'plugin_page' + search)
 }
 
 type ScriptLike = {
