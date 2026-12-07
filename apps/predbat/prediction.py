@@ -992,6 +992,7 @@ class Prediction(PredictionBatch):
             car_rate_premium = 0  # Extra cost above import_rate for beyond-cap IOG slots
             car_amount_premium = 0  # Amount of energy in IOG slots that is above import_rate
             car_load_energy_bypass = 0  # Amount of car energy bypassing the CT clamp
+            car_bypass_cost = 0  # ...and what it costs at the slot's own rate, as today_cost() charges it (#6601)
             car_gone_kwh = 0  # Car energy in a dispatch that has gone away, kept off the battery (see below)
             car_gone_cost = 0  # ...and what it costs at the rate the nominal case pays for it
 
@@ -1039,7 +1040,11 @@ class Prediction(PredictionBatch):
                             car_amount_premium += car_load_scale / self.car_charging_loss
                             load_yesterday += car_load_scale / self.car_charging_loss
                         else:
+                            # Outside the CT clamp the meter bills the car's import separately (#6023), so the
+                            # baseline pays for it at the slot's own rate - max() of the rates, exactly what the
+                            # on-clamp path above charges through import_rate + car_rate_premium (#6601)
                             car_load_energy_bypass += car_load_scale / self.car_charging_loss
+                            car_bypass_cost += (car_load_scale / self.car_charging_loss) * max(import_rate, car_rate_slot[car_n])
 
                         # Model not allowing the car to charge from the battery - applies regardless of
                         # car_energy_reported_load, which only controls CT-clamp house-load inclusion
@@ -1498,6 +1503,13 @@ class Prediction(PredictionBatch):
             if car_gone_kwh:
                 # The car in a dispatch that has gone away is met by the grid (or PV surplus), never the battery
                 diff += car_gone_kwh
+            if car_bypass_cost:
+                # The car outside the CT clamp is billed by the meter from its own sensor, the clamp's export
+                # feeding it first (car_outside_clamp_energy, as today_cost() bills it #6023): what the car drew
+                # beyond that export is billed at its slot's own rate, the same rate the on-clamp path above pays
+                # through import_rate + car_rate_premium. Without this the baselines never paid for the car (#6601)
+                fed_by_export = min(car_load_energy_bypass, max(0.0, -diff))
+                metric += car_bypass_cost * (car_load_energy_bypass - fed_by_export) / car_load_energy_bypass
 
             # Metric keep - pretend the battery is empty and you have to import instead of using the battery
             if best_soc_keep > 0 and soc <= best_soc_keep:

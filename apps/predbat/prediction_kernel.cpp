@@ -1217,6 +1217,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         double car_rate_premium = 0;
         double car_amount_premium = 0;
         double car_load_energy_bypass = 0;
+        double car_bypass_cost = 0; // ...and what it costs at the slot's own rate, as today_cost() charges it (#6601)
         double car_gone_kwh = 0;  // Car energy in a dispatch that has gone away, kept off the battery
         double car_gone_cost = 0; // ...and what it costs at the rate the nominal case pays for it
         if (car_enable) {
@@ -1262,7 +1263,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
                         car_amount_premium += car_load_scale / c->car_charging_loss;
                         load_yesterday += car_load_scale / c->car_charging_loss;
                     } else {
+                        // Outside the CT clamp the meter bills the car's import separately (#6023), so the
+                        // baseline pays for it at the slot's own rate - max() of the rates, exactly what the
+                        // on-clamp path above charges through import_rate + car_rate_premium (#6601)
                         car_load_energy_bypass += car_load_scale / c->car_charging_loss;
+                        car_bypass_cost += (car_load_scale / c->car_charging_loss) * std::max(import_rate, c->car_rate_flat[car_n * n_steps + k]);
                     }
 
                     // Model not allowing the car to charge from the battery - applies regardless of
@@ -1721,6 +1726,13 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
         // Work out left over energy after battery adjustment - prediction.py:1097-1098
         diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp);
+        if (car_bypass_cost != 0.0) {
+            // The car outside the CT clamp is billed by the meter from its own sensor, the clamp's export
+            // feeding it first (car_outside_clamp_energy, as today_cost() bills it #6023): what the car drew
+            // beyond that export is billed at its slot's own rate (#6601)
+            const double fed_by_export = std::min(car_load_energy_bypass, std::max(0.0, -diff));
+            metric += car_bypass_cost * (car_load_energy_bypass - fed_by_export) / car_load_energy_bypass;
+        }
         if (car_gone_kwh != 0) {
             // The car in a dispatch that has gone away is met by the grid (or PV surplus), never the battery
             diff += car_gone_kwh;
