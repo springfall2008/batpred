@@ -421,6 +421,24 @@ After midnight when insufficient data is available, this blends yesterday's fina
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
     - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% at midnight, decreasing to 0% by 8 hours)
 
+## Clipping exposure data
+
+- predbat.clip_exposure - How much solar could be lost to your inverter or export limit between now and midnight, worked out from the forecast rather than from the plan.
+The state is the figure for the expected (PV50) forecast, in kWh. For each of the `pv10`, `pv50` and `pv90` scenarios the attributes give:
+    - `<scenario>_window`: the time from the first to the last 5-minute step where the solar is over the limit, or empty.
+    - `<scenario>_potential_kwh` and `<scenario>_potential_cost`: the solar over the limit that the battery could take at its maximum charge rate, so is lost unless the battery has room then,
+      and its value at your export rate. As in the plan, the PV10 scenario charges more slowly (`charge_scaling10`).
+    - `<scenario>_unavoidable_kwh`: solar over the limit that is lost even with room in the battery, because it is more than the battery can charge at.
+    - `<scenario>_refill_kwh`, `<scenario>_refill_cost` and `<scenario>_refill_hours`: the solar to spare over the house load after the window, up to midnight, its value at your export rate,
+      and the number of hours with solar to spare. This is what could fill the battery again if more room was made than the clipping used.
+    - `<scenario>_export_rate_max_after`: the best export rate between the end of the window and midnight.
+
+  On a hybrid inverter the limit is the smaller of `inverter_limit` and the export limit plus the house load (allowing for the inverter's loss), and the battery charges from the solar at its DC rate.
+  On an AC-coupled system only the export limit plus the house load counts, since clipping by the solar inverter itself (`pv_ac_limit`) cannot be saved by the battery, which charges no faster than
+  its own inverter's limit. The solar figures include the [cloud model](customisation.md#cloud-coverage-and-load-variance)'s 5-minute peaks. The load is Predbat's forecast of your house load
+  and does not include planned car charging, so a car charging during the window makes the figures higher than they will be.
+  The same figures are written to the log each time the plan is recalculated, for each scenario that reaches the limit.
+
 ## 'Today' energy data
 
 The following sensor's output by Predbat give the 'today' energy readings.
@@ -675,6 +693,7 @@ because without Predbat the baseline assumes charging to 100% in the cheapest wi
 
 After each plan calculation Predbat runs a set of what-if simulations to determine the marginal cost (in pence per kWh) of consuming extra electricity at different
 levels and at different times in the upcoming forecast window. The results are published as a matrix sensor and a set of binary sensors.
+The time windows start every 2 hours from now, up to 12 hours ahead by default; [marginal_forecast_hours](apps-yaml.md#marginal_forecast_hours) in `apps.yaml` extends this to at most 23 hours.
 
 The cost is worked out against the current plan, so it includes any planned export the extra load would displace. Energy the battery would otherwise still hold at the end of the plan
 is valued the same way the planner values it, so extra load the battery covers is not shown as free.
@@ -683,7 +702,7 @@ is valued the same way the planner values it, so extra load the battery covers i
 
 - **sensor.predbat_marginal_energy_costs** - The primary marginal cost sensor. State is the 1 kWh marginal cost for the current time window.
   Attributes include:
-    - `matrix` - Nested dict `{kWh_level: {HH:MM: cost_p_per_kWh}}` for all simulated load levels and time windows
+    - `matrix` - Nested dict `{kWh_level: {HH:MM: cost_p_per_kWh}}` for all simulated load levels and time windows, keyed on each window's start time in time order from now
     - `grid_import` - Dict of actual grid import rate (p/kWh) at each time window label
     - `grid_export` - Dict of actual grid export rate (p/kWh) at each time window label
     - `grid_import_now` - Current grid import rate (p/kWh)
@@ -762,7 +781,7 @@ These sensors can be ignored and excluded from the recorder history if you wish.
 ## Control failure data
 
 Predbat checks that the battery actually does what it was commanded during each Charging, Exporting (force export), Freeze charging and Freeze exporting slot.
-Five minutes after an inverter enters one of these modes, Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
+Five minutes after an inverter enters one of these modes (for a GivEnergy Cloud inverter with `ge_cloud_status_poll_minutes` above 5, one minute longer than that interval, as its readings arrive only that often), Predbat compares the measured battery power against the rate it asked that inverter for, allowing for the battery's charge curve, temperature and solar.
 If the battery stays well short of it (below 25% of that rate) or, in a freeze mode, flows the wrong way by more than 200W, for three readings in a row, the slot is counted as a control failure.
 Each failed slot logs one warning and is counted once, however long it lasts.
 Nothing is checked in read-only mode, while an inverter is calibrating, after the slot has ended, or when the inverter's battery power sensor cannot be read.

@@ -17,7 +17,7 @@ storage delete that does not exist, and history trimming never orphaning a tool 
 import asyncio
 from datetime import datetime, timezone
 
-from chat_store import BODY_CACHE_SIZE, NEW_CONVERSATION_TITLE, TITLE_MAX_LENGTH, ConversationStore, derive_title, extract_cached_tokens, trim_history
+from chat_store import BODY_CACHE_SIZE, NEW_CONVERSATION_TITLE, SYSTEM_PROMPT_STALE, TITLE_MAX_LENGTH, ConversationStore, derive_title, extract_cached_tokens, trim_history
 
 
 class FakeStorage:
@@ -501,6 +501,56 @@ def test_set_system_prompt_requires_a_cached_body(my_predbat):
     return failed
 
 
+def test_system_context_preference_defaults_true_and_clears_the_prompt(my_predbat):
+    """The per-conversation system-context choice defaults on, survives a reload, and dropping it
+    also forgets the frozen prompt so the next turn cannot reuse a prompt built the other way.
+
+    Existing conversations have no flag at all. Treating that as False would silently stop them
+    including a context the owner had configured, so the documented default is True.
+    """
+    failed = False
+    print("**** Testing the per-conversation system context preference ****")
+    storage = FakeStorage()
+    store = _store(storage)
+    asyncio.run(store.load_index())
+    cid = asyncio.run(store.create())
+
+    if store.get_use_system_context(cid) is not True:
+        print("ERROR: a new conversation does not default to including the system context")
+        failed = True
+    asyncio.run(store.get_messages(cid))
+    store.set_system_prompt(cid, "prompt with context", "2026-01-01T00:00:00+00:00", system_context_hash="abc123")
+    if store.get_meta(cid).get("system_context_hash") != "abc123":
+        print("ERROR: the context hash was not recorded on the conversation: {}".format(store.get_meta(cid)))
+        failed = True
+
+    if not store.set_use_system_context(cid, False):
+        print("ERROR: opting a conversation out failed")
+        failed = True
+    if store.get_use_system_context(cid) is not False:
+        print("ERROR: opting out did not stick")
+        failed = True
+    if asyncio.run(store.get_system_prompt(cid)) != (None, None):
+        print("ERROR: opting out left the old frozen prompt in place")
+        failed = True
+    if store.get_meta(cid).get("system_context_hash") != SYSTEM_PROMPT_STALE:
+        print("ERROR: opting out did not mark the prompt stale, so a body reload could reuse it: {}".format(store.get_meta(cid)))
+        failed = True
+
+    store.set_use_system_context(cid, True)
+    asyncio.run(store.flush(cid))
+    reloaded = _store(storage)
+    asyncio.run(reloaded.load_index())
+    if reloaded.get_use_system_context(cid) is not True:
+        print("ERROR: the preference did not survive a store reload")
+        failed = True
+    if reloaded.set_use_system_context("0123456789abcdef", False):
+        print("ERROR: setting the preference on an unknown conversation reported success")
+        failed = True
+
+    return failed
+
+
 def test_extract_cached_tokens(my_predbat):
     """extract_cached_tokens() reads the nested OpenRouter shape and tolerates every field being
     absent, rather than raising on a provider that does not report caching at all."""
@@ -796,6 +846,7 @@ def run_chat_store_tests(my_predbat):
     failed |= test_system_prompt_migrates_from_a_body_saved_before_it_existed(my_predbat)
     failed |= test_system_prompt_survives_body_eviction(my_predbat)
     failed |= test_set_system_prompt_requires_a_cached_body(my_predbat)
+    failed |= test_system_context_preference_defaults_true_and_clears_the_prompt(my_predbat)
     failed |= test_extract_cached_tokens(my_predbat)
     failed |= test_add_usage_on_deleted_conversation_clears_dirty(my_predbat)
     failed |= test_add_usage_accumulates_cached_tokens(my_predbat)

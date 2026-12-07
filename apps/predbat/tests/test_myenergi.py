@@ -18,6 +18,7 @@ import pytz
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
+from car_charger_control import ChargerControlDeferred
 from mock_base import MockBase
 
 from myenergi import (
@@ -1081,6 +1082,110 @@ def test_control_charge_sets_fast_inside_and_stopped_outside():
     run_async(component.charger_control_apply(OUT_OF_WINDOW))
     assert component.transport.set_mode.await_args.args[1] == "Stopped", component.transport.set_mode.await_args
     print("  ✓ Fast inside a planned window, Stopped outside it")
+
+
+def _force_zappi(mode="Eco+"):
+    """A component with automatic configuration on and one Zappi in the given mode, with set_mode recorded, for the force hold hooks."""
+    component = _control_component()
+    device = _zappi(12345678)
+    device.mode = mode
+    component.devices = {"Z12345678": device}
+    component.transport.set_mode = AsyncMock(return_value=True)
+    return component, device
+
+
+def _modes_set(component):
+    """The modes set_mode was sent since the last call, clearing the record."""
+    modes = [call.args[1] for call in component.transport.set_mode.await_args_list]
+    component.transport.set_mode.reset_mock()
+    return modes
+
+
+def test_zappi_force_hold_stops_then_restores_mode():
+    """A hold for an export records the Zappi's mode, sets it Stopped, confirms it, then puts the mode back and confirms the hand-back."""
+    component, device = _force_zappi("Eco+")
+    assert component.charger_control_can_force_hold(device)
+    saved = run_async(component.charger_control_force_pause(device, None))
+    assert saved == {"mode": "Eco+"}, saved
+    assert _modes_set(component) == []
+    assert not component.charger_control_force_stopped(device, saved)
+    run_async(component.charger_control_force_pause(device, saved))
+    assert _modes_set(component) == ["Stopped"]
+    device.mode = "Stopped"
+    assert component.charger_control_force_stopped(device, saved)
+    run_async(component.charger_control_force_pause(device, saved))
+    assert _modes_set(component) == [], "nothing sent to a Zappi already Stopped"
+    run_async(component.charger_control_force_resume(device, saved))
+    assert _modes_set(component) == ["Eco+"]
+    assert not run_async(component.charger_control_force_handed_back(device, saved))
+    device.mode = "Eco+"
+    assert run_async(component.charger_control_force_handed_back(device, saved))
+    run_async(component.charger_control_force_resume(device, saved))
+    assert _modes_set(component) == [], "nothing to restore once it is back in its mode"
+    print("  ✓ A force hold stops a Zappi, then puts its mode back")
+
+
+def test_zappi_force_hold_never_restores_fast():
+    """A Zappi held from Fast goes back to Eco+, as Fast would start a grid charge outside Octopus's dispatches."""
+    component, device = _force_zappi("Fast")
+    saved = run_async(component.charger_control_force_pause(device, None))
+    assert saved == {"mode": "Fast"}, saved
+    device.mode = "Stopped"
+    run_async(component.charger_control_force_resume(device, saved))
+    assert _modes_set(component) == ["Eco+"]
+    print("  ✓ A force hold never puts a Zappi back in Fast")
+
+
+def test_zappi_force_hold_leaves_a_user_stop_alone():
+    """A Zappi the user had Stopped before the hold stays Stopped after it."""
+    component, device = _force_zappi("Stopped")
+    saved = run_async(component.charger_control_force_pause(device, None))
+    assert saved == {"mode": "Stopped"}, saved
+    run_async(component.charger_control_force_pause(device, saved))
+    run_async(component.charger_control_force_resume(device, saved))
+    assert _modes_set(component) == []
+    assert run_async(component.charger_control_force_handed_back(device, saved))
+    run_async(component.charger_control_force_resume(device, {}))
+    assert _modes_set(component) == [] and run_async(component.charger_control_force_handed_back(device, {}))
+    print("  ✓ A force hold leaves a Zappi the user Stopped alone")
+
+
+def test_zappi_force_hold_needs_automatic():
+    """Without automatic configuration Zappi N is not known to be car N, so no Zappi is held."""
+    component, device = _force_zappi()
+    component.automatic = False
+    assert not component.charger_control_can_force_hold(device)
+    component.automatic = True
+    component.automatic_zappi = False
+    assert not component.charger_control_can_force_hold(device)
+    print("  ✓ A force hold needs automatic configuration")
+
+
+def test_zappi_force_saved_is_json():
+    """The saved state survives a JSON round trip, as the hold is stored, and still drives the hand-back."""
+    component, device = _force_zappi("Eco")
+    saved = json.loads(json.dumps(run_async(component.charger_control_force_pause(device, None))))
+    device.mode = "Stopped"
+    run_async(component.charger_control_force_resume(device, saved))
+    assert _modes_set(component) == ["Eco"]
+    print("  ✓ A force hold's saved state survives a restart")
+
+
+def test_zappi_force_unpolled_defers():
+    """A Zappi this poll did not read is left for the next cycle, and never read as stopped or handed back."""
+    component, device = _force_zappi("Stopped")
+    component.polled_device_ids = set()
+    for step in (lambda: component.charger_control_force_pause(device, None), lambda: component.charger_control_force_resume(device, {"mode": "Eco+"})):
+        try:
+            run_async(step())
+        except ChargerControlDeferred:
+            pass
+        else:
+            assert False, "expected ChargerControlDeferred"
+    assert not component.charger_control_force_stopped(device, {"mode": "Eco+"})
+    assert not run_async(component.charger_control_force_handed_back(device, {"mode": "Eco+"}))
+    assert _modes_set(component) == []
+    print("  ✓ An unpolled Zappi defers its force hold steps")
 
 
 def test_control_charge_maps_each_zappi_to_its_own_car():
@@ -3238,6 +3343,12 @@ def test_myenergi(my_predbat=None):
     test_control_windows_tolerate_a_bad_entry_and_a_missing_plan()
     test_control_windows_cross_the_year_boundary()
     test_control_charge_sets_fast_inside_and_stopped_outside()
+    test_zappi_force_hold_stops_then_restores_mode()
+    test_zappi_force_hold_never_restores_fast()
+    test_zappi_force_hold_leaves_a_user_stop_alone()
+    test_zappi_force_hold_needs_automatic()
+    test_zappi_force_saved_is_json()
+    test_zappi_force_unpolled_defers()
     test_control_charge_maps_each_zappi_to_its_own_car()
     test_control_charge_is_edge_triggered_but_corrects_drift()
     test_control_charge_ignores_eddis()

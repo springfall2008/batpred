@@ -12,7 +12,11 @@ from unittest.mock import patch, MagicMock, AsyncMock
 from aiohttp import ClientConnectionError, WSMsgType, WSServerHandshakeError
 import json
 
+import asyncio
+import time
+
 from ha import HA_OUTAGE_LIMIT_SECONDS
+from hass import Hass
 
 from tests.test_hainterface_common import MockBase, create_ha_interface, make_fake_time
 from tests.test_infra import run_async
@@ -699,6 +703,33 @@ def test_hainterface_socketloop_update_pending(my_predbat=None):
     else:
         print("✓ update_pending set to True")
 
+    # The first connect is covered by startup's own state read; a reconnect owes a refresh, as Home Assistant
+    # may have restarted and dropped every state Predbat posted (#6355)
+    if ha_interface.states_refresh_pending:
+        print("ERROR: the first connect should not owe a state refresh")
+        failed += 1
+    else:
+        print("✓ no state refresh owed after the first connect")
+
+    ha_interface.api_stop = False
+    with patch("aiohttp.ClientSession") as mock_session_class:
+        mock_session = MagicMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock()
+        mock_session.ws_connect = MagicMock()
+        mock_session.ws_connect.return_value.__aenter__ = AsyncMock(return_value=mock_ws)
+        mock_session.ws_connect.return_value.__aexit__ = AsyncMock()
+        mock_session_class.return_value = mock_session
+
+        with patch("ha.asyncio.sleep", new=mock_sleep):
+            run_async(ha_interface.socketLoop())
+
+    if not ha_interface.states_refresh_pending or ha_interface.states_refresh_since is None:
+        print("ERROR: a reconnect should owe a state refresh, with the time it was asked for")
+        failed += 1
+    else:
+        print("✓ state refresh owed after a reconnect")
+
     return failed
 
 
@@ -1274,6 +1305,312 @@ def test_hainterface_socketloop_uses_base_session_factory(my_predbat=None):
     return failed
 
 
+def call_service_event(service, value):
+    """Build an HA call_service event message for a Predbat select, as HA sends one when the user changes it"""
+    return create_mock_websocket_message(
+        WSMsgType.TEXT,
+        {"type": "event", "event": {"event_type": "call_service", "data": {"domain": "select", "service": service, "service_data": {"entity_id": "select.predbat_saverestore", "option": value}}}},
+    )
+
+
+def run_socketloop_until(ha_interface, mock_ws, messages, done, deadline_seconds=10):
+    """
+    Run socketLoop against a queue-driven mock web socket until done() is true or the deadline passes.
+
+    Messages are fed one per receive(); with none queued, receive() waits so socketLoop's 0.1 s poll
+    times out and it carries on processing queued commands, as it does against a quiet Home Assistant.
+    Returns the seconds taken.
+    """
+    queue = []
+    queue.extend(messages)
+    start = time.monotonic()
+
+    async def mock_receive():
+        if queue:
+            return queue.pop(0)
+        if done() or time.monotonic() - start > deadline_seconds:
+            ha_interface.api_stop = True
+            return create_mock_websocket_message(WSMsgType.CLOSED, None)
+        await asyncio.sleep(0.5)
+        return None
+
+    mock_ws.receive = mock_receive
+    mock_ws.queue = queue
+
+    with patch("aiohttp.ClientSession") as mock_session_class:
+        mock_session = MagicMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock()
+        mock_session.ws_connect = MagicMock()
+        mock_session.ws_connect.return_value.__aenter__ = AsyncMock(return_value=mock_ws)
+        mock_session.ws_connect.return_value.__aexit__ = AsyncMock()
+        mock_session_class.return_value = mock_session
+        run_async(ha_interface.socketLoop())
+    return time.monotonic() - start
+
+
+def test_hainterface_socketloop_callback_can_call_service(my_predbat=None):
+    """
+    A call_service handler that makes a web socket service call of its own must get its answer (#3460).
+
+    This is the upgrade / save-restore notification path: the select handler runs the work through
+    Hass.run_in_executor, and the worker sends notify/notify over the web socket and waits for the result.
+    With the handler awaited inline on socketLoop, or run_in_executor blocking the loop until the worker
+    finished, socketLoop could not send the notify until the handler returned, so the call timed out.
+    """
+    print("\n=== Testing HAInterface socketLoop() callback making a web socket service call (#3460) ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+    mock_ws = MagicMock()
+    outcome = {}
+
+    async def send_json(frame):
+        """Answer the notify call the way Home Assistant does, by its message id"""
+        if frame.get("type") == "call_service" and frame.get("domain") == "notify":
+            mock_ws.queue.append(create_mock_websocket_message(WSMsgType.TEXT, {"id": frame["id"], "type": "result", "success": True, "result": {}}))
+
+    mock_ws.send_json = AsyncMock(side_effect=send_json)
+
+    def notify():
+        """Worker body: send notify/notify over the web socket and wait for the result"""
+        return ha_interface.call_service_websocket_command("notify", "notify", {"message": "settings saved"})
+
+    async def trigger_callback(service_data):
+        """Select handler that runs the notify through Hass.run_in_executor, as saverestore does"""
+        outcome["result"] = await Hass.run_in_executor(mock_base, notify)
+
+    mock_base.trigger_callback = trigger_callback
+
+    with patch("ha.HA_SERVICE_CALL_TIMEOUT", 3):
+        elapsed = run_socketloop_until(ha_interface, mock_ws, [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"}), call_service_event("select_option", "save current")], lambda: "result" in outcome)
+
+    if outcome.get("result") is not True:
+        print("ERROR: notify call from the handler should succeed, got {} after {:.1f}s".format(outcome.get("result", "no result"), elapsed))
+        failed += 1
+    elif any("timed out" in log for log in mock_base.log_messages):
+        print("ERROR: notify call should not time out")
+        failed += 1
+    else:
+        print("✓ Handler's web socket service call answered in {:.1f}s".format(elapsed))
+
+    return failed
+
+
+def test_hainterface_socketloop_callbacks_in_order(my_predbat=None):
+    """Call_service handlers run one at a time in arrival order, even when the first is slow (#3460)"""
+    print("\n=== Testing HAInterface socketLoop() call_service handlers stay ordered ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+    mock_ws = MagicMock()
+    mock_ws.send_json = AsyncMock()
+    events = []
+
+    async def trigger_callback(service_data):
+        """Record each handler's start and end, with the first one slow"""
+        option = service_data["service_data"]["option"]
+        events.append("start " + option)
+        if option == "first":
+            await asyncio.sleep(0.3)
+        events.append("end " + option)
+
+    mock_base.trigger_callback = trigger_callback
+
+    run_socketloop_until(
+        ha_interface,
+        mock_ws,
+        [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"}), call_service_event("select_option", "first"), call_service_event("select_option", "second")],
+        lambda: len(events) == 4,
+    )
+
+    expected = ["start first", "end first", "start second", "end second"]
+    if events != expected:
+        print("ERROR: expected {}, got {}".format(expected, events))
+        failed += 1
+    else:
+        print("✓ Handlers ran one at a time, in order")
+
+    return failed
+
+
+def test_hainterface_socketloop_callback_exception_logged(my_predbat=None):
+    """A handler exception is logged and does not drop the web socket connection (#3460)"""
+    print("\n=== Testing HAInterface socketLoop() call_service handler exception ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+    mock_ws = MagicMock()
+    mock_ws.send_json = AsyncMock()
+    calls = []
+
+    async def trigger_callback(service_data):
+        """Raise on the first handler call only"""
+        calls.append(service_data["service_data"]["option"])
+        if len(calls) == 1:
+            raise ValueError("handler broke")
+
+    mock_base.trigger_callback = trigger_callback
+
+    run_socketloop_until(
+        ha_interface,
+        mock_ws,
+        [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"}), call_service_event("select_option", "first"), call_service_event("select_option", "second")],
+        lambda: len(calls) == 2,
+    )
+
+    if calls != ["first", "second"]:
+        print("ERROR: the second handler should still run after the first raised, got {}".format(calls))
+        failed += 1
+    elif not any("service callback" in log and "handler broke" in log for log in mock_base.log_messages):
+        print("ERROR: handler exception should be logged")
+        failed += 1
+    elif any("exception in update loop" in log for log in mock_base.log_messages):
+        print("ERROR: handler exception should not break the web socket loop")
+        failed += 1
+    else:
+        print("✓ Handler exception logged, connection kept")
+
+    return failed
+
+
+def test_hass_run_in_executor(my_predbat=None):
+    """Hass.run_in_executor returns the result, leaves the event loop free meanwhile, and logs an exception (#3460)"""
+    print("\n=== Testing Hass.run_in_executor ===")
+    failed = 0
+    mock_base = MockBase()
+
+    worker = {}
+
+    def slow_add(a, b):
+        """Add two numbers slowly, recording when the worker ran"""
+        worker["start"] = time.monotonic()
+        time.sleep(0.3)
+        worker["end"] = time.monotonic()
+        return a + b
+
+    async def scenario():
+        """Await a slow worker while a ticker runs on the same loop"""
+        ticks = []
+
+        async def ticker():
+            """Tick every 20 ms to show the loop is free"""
+            for _ in range(20):
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.02)
+
+        tick_task = asyncio.create_task(ticker())
+        result = await Hass.run_in_executor(mock_base, slow_add, 2, 3)
+        await tick_task
+        return result, ticks
+
+    result, ticks = run_async(scenario())
+    if result != 5:
+        print("ERROR: expected result 5, got {}".format(result))
+        failed += 1
+    ticks_while_working = [tick for tick in ticks if worker.get("start", 0) < tick < worker.get("end", 0)]
+    if len(ticks_while_working) < 3:
+        print("ERROR: the event loop should keep running while the worker runs, ticked {} times".format(len(ticks_while_working)))
+        failed += 1
+
+    def broken():
+        """Worker that always raises"""
+        raise RuntimeError("worker broke")
+
+    result = run_async(Hass.run_in_executor(mock_base, broken))
+    if result is not None or not any("broken raised an exception: worker broke" in log for log in mock_base.log_messages):
+        print("ERROR: a worker exception should be logged and None returned, got {}".format(result))
+        failed += 1
+
+    # Two calls on one loop run one after the other, as they did when each blocked the loop
+    spans = []
+
+    def record_span(name):
+        """Record when this worker ran"""
+        start = time.monotonic()
+        time.sleep(0.1)
+        spans.append((name, start, time.monotonic()))
+
+    async def two_calls():
+        """Start two executor calls on one loop at once"""
+        await asyncio.gather(Hass.run_in_executor(mock_base, record_span, "a"), Hass.run_in_executor(mock_base, record_span, "b"))
+
+    run_async(two_calls())
+    spans.sort(key=lambda span: span[1])
+    if len(spans) != 2 or spans[1][1] < spans[0][2]:
+        print("ERROR: calls on the same event loop should not overlap, got {}".format(spans))
+        failed += 1
+
+    # A worker that re-enters on a fresh loop (standalone loopback service call -> trigger_callback ->
+    # run_in_executor) must not wait on the outer call's lock. The 2 s bound turns a deadlock into a failure.
+    def reenter():
+        """Worker that re-enters run_in_executor on a fresh event loop"""
+        return asyncio.run(asyncio.wait_for(Hass.run_in_executor(mock_base, lambda: 7), 2))
+
+    result = run_async(Hass.run_in_executor(mock_base, reenter))
+    if result != 7:
+        print("ERROR: a nested call on a fresh event loop should run, got {}".format(result))
+        failed += 1
+
+    # A caller cancelled mid-call (web client gone) keeps the lock until its worker finishes
+    spans.clear()
+
+    async def cancel_then_call():
+        """Cancel the first call while its worker runs, then start a second call"""
+        first = asyncio.ensure_future(Hass.run_in_executor(mock_base, record_span, "cancelled"))
+        await asyncio.sleep(0.02)
+        first.cancel()
+        await Hass.run_in_executor(mock_base, record_span, "next")
+
+    run_async(cancel_then_call())
+    spans.sort(key=lambda span: span[1])
+    if len(spans) != 2 or spans[1][1] < spans[0][2]:
+        print("ERROR: a call after a cancelled one should wait for its worker, got {}".format(spans))
+        failed += 1
+
+    if not failed:
+        print("✓ run_in_executor awaits without blocking, runs one call at a time and logs exceptions")
+    return failed
+
+
+def test_hainterface_service_callback_cancel_logged(my_predbat=None):
+    """A handler cancelled by shutdown is logged rather than lost silently (#3460)"""
+    print("\n=== Testing HAInterface service callback cancelled at shutdown ===")
+    failed = 0
+
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123")
+
+    async def slow_callback(service_data):
+        """Handler still running when shutdown cancels it"""
+        await asyncio.sleep(10)
+
+    mock_base.trigger_callback = slow_callback
+
+    async def scenario():
+        """Dispatch a slow handler, then cancel it as shutdown would"""
+        ha_interface.ws_callback_lock = asyncio.Lock()  # socketLoop creates this; the test dispatches without one
+        ha_interface.dispatch_service_callback({"domain": "select", "service": "select_option", "service_data": {"option": "save current"}})
+        await asyncio.sleep(0.05)
+        for task in list(ha_interface.ws_callback_tasks):
+            task.cancel()
+        await asyncio.sleep(0.05)
+
+    run_async(scenario())
+    if not any("cancelled by shutdown" in log and "save current" in log for log in mock_base.log_messages):
+        print("ERROR: a cancelled handler should be logged")
+        failed += 1
+    elif ha_interface.ws_callback_tasks:
+        print("ERROR: a finished handler task should be dropped from ws_callback_tasks")
+        failed += 1
+    else:
+        print("✓ Cancelled handler logged")
+    return failed
+
+
 def run_hainterface_websocket_tests(my_predbat):
     """Run all HAInterface websocket tests"""
     print("\n" + "=" * 80)
@@ -1302,6 +1639,11 @@ def run_hainterface_websocket_tests(my_predbat):
     failed += test_hainterface_socketloop_auth_ok_ends_outage(my_predbat)
     failed += test_hainterface_socketloop_handshake_rejection(my_predbat)
     failed += test_hainterface_socketloop_uses_base_session_factory(my_predbat)
+    failed += test_hainterface_socketloop_callback_can_call_service(my_predbat)
+    failed += test_hainterface_socketloop_callbacks_in_order(my_predbat)
+    failed += test_hainterface_socketloop_callback_exception_logged(my_predbat)
+    failed += test_hass_run_in_executor(my_predbat)
+    failed += test_hainterface_service_callback_cancel_logged(my_predbat)
 
     print("\n" + "=" * 80)
     if failed == 0:

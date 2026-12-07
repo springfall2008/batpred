@@ -91,6 +91,9 @@ plan_*.html
 *.png
 !apps/predbat/bat_logo_light.png
 !apps/predbat/bat_logo_dark.png
+!apps/predbat/predbat_ui*.png
+!frontend/src/assets/bat_logo_light.png
+!frontend/src/assets/bat_logo_dark.png
 
 # Build artifacts
 a.out
@@ -129,3 +132,6 @@ apps/predbat/git_version.txt
 # Memory benchmark: the local fixture (household data, never committed) and run output
 coverage/memory_benchmark_data/
 coverage/memory_benchmark_runs/
+# LoadML training benchmark: its local fixture (household data, never committed) and run output
+coverage/load_ml_benchmark_data/
+coverage/load_ml_benchmark_runs/

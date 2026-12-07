@@ -18,6 +18,8 @@ import inspect
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -67,6 +69,7 @@ class _StubSelectionStore:
 def _make_web(my_predbat, agent=None):
     """Build a WebInterface bound to my_predbat without standing up the aiohttp app."""
     interface = WebInterface.__new__(WebInterface)
+    interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     interface.base = my_predbat
     interface.log = my_predbat.log
     interface.prefix = my_predbat.prefix
@@ -77,6 +80,11 @@ def _make_web(my_predbat, agent=None):
     interface.default_page = "./dash"
     interface.chat_page = WebChat(interface)
     interface.chat_page.agent_override = agent
+    if hasattr(agent, "__dict__"):
+        # Stands in for the component's first run(), which loads the conversation index; until
+        # then the conversation routes answer 503 (see test_unknown_conversation_waits_for_the_index_to_load).
+        # A bare object() sentinel has no attributes to set and never reaches those routes.
+        agent.index_loaded = True
     return interface
 
 
@@ -133,6 +141,7 @@ def test_routes_always_registered_handlers_404_unconfigured(my_predbat):
             "/chat/providers",
             "/chat/providers/models",
             "/chat/provider",
+            "/chat/system-context",
         ]
         for expected in expected_routes:
             if expected not in paths:
@@ -371,6 +380,7 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
         """An agent stand-in with a store rich enough to exercise the history success path."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in recording which read method the handler actually calls."""
@@ -384,6 +394,11 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
             def get_last_error(cid, message_count=None):
                 """No failed turn recorded. The history route reports last_error beside messages."""
                 return None
+
+            @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
 
             @staticmethod
             def get_meta(cid):
@@ -528,6 +543,7 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
         """An agent stand-in whose store reports usage_total and last_prompt_tokens distinctly."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in with a conversation carrying two different usage figures."""
@@ -541,6 +557,11 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
             def get_last_error(cid, message_count=None):
                 """No failed turn recorded. The history route reports last_error beside messages."""
                 return None
+
+            @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
 
             @staticmethod
             def get_meta(cid):
@@ -2700,6 +2721,7 @@ class _ProbeAgent:
 
     def __init__(self, providers=None):
         """Present a provider list and capture probe calls."""
+        self.system_context = ""
         self.providers = providers or [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model", "settings": {"needs_key": True}, "configured": True}]
         self.calls = []
 
@@ -2739,9 +2761,16 @@ def _run_inline_on_agent(agent):
     return agent
 
 
-def _save_providers(page, providers, active=None):
-    """POST a provider list to the save route and return (status, decoded body)."""
-    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body={"providers": providers, "active": active})))
+def _save_providers(page, providers, active=None, system_context=None):
+    """POST a provider list to the save route and return (status, decoded body).
+
+    system_context is only included when the test names one, so the existing callers keep
+    exercising the "field absent, leave the file's context alone" path.
+    """
+    body = {"providers": providers, "active": active}
+    if system_context is not None:
+        body["system_context"] = system_context
+    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body=body)))
     return response.status, json.loads(response.text)
 
 
@@ -2813,6 +2842,140 @@ def test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat):
                 failed = True
         if types["local"]["url"]:
             print("ERROR: 'local' has no sensible default URL and should offer none: {}".format(types["local"]))
+            failed = True
+    return failed
+
+
+def test_system_context_is_saved_with_the_provider_block(my_predbat):
+    """The Settings dialog's system context is written to apps.yaml, returned to the dialog, and
+    left alone by a save that does not carry the field.
+
+    The "leave it alone" case is what makes the setting safe to add to an existing route: an older
+    page, or any request posting only providers, must not erase a context the owner wrote by hand.
+    """
+    failed = False
+    print("**** Testing the system context is saved with the provider block ****")
+    path = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+    original = web_chat.APPS_YAML_PATH
+    web_chat.APPS_YAML_PATH = path
+    unset = object()
+    saved_chat = my_predbat.args.get("chat", unset)
+    try:
+        agent = _run_inline_on_agent(_make_agent(my_predbat))
+        page = _make_web(my_predbat, agent=agent).chat_page
+        providers = [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "a/model", "api_key": None, "original_name": "openrouter"}]
+        context = "Solar: 8 kWp east/west.\nBattery: 9.5 kWh.\nCar charger: Zappi."
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        body = json.loads(response.text)
+        if body.get("system_context") != "":
+            print("ERROR: a dialog with no context configured reported one: {!r}".format(body.get("system_context")))
+            failed = True
+
+        status, body = _save_providers(page, providers, active="openrouter", system_context=context)
+        if status != 200:
+            print("ERROR: saving a system context failed: {} {}".format(status, body))
+            failed = True
+        written = open(path).read()
+        if context.splitlines()[0] not in written or "system_context" not in written:
+            print("ERROR: the system context was not written to apps.yaml:\n{}".format(written))
+            failed = True
+        if agent.system_context != context:
+            print("ERROR: the live agent did not adopt the saved system context: {!r}".format(agent.system_context))
+            failed = True
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        if json.loads(response.text).get("system_context") != context:
+            print("ERROR: the saved context was not returned to the dialog")
+            failed = True
+
+        # A request without the field leaves the file's context exactly as it was.
+        status, body = _save_providers(page, providers, active="openrouter")
+        if status != 200 or context.splitlines()[0] not in open(path).read():
+            print("ERROR: a provider-only save erased the system context")
+            failed = True
+
+        # An explicitly empty string clears it.
+        status, body = _save_providers(page, providers, active="openrouter", system_context="")
+        if status != 200 or "system_context" in open(path).read():
+            print("ERROR: clearing the system context did not remove it from apps.yaml:\n{}".format(open(path).read()))
+            failed = True
+        if agent.system_context != "":
+            print("ERROR: the live agent kept a cleared system context: {!r}".format(agent.system_context))
+            failed = True
+    finally:
+        web_chat.APPS_YAML_PATH = original
+        if saved_chat is unset:
+            my_predbat.args.pop("chat", None)
+        else:
+            my_predbat.args["chat"] = saved_chat
+    return failed
+
+
+def test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat):
+    """The footer toggle flips one conversation, drops its frozen prompt, and is reported back by
+    history so a reload restores the checkbox.
+    """
+    failed = False
+    print("**** Testing the per-conversation system context route ****")
+    context = "Battery: 9.5 kWh on a GivEnergy inverter."
+    agent = _run_inline_on_agent(_make_agent(my_predbat, system_context=context))
+    page = _make_web(my_predbat, agent=agent).chat_page
+    cid = asyncio.run(agent.store.create())
+
+    asyncio.run(agent._frozen_system_prompt(cid))
+    if asyncio.run(agent.store.get_system_prompt(cid)) == (None, None):
+        print("ERROR: test setup did not freeze an initial prompt")
+        return True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": cid, "enabled": False})))
+    body = json.loads(response.text)
+    if response.status != 200 or body.get("enabled") is not False:
+        print("ERROR: opting out through the route failed: {} {}".format(response.status, body))
+        failed = True
+    if agent.store.get_use_system_context(cid) is not False:
+        print("ERROR: the conversation still includes the system context")
+        failed = True
+    if asyncio.run(agent.store.get_system_prompt(cid)) != (None, None):
+        print("ERROR: the route did not drop the conversation's frozen prompt")
+        failed = True
+
+    history = asyncio.run(page.html_chat_history(FakeRequest(query={"conversation": cid})))
+    payload = json.loads(history.text)
+    if payload.get("system_context_configured") is not True or payload.get("use_system_context") is not False:
+        print("ERROR: history does not report the conversation's context state: {}".format({key: payload.get(key) for key in ("system_context_configured", "use_system_context")}))
+        failed = True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": "0123456789abcdef", "enabled": True})))
+    if response.status != 404:
+        print("ERROR: toggling an unknown conversation returned {}, expected 404".format(response.status))
+        failed = True
+
+    return failed
+
+
+def test_system_context_ui_is_wired_to_both_routes(my_predbat):
+    """The footer toggle and the Settings textarea are present and actually wired up.
+
+    Split across two mechanisms on purpose: the textarea is part of the provider save that restarts
+    Predbat, while the footer checkbox is a per-conversation preference that takes effect without
+    a restart. A rename on either side would leave the control looking present but doing nothing.
+    """
+    failed = False
+    print("**** Testing the system context UI is wired ****")
+    body = web_chat.get_chat_body()
+    script = web_chat.get_chat_script()
+    styles = web_chat.get_chat_styles()
+    for needle in ("chat-system-context", "chat-context-toggle", "chat-context-toggle-wrap"):
+        if needle not in body:
+            print("ERROR: the Chat page is missing the {!r} control".format(needle))
+            failed = True
+    if "#chat-context-toggle-wrap.visible" not in styles:
+        print("ERROR: the footer toggle has no visible state in the stylesheet")
+        failed = True
+    for needle in ("changeSystemContext", "./chat/system-context", "updateSystemContextToggle", "system_context: settings.system_context", "payload.system_context_configured"):
+        if needle not in script:
+            print("ERROR: the Chat script is missing {!r}".format(needle))
             failed = True
     return failed
 
@@ -3504,7 +3667,9 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
         """An agent on one provider, holding a conversation whose model was chosen on another."""
 
         active = None
+        index_loaded = True
         active_provider = "ollama"
+        system_context = ""
 
         def __init__(self, model_provider):
             """Hold the provider the stored override should claim to belong to."""
@@ -3528,6 +3693,11 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
                 def get_approvals(cid):
                     """No approvals recorded."""
                     return []
+
+                @staticmethod
+                def get_use_system_context(cid):
+                    """Report the store's default: include the installation's system context."""
+                    return True
 
                 @staticmethod
                 async def snapshot(cid):
@@ -4086,6 +4256,192 @@ def test_own_message_is_shown_without_waiting_for_the_server_echo(my_predbat):
     return failed
 
 
+def test_unknown_conversation_waits_for_the_index_to_load(my_predbat):
+    """Before the conversation index has loaded, a conversation the store cannot find is 503, not 404.
+
+    The web server is up (phase 0) before the chat component's first run() loads the index, so a
+    page opened during boot would otherwise be told its saved conversation is unknown - and the page
+    forgets an unknown conversation. 503 is the answer the page keeps the id on and retries later.
+    """
+    failed = False
+    print("**** Testing chat routes answer 503, not 404, until the conversation index has loaded ****")
+
+    class BootingAgent:
+        """An agent whose store has nothing in it yet because load_index() has not run."""
+
+        index_loaded = False
+        active = None
+
+        def submit_turn(self, conversation, message):
+            """Fail the test - nothing should reach the agent for an unchecked conversation."""
+            raise AssertionError("submit_turn ran for a conversation the store does not know")
+
+        class store:
+            """A store with an empty index."""
+
+            @staticmethod
+            def get_meta(cid):
+                """Know nothing, as an unloaded index does."""
+                return None
+
+    agent = BootingAgent()
+    page = _make_web(my_predbat, agent=agent).chat_page
+    agent.index_loaded = False
+
+    calls = {
+        "history": lambda: page.html_chat_history(FakeRequest(query={"conversation": "aaaabbbbccccdddd"})),
+        "send": lambda: page.html_chat_send(FakeRequest(body={"conversation": "aaaabbbbccccdddd", "message": "hello"})),
+    }
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 503:
+            print("ERROR: {} before the index loaded returned {}, expected 503: {}".format(name, response.status, response.text))
+            failed = True
+
+    agent.index_loaded = True
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 404 or "Unknown conversation" not in response.text:
+            print("ERROR: {} after the index loaded returned {} {}, expected 404 Unknown conversation".format(name, response.status, response.text))
+            failed = True
+    return failed
+
+
+def _extract_function_source(script, name):
+    """Return a top-level JS function's full source, signature included, or None if it is absent."""
+    match = re.search(r"function\s+{}\s*\(".format(re.escape(name)), script)
+    body = _extract_function_body(script, name)
+    if not match or body is None:
+        return None
+    end = script.index(body, match.start()) + len(body) + 1
+    return script[match.start() : end]
+
+
+STALE_CONVERSATION_HARNESS = r"""
+var store = {};
+var localStorage = {
+    getItem: function (key) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null; },
+    setItem: function (key, value) { store[key] = String(value); },
+    removeItem: function (key) { delete store[key]; }
+};
+var state = { conversation: null, source: null, cursor: 0 };
+var pendingUserBubble = null;
+var transcript = { innerHTML: '' };
+var created = [];
+var removed = 0;
+var responses = [];
+function byId() { return transcript; }
+function clearThinkingBubble() {}
+function updateChatTitle() {}
+function updateSystemContextToggle() {}
+function refreshConversations() {}
+function setBusy() {}
+function createAndSend(text) { created.push(text); }
+function fetch() {
+    var next = responses.shift();
+    return Promise.resolve({ ok: next.status < 400, status: next.status, json: function () { return Promise.resolve(next.body); } });
+}
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 20); }); }
+function open(id) { state.conversation = id; store.predbatChatConversation = id; transcript.innerHTML = 'old transcript'; }
+function bubble() { pendingUserBubble = { remove: function () { removed += 1; } }; }
+%FUNCTIONS%
+(async function () {
+    var out = {};
+
+    open('stale');
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    await loadConversationData('stale').catch(function () {});
+    out.history_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), transcript: transcript.innerHTML };
+
+    open('kept');
+    responses = [{ status: 404, body: { error: 'Chat is not configured' } }];
+    await loadConversationData('kept').catch(function () {});
+    out.history_not_configured = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation') };
+
+    open('gone');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('gone', 'hello');
+    await settle();
+    out.send_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), created: created, removed: removed };
+
+    open('left');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('left', 'moved on');
+    state.conversation = 'other';
+    await settle();
+    out.send_unknown_after_switch = { conversation: state.conversation, created: created, removed: removed };
+
+    open('fresh');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('fresh', 'again', true);
+    await settle();
+    out.send_unknown_fresh = { created: created, removed: removed };
+
+    console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat):
+    """A conversation the server does not know is forgotten, and a message sent to it starts a new one.
+
+    The page remembers the open conversation in localStorage. Once the server stops knowing that id
+    (pruned, expired, deleted from another browser, or a fresh install on the same address) the
+    history fetch 404s and the page used to keep the id anyway, so every send 404'd too and the
+    message bubble it had drawn was silently taken back down: type, flash, nothing.
+    """
+    failed = False
+    print("**** Testing the chat page forgets a conversation the server no longer knows ****")
+    script = web_chat.get_chat_script()
+
+    names = ["isUnknownConversation", "forgetConversation", "loadConversationData", "doSend"]
+    sources = {name: _extract_function_source(script, name) for name in names}
+    for name, source in sources.items():
+        if source is None:
+            print("ERROR: the chat script has no {} function".format(name))
+            failed = True
+    if failed:
+        return True
+    required_calls = {"loadConversationData": ["isUnknownConversation(", "forgetConversation("], "doSend": ["isUnknownConversation(", "forgetConversation(", "createAndSend("]}
+    for name, calls in required_calls.items():
+        for call in calls:
+            if call not in sources[name]:
+                print("ERROR: {} does not call {} - an unknown conversation would be kept and sent to again".format(name, call.rstrip("(")))
+                failed = True
+    create_and_send = _extract_function_source(script, "createAndSend") or ""
+    if "doSend(payload.id, text, true)" not in create_and_send:
+        print("ERROR: createAndSend must mark its send as fresh so an unknown reply cannot loop into another create")
+        failed = True
+
+    node = shutil.which("node")
+    if not node:
+        print("node not installed: skipping execution of the stale conversation handling")
+        return failed
+
+    program = STALE_CONVERSATION_HARNESS.replace("%FUNCTIONS%", "\n".join(sources[name] for name in names))
+    result = subprocess.run([node, "-e", program], capture_output=True, encoding="utf-8", timeout=30, check=False)
+    if result.returncode != 0:
+        print("ERROR: node failed: {}".format(result.stderr))
+        return True
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+
+    expected = {
+        "history_unknown": {"conversation": None, "stored": None, "transcript": ""},
+        "history_not_configured": {"conversation": "kept", "stored": "kept"},
+        "send_unknown": {"conversation": None, "stored": None, "created": ["hello"], "removed": 1},
+        "send_unknown_after_switch": {"conversation": "other", "created": [], "removed": 1},
+        "send_unknown_fresh": {"created": [], "removed": 1},
+    }
+    for case, want in expected.items():
+        if out.get(case) != want:
+            print("ERROR: {}: expected {} got {}".format(case, want, out.get(case)))
+            failed = True
+    return failed
+
+
 def run_web_chat_tests(my_predbat):
     """Run every Chat tab web layer test, returning True if any of them failed."""
     failed = False
@@ -4141,6 +4497,9 @@ def run_web_chat_tests(my_predbat):
     failed |= test_retry_countdown_interval_is_genuinely_cleared(my_predbat)
     failed |= test_retry_status_element_takes_its_colour_from_theme_variables(my_predbat)
     failed |= test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat)
+    failed |= test_system_context_is_saved_with_the_provider_block(my_predbat)
+    failed |= test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat)
+    failed |= test_system_context_ui_is_wired_to_both_routes(my_predbat)
     failed |= test_provider_save_keeps_a_key_the_dialog_never_saw(my_predbat)
     failed |= test_provider_save_invalidates_log_secret_cache(my_predbat)
     failed |= test_provider_save_does_not_rewrap_long_values(my_predbat)
@@ -4161,4 +4520,6 @@ def run_web_chat_tests(my_predbat):
     failed |= test_save_button_is_ghosted_until_something_changes(my_predbat)
     failed |= test_provider_selector_sits_in_the_footer_beside_the_model_picker(my_predbat)
     failed |= test_nothing_is_revealed_by_clearing_an_inline_display(my_predbat)
+    failed |= test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat)
+    failed |= test_unknown_conversation_waits_for_the_index_to_load(my_predbat)
     return failed
