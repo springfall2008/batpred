@@ -440,15 +440,16 @@ def _test_saving_plan_choice(my_predbat):
         switch = {"on": True}
         my_predbat.get_arg = lambda name, *args, **kwargs: switch["on"] if name == "octopus_saving_session_baseline" else real_get_arg(name, *args, **kwargs)
         costs = {"now": 500.0, "alt": 480.0}
+        nets = {"now": [-1.5, -1.5], "alt": [-1.0, -1.0]}
         calls = []
 
         def fake_true_cost(priced, candidates):
             calls.append(("now", priced))
-            return costs["now"], [{"start": start_str, "expected_reward_pence": 50}]
+            return costs["now"], [{"start": start_str, "expected_reward_pence": 50, "predicted_net": nets["now"]}]
 
         def fake_alternative(priced_now, candidates):
             calls.append(("alt", priced_now))
-            return costs["alt"], [{"start": start_str, "expected_reward_pence": 70}]
+            return costs["alt"], [{"start": start_str, "expected_reward_pence": 70, "predicted_net": nets["alt"]}]
 
         my_predbat.saving_plan_true_cost = fake_true_cost
         my_predbat.run_saving_plan_alternative = fake_alternative
@@ -478,6 +479,7 @@ def _test_saving_plan_choice(my_predbat):
         costs.update({"now": 480.0, "alt": 475.0})
         my_predbat.choose_saving_session_plan()
         failed |= _check(calls == [("now", False), ("alt", False)], "the plan in force is unpriced, so the alternative should price the session in, got {}".format(calls))
+
         failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "a 5p difference is inside a 10p metric_min_improvement_plan, so nothing should change")
 
         # Priced in clearly cheaper: switch back
@@ -485,6 +487,34 @@ def _test_saving_plan_choice(my_predbat):
         costs.update({"now": 480.0, "alt": 400.0})
         my_predbat.choose_saving_session_plan()
         failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a priced plan 80p cheaper should switch back")
+
+        # Much cheaper priced in, but both plans predict the same net in the session (within 0.05 kWh): optimiser noise, no switch
+        calls.clear()
+        my_predbat.saving_plan_unpriced = {start}
+        my_predbat.saving_plan_force_replan = False
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=35)
+        costs.update({"now": 480.0, "alt": 400.0})
+        nets.update({"now": [-1.5, -1.5], "alt": [-1.52, -1.48]})
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(len(calls) == 2, "the comparison should have run, got {}".format(calls))
+        failed |= _check(my_predbat.saving_plan_unpriced == {start} and not my_predbat.saving_plan_force_replan, "the same net in the session should keep the plan in force, got {}".format(my_predbat.saving_plan_unpriced))
+        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_session_net") is True, "the comparison should record the same net, got {}".format(my_predbat.saving_plan_comparison))
+
+        # A different net in the session lets the same costs switch
+        calls.clear()
+        my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=35)
+        nets.update({"alt": [-1.6, -1.5]})
+        my_predbat.choose_saving_session_plan()
+        failed |= _check(my_predbat.saving_plan_unpriced == set() and my_predbat.saving_plan_force_replan, "a different net in the session should switch to pricing it in, got {}".format(my_predbat.saving_plan_unpriced))
+        failed |= _check((my_predbat.saving_plan_comparison or {}).get("same_session_net") is False, "the comparison should record a different net, got {}".format(my_predbat.saving_plan_comparison))
+
+        # The match itself: a missing half hour, a missing session or no sessions count as different
+        match = my_predbat.saving_session_nets_match
+        failed |= _check(match([{"start": "a", "predicted_net": [-1.0, -2.0]}], [{"start": "a", "predicted_net": [-1.04, -1.96]}]), "nets within 0.05 kWh should match")
+        failed |= _check(not match([{"start": "a", "predicted_net": [-1.0, -2.0]}], [{"start": "a", "predicted_net": [-1.0, -2.1]}]), "a half hour 0.1 kWh apart should not match")
+        failed |= _check(not match([{"start": "a", "predicted_net": [-1.0, None]}], [{"start": "a", "predicted_net": [-1.0, None]}]), "a half hour with no prediction should not match")
+        failed |= _check(not match([{"start": "a", "predicted_net": [-1.0]}], [{"start": "b", "predicted_net": [-1.0]}]), "different sessions should not match")
+        failed |= _check(not match([], []), "no sessions should not match")
 
         # A joined session in the plan with no baseline: plan as normal, no second plan
         calls.clear()

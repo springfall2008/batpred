@@ -93,6 +93,8 @@ _ATTRIBUTE_UNSET = object()
 # that second plan changes beyond what Compare already puts back. A switch between planning with and without the
 # sessions priced in needs metric_min_improvement_plan in its favour, the margin any new plan must beat the old by
 SAVING_PLAN_REEVALUATE_MINUTES = 30
+# Two plans whose predicted net import in every session half hour is within this (kWh) behave the same in the sessions (#2090)
+SAVING_PLAN_NET_TOLERANCE_KWH = 0.05
 # Attribute names the sessions on predbat.saving_session_baseline are published under, where they differ from the in-memory ones
 SAVING_SESSION_PUBLISHED_NAMES = {"baseline": "baseline_kwh", "predicted_net": "predicted_net_kwh"}
 SAVING_PLAN_EXTRA_STATE = (
@@ -6826,6 +6828,26 @@ class Octopus:
             for name, value in saved.items():
                 setattr(self, name, value)
 
+    @staticmethod
+    def saving_session_nets_match(values_a, values_b):
+        """
+        True when two plans' session values (value_saving_sessions()) predict the same net import, to within
+        SAVING_PLAN_NET_TOLERANCE_KWH, in every half hour of every session (#2090). A half hour either plan has no
+        prediction for, or a session only one plan has, counts as different.
+        """
+        nets_a = {value["start"]: value.get("predicted_net") for value in values_a or []}
+        nets_b = {value["start"]: value.get("predicted_net") for value in values_b or []}
+        if not nets_a or set(nets_a) != set(nets_b):
+            return False
+        for start, net_a in nets_a.items():
+            net_b = nets_b[start]
+            if not net_a or not net_b or len(net_a) != len(net_b):
+                return False
+            for kwh_a, kwh_b in zip(net_a, net_b):
+                if kwh_a is None or kwh_b is None or abs(kwh_a - kwh_b) > SAVING_PLAN_NET_TOLERANCE_KWH:
+                    return False
+        return True
+
     def choose_saving_session_plan(self, recomputed=True):
         """
         Plan joined saving sessions against their baselines (#2090), when octopus_saving_session_baseline is on.
@@ -6834,7 +6856,8 @@ class Octopus:
         those above the baseline that Octopus pays nothing for. So when every joined session in the plan has a
         baseline, the plan is also made without them priced in, and each plan is costed with the reward Octopus
         would actually pay on its predicted net import. The cheaper one is used from the next cycle on, by
-        changing which sessions fetch prices in; a switch needs metric_min_improvement_plan in its favour. The
+        changing which sessions fetch prices in; a switch needs metric_min_improvement_plan in its favour, and the
+        plans must differ in their predicted net import in the sessions (otherwise the gap is optimiser noise). The
         second plan is made at most every SAVING_PLAN_REEVALUATE_MINUTES, or when the sessions change, and only
         in a cycle whose plan was itself just optimised (recomputed): a plan kept from an earlier cycle can be
         stale, and comparing it with a freshly optimised one would favour whichever plan was made second.
@@ -6882,7 +6905,12 @@ class Octopus:
         cost_priced, cost_unpriced = (cost_now, cost_alt) if priced_now else (cost_alt, cost_now)
         values_priced, values_unpriced = (values_now, values_alt) if priced_now else (values_alt, values_now)
         margin = max(self.metric_min_improvement_plan, 0)
-        if priced_now and cost_unpriced < cost_priced - margin:
+        same_net = self.saving_session_nets_match(values_priced, values_unpriced)
+        if same_net:
+            # Pricing the sessions in made no difference to what the plans do in them, so a gap in cost comes from the
+            # optimiser settling differently elsewhere in the plan, and switching would only churn the plan
+            self.log("Octopus: Saving session plan: keeping the plan {} the session priced in, both plans predict the same net import in the sessions (priced {}p, without {}p)".format("with" if priced_now else "without", dp2(cost_priced), dp2(cost_unpriced)))
+        elif priced_now and cost_unpriced < cost_priced - margin:
             self.set_saving_plan_unpriced(candidates, "planning without the session priced in is cheaper against the baseline ({}p v {}p), replanning without it".format(dp2(cost_unpriced), dp2(cost_priced)))
         elif not priced_now and cost_priced < cost_unpriced - margin:
             self.set_saving_plan_unpriced(set(), "planning with the session priced in is cheaper against the baseline ({}p v {}p), replanning with it".format(dp2(cost_priced), dp2(cost_unpriced)))
@@ -6894,6 +6922,7 @@ class Octopus:
             "unpriced_cost_pence": dp2(cost_unpriced),
             "priced_reward_pence": sum(value["expected_reward_pence"] for value in values_priced),
             "unpriced_reward_pence": sum(value["expected_reward_pence"] for value in values_unpriced),
+            "same_session_net": same_net,
         }
         self.publish_saving_session_baseline()
 

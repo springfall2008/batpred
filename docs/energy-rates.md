@@ -287,10 +287,11 @@ on their predicted net import. Pricing a session in credits every kWh the plan c
 be cheaper - for example when the baseline is a large export that the battery can't beat. Predbat uses whichever plan is cheaper from its next cycle on:
 
 - A switch between the two needs to save at least **input_number.predbat_metric_min_improvement_plan** (default 2p), the same margin any new plan must beat the old one by, so the plan doesn't flip back and forth.
+- It also only switches when the two plans predict a different net import in the session's half hours (by more than 0.05 kWh in at least one). If both plans do the same thing during the session, any difference in cost comes from the rest of the plan, which Predbat's optimiser can settle slightly differently each time it plans, so there is nothing to gain by switching.
 - The second plan is made at most every 30 minutes, or when the joined sessions change, so the extra planning time is small.
 - If any joined session in the plan has no baseline yet, the plan prices the sessions in as usual.
 - `plan_with_session` on **predbat.saving_session_baseline** shows which plan is in use (empty when no comparison applies, such as with no joined session in the plan), and `plan_comparison` shows the last comparison: the true cost and expected
-  reward of each plan, in pence, and when it was made.
+  reward of each plan, in pence, whether they predict the same net import in the session (`same_session_net`), and when it was made.
 
 With the switch On, what Predbat publishes also values each joined session with a baseline at its real reward. The planner still optimises with the full
 session rate added to the import and export rates, because once the baseline is beaten every extra kWh does earn the full rate. But the plan, its Cost and
