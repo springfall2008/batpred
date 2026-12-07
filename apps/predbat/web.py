@@ -1220,8 +1220,8 @@ class WebInterface(ComponentBase):
         for page in self.registered_pages.values():
             app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
-        # Register plugin endpoints at their canonical paths and add /ui/api aliases
-        # so relative API URLs in plugin fragments also work in the modern React interface.
+        # Register plugin endpoints once at their canonical API paths. Plugin fragments
+        # use the predbat.api() helper to address these routes from either shell.
         self.register_plugin_endpoint_routes(app)
 
         runner = web.AppRunner(app)
