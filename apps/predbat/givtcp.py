@@ -329,6 +329,25 @@ def givtcp_user_wins_keys(apps_yaml):
     return tuple(GIVTCP_AUTO_CONFIG_USER_WINS_KEYS) + tuple(key for key, neutral in GIVTCP_AUTO_CONFIG_USER_SET_KEYS.items() if not _is_neutral_value(snapshot.get(key), neutral))
 
 
+def givtcp_user_total_keys(apps_yaml):
+    """
+    The energy totals apps.yaml names, which GivTCP leaves to the user as a whole (skip_settings). Pure.
+
+    Each GIVTCP_ENERGY_TODAY_FIELDS key apps_yaml gives a value with any entry. Such a list is the user's whole total, as
+    set_arg_auto(overwrite=False) kept it before discovery: the coordinator's kept-setting rule is per slot, so keeping it
+    would pad a list shorter than the inverter count with the other inverters' own counters - one whole-house load_today
+    on a two-inverter plant gained the second inverter's load (#6562). A key apps.yaml leaves out is still bound per inverter.
+    """
+    snapshot = apps_yaml or {}
+    found = []
+    for key in GIVTCP_ENERGY_TODAY_FIELDS:
+        value = snapshot.get(key)
+        entries = value if isinstance(value, (list, tuple)) else [value]
+        if any(entry is not None for entry in entries):
+            found.append(key)
+    return tuple(found)
+
+
 # Where the configuration the coordinator builds from GivTCP's records knowingly differs from _legacy_bindings(), with the
 # reason. check_automatic_config() logs these at Info, never as a warning.
 GIVTCP_FLEET_GATED = "the previous automatic configuration binds it only when every inverter supports it, discovery per inverter (spec D10)"
@@ -1041,7 +1060,7 @@ class GivTCPComponent(ComponentBase):
 
         GivTCP never writes an inverter binding itself any more: it opts in to the coordinator, which binds the entities
         each record names, and check_automatic_config() compares that with _legacy_bindings(). givtcp_rest_power_ignore
-        skips the power and voltage keys; the energy totals and export_limit keep a value the user set in apps.yaml. With no
+        skips the power and voltage keys, and each energy total apps.yaml names (givtcp_user_total_keys()); export_limit keeps a value the user set in apps.yaml. With no
         coordinator (a bare base) it logs one warning and configures nothing.
         """
         if not self.automatic:
@@ -1060,10 +1079,11 @@ class GivTCPComponent(ComponentBase):
                 self.unanswered_warned.add(url)
                 self.log("Warn: GivTCP: no inverter has answered yet at {} - it is not configured until it answers".format(url))
 
-        skip_settings = ()
+        # An energy total apps.yaml names is the user's whole total, never padded per inverter (#6562)
+        skip_settings = givtcp_user_total_keys(getattr(self.base, "args_from_apps_yaml", None))
         if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in discovered):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
-            skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
+            skip_settings += tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
         if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
@@ -1207,6 +1227,7 @@ class GivTCPComponent(ComponentBase):
         standby = {entry.get("device_id") for entry in self.discovery_standby()}
         not_driven = {self._device_id(n) for n in self.discovered if self._gateway_not_driven(n)}
         skipped = set(GIVTCP_AUTO_CONFIG_POWER_KEYS) | set(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS) if any(self.get_arg("givtcp_rest_power_ignore", default=False, index=n) for n in self.discovered) else set()
+        skipped |= set(givtcp_user_total_keys(getattr(self.base, "args_from_apps_yaml", None)))
         args = self.base.args
         warnings = []
         known = []

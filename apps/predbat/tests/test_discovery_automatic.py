@@ -2085,6 +2085,47 @@ def test_accept_givtcp_template_rest_only():
     return 0
 
 
+def _energy_blob(serial):
+    """A _blob() for serial that also reports the day's energy totals, so GivTCP publishes its *_today counters."""
+    blob = _blob(serial)
+    blob["Energy"] = {"Today": {"Load_Energy_Today_kWh": 5.0, "Import_Energy_Today_kWh": 3.0, "Export_Energy_Today_kWh": 1.0, "PV_Energy_Today_kWh": 4.0}}
+    return blob
+
+
+def test_accept_givtcp_whole_house_totals():
+    """
+    [2b] Two endpoints, apps.yaml naming one whole-site sensor for load, import and PV (#6562): each named total is the user's
+    whole list, as before discovery, so no slot adds its inverter's own counter; export_today, left out, is bound per inverter.
+    Beside a hand-configured inverter, or in the template's num_inverters 1 layout, a named total is kept as written, no warning.
+    """
+    apps_yaml = {"num_inverters": 2, "load_today": ["sensor.house_load_today"], "import_today": ["sensor.house_import_today"], "pv_today": ["sensor.site_pv_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
+    assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
+    assert base.args["import_today"] == ["sensor.house_import_today"], base.args.get("import_today")
+    assert base.args["pv_today"] == ["sensor.site_pv_today"], base.args.get("pv_today")
+    assert base.args["export_today"] == ["sensor.predbat_givtcp_0_export_today", "sensor.predbat_givtcp_1_export_today"], base.args.get("export_today")
+    assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], base.args.get("charge_rate")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # A hand-configured inverter at slot 0 and GivTCP's at slot 1: the user's total is kept and the checker says so at Info, not Warn
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.my_inverter_charge_rate"], "load_today": ["sensor.house_load_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456")], apps_yaml=apps_yaml)
+    assert base.args["charge_rate"] == ["number.my_inverter_charge_rate", "number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
+    assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # The GivTCP template's layout, num_inverters 1 with one entry per inverter: each is counted once, none twice
+    apps_yaml = {"num_inverters": 1, "load_today": ["sensor.givtcp_a_load_today", "sensor.givtcp_b_load_today"]}
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
+    assert base.args["load_today"] == ["sensor.givtcp_a_load_today", "sensor.givtcp_b_load_today"], base.args.get("load_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    from givtcp import givtcp_user_total_keys
+
+    snapshot = {"load_today": "sensor.house", "import_today": [None], "export_today": [], "pv_today": [None, "sensor.pv_b"], "export_limit": [3600]}
+    assert givtcp_user_total_keys(snapshot) == ("load_today", "pv_today"), givtcp_user_total_keys(snapshot)
+    assert givtcp_user_total_keys(None) == (), givtcp_user_total_keys(None)
+    print("PASS: accept GivTCP whole-house totals")
+    return 0
+
+
 def test_accept_givtcp_two_endpoints():
     """[2] Two endpoints both answering: slots 0 and 1 in endpoint order."""
     base, _, lines = _givtcp_site([_blob("AB123456"), _blob("CD654321")])
@@ -3277,6 +3318,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_rest_manual()
     failures += test_accept_givtcp_template_rest_only()
     failures += test_accept_givtcp_two_endpoints()
+    failures += test_accept_givtcp_whole_house_totals()
     failures += test_accept_givtcp_and_gecloud_direct()
     failures += test_accept_givtcp_automatic_off()
     failures += test_accept_givtcp_power_ignore()
