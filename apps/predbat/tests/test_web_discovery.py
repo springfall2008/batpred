@@ -23,6 +23,7 @@ taught about it.
 """
 
 import asyncio
+import json
 
 from coordinator import Coordinator
 from web import WebInterface
@@ -129,6 +130,7 @@ def _make_web(my_predbat, coordinator, names=("givtcp", "octopus", "gecloud")):
     shared across the whole test run, so every caller must restore it.
     """
     w = WebInterface.__new__(WebInterface)
+    w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     w.base = my_predbat
     w.log = my_predbat.log
     w.prefix = my_predbat.prefix
@@ -235,6 +237,7 @@ def test_discovery_page_without_a_coordinator(my_predbat):
     saved = getattr(my_predbat, "components", None)
     try:
         w = WebInterface.__new__(WebInterface)
+        w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
         w.base = my_predbat
         w.log = my_predbat.log
         w.prefix = my_predbat.prefix
@@ -353,6 +356,9 @@ def test_discovery_route_is_registered(my_predbat):
     failed = False
     if '"/discovery"' not in source:
         print("  ERROR: expected /discovery to be registered on the router")
+        failed = True
+    if '"/api/discovery"' not in source:
+        print("  ERROR: expected /api/discovery to be registered on the router")
         failed = True
     if not failed:
         print("PASS: the /discovery route is registered")
@@ -535,6 +541,7 @@ def test_component_discovery_without_a_coordinator(my_predbat):
     saved = getattr(my_predbat, "components", None)
     try:
         w = WebInterface.__new__(WebInterface)
+        w.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
         w.base = my_predbat
         w.log = my_predbat.log
         w.prefix = my_predbat.prefix
@@ -659,6 +666,32 @@ def test_component_discovery_route_is_registered(my_predbat):
     return failed
 
 
+def test_discovery_api_is_redacted_by_default(my_predbat):
+    """The API withholds emails by default and keeps identifiers readable, like the classic page."""
+    print("**** test_discovery_api_is_redacted_by_default ****")
+    failed = False
+    saved = getattr(my_predbat, "components", None)
+    try:
+        w = _make_web(my_predbat, _real_coordinator(my_predbat))
+        redacted = json.loads(asyncio.run(w.html_api_discovery(FakeRequest())).text)
+        raw = json.loads(asyncio.run(w.html_api_discovery(FakeRequest({"raw": "1"}))).text)
+        if SAMPLE_EMAIL in json.dumps(redacted):
+            print("  ERROR: the default API response exposed an email")
+            failed = True
+        if SAMPLE_EMAIL not in json.dumps(raw):
+            print("  ERROR: raw mode did not return the email")
+            failed = True
+        if any(SAMPLE_MPAN not in json.dumps(response) for response in (redacted, raw)):
+            print("  ERROR: the API hid a readable identifier")
+            failed = True
+    finally:
+        my_predbat.components = saved
+
+    if not failed:
+        print("PASS: the Discovery API is redacted by default")
+    return failed
+
+
 def run_web_discovery_tests(my_predbat):
     """Run every discovery web page test."""
     failed = False
@@ -670,6 +703,7 @@ def run_web_discovery_tests(my_predbat):
     failed |= test_discovery_page_renders_a_field_it_was_never_taught(my_predbat)
     failed |= test_discovery_page_escapes_rendered_values(my_predbat)
     failed |= test_discovery_route_is_registered(my_predbat)
+    failed |= test_discovery_api_is_redacted_by_default(my_predbat)
     failed |= test_component_discovery_shows_only_that_components_records(my_predbat)
     failed |= test_component_discovery_glance_summarises_the_record(my_predbat)
     failed |= test_component_discovery_shows_ids_and_withholds_email(my_predbat)
