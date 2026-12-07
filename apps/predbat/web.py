@@ -907,8 +907,17 @@ class WebInterface(ComponentBase):
         if error is not None:
             return error
 
+        # Plugin pages live below /plugin/, but the dashboard's existing API and asset
+        # URLs are relative to the web root (for example ./api/tariff_savings). Without
+        # a base URL the browser resolves those as /plugin/api/..., which has no route.
+        # Walk back to the web root while preserving any ingress prefix in the request URL.
+        page_depth = len(page["path"].strip("/").split("/")) - 1
+        base_href = "../" * page_depth
+        header = self.get_header(page["title"])
+        header = header.replace("<head>", '<head><base href="{}">'.format(base_href), 1)
+
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
