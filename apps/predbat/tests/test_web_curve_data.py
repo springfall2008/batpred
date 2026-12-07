@@ -29,5 +29,24 @@ class CurvesChartDataTests(unittest.TestCase):
         self.assertEqual(len(data["grids"][0]["z"][0]), 101)
 
 
+def run_web_curve_data_tests(my_predbat=None):
+    """Run the curves chart data tests from the standard test suite. Returns True on failure, False on success."""
+    instance = CurvesChartDataTests()
+    failed = False
+    for name in sorted(dir(instance)):
+        if not name.startswith("test_"):
+            continue
+        try:
+            getattr(instance, name)()
+            print(f"PASS: curves chart data {name}")
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            print(f"FAIL: curves chart data {name}")
+            failed = True
+    return failed
+
+
 if __name__ == "__main__":
     unittest.main()
