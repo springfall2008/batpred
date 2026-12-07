@@ -927,12 +927,7 @@ class WebInterface(ComponentBase):
             if not prefix:
                 continue
             parts = [part for part in prefix.split("/") if part]
-            if (
-                prefix.startswith("/")
-                and not prefix.startswith("//")
-                and not any(ord(char) < 32 or char in ("?", "#", chr(92)) for char in prefix)
-                and all(part not in (".", "..") for part in parts)
-            ):
+            if prefix.startswith("/") and not prefix.startswith("//") and not any(ord(char) < 32 or char in ("?", "#", chr(92)) for char in prefix) and all(part not in (".", "..") for part in parts):
                 return "/" + "/".join(parts) + "/" if parts else "/"
         return "/"
 
@@ -944,11 +939,7 @@ class WebInterface(ComponentBase):
 
         web_root = self.web_root_from_request(request)
         header = self.get_header(page["title"], web_root=web_root)
-        bootstrap = (
-            "<script>window.predbat={base:"
-            + json.dumps(web_root)
-            + ",api:function(route){return this.base+'api/'+String(route).replace(/^\\/+/, '');}};</script>"
-        )
+        bootstrap = "<script>window.predbat={base:" + json.dumps(web_root) + ",api:function(route){return this.base+'api/'+String(route).replace(/^\\/+/, '');}};</script>"
         header = header.replace("</head>", bootstrap + "</head>", 1)
 
         return web.Response(

@@ -71,16 +71,13 @@ def test_classic_plugin_page_bootstraps_ingress_aware_api_helper_without_base_ta
         return "<section>content</section>"
 
     web.web_root_from_request = lambda request: "/api/hassio_ingress/abc123/"
-    web.get_header = lambda title, web_root=None: (
-        '<!doctype html><html><head></head><body><a href="' + web_root + 'plan">'
-        '<img src="' + web_root + 'images/logo.svg"><a href="?page=2">'
-    )
+    web.get_header = lambda title, web_root=None: ('<!doctype html><html><head></head><body><a href="' + web_root + 'plan">' '<img src="' + web_root + 'images/logo.svg"><a href="?page=2">')
     page = {"title": "Example", "path": "/plugin/example", "handler": page_handler}
     request = type("Request", (), {"headers": {}})()
     response = asyncio.run(web.html_plugin_page(request, page))
     assert response.status == 200
     assert 'window.predbat={base:"/api/hassio_ingress/abc123/",api:function(route)' in response.text
-    assert '<base ' not in response.text
+    assert "<base " not in response.text
     assert 'href="/api/hassio_ingress/abc123/plan"' in response.text
     assert 'src="/api/hassio_ingress/abc123/images/logo.svg"' in response.text
     assert 'href="?page=2"' in response.text
@@ -247,10 +244,11 @@ def test_plugin_page_fragment_uses_predbat_page_shell():
 
     assert response.content_type == "text/html"
     assert 'window.predbat={base:"/",api:function(route)' in response.text
-    assert '<base ' not in response.text
+    assert "<base " not in response.text
     assert "<nav>Predbat</nav>" in response.text
     assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
     assert response.text.endswith("</body></html>")
+
 
 def test_plugin_page_rejects_non_html_response():
     web_interface = make_web()
