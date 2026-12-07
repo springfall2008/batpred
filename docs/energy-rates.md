@@ -292,6 +292,8 @@ Total Cost columns, the predicted cost sensors, **predbat.rates** and **predbat.
 half hour of the session, the reward Octopus would pay divided by the net export, or nothing extra when the half hour doesn't beat the baseline. Half hours
 still to come use the plan's prediction; half hours already over use the net import Predbat recorded, so cost today shows the reward actually earned. So a
 session whose headline rate is 16p/kWh might show as only a few pence extra on the export rate, when most of the export would have happened anyway.
+The tariff comparison is not adjusted: by design it includes a joined saving session only in the current tariff's figures, at the full session rate,
+and not in the tariffs it compares against.
 
 With the switch On, Predbat handles a saving session in two stages:
 
