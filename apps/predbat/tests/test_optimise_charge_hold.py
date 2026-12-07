@@ -21,6 +21,7 @@ the wrong price, and charging the night alone just spends the charge on the day'
 
 from prediction import Prediction
 from tests.test_infra import reset_rates, reset_inverter, update_rates_import, clear_manual_times
+from tests.test_kernel_parity import kernel_available
 
 SOC_MAX = 10.0
 RESERVE = 0.5
@@ -114,6 +115,63 @@ def threshold_limits(windows, threshold):
     return [SOC_MAX if window["average"] <= threshold else 0.0 for window in windows]
 
 
+def run_planner(my_predbat, windows, with_pass):
+    """
+    Plan the scenario end to end through optimise_all_windows, with the charge-and-hold pass in place or
+    replaced by a stand-in that changes nothing. Returns the final metric and how often the pass ran.
+    """
+    calls = []
+    real_pass = my_predbat.optimise_charge_hold_pass
+
+    def spy(*args):
+        """Count the call, then run the real pass or hand its inputs straight back."""
+        calls.append(args)
+        if with_pass:
+            return real_pass(*args)
+        return args[1:]
+
+    setup_charge_hold(my_predbat, windows)
+    my_predbat.calculate_second_pass = False
+    my_predbat.debug_enable = False
+    my_predbat.prediction_kernel_enable = kernel_available()[0]
+    _, _, _, _, _, _, _, _, metric_keep, _, _ = my_predbat.run_prediction(my_predbat.charge_limit_best, windows, [], [], False, end_record=my_predbat.end_record)
+    start_metric, _ = plan_metric(my_predbat)
+    my_predbat.optimise_charge_hold_pass = spy
+    try:
+        my_predbat.optimise_all_windows(start_metric, metric_keep)
+    finally:
+        del my_predbat.optimise_charge_hold_pass
+    end_metric, _ = plan_metric(my_predbat)
+    return end_metric, len(calls)
+
+
+def run_planner_tests(my_predbat, windows, night, day):
+    """
+    The pass is wired into optimise_all_windows: it runs once, and the planner reaches the charge-and-hold
+    plan only through it. A plan pass or swap run after it may fine-tune the windows, so the test asks for
+    the shape (night charges, morning holds) and a better metric rather than exact limits.
+    """
+    failed = False
+    without_metric, without_calls = run_planner(my_predbat, windows, with_pass=False)
+    without_limits = list(my_predbat.charge_limit_best)
+    with_metric, with_calls = run_planner(my_predbat, windows, with_pass=True)
+    limits = my_predbat.charge_limit_best
+
+    if without_calls != 1 or with_calls != 1:
+        print("ERROR: optimise_all_windows should run the charge-and-hold pass once, ran it {} and {} times".format(without_calls, with_calls))
+        failed = True
+    if not with_metric < without_metric - 1.0:
+        print("ERROR: the planner should do better with the pass, metric with {} without {} (limits without {})".format(with_metric, without_metric, without_limits))
+        failed = True
+    if not any(limits[n] > RESERVE for n in night):
+        print("ERROR: planned end to end, the night windows should charge, limits {}".format(limits))
+        failed = True
+    if not all(limits[n] > RESERVE for n in day[: len(day) // 2]):
+        print("ERROR: planned end to end, the morning windows should hold the charge, limits {}".format(limits))
+        failed = True
+    return failed
+
+
 def run_optimise_charge_hold_tests(my_predbat):
     """Run the charge-and-hold pass tests and return True on failure."""
     print("**** Running Optimise charge and hold tests ****")
@@ -196,6 +254,11 @@ def run_optimise_charge_hold_tests(my_predbat):
     if runs != [[0, 1], [3, 4]]:
         print("ERROR: expected runs [[0, 1], [3, 4]], got {}".format(runs))
         failed = True
+
+    # ---------------------------------------------------------------------------------------------
+    # End to end through optimise_all_windows
+    # ---------------------------------------------------------------------------------------------
+    failed |= run_planner_tests(my_predbat, charge_hold_windows(my_predbat.minutes_now), night, day)
 
     if failed:
         print("**** Optimise charge and hold tests FAILED ****")
