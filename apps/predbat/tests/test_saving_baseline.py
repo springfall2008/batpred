@@ -468,8 +468,12 @@ def _test_saving_plan_choice(my_predbat):
         my_predbat.choose_saving_session_plan()
         failed |= _check(calls == [], "the second plan should not be made again within 30 minutes, got {}".format(calls))
 
-        # After 30 minutes it is checked again from the unpriced side; within the margin (metric_min_improvement_plan) nothing changes
+        # After 30 minutes it is due again, but only in a cycle whose own plan was optimised afresh
         my_predbat.now_utc = my_predbat.now_utc + timedelta(minutes=25)
+        my_predbat.choose_saving_session_plan(recomputed=False)
+        failed |= _check(calls == [], "a cycle that kept an earlier plan should not compare it with a fresh one, got {}".format(calls))
+
+        # Checked again from the unpriced side; within the margin (metric_min_improvement_plan) nothing changes
         my_predbat.metric_min_improvement_plan = 10.0
         costs.update({"now": 480.0, "alt": 475.0})
         my_predbat.choose_saving_session_plan()

@@ -6826,7 +6826,7 @@ class Octopus:
             for name, value in saved.items():
                 setattr(self, name, value)
 
-    def choose_saving_session_plan(self):
+    def choose_saving_session_plan(self, recomputed=True):
         """
         Plan joined saving sessions against their baselines (#2090), when octopus_saving_session_baseline is on.
 
@@ -6835,7 +6835,9 @@ class Octopus:
         baseline, the plan is also made without them priced in, and each plan is costed with the reward Octopus
         would actually pay on its predicted net import. The cheaper one is used from the next cycle on, by
         changing which sessions fetch prices in; a switch needs metric_min_improvement_plan in its favour. The
-        second plan is made at most every SAVING_PLAN_REEVALUATE_MINUTES, or when the sessions change.
+        second plan is made at most every SAVING_PLAN_REEVALUATE_MINUTES, or when the sessions change, and only
+        in a cycle whose plan was itself just optimised (recomputed): a plan kept from an earlier cycle can be
+        stale, and comparing it with a freshly optimised one would favour whichever plan was made second.
         """
         enabled = self.get_arg("octopus_saving_session_baseline", False)
         if not enabled or "octopus_saving_session" not in self.args or self.saving_baseline is None:
@@ -6864,6 +6866,9 @@ class Octopus:
             return
         key = tuple(sorted(candidates))
         if self.saving_plan_key == key and self.saving_plan_evaluated and (self.now_utc - self.saving_plan_evaluated) < timedelta(minutes=SAVING_PLAN_REEVALUATE_MINUTES):
+            return
+        if not recomputed:
+            # Wait for a cycle that optimises the plan afresh, so both plans compared are equally up to date
             return
         priced_now = not (self.saving_plan_unpriced & candidates)
         cost_now, values_now = self.saving_plan_true_cost(priced_now, candidates)
