@@ -817,6 +817,18 @@ def test_additional_load_textual_plan_summary(my_predbat):
     return 0
 
 
+def test_additional_load_numeric_and_blank_weighting(my_predbat):
+    """Test numeric and blank weighting values parse to per-slot multipliers."""
+    failed = 0
+    if my_predbat.parse_additional_load_weighting(2, 3) != [2.0, 2.0, 2.0]:
+        print("ERROR: numeric weighting should expand to one float per period")
+        failed = 1
+    if my_predbat.parse_additional_load_weighting("   ", 2) != [1.0, 1.0]:
+        print("ERROR: blank weighting should expand to unity multipliers")
+        failed = 1
+    return failed
+
+
 def run_additional_load_forecast_tests(my_predbat):
     """Run named fixed-load forecast regressions."""
     failed = 0
@@ -854,6 +866,7 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_bad_command_rejected,
         test_additional_load_yaml_repeats_daily,
         test_additional_load_weighting_list,
+        test_additional_load_numeric_and_blank_weighting,
         test_additional_load_case_variant_resend,
         test_additional_load_keeps_elapsed_today,
         test_additional_load_textual_plan_summary,

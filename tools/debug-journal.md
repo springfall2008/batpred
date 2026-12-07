@@ -82,6 +82,12 @@ Pull the non-default list first: `combine_export_slots`, `metric_min_improvement
 - From `coverage/`: `./run_shuffle --hunt --quick` bisects to a (culprit, victim) repro. Also `--bisect <seed>`, `--campaign N`, `./run_all --shuffle`.
 - Victims cluster in `model`/`kernel_parity`. `run_pre_commit` runs the quick suite only after the hooks pass, so a log ending at the hooks is not a green suite.
 
+## Test registration and the coverage floor
+
+- **A test file with no `TEST_REGISTRY` entry in `unit_test.py` can still run** — a registered file may import its runner: #5393 left `tests/test_web_house.py` and `tests/test_web_curve_data.py` without entries, but the former ran every night through `tests/test_web_theme.py`'s import while the latter was a true orphan (no importer anywhere). Below-floor is a coverage question, not a registration one: `web_house.py` sat at 88% even while its test ran, because the test left 21 lines unexercised. When a module is below floor, check both who runs its tests and what those tests exercise; the nightly `coverage-floor` job (code-quality.yml) is the backstop for new drift. (PR #6579, 2026-12-07)
+- **Generated source fixtures must not live in `tempfile.TemporaryDirectory()`**: a test that writes .py modules there, imports them and lets the fixture delete the directory poisons the whole coverage data file — `coverage json`/`coverage html` then fail with "No source for code" for the entire run. Use fixed per-PID dirs cleared on entry, never deleted (tests/test_web.py's `/tmp/task6_web_handler_scratch_<pid>` pattern). (PR #6579, 2026-12-07)
+- **Seeding `my_predbat.args[...]` does not drive an entity-backed `CONFIG_ITEMS` entry in a test**: `get_arg` resolves `can_override`/`CONFIG_API_OVERRIDE`, then `get_ha_config` (answered from the fake HA state), and only then falls back to `args`. Shadow `get_arg` on the instance, or seed the HA entity state, to exercise such an item. (PR #6578, 2026-12-07)
+
 ## The shared clock is rewound for ~0.8s every hour
 
 `calculate_yesterday()` sets `midnight_utc` back a day and `minutes_now = 0` on the shared `PredBat`, unlocked, while other threads read it live.
