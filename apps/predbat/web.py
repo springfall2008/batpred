@@ -209,6 +209,20 @@ def make_chat_page(web_interface):
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
+# Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
+# this map, so an extension cannot be served without a type
+UI_ASSET_CONTENT_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+UI_ASSET_FILENAME_PATTERN = re.compile(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:" + "|".join(re.escape(extension[1:]) for extension in UI_ASSET_CONTENT_TYPES) + ")")
+
+
 class UIFileResponse(web.FileResponse):
     """Keep compressed UI files safe for persistent ingress connections."""
 
@@ -4042,14 +4056,19 @@ chart.render();
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
-        if not re.fullmatch(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:html|js|css|webp|svg|png|woff2)", filename):
+        if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
         asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
         if os.path.islink(asset_path) or not os.path.isfile(asset_path):
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
-        response = UIFileResponse(asset_path, headers={"Cache-Control": "no-cache"})
+        # Name the type rather than leave it to aiohttp, which guesses from its own MimeTypes() table of Python's
+        # built-in types only (it reads no system mime.types file). That table depends on the interpreter: .woff2
+        # is in it from Python 3.14 and .webp (strict) from 3.13, so on older versions those went out as
+        # application/octet-stream (#6572)
+        headers = {"Cache-Control": "no-cache", "Content-Type": UI_ASSET_CONTENT_TYPES[os.path.splitext(filename)[1]]}
+        response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):
             response.headers["Vary"] = "Accept-Encoding"
             response.enable_compression()
