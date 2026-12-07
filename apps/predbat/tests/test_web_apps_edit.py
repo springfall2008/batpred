@@ -89,6 +89,8 @@ def _reset_fixture(my_predbat):
         handle.write(APPS_YAML_FIXTURE)
 
     web_interface = WebInterface.__new__(WebInterface)
+
+    web_interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     web_interface.base = my_predbat
     web_interface.log = my_predbat.log
     web_interface.prefix = my_predbat.prefix
@@ -689,6 +691,7 @@ def _render_apps_page(my_predbat, args=None):
     # shared args and build AnnualPage/WebChat before the rebinding below, which rendering
     # needs none of - and which would leave this test sensitive to whatever initialize() picks up
     web_interface = WebInterface.__new__(WebInterface)
+    web_interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     web_interface.base = my_predbat
     web_interface.log = my_predbat.log
     web_interface.prefix = my_predbat.prefix

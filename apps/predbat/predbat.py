@@ -29,7 +29,7 @@ import time
 import threading
 
 # Master version, must be updated for a release
-THIS_VERSION = "v9.12.0"
+THIS_VERSION = "v10.0.0"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -684,6 +684,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.load_last_period = 0
         self.load_last_status = "baseline"
         self.dynamic_load_car_since = {}
+        # When each cloud inverter polled less often than the plan runs last delivered a new house load reading, and
+        # after how long it counts as stopped: {source: (read_at, max_age_seconds)} - see dynamic_load_car_load_age() (#6471)
+        self.load_reading_at = {}
         self.dynamic_load_car_cancelled = {}
         self.dynamic_load_car_warned = []
         self.dynamic_load_car_warned_iog_off = False

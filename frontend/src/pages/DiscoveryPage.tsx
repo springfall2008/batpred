@@ -3,30 +3,16 @@ import { useCallback, useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
+import DiscoveryFields, { type JsonValue } from '../components/DiscoveryFields'
+
 import './DiscoveryPage.css'
 
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 type Catalogue = { [key: string]: JsonValue }
 
 const META_KEYS = new Set(['schema_version', 'generated', 'components', 'observations'])
 
 function label(value: string) {
   return value.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase())
-}
-
-function Fields({ value }: { value: JsonValue }) {
-  if (value === null || typeof value !== 'object') return <span>{String(value ?? 'None')}</span>
-  if (Array.isArray(value)) {
-    if (!value.length) return <span>None</span>
-    return <div className="discovery-values">{value.map((item, index) => <Fields value={item} key={index} />)}</div>
-  }
-  return (
-    <dl className="discovery-fields">
-      {Object.entries(value).map(([key, item]) => (
-        <div key={key}><dt>{label(key)}</dt><dd><Fields value={item} /></dd></div>
-      ))}
-    </dl>
-  )
 }
 
 /** Show Predbat's observed hardware and service catalogue. */
@@ -87,12 +73,12 @@ export default function DiscoveryPage() {
         <>
           <div className={conflicts.length ? 'discovery-error' : 'discovery-clear'}>
             {conflicts.length ? `${conflicts.length} discovery conflict${conflicts.length === 1 ? '' : 's'} found.` : 'No discovery conflicts found.'}
-            {conflicts.length > 0 && <Fields value={conflicts} />}
+            {conflicts.length > 0 && <DiscoveryFields value={conflicts} />}
           </div>
 
           {components && !Array.isArray(components) && typeof components === 'object' && (
             <section><h2>Components</h2><div className="discovery-grid">
-              {Object.entries(components).map(([name, value]) => <article key={name}><h3>{label(name)}</h3><Fields value={value} /></article>)}
+              {Object.entries(components).map(([name, value]) => <article key={name}><h3>{label(name)}</h3><DiscoveryFields value={value} /></article>)}
             </div></section>
           )}
 
@@ -102,7 +88,7 @@ export default function DiscoveryPage() {
               <div className="discovery-grid">
                 {records.map((record, index) => {
                   const id = record && !Array.isArray(record) && typeof record === 'object' ? record.device_id : null
-                  return <article key={`${String(id ?? name)}-${index}`}><h3>{String(id ?? `${label(name)} ${index + 1}`)}</h3><Fields value={record} /></article>
+                  return <article key={`${String(id ?? name)}-${index}`}><h3>{String(id ?? `${label(name)} ${index + 1}`)}</h3><DiscoveryFields value={record} /></article>
                 })}
               </div>
             </section>

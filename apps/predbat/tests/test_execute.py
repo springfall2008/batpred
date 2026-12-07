@@ -21,6 +21,8 @@ from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE
 class ActiveTestInverter:
     def __init__(self, id, soc_kw, soc_max, now_utc):
         self.soc_target = -1
+        # Read every minute, as Inverter leaves it for any type without a reading_interval_minutes_arg
+        self.inv_reading_interval_s = None
         self.id = id
         self.isCharging = False
         self.isExporting = False
@@ -1558,6 +1560,57 @@ def align_entry_to_slot(monitor):
     for track in monitor.tracking.values():
         track["entered_at"] = track["slot_start"]
     return monitor.tracking[0]["entered_at"]
+
+
+def test_control_monitor_slow_reading_grace(my_predbat):
+    """
+    An inverter read only every 15 minutes (GE Cloud with ge_cloud_status_poll_minutes: 15, #6471) gets grace until a
+    reading taken after the command: the readings from before it, which still show the old mode, are not judged as a
+    failure. At GE Cloud's 5-minute default the usual GRACE_S already covers a poll, and is kept.
+    """
+    saved_monitor = my_predbat.control_monitor
+    saved_power = [inverter.battery_power for inverter in my_predbat.inverters]
+    saved_interval = [inverter.inv_reading_interval_s for inverter in my_predbat.inverters]
+    my_predbat.control_monitor = ControlMonitor()
+    failed = False
+    try:
+        for inverter in my_predbat.inverters:
+            inverter.inv_reading_interval_s = 15 * 60
+        if control_monitor_charging_scenario(my_predbat, "control_monitor_slow_reading"):
+            return True
+        monitor = my_predbat.control_monitor
+        for inverter in my_predbat.inverters:
+            grace = monitor.tracking[inverter.id]["grace_s"]
+            if grace != 15 * 60 + 60:
+                print("ERROR: inverter {} grace {} expected {}".format(inverter.id, grace, 15 * 60 + 60))
+                failed = True
+        entered = align_entry_to_slot(monitor)
+        for inverter in my_predbat.inverters:
+            inverter.battery_power = 0
+        for offset in (GRACE_S, GRACE_S + 60, GRACE_S + 120, GRACE_S + 180):
+            my_predbat.observe_control_failures(now=entered + offset)
+        if monitor.total != 0:
+            print("ERROR: readings older than the 15-minute poll were judged, total {}".format(monitor.total))
+            failed = True
+
+        # The 5-minute default: the usual grace, not a minute more
+        my_predbat.control_monitor = ControlMonitor()
+        for inverter, power in zip(my_predbat.inverters, saved_power):
+            inverter.inv_reading_interval_s = 5 * 60
+            inverter.battery_power = power
+        if control_monitor_charging_scenario(my_predbat, "control_monitor_slow_reading_default"):
+            return True
+        for inverter in my_predbat.inverters:
+            grace = my_predbat.control_monitor.tracking[inverter.id]["grace_s"]
+            if grace != GRACE_S:
+                print("ERROR: inverter {} at a 5-minute poll grace {} expected {}".format(inverter.id, grace, GRACE_S))
+                failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        for inverter, power, interval in zip(my_predbat.inverters, saved_power, saved_interval):
+            inverter.battery_power = power
+            inverter.inv_reading_interval_s = interval
+    return failed
 
 
 def test_control_monitor_charging_counts_once(my_predbat):
@@ -6423,6 +6476,7 @@ def run_execute_tests(my_predbat):
 
     for control_monitor_test in (
         test_control_monitor_charging_counts_once,
+        test_control_monitor_slow_reading_grace,
         test_control_monitor_expectation_after_start_service,
         test_control_monitor_exporting_expectation,
         test_control_monitor_read_only_records_nothing,

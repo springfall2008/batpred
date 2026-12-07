@@ -286,6 +286,43 @@
 
 .components-error { border-color: var(--color-danger); }
 
+.components-notice {
+  padding: 1rem;
+  border: 1px solid var(--color-success);
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-success-text);
+  font-size: 0.8rem;
+}
+
+.component-actions button.is-icon {
+  padding-inline: 0.55rem;
+}
+
+.component-discovery-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: -0.4rem 0 1rem;
+  font-size: 0.72rem;
+}
+
+.component-discovery-line span {
+  color: var(--color-text-muted);
+  font-weight: 700;
+}
+
+.component-discovery-line button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-current);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 @media (max-width: 680px) {
   .components-page-header,
   .component-card > header {

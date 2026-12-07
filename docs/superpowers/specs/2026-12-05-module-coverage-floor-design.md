@@ -1,7 +1,7 @@
 # Design: every module ≥90% statement coverage
 
 Date: 2026-12-05
-Status: approved 2026-12-05 (maintainer); campaign executing via subagent-driven development
+Status: approved-and-delivered 2026-12-07 (maintainer); campaign delivered via subagent-driven development - web layer in PR #6578, nightly enforcement in the stacked PR. Post-baseline drift (two upstream commits landed on main 2026-12-06) stays maintenance per Goals decision 7, caught by the new nightly job.
 Scope: the 109 measured modules of `apps/predbat/*.py` (as reported by `coverage/run_cov`)
 
 ## Intent and why
