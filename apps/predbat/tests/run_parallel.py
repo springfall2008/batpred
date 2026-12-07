@@ -63,15 +63,11 @@ RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")
 RESULT_TIME = re.compile(r"(?:PASSED|FAILED) in ([0-9.]+)s")
 
 
-def running_line(name, desc, start, index=None, total=None, column=None):
-    """Return the line printed as a test starts: its name, description and start time, then "test N of M" when the run
-    knows its total, and column (Progress.column(): the time so far and the estimated time left) when given. These go
-    last so RUNNING_LINE, PROGRESS_LINE and tools/shuffle_fuzz.py, which all read the name from the start of the line,
-    read it unchanged.
+def progress_line(column, index, count, line):
+    """Return line as the console shows it in a run: column (Progress.column(), the time so far and the time left) and
+    [index/count] in front. --jobs counts its workers there, a serial run its tests.
     """
-    count = ", test {} of {}".format(index, total) if index is not None and total else ""
-    timing = ", {}".format(column) if column else ""
-    return "**** Running: {} - {} (start {}{}{}) ****".format(name, desc, start, count, timing)
+    return "{} [{}/{}] {}".format(column, index, count, line.rstrip())
 
 
 def format_duration(seconds):
@@ -327,7 +323,7 @@ def _serve(index, count, process, queue, log_path, lock, out, ran, finished, pro
                     progress.finished(current[0], float(result.group(1)))
                     current[0] = None
                 with lock:
-                    out("{} [{}/{}] {}".format(progress.column(), index, count, line.rstrip()))
+                    out(progress_line(progress.column(), index, count, line))
             match = WORKER_FINISHED.match(line)
             if match:
                 if match.group(2) == "passed":

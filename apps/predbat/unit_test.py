@@ -514,7 +514,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, running_line, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -1491,27 +1491,31 @@ def main():
     total_time = 0
     skipped_count = 0
     timings = {}
-    # How many of the tests will actually run, for the "test N of M" on each Running line. A worker's tests arrive one
-    # at a time on stdin, so it can't know; the --jobs parent already prints its own progress
-    run_total = None if args.worker else sum(1 for entry in tests_to_run if not (args.quick and entry[3]))
+    # A serial run's per-test lines start as --jobs's do: the time so far, an estimate of the time left from the timings
+    # table, and [N/M], here the test's place in the run rather than its worker. A worker prints them bare, as the --jobs
+    # parent reads them from the start of the line and adds its own
+    run_names = [entry[0] for entry in tests_to_run if not (args.quick and entry[3])] if not args.worker else []
+    progress = None if args.worker else Progress(run_names, load_timings(TIMINGS_FILE))
     run_index = 0
-    # And the time so far and an estimate of the time left, worked out as --jobs does from the timings table: a serial
-    # run (./run_cov, or ./run_all --jobs 1) is the long one, where it is most wanted
-    progress = None if args.worker else Progress([entry[0] for entry in tests_to_run if not (args.quick and entry[3])], load_timings(TIMINGS_FILE))
+
+    def say(line):
+        """Print one of the runner's per-test lines, with the progress column in front in a serial run."""
+        print(progress_line(progress.column(), run_index, len(run_names), line) if progress else line)
+
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
             skipped_count += 1
             continue
         run_index += 1
+        if progress:
+            progress.started(name)
 
         # Show descriptive message for keyword/specific tests, simple for full suite.
         # The wall-clock stamps bracket each test so a run that stalls can be read straight
         # from the log: the elapsed figure below only appears once a test returns, so a test
         # still running (or one that hung) is identified by its unmatched start stamp.
-        if progress:
-            progress.started(name)
-        print(running_line(name, desc, time.strftime("%H:%M:%S"), run_index, run_total, progress.column().strip() if progress else None))
+        say(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
 
         # Each test gets a PredBat of its own, so state an earlier test left behind cannot
         # reach it. Sharing one instance across the whole run made a test that mutated it
@@ -1524,7 +1528,7 @@ def main():
         test_failed = func(my_predbat)
         elapsed = time.time() - start_time
         for attempt in network_guard.take_attempts():
-            print(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
+            say(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
             test_failed = True
         total_time += elapsed
         timings[name] = elapsed
@@ -1534,15 +1538,15 @@ def main():
 
         if test_failed:
             if args.keyword or args.test:
-                print(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             failed = True
         else:
             if args.keyword or args.test:
-                print(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
         if args.worker:
             # Asks --jobs for the next test. A failure also ends the loop below, as it ends a serial run
             print(f"**** Worker finished: {name} {'failed' if test_failed else 'passed'} ****", flush=True)
