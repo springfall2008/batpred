@@ -1406,9 +1406,15 @@ def test_web_override_handlers(my_predbat):
 
         plan_actions = ["Clear", "Manual Demand", "Manual Charge", "Manual Export", "Manual Freeze Charge", "Manual Freeze Export"]
         for action in plan_actions:
+            my_predbat.update_pending = False
+            my_predbat.plan_valid = True
             response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": action})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: plan override {action!r} should succeed, got {response.status}")
+                failed = True
+            # The override must request a re-plan straight away, not wait for the next scheduled one (#6597)
+            if not my_predbat.update_pending or my_predbat.plan_valid:
+                print(f"  ERROR: plan override {action!r} should set update_pending and clear plan_valid, got update_pending={my_predbat.update_pending} plan_valid={my_predbat.plan_valid}")
                 failed = True
         response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": "Bogus"})))
         if response.status != 400:
