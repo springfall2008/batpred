@@ -906,8 +906,9 @@ class PredbatTools:
             if minutes_from_now >= 17 * 60:
                 return {"success": False, "error": "Override time must be within 17 hours from now.", "data": None}
 
-            selection_option = "{}".format(override_time.strftime("%H:%M:%S"))
-            clear_option = "[{}]".format(override_time.strftime("%H:%M:%S"))
+            # Same "Ddd HH:MM" form as the select options and the web plan override, which manual_times() can parse (#6600)
+            selection_option = "{}".format(override_time.strftime("%a %H:%M"))
+            clear_option = "[{}]".format(override_time.strftime("%a %H:%M"))
             if action == "clear":
                 await self.base.async_manual_select("manual_demand", selection_option)
                 await self.base.async_manual_select("manual_demand", clear_option)

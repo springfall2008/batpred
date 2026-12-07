@@ -1849,6 +1849,12 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         if not my_predbat.update_pending or my_predbat.plan_valid:
             print("ERROR: set_plan_override '{}' did not request a re-plan: update_pending={} plan_valid={}".format(action, my_predbat.update_pending, my_predbat.plan_valid))
             failed = True
+        # The override must actually reach its manual select, and clear must remove it again (#6600)
+        stored = my_predbat.config_index["manual_" + (action if action != "clear" else "demand")].get("value") or ""
+        slot = "{} 12:30".format(today)
+        if (action == "clear") == (slot in stored):
+            print("ERROR: set_plan_override '{}' left manual select value {!r}, expected the {} slot to be {}".format(action, stored, slot, "cleared" if action == "clear" else "stored"))
+            failed = True
 
     result = asyncio.run(tools.execute("set_plan_override", {"action": "bogus", "time": "{} 13:00".format(today)}))
     if result.get("success") or "Unknown action" not in str(result.get("error")):
