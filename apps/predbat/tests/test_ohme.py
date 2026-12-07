@@ -19,7 +19,10 @@ import os
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import json
+from car_charger_control import ChargerControlDeferred
 from component_base import ComponentBase
+from fetch import Fetch
 from ohme import (
     CAR_DISCOVERY_ENTITY_SPEC,
     CHARGER_DISCOVERY_ENTITY_SPEC,
@@ -320,9 +323,16 @@ def test_ohme(my_predbat=None):
         ("control_release_retry", _test_ohme_control_failed_release_retries, "a refused release is retried without failing the run"),
         ("control_target_restore", _test_ohme_control_restores_target, "release restores the charger target"),
         ("control_hand_to_octopus", _test_ohme_control_hand_to_octopus, "handing to Octopus turns max charge off first"),
+        ("force_hold_pauses_then_resumes", _test_ohme_force_hold_pauses_then_resumes, "a hold for an export pauses, then resumes the charger"),
+        ("force_hold_user_stop", _test_ohme_force_hold_leaves_a_user_stop_alone, "a hold leaves a charger the user paused paused"),
+        ("force_saved_is_json", _test_ohme_force_saved_is_json, "a hold's saved state survives a restart"),
+        ("force_unknown_defers", _test_ohme_force_unknown_status_defers, "a hold on a charger with no session read waits"),
+        ("force_needs_automatic", _test_ohme_force_hold_needs_automatic, "a hold needs ohme_automatic"),
+        ("force_runs_without_control", _test_ohme_force_hold_runs_without_control, "a hold runs with ohme_control off"),
         ("control_car_plugged", _test_ohme_control_car_plugged, "plug state for ending guest charging"),
         ("auto_config_keeps", _test_ohme_auto_config_keeps_existing_car_charging_energy, "auto config keeps a real charger sensor"),
         ("auto_config_keeps_now", _test_ohme_auto_config_keeps_user_car_charging_now, "auto config keeps the user's car_charging_now"),
+        ("auto_config_keeps_soc", _test_ohme_auto_config_keeps_user_car_charging_soc, "auto config keeps the user's car_charging_soc"),
         ("auto_config_power", _test_ohme_auto_config_wires_car_charging_power, "auto config wires car_charging_power"),
         ("publish_data", _test_ohme_publish_data, "OhmeAPI publish_data"),
         ("publish_disconnected", _test_ohme_publish_data_disconnected, "OhmeAPI publish_data disconnected"),
@@ -1633,10 +1643,20 @@ class MockOhmeBase:
         self.components = MockComponents()
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
+        # As reset() leaves them: no car force-held off by a charger, no guest's car
+        self.car_force_hold_until = {}
+        self.car_charging_guest = {}
 
     def load_previous_value_from_ha(self, entity, attribute=None):
         """Return whatever the test staged for this entity/attribute"""
         return self.api.previous_values.get((entity, attribute))
+
+    def get_arg(self, arg, default=None, indirect=True, **kwargs):
+        """Read the owning mock API's stub args, as the real base's raw (indirect=False) read does"""
+        return self.api.args.get(arg, default)
+
+    # The real per-car check, reading the stub args through get_arg above
+    car_arg_configured = Fetch.car_arg_configured
 
 
 class MockOhmeAPI(OhmeAPI):
@@ -2045,6 +2065,136 @@ def _test_ohme_control_hand_to_octopus(my_predbat=None):
     urls = [request["url"] for request in api.client.request_log]
     assert not any("max-charge" in url for url in urls), f"Expected no max charge change for a charger Predbat never put on max charge, got {urls}"
     assert any(url.endswith("/resume") for url in urls), f"Expected the paused charger resumed, got {urls}"
+    return 0
+
+
+def _ohme_requests(api):
+    """The paths of the requests the mock client has sent since the last call, clearing the log."""
+    paths = [request["url"] for request in api.client.request_log]
+    api.client.request_log.clear()
+    return paths
+
+
+def _test_ohme_force_hold_pauses_then_resumes(my_predbat=None):
+    """A hold for an export records the charger was not paused, pauses it, confirms the stop, then resumes it and confirms the hand-back"""
+    print("**** Running test_ohme_force_hold_pauses_then_resumes ****")
+    api = _ohme_control_api()
+    assert api.charger_control_can_force_hold(api.client)
+    # The first step only records the state, so it is saved before anything is sent
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    assert saved == {"was_paused": False}, saved
+    assert _ohme_requests(api) == []
+    assert not api.charger_control_force_stopped(api.client, saved)
+    saved = run_async(api.charger_control_force_pause(api.client, saved))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/stop"), paths
+    # Paused: confirmed stopped, and no second pause
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    assert api.charger_control_force_stopped(api.client, saved)
+    run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    # An unplugged car is as good as stopped, and nothing is sent to the charger
+    api.client._charge_session = {"mode": "DISCONNECTED", "power": {"watt": 0}}
+    assert api.charger_control_force_stopped(api.client, saved)
+    run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    # The hand-back resumes the pause the hold sent
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    run_async(api.charger_control_force_resume(api.client, saved))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/resume"), paths
+    assert not run_async(api.charger_control_force_handed_back(api.client, saved))
+    api.client._charge_session = {"mode": "SMART_CHARGE", "power": {"watt": 0}}
+    assert run_async(api.charger_control_force_handed_back(api.client, saved))
+    run_async(api.charger_control_force_resume(api.client, saved))
+    assert _ohme_requests(api) == [], "nothing to resume once it is not paused"
+    return 0
+
+
+def _test_ohme_force_hold_leaves_a_user_stop_alone(my_predbat=None):
+    """A charger the user had paused before the hold is left paused after it"""
+    print("**** Running test_ohme_force_hold_leaves_a_user_stop_alone ****")
+    api = _ohme_control_api()
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    assert saved == {"was_paused": True}, saved
+    saved = run_async(api.charger_control_force_pause(api.client, saved))
+    assert _ohme_requests(api) == []
+    run_async(api.charger_control_force_resume(api.client, saved))
+    assert _ohme_requests(api) == [], "a pause the user made is not the hold's to undo"
+    assert run_async(api.charger_control_force_handed_back(api.client, saved))
+    # A hold that ended before its first step returned has nothing saved, and so nothing to undo
+    run_async(api.charger_control_force_resume(api.client, {}))
+    assert _ohme_requests(api) == []
+    assert run_async(api.charger_control_force_handed_back(api.client, {}))
+    return 0
+
+
+def _test_ohme_force_saved_is_json(my_predbat=None):
+    """The saved state a hold keeps survives a JSON round trip, as the hold is stored, and still drives the resume"""
+    print("**** Running test_ohme_force_saved_is_json ****")
+    api = _ohme_control_api()
+    saved = run_async(api.charger_control_force_pause(api.client, None))
+    restored = json.loads(json.dumps(saved))
+    assert restored == saved, restored
+    api.client._charge_session = {"mode": "STOPPED", "power": {"watt": 0}}
+    run_async(api.charger_control_force_resume(api.client, restored))
+    paths = _ohme_requests(api)
+    assert len(paths) == 1 and paths[0].endswith("/resume"), paths
+    return 0
+
+
+def _test_ohme_force_hold_runs_without_control(my_predbat=None):
+    """With ohme_control off - an Octopus-led car - a slot cancelled for an export still pauses the Ohme"""
+    print("**** Running test_ohme_force_hold_runs_without_control ****")
+    tz = pytz.timezone("Europe/London")
+    window = _ohme_plan_window(datetime.datetime(2026, 8, 22, 23, 0), datetime.datetime(2026, 8, 23, 1, 0))
+    api = _ohme_control_api(now=tz.localize(datetime.datetime(2026, 8, 22, 23, 30)))
+    api.update_success_timestamp = lambda: None
+    api.charger_control_active = False
+    api.args["car_charging_cancel_for_export"] = True
+    api.states[("binary_sensor.predbat_car_charging_slot", "cancelled_for_export")] = [window]
+    run_async(api.run(seconds=60, first=False))
+    run_async(api.run(seconds=120, first=False))
+    paths = [request["url"] for request in api.client.request_log]
+    assert any(path.endswith("/stop") for path in paths), f"Expected the charger paused for the hold, got {paths}"
+    assert api.charger_control_force_holds, "Expected a hold under way"
+    # With the switch off and no hold under way, nothing is sent
+    api = _ohme_control_api(now=tz.localize(datetime.datetime(2026, 8, 22, 23, 30)))
+    api.update_success_timestamp = lambda: None
+    api.charger_control_active = False
+    api.states[("binary_sensor.predbat_car_charging_slot", "cancelled_for_export")] = [window]
+    run_async(api.run(seconds=60, first=False))
+    assert not any(request["url"].endswith("/stop") for request in api.client.request_log), api.client.request_log
+    assert not api.charger_control_force_holds
+    return 0
+
+
+def _test_ohme_force_hold_needs_automatic(my_predbat=None):
+    """Without ohme_automatic the Ohme is not registered as car 0, so a slot cancelled for car 0 might be another car's charger"""
+    print("**** Running test_ohme_force_hold_needs_automatic ****")
+    api = _ohme_control_api()
+    assert api.charger_control_can_force_hold(api.client)
+    api.ohme_automatic = False
+    assert not api.charger_control_can_force_hold(api.client)
+    return 0
+
+
+def _test_ohme_force_unknown_status_defers(my_predbat=None):
+    """With no charge session read the charger's state is unknown, so a hold step waits for the next cycle"""
+    print("**** Running test_ohme_force_unknown_status_defers ****")
+    api = _ohme_control_api()
+    api.client._charge_session = {}
+    for step in (lambda: api.charger_control_force_pause(api.client, None), lambda: api.charger_control_force_resume(api.client, {"was_paused": False})):
+        try:
+            run_async(step())
+        except ChargerControlDeferred:
+            pass
+        else:
+            assert False, "expected ChargerControlDeferred"
+    assert not api.charger_control_force_stopped(api.client, {"was_paused": False})
+    assert not run_async(api.charger_control_force_handed_back(api.client, {"was_paused": False}))
+    assert _ohme_requests(api) == []
     return 0
 
 
@@ -3109,6 +3259,68 @@ def _test_ohme_auto_config_wires_car_charging_energy(my_predbat=None):
     assert api.args.get("octopus_intelligent_slot") is None, f"Expected no slot wiring from car registration, got {api.args.get('octopus_intelligent_slot')}"
 
     print("PASS: auto config wired car_charging_energy")
+    return 0
+
+
+def _test_ohme_auto_config_keeps_user_car_charging_soc(my_predbat=None):
+    """Test auto config keeps a car_charging_soc sensor the user set in apps.yaml (#6475)"""
+    print("**** Running test_ohme_auto_config_keeps_user_car_charging_soc ****")
+    ohme_soc = ["sensor.predbat_ohme_battery_percent"]
+
+    # The car's own SoC sensor, for a car Ohme cannot read (Ohme then reports 0), is kept
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.my_car_soc"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.my_car_soc"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == "sensor.my_car_soc", f"Expected the user's sensor to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+
+    # A list of one, as the templates write it, is kept the same way
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["sensor.my_car_soc"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = ["sensor.my_car_soc"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ["sensor.my_car_soc"], f"Expected the user's list to be kept, got {api.args.get('car_charging_soc')}"
+    assert any("keeping your apps.yaml setting" in msg and "car_charging_soc" in msg for msg in api.log_messages), f"Expected a note about keeping it, got {api.log_messages}"
+
+    # A template's regex that matched nothing is not a choice: Ohme's sensor replaces it, with no override note.
+    # A list's unmatched entries are already None by the time Ohme starts; a single string is still its re: pattern
+    for apps_yaml, args in ((["re:sensor.tsunami_battery"], [None]), ("re:sensor.tsunami_battery", "re:sensor.tsunami_battery")):
+        api = MockOhmeAPI()
+        api.base.args_from_apps_yaml = {"car_charging_soc": apps_yaml}
+        api.base.apps_yaml_override_warned = set()
+        api.args["car_charging_soc"] = args
+        run_async(api.automatic_config())
+        assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the unmatched regex {args} to be replaced, got {api.args.get('car_charging_soc')}"
+        assert not any("car_charging_soc" in msg for msg in api.log_messages), f"Expected no override note for an unmatched regex, got {api.log_messages}"
+
+    # Ohme registers car 0 only: an unmatched car 0 entry gets Ohme's sensor and another car's own sensor is kept
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": ["re:sensor.unmatched", "sensor.car2_soc"]}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = [None, "sensor.car2_soc"]
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc + ["sensor.car2_soc"], f"Expected car 0 wired to Ohme and car 1 kept, got {api.args.get('car_charging_soc')}"
+
+    # A sensor left over from the Home Assistant Ohme integration is replaced by this component's own
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.ohme_home_pro_battery_state_of_charge"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.ohme_home_pro_battery_state_of_charge"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected the HA Ohme integration's sensor to be replaced, got {api.args.get('car_charging_soc')}"
+
+    # Ohme's own sensor written into apps.yaml by hand stays Ohme's
+    api = MockOhmeAPI()
+    api.base.args_from_apps_yaml = {"car_charging_soc": "sensor.predbat_ohme_battery_percent"}
+    api.base.apps_yaml_override_warned = set()
+    api.args["car_charging_soc"] = "sensor.predbat_ohme_battery_percent"
+    run_async(api.automatic_config())
+    assert api.args.get("car_charging_soc") == ohme_soc, f"Expected Ohme's sensor, got {api.args.get('car_charging_soc')}"
+
+    print("PASS: auto config kept the user's car_charging_soc sensor")
     return 0
 
 

@@ -139,6 +139,8 @@ _TIP:_ Make sure you set the losses correctly, they are decimal percentages, so 
 
 **switch.predbat_inverter_hybrid** Set to On (the default) if you have a hybrid inverter so no inverter losses will be applied for DC charging from Solar generation.
 You should set it to Off if you have an AC-coupled battery and inverter losses will be applied when the battery is charging from solar.
+With an inverter component's automatic configuration on (for example `ge_cloud_automatic`, `givtcp_automatic`, `solis_automatic` or `alphaess_automatic`), Predbat's discovery may set this switch for you from what the inverter reports - see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting).
+With an automatic inverter component - which includes GivTCP REST, on by default - discovery sets the switch and a value set by hand is put back on the next changed report and after every restart; set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
 NB: This switch only applies when Predbat is modelling solar charging.
 All grid charging (regardless of inverter type) has to undergo an AC to DC conversion so the inverter_loss % will be included in Predbat's model when charging from the grid.
 
@@ -209,8 +211,8 @@ forced exports are assumed to stop where the expected plan's exports end, rather
 The three load scalings are each applied to your historical load directly; they do not multiply each other. So if you raise `load_scaling` above its default,
 consider raising `load_scaling90` (and `load_scaling10`) with it, to keep the gap between the scenarios about what the defaults give. With the defaults the
 optimistic load is about 86% of the expected one (0.9 against 1.05). With `load_scaling` at 1.2 the same ratio means a `load_scaling90` of about 1.03, whereas
-leaving it at 0.9, or the 0.7 it used to default to, makes the optimistic evening far quieter than the expected one. At 15% weight that can be enough for
-the plan to export in the evening on the strength of the optimistic case, and then import at the peak rate in the expected one (issues #5566, #5943).
+leaving it at 0.9, or the 0.7 it used to default to, makes the optimistic evening far quieter than the expected one. At 15% weight that can be enough to make
+an evening export deeper or longer than the expected case alone justifies, with the extra imported back at the peak rate in the expected case (issues #5566, #5943).
 
 ### Scaling options
 
@@ -310,6 +312,7 @@ the possibility of a better-than-forecast day makes Predbat somewhat less willin
 than the central forecast predicts.
 It does not plan a forced export on that chance alone: an export must also pay in the central forecast (see `metric_min_improvement_export`).
 If `pv_metric10_weight` and `pv_metric90_weight` together exceed 1.0 they are scaled back proportionally so the central scenario is never given a negative weighting.
+If your system clips on bright days, read [Systems that clip](#systems-that-clip) before raising this weight.
 
 **switch.predbat_metric_pv_calibration_enable** When turned On (the default), Predbat will use your historical solar generation data to calibrate your PV production estimates on a slot duration (default 30 minute) basis.<BR>
 This can be useful to adjust for your systems real performance.<BR>
@@ -363,7 +366,8 @@ These are described in detail in [Car Charging](car-charging.md) and are listed 
 - **switch.predbat_car_charging_plan_smart** - allows Predbat to allocate car charging slots to the cheapest times rather than all low-rate slots in time order (default On)
 - **input_number.predbat_car_charging_plan_max_price** - maximum price per kWh to pay when charging your car
 - **switch.predbat_car_charging_from_battery** - when On, allows the car to drain the home battery when charging; when Off (the default), Predbat holds the battery while the car charges
-- **switch.predbat_car_charging_cancel_for_export** - when On, lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back (default Off), see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export)
+- **switch.predbat_car_charging_cancel_for_export** - when On, lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back (default Off), see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export). A charger Predbat does not control must be held off by your own automation on **binary_sensor.predbat_car_charging_cancelled**, see [Holding the charger off](car-charging.md#holding-the-charger-off)
+- **input_number.predbat_car_charging_cancel_export_rate** - the lowest export rate, in pence per kWh, at which a car slot may be cancelled; above 0 the car's energy is counted as bought back at about the car slots' own price (default 0, which keeps the peak-rate buy-back), see [Cancelling for a high export rate](car-charging.md#cancelling-for-a-high-export-rate)
 - **switch.predbat_car_charging_manual_soc** - ignore the **car_charging_soc** car SoC sensor set in `apps.yaml` and use the manual SoC instead (car 0)
 - **switch.predbat_car_charging_manual_soc_1/2/3** - ignore the **car_charging_soc** car SoC sensor for cars 1/2/3
 - **input_number.predbat_car_charging_manual_soc_kwh** - manually maintained car SoC in kWh (car 0), used when the switch above is on, or when **car_charging_soc** is not set for the car and its charger has energy and plugged-in (**car_charging_plugged**) sensors. Otherwise, with a car SoC sensor, it shows the sensor's reading
@@ -435,6 +439,7 @@ A value of 0kWh (the default) disables this feature. Be careful setting this fea
 
 **input_number.combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
 The default is 0p which disables this feature and all rate changes result in a new slot.
+The exception is a manual override slot (for example a manual charge or export): it is always kept as one whole slot, even when the rate changes inside it, and is planned at the slot's average rate.
 
 **switch.predbat_combine_charge_slots** Controls if charge slots of > the slot duration (default 30 minutes) can be combined. When turned Off (the default) they will be split up, increasing run times but potentially more accurate for planning.<BR>
 Turn this On combines charge slots together into a single block, useful to dissuade Predbat from repeatedly charging and discharging the battery to maximise income when the export rate is higher than the import rate,
@@ -480,8 +485,11 @@ e.g. setting to 0.8 = 80% of the average rate.<BR>
 If you set this too low you might not get enough charge slots. If it's too high you might get too many in the
 24-hour period which makes optimisation harder.
 
-**input_number.predbat_rate_high_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future export rates in the plan
-and determine the threshold above which a slot can be considered a potential exporting slot.<BR>
+**input_number.predbat_rate_high_threshold** (_expert mode_) When set to 0 (the default) every future export slot, the cheapest included, is a potential
+exporting slot, and the optimiser decides which are worth using. The cheapest rate matters on a dual-rate export tariff with an export limit: a battery
+still holding energy at dawn before a sunny day can export it at the night rate rather than have the solar that displaces it clipped later.
+Predbat still works out a high-rate threshold automatically, and only the slots above it are published as high-rate export slots
+(**predbat.high_rate_export_start** and the related entities).<BR>
 If rate_high_threshold is set to a non-zero value this will set the threshold above future average export rates as the minimum export rate to consider exporting for,
 e.g. setting to 1.2 = 20% above average rate.<BR>
 If you set this too high you might not get any export slots. If it's too low you might get too many in the 24-hour period.
@@ -689,10 +697,92 @@ If your forecast source publishes no PV90% data, Predbat falls back to the older
 
 You can disable this feature (_expert mode only_) using **switch.predbat_metric_cloud_enable**.
 
+On a system whose solar can exceed its inverter or export limit, the raised steps are what produce most of the clipping in the plan; see [Systems that clip](#systems-that-clip).
+
 By default Predbat tries to model changes in your household load by modulating the historical data on a 5-minute interval up and down while retaining the same predicted total.
 The amount of modulation depends on the standard deviation of your load predictions over the coming period (currently 4 hours).
 
 You can disable this feature (_expert mode only_) using **switch.metric_load_divergence_enable**.
+
+## Systems that clip
+
+If your array can produce more than your inverter can pass, or more than you are allowed to export, some solar is lost on bright days unless the battery has room for it.
+Predbat models this, but there is no setting that removes the problem, and the settings that look like a fix for clipping change the rest of the plan too.
+
+Some clipping cannot be avoided at all, however the plan is set:
+
+- solar beyond the limit (what the inverter can pass, or the export limit plus the house load) and the fastest the battery can charge, which slows as the battery nears full;
+- a battery too small to hold the solar above the limit across the clipping window, even starting the window at its reserve;
+- on an AC-coupled system, the solar inverter's own clipping (`pv_ac_limit`), which the battery never sees.
+
+The rest of this section is about the clipping that room in the battery, or extra load, can save.
+
+### Where Predbat's clipping estimate comes from
+
+Predbat works out clipping from your limits and the solar forecast:
+
+- On a **hybrid** inverter, solar beyond `inverter_limit` can still charge the battery on the DC side. In normal running, solar is lost only when the battery is full, or already charging at its
+  maximum rate, while the inverter's AC output is at its limit. Solar beyond the export limit and the house load is lost in the same way. During Freeze Export most inverters stop charging
+  the battery, so solar beyond the export or inverter limit is lost even with room in the battery (see [inverter_can_charge_during_export](apps-yaml.md#inverter_can_charge_during_export)).
+- On an **AC-coupled** system, room in the battery only helps with solar beyond the export limit and the house load, and only as fast as the battery inverter can charge.
+
+Check the inputs first, as most surprises come from them:
+
+- `inverter_limit` and `export_limit` must be known to Predbat: set them in [apps.yaml](apps-yaml.md#inverter_limit) unless your integration supplies them.
+- Predbat can only see clipping in a forecast that is not already clipped at the inverter rating, so give it the unclipped Solcast forecast (see [Solar Forecast Install](install.md#solar-forecast-install)).
+- If your export limit curtails your solar, turn PV calibration off (see **switch.predbat_metric_pv_calibration_enable** in [Solar PV adjustment options](#solar-pv-adjustment-options)).
+  Otherwise the curtailed generation lowers the forecast, and the plan stops expecting the clipping.
+- The PV90% scenario's raised steps (below) are capped at your DC array size plus 20%. Predbat cannot detect the array size from Solcast, or from any forecast read from Home Assistant sensors,
+  so in those cases set **pv_array_kwp** in [apps.yaml](apps-yaml.md#pv_array_kwp) to the DC array size, not the inverter rating. Without it the PV90% scenario can overstate clipping.
+
+The forecast arrives as half-hour (or hourly) averages, which smooth out the short peaks.
+The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-minute step while keeping the half-hour total, so its raised steps go over the limit and the plan expects some clipping on
+days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
+
+With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
+
+### Making room is a trade-off
+
+Making room in the battery before a bright spell means exporting, or not charging, earlier in the day. That room is refilled by the clipped solar only if the clipping is as large as forecast,
+and the cloud model's figure is an estimate. Whether making room pays depends on what happens when it is not:
+
+- **Solar after the clipping.** If the clipping is smaller than forecast, the rest of the room has to come from spare solar after the clipping ends. In summer the afternoon usually has plenty.
+  On short winter days the sun sets soon after the midday peak, so there may be an hour or less of spare solar, and the shortfall is bought back from the grid in the evening.
+- **A dull day.** If the solar does not come, the room you made is not refilled at all.
+- **Export rates later in the day.** If your export rate is higher in the late afternoon or evening, being full for that window can be worth more than the solar clipped at midday. Predbat values these
+  when it prices each plan, so some clipping in the plan can be the right answer.
+
+### Using load instead of battery room
+
+If it is the export limit that clips, extra load in the house during the clipping window uses solar that would otherwise be lost: charging a car, or heating water with a solar diverter
+(see [iBoost](#iboost)). The load must be one the inverter sees, inside its CT clamp. That costs nothing in the battery and avoids the trade-offs above.
+It cannot help when the inverter itself clips, because the house load is supplied from the inverter's AC output, so more load just means less export.
+Predbat's plan may not show this exactly: with the iBoost solar-excess option, the **Clip kWh** column is not reduced by what the diverter takes (**switch.predbat_iboost_solar_excess**).
+
+### A bigger battery
+
+More battery capacity saves more of the clipping that room in the battery can save. Whether it pays for itself depends on how many days clip
+across a year and on what else the extra capacity earns, such as storing cheap overnight import for the evening, so judge it over a year rather than on one bright day.
+The [What If annual prediction](annual-prediction.md) plans sample days across a year with the Predbat planner, and can compare battery sizes, solar, inverter and export limits, and tariffs.
+It works from hourly solar figures without the cloud model, so on a system that clips it understates the clipping and the share of it a bigger battery recovers: treat that part of its answer as a lower bound.
+
+### pv_metric90_weight on a system that clips
+
+Raising `pv_metric90_weight` (_expert mode_, see [Scaling and weight options](#scaling-and-weight-options)) gives more weight to a sunnier day when Predbat compares plans.
+Mostly this makes it charge less from the grid, leaving more room for solar. Predbat only picks a forced export that also pays in the expected forecast, so the weight mostly makes an existing export
+deeper or longer rather than adding one. The weight also changes every other decision:
+
+- The weight applies to the whole plan, not just the hours around clipping. Predbat plans on solar refilling the battery, so on a day that turns out average or dull it can end the day with less in
+  the battery, and import more in the evening, than it would with the default settings.
+- If `pv_metric10_weight` and `pv_metric90_weight` add up to 1.0 or more, the expected scenario gets no weight in the score Predbat uses to compare plans; above 1.0 both are scaled back to total 1.0.
+  With the default `pv_metric10_weight` of 0.15, that happens at any `pv_metric90_weight` of 0.85 or more. For example, 0.15 and 1.0 become 13% pessimistic and 87% optimistic.
+- The optimistic scenario also has a quieter house (`load_scaling90`); after dark its load is the only input that differs from the expected one. A higher weight can therefore make an evening
+  export deeper or longer than the expected forecast alone would justify. The extra earns its export rate for certain; if the evening load turns out as forecast, which is the likelier case,
+  it is replaced from the grid at the import rate. Whether that is worth the risk depends on your rates: when the export rate is close to the import rate it costs little if it goes wrong,
+  and when import is much dearer than export it does not (see [Expected, pessimistic and optimistic scenarios](#expected-pessimistic-and-optimistic-scenarios)).
+
+The defaults are a compromise: some clipping on the brightest days in exchange for not being caught short on ordinary ones. Change them only after looking at the clipping across several days,
+not on the strength of one.
 
 ## iBoost
 

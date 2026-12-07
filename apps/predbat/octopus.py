@@ -13,6 +13,7 @@ data. Delegates caching to the StorageComponent with stale-while-revalidate
 semantics for multi-pod deployments.
 """
 
+import array
 import asyncio
 import math
 from http_sync import http_get, HttpError, HttpJSONDecodeError
@@ -49,6 +50,7 @@ from utils import (
     round_out_to_period,
     filter_payment_method,
     is_edge_block_body,
+    is_entity_id,
     Backoff,
     parse_retry_after,
     TOKEN_MINT_BACKOFF_BASE_SECONDS,
@@ -78,6 +80,183 @@ DATE_TIME_STR_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # Sentinel distinguishing "attribute not present on the entity" from a genuinely empty list,
 # since both would otherwise look the same (falsy) to callers.
 _ATTRIBUTE_UNSET = object()
+
+# Where the URL cache (rate series and free sessions per URL) is kept between restarts. JSON with each run of
+# minutes held as a start and a list loads without building a YAML node per value, which took tens of MB at
+# startup and left that memory with the process. Earlier versions wrote a YAML mapping with one line per minute
+# under OCTOPUS_URL_CACHE_LEGACY_NAME. That file is read only when there is no JSON cache, which is the first
+# start after upgrading, and is saved straight away as JSON. It stops loading 8 hours after the old version last
+# saved it, and the storage cleanup then removes it.
+OCTOPUS_URL_CACHE_MODULE = "octopus_free"
+OCTOPUS_URL_CACHE_NAME = "url_cache_json"
+OCTOPUS_URL_CACHE_LEGACY_NAME = "url_cache"
+
+
+class PackedUrlCacheRates:
+    """
+    One cached run of minute -> rate held as a start minute and an array of doubles.
+
+    A rate URL's data is around 10,000 consecutive minutes. As a dict that costs an int key, a float and a hash
+    slot per minute (about 0.7 MB), held for the life of the process; this keeps 8 bytes a minute. The cache
+    hands out to_dict(), a new dict for each read, so a caller can change what it gets without reaching the cache.
+    """
+
+    __slots__ = ("start", "rates")
+
+    def __init__(self, start, rates):
+        """Hold the rate for minute `start + index` in rates[index], an array of doubles."""
+        self.start = start
+        self.rates = rates
+
+    def __len__(self):
+        """Return the number of minutes held."""
+        return len(self.rates)
+
+    def __eq__(self, other):
+        """Equal to another packed run with the same minutes and rates, or to the dict it stands for."""
+        if isinstance(other, PackedUrlCacheRates):
+            return self.start == other.start and self.rates == other.rates
+        if isinstance(other, dict):
+            return self.to_dict() == other
+        return NotImplemented
+
+    __hash__ = None
+
+    def __repr__(self):
+        """Show the start and length rather than every rate."""
+        return "PackedUrlCacheRates(start={}, minutes={})".format(self.start, len(self.rates))
+
+    def to_dict(self):
+        """Return a new minute -> rate dict holding the same data, minutes ascending."""
+        return dict(zip(range(self.start, self.start + len(self.rates)), self.rates))
+
+    @classmethod
+    def from_run(cls, start, rates):
+        """Hold the list `rates` for the minutes from `start` packed when every rate is a float, else return the dict it stands for."""
+        if rates and all(type(rate) is float for rate in rates):
+            return cls(start, array.array("d", rates))
+        return {start + index: rate for index, rate in enumerate(rates)}
+
+    @classmethod
+    def pack_copy(cls, data):
+        """
+        Return what the cache should hold for `data`, never `data` itself when it is a dict: packed when it is a
+        run of consecutive int minutes (in any order) with float rates, otherwise a copy of the dict. Anything else
+        (the free session list) is returned as it is.
+        """
+        if not isinstance(data, dict):
+            return data
+        if data and all(type(minute) is int for minute in data):
+            start = min(data)
+            end = max(data)
+            # The keys are distinct ints, so as many keys as minutes in the span means none is missing. Downloaded
+            # rates arrive newest half hour first (the Octopus API's order), so the run is read in ascending order.
+            if end - start + 1 == len(data):
+                rates = [data[minute] for minute in range(start, end + 1)]
+                if all(type(rate) is float for rate in rates):
+                    return cls(start, array.array("d", rates))
+        return dict(data)
+
+    @staticmethod
+    def unpack(data):
+        """Return cached data as the caller's own: a new dict for a packed run or a minute dict, anything else as it is."""
+        if isinstance(data, PackedUrlCacheRates):
+            return data.to_dict()
+        if isinstance(data, dict):
+            return dict(data)
+        return data
+
+
+def _encode_url_cache_data(data):
+    """
+    Encode one cache entry's data for JSON
+    A minute -> rate dict that holds every minute from its first to its last becomes {"start", "rates"}, whatever
+    order the minutes were added in, any other minute dict {"minutes": [[minute, rate], ...]}, and anything else
+    (the free session list) {"value": data}. Downloaded rates arrive newest half hour first (the Octopus API's
+    order), so the run is written in ascending order and reloads ascending, as the old YAML cache did.
+    A packed run (PackedUrlCacheRates) is written as {"start", "rates"} without being unpacked.
+    """
+    if isinstance(data, PackedUrlCacheRates):
+        return {"start": data.start, "rates": data.rates.tolist()}
+    if isinstance(data, dict) and data and all(type(minute) is int for minute in data):
+        start = min(data)
+        end = max(data)
+        # The keys are distinct ints, so as many keys as minutes in the span means none is missing
+        if end - start + 1 == len(data):
+            return {"start": start, "rates": [data[minute] for minute in range(start, end + 1)]}
+        return {"minutes": [[minute, rate] for minute, rate in data.items()]}
+    return {"value": data}
+
+
+def _decode_url_cache_data(encoded, packed=False):
+    """
+    Decode what _encode_url_cache_data() produced, back to the dict or value it was made from
+    With packed=True a run of float rates comes back as PackedUrlCacheRates, without building the dict first.
+    """
+    if "rates" in encoded:
+        start = encoded["start"]
+        if packed:
+            return PackedUrlCacheRates.from_run(start, encoded["rates"])
+        return {start + index: rate for index, rate in enumerate(encoded["rates"])}
+    if "minutes" in encoded:
+        return {minute: rate for minute, rate in encoded["minutes"]}
+    return encoded["value"]
+
+
+def encode_octopus_url_cache(cache):
+    """
+    Return the URL cache as JSON-ready data: the stamp and midnight_utc as ISO strings and the data compacted
+    """
+    encoded = {}
+    for url, entry in cache.items():
+        midnight_utc = entry.get("midnight_utc")
+        encoded[url] = {
+            "stamp": entry["stamp"].isoformat(),
+            "midnight_utc": midnight_utc.isoformat() if midnight_utc is not None else None,
+            "data": _encode_url_cache_data(entry.get("data")),
+        }
+    return encoded
+
+
+def decode_octopus_url_cache(encoded, log=None, packed=False):
+    """
+    Rebuild the URL cache from encode_octopus_url_cache() output, skipping (and logging) any entry that cannot be read
+    With packed=True each run of float rates is held as PackedUrlCacheRates, as the in-memory cache keeps it.
+    """
+    cache = {}
+    for url, entry in encoded.items():
+        try:
+            midnight_utc = entry.get("midnight_utc")
+            cache[url] = {
+                "stamp": datetime.fromisoformat(entry["stamp"]),
+                "midnight_utc": datetime.fromisoformat(midnight_utc) if midnight_utc is not None else None,
+                "data": _decode_url_cache_data(entry["data"], packed=packed),
+            }
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            if log:
+                log("Warn: Octopus: Skipping unreadable URL cache entry for {}: {}".format(url, e))
+    return cache
+
+
+def adopt_legacy_octopus_url_cache(legacy, log=None):
+    """
+    Return the in-memory URL cache for one loaded from the YAML file earlier versions wrote
+    YAML already gives stamp and midnight_utc back as datetimes, so each entry keeps them and only its data is
+    packed, as the JSON cache holds it. An entry without a datetime stamp, or whose midnight_utc is set but is not a
+    datetime, is skipped (and logged).
+    """
+    cache = {}
+    if not isinstance(legacy, dict):
+        return cache
+    for url, entry in legacy.items():
+        midnight_utc = entry.get("midnight_utc") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("stamp"), datetime) or (midnight_utc is not None and not isinstance(midnight_utc, datetime)):
+            if log:
+                log("Warn: Octopus: Skipping unreadable entry for {} in the old URL cache".format(url))
+            continue
+        cache[url] = {"stamp": entry["stamp"], "midnight_utc": midnight_utc, "data": PackedUrlCacheRates.pack_copy(entry.get("data"))}
+    return cache
+
 
 # Night-rate window definitions: start time, end time, whether the window crosses midnight.
 # Keys: "eco7" (Economy 7), "go" (Octopus GO / generic day-night), "iog" (Intelligent GO TOU).
@@ -2165,17 +2344,31 @@ class OctopusAPI(ComponentBase):
         # New API doesn't distinguish available vs joined — treat all as joined
         # ... and doesn't report the Octopoints awarded, so rewardGivenInOctoPoints is left out rather than null: null says an award
         # is still to come, which this feed can never post
+        # ... and doesn't report the event type, which says whether a session is a Power Down (TURN_DOWN) or a Power Up (TURN_UP) and
+        # so which way Predbat prices it (#6470). The legacy feed lists the same events by code with their type, so it is looked up there;
+        # a code it doesn't list, or a failed lookup, leaves the type out and the session is priced as a Power Down, as before
+        event_types = await self.async_get_saving_event_types(account_id)
         result = {"events": [], "account": {"hasJoinedCampaign": len(saving_events) > 0, "joinedEvents": []}}  # No "available" events (no separate list in new API)
         for event in saving_events:
-            result["account"]["joinedEvents"].append(
-                {
-                    "eventId": event.get("code"),
-                    "startAt": event.get("startAt"),
-                    "endAt": event.get("endAt"),
-                }
-            )
+            joined_event = {
+                "eventId": event.get("code"),
+                "startAt": event.get("startAt"),
+                "endAt": event.get("endAt"),
+            }
+            if event_types.get(event.get("code")):
+                joined_event["eventType"] = event_types[event.get("code")]
+            result["account"]["joinedEvents"].append(joined_event)
 
         return result
+
+    async def async_get_saving_event_types(self, account_id):
+        """
+        The event type (eventType: TURN_DOWN, TURN_UP or WEEKEND_HAPPY_HOUR) of each saving session event, keyed by event code,
+        from the legacy savingSessions query; empty when the query fails or lists no events.
+        """
+        response_data = await self.async_graphql_query(octoplus_saving_session_query.format(account_id=account_id), "get-saving-session-types", ignore_errors=True, use_backend=True)
+        events = ((response_data or {}).get("savingSessions") or {}).get("events") or []
+        return {event.get("code"): event.get("eventType") for event in events if isinstance(event, dict) and event.get("code") and event.get("eventType")}
 
     async def _async_get_product_rate_link_types(self, product_code, tariff_code):
         """
@@ -2627,7 +2820,13 @@ class OctopusAPI(ComponentBase):
 
         request_context = response.request_info.headers[integration_context_header] if integration_context_header in response.request_info.headers else "Unknown"
 
-        text = await response.text()
+        try:
+            text = await response.text()
+        except UnicodeDecodeError as error:
+            # A body that does not decode in the charset it declares (a proxy cutting a multi-byte character short) is a failed read like
+            # unreadable JSON, rather than a ValueError that escapes the caller's connection-error handler and fails the whole run
+            self.log(f"Warn: OctopusAPI: Failed to decode response - {url} ({request_context}) - status {response.status}: {error}")
+            return None
 
         if response.status >= 400:
             if response.status >= 500:
@@ -2759,7 +2958,7 @@ class OctopusAPI(ComponentBase):
                 # Handled here rather than in async_read_response so it is logged as the edge
                 # block it is - the generic "Unauthenticated request" line reads like a bad
                 # API key and sends anyone diagnosing this down the wrong path.
-                if token_response.status == 403 and is_edge_block_body(await token_response.text()):
+                if token_response.status == 403 and is_edge_block_body(await token_response.text(errors="replace")):
                     self.failures_total += 1
                     self.start_token_mint_backoff()
                     # The block says nothing about the token already held, so do not fail this
@@ -2793,8 +2992,14 @@ class OctopusAPI(ComponentBase):
                 else:
                     self.log("Warn: OctopusAPI: Failed to retrieve auth token")
                     return None
-        except TimeoutError:
-            self.log(f"Warn: OctopusAPI: Failed to connect. Timeout of {self.api.timeout} exceeded.")
+        except (TimeoutError, aiohttp.ClientError) as error:
+            # A timeout, no network, a DNS failure or a dropped connection: a failed mint the caller handles by keeping the
+            # data it has, rather than an exception that fails the whole run (and the component's start)
+            self.failures_total += 1
+            if isinstance(error, TimeoutError):
+                self.log(f"Warn: OctopusAPI: Failed to connect. Timeout of {self.api.timeout} exceeded.")
+            else:
+                self.log(f"Warn: OctopusAPI: Failed to connect to mint a token: {error}")
             return None
 
     async def async_graphql_query(self, query, request_context, returns_data=True, ignore_errors=False, _retry_count=0, use_backend=False):
@@ -2870,7 +3075,7 @@ class OctopusAPI(ComponentBase):
                     # Log the response in full first: the WAF return and the retry below both leave before the
                     # response logger further down. A second-attempt 401/403 is not logged here: its body is logged
                     # by async_read_response_retry below
-                    error_text = await response.text()
+                    error_text = await response.text(errors="replace")
                     log_response(response.status, error_text, always_full=True)
                     edge_block_token = None
                     if response.status == 403 and is_edge_block_body(error_text):
@@ -2959,10 +3164,15 @@ class OctopusAPI(ComponentBase):
                         if returns_data:
                             self.log(f"Warn: OctopusAPI: Failed to retrieve data from graphql query {request_context}")
                     return None
-        except TimeoutError:
+        except (TimeoutError, aiohttp.ClientError) as error:
+            # A timeout, no network, a DNS failure or a dropped connection: a failed query, so a poll keeps what the
+            # component already has (see async_update_intelligent_devices) instead of failing the whole run
             self.failures_total += 1
             log_request_beside_failure()
-            self.log(f"Warn: OctopusAPI: Failed to connect, timeout exceeded.")
+            if isinstance(error, TimeoutError):
+                self.log(f"Warn: OctopusAPI: Failed to connect, timeout exceeded.")
+            else:
+                self.log(f"Warn: OctopusAPI: Failed to connect for graphql query {request_context}: {error}")
             record_api_call("octopus", False, "connection_error")
 
         return None
@@ -3503,10 +3713,19 @@ class Octopus:
             return
         try:
             self.octopus_url_cache_loaded = True
-            data = run_async(storage.load("octopus_free", "url_cache"))
+            data = run_async(storage.load(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_NAME))
             if data:
-                self.octopus_url_cache = data
-                self.log("Octopus: Loaded URL cache from storage ({} entries)".format(len(data)))
+                self.octopus_url_cache = decode_octopus_url_cache(data, log=self.log, packed=True)
+                self.log("Octopus: Loaded URL cache from storage ({} entries)".format(len(self.octopus_url_cache)))
+                return
+            # No JSON cache: on the first start after upgrading, fall back once on the YAML file the old version wrote,
+            # so a failed first download still has rates. Saving it as JSON straight away means it is never read again.
+            legacy = run_async(storage.load(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_LEGACY_NAME))
+            if legacy:
+                self.octopus_url_cache = adopt_legacy_octopus_url_cache(legacy, log=self.log)
+                self.log("Octopus: Loaded URL cache from the previous version's YAML file ({} entries), saving it as JSON".format(len(self.octopus_url_cache)))
+                if self.octopus_url_cache:
+                    self._save_octopus_url_cache_to_storage()
         except Exception as e:
             self.log("Warn: Octopus: Failed to load URL cache from storage: {}".format(e))
 
@@ -3526,7 +3745,7 @@ class Octopus:
             self.log("Octopus: Pruned {} stale URL cache entries (older than 2 days)".format(len(stale)))
 
         try:
-            run_async(storage.save("octopus_free", "url_cache", self.octopus_url_cache, format="yaml", expiry=datetime.now(timezone.utc) + timedelta(hours=8)))
+            run_async(storage.save(OCTOPUS_URL_CACHE_MODULE, OCTOPUS_URL_CACHE_NAME, encode_octopus_url_cache(self.octopus_url_cache), format="json", expiry=datetime.now(timezone.utc) + timedelta(hours=8)))
         except Exception as e:
             self.log("Warn: Octopus: Failed to save URL cache to storage: {}".format(e))
 
@@ -3550,7 +3769,7 @@ class Octopus:
             # Cache is valid if: age < 30 minutes AND midnight_utc hasn't changed (to avoid stale data after midnight)
             if age.total_seconds() < (30 * 60) and cached_midnight == self.midnight_utc:
                 self.log("Octopus: Return cached octopus data for {} age {} minutes".format(url, dp1(age.total_seconds() / 60)))
-                return self.octopus_url_cache[url]["data"]
+                return PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
             elif cached_midnight != self.midnight_utc:
                 self.log("Octopus: Cached octopus data for {} is stale (midnight crossed), re-downloading".format(url))
 
@@ -3695,7 +3914,8 @@ class Octopus:
         if url in self.octopus_url_cache:
             stamp = self.octopus_url_cache[url]["stamp"]
             cached_midnight = self.octopus_url_cache[url].get("midnight_utc")
-            pdata = self.octopus_url_cache[url]["data"]
+            # Each read is a new dict the caller owns, so changing it cannot reach the cache
+            pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
             age = now - stamp
             # Cache is valid if: age < 30 minutes AND midnight_utc hasn't changed (to avoid stale rates after midnight)
             if age.total_seconds() < (30 * 60) and cached_midnight == self.midnight_utc:
@@ -3715,7 +3935,7 @@ class Octopus:
             self.log("Warn: Octopus: Unable to download Octopus data from URL {} (data empty)".format(url))
             self.record_status("Warn: Octopus: Unable to download Octopus data from cloud", debug=url, had_errors=True)
             if url in self.octopus_url_cache:
-                pdata = self.octopus_url_cache[url]["data"]
+                pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
                 return pdata
             else:
                 raise ValueError
@@ -3728,7 +3948,7 @@ class Octopus:
             self.log("Warn: Octopus: Downloaded data from URL {} has no current or future rates - the product may have been retired, check the URL in apps.yaml".format(url))
             self.record_status("Warn: Octopus: URL has no current rates, check apps.yaml", debug=url, had_errors=True)
             if url in self.octopus_url_cache:
-                pdata = self.octopus_url_cache[url]["data"]
+                pdata = PackedUrlCacheRates.unpack(self.octopus_url_cache[url]["data"])
                 return pdata
             else:
                 raise ValueError
@@ -3737,7 +3957,8 @@ class Octopus:
         self.octopus_url_cache[url] = {}
         self.octopus_url_cache[url]["stamp"] = now
         self.octopus_url_cache[url]["midnight_utc"] = self.midnight_utc
-        self.octopus_url_cache[url]["data"] = pdata
+        # Held packed (or as a copy), so the dict returned below is the caller's own
+        self.octopus_url_cache[url]["data"] = PackedUrlCacheRates.pack_copy(pdata)
         self._save_octopus_url_cache_to_storage()
         return pdata
 
@@ -3851,6 +4072,13 @@ class Octopus:
     def load_saving_slot(self, octopus_saving_slots, rate_dict, export=False, rate_replicate=None):
         """
         Load octopus saving session slot into rate_dict (in place)
+
+        A Power Down (TURN_DOWN, or a slot with no event type) pays for importing less, so the session
+        rate is added to both import and export: import costs more and export earns more. A Power Up
+        (TURN_UP) pays for importing more, so the rate is subtracted from both: import costs less, and
+        exporting gives up reward, so it earns less (#6470). The import price can go below zero when the
+        reward is bigger than the tariff. load_scaling_saving assumes the household cuts its usage, so it
+        only applies to a Power Down.
         """
         if rate_replicate is None:
             rate_replicate = {}
@@ -3862,6 +4090,9 @@ class Octopus:
             end = octopus_saving_slot["end"]
             rate = octopus_saving_slot["rate"]
             state = octopus_saving_slot["state"]
+            turn_up = octopus_saving_slot.get("event_type", None) == "TURN_UP"
+            if turn_up:
+                rate = -rate
 
             if start and end:
                 try:
@@ -3880,12 +4111,12 @@ class Octopus:
                 end_minutes = min(minutes_to_time(end, self.midnight_utc), self.forecast_minutes + self.minutes_now)
 
             if start_minutes < (self.forecast_minutes + self.minutes_now):
-                self.log("Octopus: Setting Octopus saving session in range {} - {} export {} rate {}".format(self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
+                self.log("Octopus: Setting Octopus {} session in range {} - {} export {} rate {}".format("Power Up" if turn_up else "saving", self.time_abs_str(start_minutes), self.time_abs_str(end_minutes), export, rate))
                 for minute in range(start_minutes, end_minutes):
                     if minute in rate_dict:
                         rate_dict[minute] += rate
                         rate_replicate[minute] = "saving"
-                        if not export:
+                        if not export and not turn_up:
                             self.load_scaling_dynamic[minute] = self.load_scaling_saving
 
     def decode_octopus_slot(self, car_n, slot, raw=False, boundaries_only=False):
@@ -3951,6 +4182,15 @@ class Octopus:
             kwh = 0
 
         return start_minutes, end_minutes, kwh, source, location
+
+    def dispatch_never_happened(self, dispatch_end, kwh):
+        """
+        Whether a dispatch is over and delivered nothing, so it is taken never to have happened and uses none of the daily
+        cap: a withdrawn planned slot Octopus has not dropped yet, or one that genuinely delivered nothing. One still to
+        come or running is kept even at zero kWh, as its kWh is usually synthesised. Shared by rate_add_io_slots() and
+        octopus_slot_segments() so the two cap counters drop the same dispatches (#6483).
+        """
+        return dispatch_end <= self.minutes_now and kwh <= 0
 
     def dispatch_billed_off_peak(self, car_n, source, location, start_minutes, end_minutes, held=False):
         """
@@ -4036,17 +4276,37 @@ class Octopus:
 
         An explicit apps.yaml octopus_slot_max always wins. Otherwise IOG-SMB tariffs, which
         Octopus enforces a 6-hour daily cap on, default to 12 slots; every other tariff
-        (including the older INTELLI-VAR) stays uncapped.
+        (including the older INTELLI-VAR) stays uncapped. The tariff code comes from
+        octopus_import_tariff_code().
         """
         if "octopus_slot_max" in self.args:
             return self.get_arg("octopus_slot_max", OCTOPUS_SLOT_MAX_DEFAULT)
 
+        if OctopusAPI.has_six_hour_cap(self.octopus_import_tariff_code()):
+            return OCTOPUS_SLOT_MAX_CAPPED
+        return OCTOPUS_SLOT_MAX_DEFAULT
+
+    def octopus_import_tariff_code(self):
+        """
+        The Octopus import tariff code, or None if it is not known.
+
+        Taken from the Octopus Direct component when there is one. Otherwise (rates from the Octopus
+        Energy integration, #6478) from the metric_octopus_import entity's tariff attribute, falling
+        back to tariff_code, the same attributes import_export_is_agile() reads in futurerate.py.
+        """
         components = getattr(self, "components", None)
         octopus_api = components.get_component("octopus") if components else None
         tariff_code = octopus_api.tariffs.get("import", {}).get("tariffCode") if octopus_api else None
-        if OctopusAPI.has_six_hour_cap(tariff_code):
-            return OCTOPUS_SLOT_MAX_CAPPED
-        return OCTOPUS_SLOT_MAX_DEFAULT
+        if tariff_code:
+            return tariff_code
+
+        import_entity = self.get_arg("metric_octopus_import", default=None, indirect=False)
+        if not is_entity_id(import_entity):
+            return None
+        tariff_code = self.get_state_wrapper(import_entity, attribute="tariff")
+        if not tariff_code:
+            tariff_code = self.get_state_wrapper(import_entity, attribute="tariff_code")
+        return tariff_code if isinstance(tariff_code, str) and tariff_code else None
 
     def get_octopus_cap_minutes(self):
         """
@@ -4600,6 +4860,12 @@ class Octopus:
         """
         Decode car_n's dispatches into slots cut clear of each other, sorted by start, as
         (start, end, kwh, source, location, dispatch_start, dispatch_end, held).
+
+        The part of a dispatch before midnight is kept too, with its share of the dispatch's energy: the plan starts at
+        midnight, but the midday-to-midday cap does not, so last night's dispatches use this morning's budget, as
+        rate_add_io_slots() counts them (#6483). It is never planned, as it is over. Like the rates, a dispatch that never
+        happened (dispatch_never_happened()) is left out, and nothing before midday yesterday is kept, as no earlier
+        minute can be in the current period.
         """
         slots_decoded = []
         # Decode the slots
@@ -4615,6 +4881,12 @@ class Octopus:
             dispatch_start, dispatch_end, _, _, _ = self.decode_octopus_slot(car_n, slot, raw=True, boundaries_only=True)
             held = slot.get("held", False)
             parts = []
+            if dispatch_start < 0:
+                # Decoded as rate_add_io_slots() decodes it, so the same dispatches are dropped as empty or as never having happened
+                raw_start, raw_end, raw_kwh, _, _ = self.decode_octopus_slot(car_n, slot, raw=True)
+                part_start, part_end = max(raw_start, -12 * 60), min(raw_end, 0)
+                if part_end > part_start and not self.dispatch_never_happened(raw_end, raw_kwh):
+                    parts.append((part_start, part_end, raw_kwh * (part_end - part_start) / (raw_end - raw_start)))
             if kwh == 0 and start_minutes <= self.minutes_now < end_minutes:
                 remaining_minutes = end_minutes - self.minutes_now
                 kwh = remaining_minutes * self.car_charging_rate[car_n] / 60.0
@@ -4957,7 +5229,7 @@ class Octopus:
                 # synthesised rather than genuinely zero, and an in-progress dispatch is still real.
                 # This runs ahead of the completed-dispatch exemption below on purpose: a zero-kWh past
                 # dispatch is treated as never having happened, so it is dropped whatever its location.
-                if dispatch_end <= self.minutes_now and kwh <= 0:
+                if self.dispatch_never_happened(dispatch_end, kwh):
                     continue
 
                 # Off-peak eligibility (source, location and the completed-dispatch exemption for
@@ -6112,6 +6384,8 @@ class Octopus:
                                 octopus_saving_slot["end"] = end
                                 octopus_saving_slot["rate"] = saving_rate
                                 octopus_saving_slot["state"] = state
+                                # Kept so load_saving_slot() can price a TURN_UP (Power Up) the opposite way to a TURN_DOWN (#6470)
+                                octopus_saving_slot["event_type"] = event.get("event_type", None)
                                 octopus_saving_slots.append(octopus_saving_slot)
                         except (ValueError, TypeError):
                             self.log("Warn: Bad start time for joined Octopus saving session: {}-{} at rate {} p/kWh state {}".format(start_time.strftime("%a %d/%m %H:%M"), end_time.strftime("%H:%M"), saving_rate, state))

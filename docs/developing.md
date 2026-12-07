@@ -34,7 +34,7 @@ The whole cycle for one change, from reopening your environment to a pushed bran
 | 5. Go to the test directory | `cd coverage`. The test scripts (`run_all`, `run_pre_commit`) set up the Python environment themselves, so the first run in a new Codespace takes longer while the packages install. You only need to activate it yourself (`source venv/bin/activate`) for `run_cov`, `run_profile`, or Python commands you run directly. See [setting up the Python environment](#setting-up-the-python-environment) |
 | 6. Make the change, and its unit test | Edit in VS Code. A new test must be imported and registered in `unit_test.py`. See [adding a unit test](#adding-a-unit-test) |
 | 7. Run the tests for your change | `./run_all -k keyword > /tmp/t.txt 2>&1`, then `tail -3 /tmp/t.txt` and `grep -n Traceback /tmp/t.txt`. See [running the tests](#running-the-tests) |
-| 8. Run the pre-commit checks and the quick tests | `./run_pre_commit > /tmp/pre.txt 2>&1`, then `tail -5 /tmp/pre.txt`. This takes a few minutes. See [running the checks locally](#running-the-checks-locally) |
+| 8. Run the pre-commit checks and the quick tests | `./run_pre_commit > /tmp/pre.txt 2>&1`, then `tail -5 /tmp/pre.txt`. This takes a few minutes. For a documentation-only change, `./run_pre_commit --checks-only` skips the tests. See [running the checks locally](#running-the-checks-locally) |
 | 9. Check what will be committed | `git status`, or the Source Control view. See [check what you are about to commit](#check-what-you-are-about-to-commit) |
 | 10. Commit | In the Source Control view, click `+` beside each file, type a message and click Commit. Or: `git add file1 file2`, then `git commit -m "message"` |
 | 11. Push the new branch (first time only) | Source Control view: `...` menu, then Branch, then Publish Branch..., and choose `origin`. Or in the terminal: `git push -u origin my-change-name`. Don't use the Sync Changes button for the first push |
@@ -640,7 +640,7 @@ A few pointers for finding your way around the Predbat repository.
 | File | What it does |
 | --- | --- |
 | `predbat.py` | The main `PredBat` class, built from several mixin classes (`Fetch`, `Plan`, `Execute`, `Output`, `UserInterface`, etc.). The main loop (`update_pred()`) runs every 5 minutes: fetch data, run the optimisation, execute the plan, publish results |
-| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`) |
+| `config.py` | `CONFIG_ITEMS` (every user configurable setting, published as Home Assistant entities) and `APPS_SCHEMA` (validation of `apps.yaml`). Every `APPS_SCHEMA` entry carries the `description` the web interface's `apps.yaml` editor shows, and the `apps_schema_descriptions` test fails for a key without one |
 | `fetch.py` | Gets rates, solar forecasts, historical load and inverter state |
 | `plan.py` | The optimisation engine - searches charge/discharge window scenarios |
 | `execute.py` | Sends the resulting commands to the inverter |
@@ -681,6 +681,8 @@ You don't need to copy any files anywhere, and you don't need a Home Assistant s
 The `./run_all`, `./run_pre_commit`, `./run_random`, `./run_random_profile` and `./run_shuffle` scripts set up the Python environment themselves. Each time they run, they run `source setup.csh`, which
 creates a virtual environment in `coverage/venv` if there isn't one, and installs the packages in `requirements.txt` into it.
 So the first run takes a little longer, and you don't need to do anything by hand before running them.
+The venv's `pip` is the one that came with your Python, so it is often not the latest release. `setup.csh` turns off pip's version check, so you don't get a
+"new release of pip is available" notice every time a script runs. You don't need to upgrade pip, but you can with `pip install --upgrade pip` once the environment is active.
 
 The environment is only active while one of these scripts runs - it isn't left switched on in your terminal.
 The other scripts (`run_cov`, `run_profile`, `standalone`, `standalone_ha` and the Python helper scripts) don't set it up, so activate it yourself first.
@@ -702,12 +704,13 @@ source venv/bin/activate
 
 | Command | What it does |
 | --- | --- |
-| `./run_all` | Runs all the tests |
+| `./run_all` | Runs all the tests, in up to 4 worker processes at once (see [running the tests in parallel](#running-the-tests-in-parallel)) |
 | `./run_all --quick` | Skips the slow tests. This is what the GitHub checks run, so it's the one to use before a PR |
+| `./run_all --quick --jobs 1` | The same, in one process, with every test's full output on screen |
 | `./run_all --list` | Lists all the test names, and which are marked slow |
-| `./run_all --test basic_rates` | Runs one test, by name |
+| `./run_all --test basic_rates` | Runs one test, by its name in `--list`. Its Python function name (e.g. `test_basic_rates`) also works, as does the name with `test_` in front |
 | `./run_all --test basic_rates --test units` | Runs several named tests |
-| `./run_all -k octopus_` | Runs every test whose name contains the keyword |
+| `./run_all -k octopus_` | Runs every test whose name, or Python function name, contains the keyword. A leading `test_` on the keyword is ignored, so `-k test_octopus_` finds the same tests |
 | `./run_all --shuffle` | Runs the tests in a random order (see [finding test order dependencies](#finding-test-order-dependencies)) |
 
 The tests take a while to run, so **always send the output to a file, then search the file afterwards**.
@@ -721,9 +724,48 @@ tail -3 /tmp/all_tests.txt
 grep -n "FAILED\|Traceback\|AssertionError" /tmp/all_tests.txt
 ```
 
+### Running the tests in parallel
+
+`./run_all` runs the whole suite (or `--quick`) in worker processes: as many as the machine has cores, up to 4, which
+is also what the GitHub checks run. When you pick tests with `--test` or `-k`, or run with `--shuffle`, it stays in one
+process, so you see each test's full output and a shuffled order repeats exactly. `--jobs N` sets the number of workers
+yourself (`--jobs 1` runs in one process); running `unit_test.py` directly runs in one process unless you pass `--jobs`.
+
+The tests wait in one queue, longest first, and each worker takes the next one as soon as it finishes the last, so the
+workers all finish at about the same time.
+
+- Each worker runs in a temporary directory of its own laid out like the repository. Tests write files with fixed names
+  into `coverage/` (such as `predbat_config.json`, which later tests read back), and workers sharing it would read or
+  delete each other's files.
+- Each worker gets the machine's cores divided by N as numpy's BLAS threads, so N workers don't start N times as many
+  threads as there are cores. Set `OPENBLAS_NUM_THREADS` (or `VECLIB_MAXIMUM_THREADS` on macOS) yourself to override it.
+- While it runs, only the runner's lines (each test starting, passing or failing) are shown, tagged with the worker and
+  led by the time so far and an estimate of the time left, such as
+  `0:12 ~0:31 left [2/4] **** car_cancel: PASSED in 6.10s ****`. The full output of each worker goes to a log file in the
+  temporary directory named at the start of the run.
+- The estimate starts from the run times in `apps/predbat/tests/test_timings.json` (a test not listed there counts as
+  the average), shared between the workers. As tests
+  finish it is scaled by how much faster or slower than those times they ran, so a slower machine, or one where the
+  workers compete for the cores, corrects it within the first few tests. It also adds the small cost each test has beyond
+  its own reported time (making it a fresh Predbat and fetching the next test).
+- A worker that fails a test stops there, as a serial run does, and the other workers finish the queue. At the end, the
+  failed worker's whole log is printed, its directory is kept with whatever its tests wrote (`predbat.log`,
+  `plan_orig.html` and so on), and the run ends with `**** ERROR: Some tests failed`.
+- Which tests a worker runs, and in what order, depends on how long each test takes, so it can differ between runs. A
+  failure that only happens after certain other tests is repeated by running the same tests in the same order in one
+  process: the failure output ends with the command for that, such as `./run_all --test random --test units --test car_cancel`.
+- The longest-first order comes from the run times in `apps/predbat/tests/test_timings.json`. A test not listed there
+  is handed out first, as it may be long and a long test started last would hold up the end of the run, so a new test
+  doesn't need adding. Refresh the file now and then with
+  `./run_all --quick --jobs 1 --timings-out ../apps/predbat/tests/test_timings.json` (a serial run, so the times aren't inflated by
+  the workers competing for the cores).
+- `--shuffle` with an explicit `--jobs N` hands the tests out in a random order instead. Which worker runs which test
+  still depends on timing, so such a run doesn't repeat exactly; hunt order dependencies with a serial `--shuffle` run.
+
 ### Reading the results
 
-- A successful run finishes with a line like `**** All tests passed (4 slow tests skipped, total time: 211.29s) ****`.
+- A successful run finishes with a line like `**** All tests passed (4 slow tests skipped, total time: 211.29s) ****`,
+  or with `--jobs`, `**** All tests passed in 4 workers (8 slow tests skipped, 75s) ****`.
 - A failing test that raises an exception will stop with a traceback (often an `AssertionError`, with a message saying what was expected),
   and the run does not end with the "All tests passed" line.
 - Tests can also fail by printing an `ERROR:` line and returning True but no traceback. The unit_test handler will print `**** <name>: FAILED in ...s` (or `**** ERROR: Test <name> FAILED with --test/-k`), followed by `**** ERROR: Some tests failed` at the end of the output.
@@ -733,7 +775,8 @@ grep -n "FAILED\|Traceback\|AssertionError" /tmp/all_tests.txt
   Search for `Traceback` and `AssertionError`, and check the last line instead.
 - To see which test a log line belongs to, look back for the nearest preceding line starting with `**** Running:`.
 - Predbat's own log for the run is written to `predbat.log` in the `coverage/` directory, and `./run_all` deletes the previous one first.
-  When a test fails, this file shows what Predbat was doing, in the same format as its normal log.
+  When a test fails, this file shows what Predbat was doing, in the same format as its normal log. With parallel workers,
+  each worker writes its own in its own directory, and a failed worker's is kept: its path is in the failure output.
 
 ### Adding a unit test
 
@@ -836,6 +879,26 @@ There are two modes:
 
 In simulated mode the replay also prints the RMS difference between its simulated SoC and the logged SoC, a single number for how faithfully it is tracking the real battery.
 
+#### What if the solar had come in differently
+
+`--replay_pv_outcome pv10|pv50|pv90` asks what the day would have cost had the solar matched one of the forecast's cases. It turns on `--replay_simulate`, then feeds the simulated battery the yaml's own PV10, PV50 or PV90 forecast in place of the PV the log recorded. Every re-plan still uses the forecasts the live system had at the time, so Predbat keeps re-planning every 5 minutes as it did live, but against solar that does not arrive as expected. `actual` keeps the logged PV, and `all` runs the four outcomes in turn and prints a table. Each outcome shows:
+
+- the grid import and export since the yaml, and what they cost at the tariff in force (not the planner's metric, which can add car and dispatch-risk terms);
+- the PV fed in;
+- the battery left at the end;
+- the cost after crediting that battery at the value the planner gives it (`metric_battery_value_scaling` times `battery_value_rate`), so outcomes that end with different SoCs can be compared.
+
+That value is what the energy would cost to replace at the cheapest coming rate, so it is only a fair credit at the end of the day. A replay stopped mid-afternoon, before an expensive evening that battery would have covered, undervalues it. An outcome that exported more earlier can then look cheaper than it really is. Replay past the evening peak, ideally to the next cheap charge, where the log reaches that far. Otherwise price the end SoC at the evening import rate yourself.
+
+```bash
+cd coverage
+./run_all --debug_file <predbat_debug.yaml> --replay_log <predbat.log> --replay_until 16:00 --replay_pv_outcome all --override pv_metric90_weight=0.5
+```
+
+Combine it with `--override` to judge a setting across days rather than on one, for example a clipping-prone system's `pv_metric90_weight` on a dull day as well as a bright one. With `all`, `--replay_json` and `--replay_chart` write one file per outcome, named with the outcome (`replay_pv10.json`). The forecasts do not follow the outcome: a PV10 run is a day when the forecast was wrong all day, the worst case, since on a real dull day the forecast would usually come down during the morning.
+
+The replay prints a note when an outcome cannot be what it says. That happens when the yaml has no forecast for the case, or when the replay runs past the forecast's end, so no PV is fed from there on. It also happens when there is no separate PV90: the forecast source has no p90, or the dump predates it. PV90 then falls back to PV50, as live does. Under a PV outcome the SoC and plans are meant to differ from the log, so the SoC RMS line is replaced by a line saying so.
+
 The replay carries on across midnight, so a yaml from late evening can be replayed through the whole of the next day. At midnight it moves everything held as minutes from midnight (rates, forecasts, plan windows) back a day, and the start-of-day re-plan happens as it does live. Rates the live system fetched after the yaml was written, such as the next day-ahead prices, are not in the yaml. The replay takes them from the log's `Replay input: rates changed` lines; a log without those lines plans on rates that run out early. `--replay_until HH:MM` stops at the first such time after the yaml.
 
 Where the replay matches the log it can be used for what-if experiments; where it does not, the first run that diverges shows what the log carries that the yaml did not. The log should come from a similar Predbat version; a version change part way through is marked, and the plans after it are counted separately.
@@ -857,9 +920,44 @@ dummy_inverter:
   soc_initial: 50           # %
   pv_peak: 4.0              # kW, clear-sky curve used when there is no PV forecast
   load: 0.4                 # kW, or a list of 24 hourly values
+  totals:                   # kWh the lifetime sensors start from (default 0)
+    load: 0
+    pv: 0
+    import: 0
+    export: 0
 ```
 
-Every setting is optional. The model steps once a minute: the battery charges and discharges within its rate and losses, PV and battery share the inverter limit with PV first, export is capped at the export limit, and PV with nowhere to go is clipped (published as `sensor.predbat_dummy_clipped_power` and `_clipped_lifetime`). Predbat's charge and export windows are obeyed, a zero-rate window freezes the battery, and outside a window it runs self-consumption. PV comes from Predbat's forecast when one is configured. The simulation state is not saved, so a restart starts again from `soc_initial`.
+Every setting is optional. `totals` lets the `_lifetime` sensors continue an existing history instead of starting from zero, which the memory benchmark uses so its recorded load and PV history meet the simulated counters without a jump. The model steps once a minute: the battery charges and discharges within its rate and losses, PV and battery share the inverter limit with PV first, export is capped at the export limit, and PV with nowhere to go is clipped (published as `sensor.predbat_dummy_clipped_power` and `_clipped_lifetime`). Predbat's charge and export windows are obeyed, a zero-rate window freezes the battery, and outside a window it runs self-consumption. PV comes from Predbat's forecast when one is configured. The simulation state is not saved, so a restart starts again from `soc_initial`.
+
+### Memory benchmark
+
+`coverage/memory_benchmark <tree> <out dir>` measures how much memory Predbat from `<tree>` uses. It runs Predbat standalone in a Linux container with no network: the database is the only data source, the dummy inverter replaces the real one, and the forecast and Octopus components are served from seeded caches. The wall clock is frozen, and the run makes 6 plan cycles. It writes `result.json` with the steady and peak RSS and a digest of the plans, which must not change when memory use does, and `modules.txt`, the modules loaded after the last cycle grouped by top-level package with their compiled size, so you can see which libraries a run pulls in. The `predbat-memory` board (`boards/predbat-memory/`) uses it to find savings.
+
+Its input is a local fixture, built from a live Predbat add-on config directory and never committed:
+
+```bash
+python3 coverage/memory_benchmark_tools/export_fixture.py --live <add-on config dir> --out coverage/memory_benchmark_data
+coverage/memory_benchmark . /tmp/memory-run
+```
+
+To see where the memory goes, add `--tracemalloc` (`coverage/memory_benchmark --tracemalloc . /tmp/memory-run`). It also writes `tracemalloc.txt`, the largest live allocations after the last cycle by line and by file. Tracing slows the run and adds to its RSS, so its figures are not comparable: its `result.json` says `"tracemalloc": true`.
+
+See `boards/predbat-memory/README.md` for what the fixture holds, how identifiers are scrubbed, and the measured baseline. The tools' tests run with `python3 -m unittest discover -s coverage/memory_benchmark_tools`, and in pre-commit.
+
+### LoadML training benchmark
+
+`coverage/load_ml_benchmark <tree> <out dir>` times one LoadML initial training of Predbat from `<tree>` and measures its memory. It runs in the same offline Linux container as the memory benchmark, with BLAS pinned to 4 threads and the clock frozen. The run stops once the training tick completes. It writes `result.json`, holding the training's wall and CPU time, its peak RSS and the RSS after it, `val_mae`, and a digest of the 48-hour forecast. It also writes `forecast.json`, that forecast to 2 dp. The `predbat-load-ml` board (`boards/predbat-load-ml/`) uses it to make training faster and lighter. A change counts there only if its forecast matches main's to 2 dp.
+
+Its fixture also includes LoadML's saved history, so build it with `--load-ml`:
+
+```bash
+python3 coverage/memory_benchmark_tools/export_fixture.py --load-ml --days 28 --live <add-on config dir> --out coverage/load_ml_benchmark_data
+coverage/load_ml_benchmark . /tmp/load-ml-run
+```
+
+Add `--profile` to also write `profile.txt`, the top functions by cumulative and by own time over the LoadML ticks. Profiling slows the run, so its `result.json` says `"profiled": true` and its times are not comparable.
+
+Only one run of this benchmark goes at a time on a machine: a run holds `/tmp/predbat-load-ml-benchmark.lock` from building the image to the end of the run. A second run waits for the first, says that it is waiting, and records the wait as `queued_seconds` in its result, so two runs never share the CPU. The board's rules run the test suite under the same lock. The memory benchmark does not take it. See `boards/predbat-load-ml/README.md` for the fixture's contents and the measured baseline.
 
 ### Random scenario benchmarking
 
@@ -888,8 +986,8 @@ Everything here is run from the `coverage/` directory. Scripts that don't set up
 | Script | What it does |
 | --- | --- |
 | `run_all` | Sets up the Python environment, removes any old `predbat.log` (the log file that Predbat writes as it runs), then runs `../apps/predbat/unit_test.py`, passing on any options you give it. See [running the tests](#running-the-tests) |
-| `run_pre_commit` | Sets up the environment, runs the pre-commit checks on all files, then the quick tests. See [running the checks locally](#running-the-checks-locally) |
-| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves |
+| `run_pre_commit` | Sets up the environment, runs the pre-commit checks on all files, then the quick tests. `--checks-only` runs just the checks. See [running the checks locally](#running-the-checks-locally) |
+| `run_cov` \* | Runs `unit_test.py` under coverage analysis (passing on options such as `--quick`), then writes an HTML report to `htmlcov/`, leaving out the tests themselves. Don't pass it `--jobs`: the workers are processes of their own, so coverage doesn't see the tests they run |
 | `run_shuffle` | Sets up the environment, then runs `../tools/shuffle_fuzz.py` with your options. See [finding test order dependencies](#finding-test-order-dependencies) |
 | `setup.csh` | Creates the virtual environment in `coverage/venv` and installs `../requirements.txt` into it. Run by the scripts above, or by hand |
 | `setup.cfg` | Settings for the coverage analysis (it leaves out the installed packages in `site-packages`) |
@@ -1015,9 +1113,18 @@ tail -5 /tmp/pre_commit.txt
 ```
 
 As with the tests, send the output to a file as it is long and the run takes a few minutes.
-The script doesn't take any options: anything you type after its name, such as `--files`, is ignored and it still runs everything.
-If you only want to run the checks (for example after a small documentation change), or to run them on named files or on just the files you have staged,
-use the `pre-commit` tool directly, as described below.
+
+For a documentation-only change, such as rewording a page after a review comment, running the whole test suite again adds nothing and takes 10 minutes or more.
+`--checks-only` runs the pre-commit checks on every file and skips the tests:
+
+```bash
+cd coverage
+./run_pre_commit --checks-only > /tmp/pre_commit.txt 2>&1
+tail -5 /tmp/pre_commit.txt
+```
+
+Use the full `./run_pre_commit` for any change to code, tests or templates. Any other option is rejected with an error rather than ignored.
+To run the checks on named files or on just the files you have staged, use the `pre-commit` tool directly, as described below.
 Inside the virtual environment, `python3 -m pre_commit` does the same job as the `pre-commit` command.
 
 If you are using a Codespaces environment, you'll already have `pre-commit`
