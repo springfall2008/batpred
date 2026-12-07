@@ -645,6 +645,9 @@ def create_predbat():
     my_predbat.auto_config()
     # inverter_type no longer defaults to GE, so name it once for every test that never set one
     my_predbat.args["inverter_type"] = ["GE"]
+    # fetch_inverter_data() skips the run when a configured SoC has no number, so give the fixture one
+    my_predbat.args["soc_kw"] = "sensor.fixture_soc_kw"
+    my_predbat.ha_interface.dummy_items["sensor.fixture_soc_kw"] = 0.0
     my_predbat.load_user_config()
     my_predbat.fetch_config_options()
     my_predbat.forecast_minutes = 24 * 60
