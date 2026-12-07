@@ -86,10 +86,14 @@ def test_classic_plugin_page_bootstraps_ingress_aware_api_helper_without_base_ta
     assert 'href="?page=2"' in response.text
 
 
-def test_web_root_from_request_handles_ingress_and_direct_access():
+def test_web_root_from_request_handles_ingress_forwarded_prefix_and_direct_access():
     web = make_web()
     request = type("Request", (), {"headers": {"X-Ingress-Path": "/api/hassio_ingress/token"}})()
     assert web.web_root_from_request(request) == "/api/hassio_ingress/token/"
+    request.headers = {"X-Forwarded-Prefix": "/proxy/predbat"}
+    assert web.web_root_from_request(request) == "/proxy/predbat/"
+    request.headers = {"X-Ingress-Path": "/../outside"}
+    assert web.web_root_from_request(request) == "/"
     request.headers = {}
     assert web.web_root_from_request(request) == "/"
 
