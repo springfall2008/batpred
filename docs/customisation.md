@@ -741,6 +741,10 @@ days when the half-hour forecast fits underneath it. Turning **switch.predbat_me
 
 With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
 
+**predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
+is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.
+It works from the forecast alone, so it does not change when the plan does, and needs no debug setting.
+
 ### Making room is a trade-off
 
 Making room in the battery before a bright spell means exporting, or not charging, earlier in the day. That room is refilled by the clipped solar only if the clipping is as large as forecast,
@@ -751,6 +755,9 @@ and the cloud model's figure is an estimate. Whether making room pays depends on
 - **A dull day.** If the solar does not come, the room you made is not refilled at all.
 - **Export rates later in the day.** If your export rate is higher in the late afternoon or evening, being full for that window can be worth more than the solar clipped at midday. Predbat values these
   when it prices each plan, so some clipping in the plan can be the right answer.
+
+The `refill` attributes of **predbat.clip_exposure** show the first of these for today: how much spare solar each scenario has after the clipping window, over how many hours,
+and the best export rate after it. Comparing the PV10 figures with the PV50 ones shows how much room is likely to be refilled if the day turns out duller than expected.
 
 ### Using load instead of battery room
 
