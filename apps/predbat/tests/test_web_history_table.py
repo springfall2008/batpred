@@ -326,7 +326,7 @@ def run_web_history_table_tests(my_predbat):
     # -------------------------------------------------------------------------
     print("Test: get_history_with_now() stamps the current state at the real time and keeps its attributes")
     web = WebInterface(my_predbat, web_port=5053)
-    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False: [[record(utc(10, 0), "on", {"soc": 50})]]
+    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: [[record(utc(10, 0), "on", {"soc": 50})]]
     web.get_state_wrapper = lambda entity_id=None, attribute=None, raw=False: {"state": "off", "attributes": {"soc": 70}} if raw else ("off" if attribute is None else 70)
     history = asyncio.run(web.get_history_with_now("sensor.x", 1))
     latest = history[0][-1]
@@ -336,7 +336,7 @@ def run_web_history_table_tests(my_predbat):
     elif abs((datetime.strptime(latest["last_updated"], "%Y-%m-%dT%H:%M:%S%z") - web.now_utc_exact).total_seconds()) > 60:
         print(f"  ERROR: expected the appended record stamped at the real time, got {latest['last_updated']}")
         failed += 1
-    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False: []
+    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: []
     history = asyncio.run(web.get_history_with_now("sensor.x", 1, attribute="soc"))
     if not history or len(history[0]) != 2 or history[0][0].get("attributes", {}).get("soc") != 70:
         print(f"  ERROR: with no history an attribute should be seeded at the start of the window, got {history}")

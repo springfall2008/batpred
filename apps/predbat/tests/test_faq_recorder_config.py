@@ -31,9 +31,10 @@ FAQ_PATH = os.path.join(REPO_ROOT, "docs", "faq.md")
 PREFIX = "predbat"
 
 # Entities reached through a local variable rather than written inline at the history call, so the
-# source scan below can't see them - the ML load model builds these two from self.prefix before
-# handing them to minute_data_import_export()
-INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX)]
+# source scan below can't see them - the ML load model builds the rates two from self.prefix before
+# handing them to minute_data_import_export(), the load-gap fallback builds load_energy_h0 into a local
+# (fetch.py), and supplier billing reads cost_today_import through history_minute_data(".cost_today_import")
+INDIRECT_HISTORY_ENTITIES = ["{}.{}".format(PREFIX, name) for name in ("rates", "rates_export", "load_energy_h0", "cost_today_import")]
 
 # First argument of a history call, i.e. the entity being asked for. Both readers count:
 # get_history_with_now_attrs() wraps get_history_wrapper() but is written as its own call, so

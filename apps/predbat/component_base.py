@@ -807,8 +807,8 @@ class ComponentBase(ABC):
         """
         return self.base.fatal_error
 
-    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True):
-        return self.base.get_history_wrapper(entity_id, days=days, required=required, tracked=tracked)
+    def get_history_wrapper(self, entity_id, days=30, required=True, tracked=True, recorder_check=True):
+        return self.base.get_history_wrapper(entity_id, days=days, required=required, tracked=tracked, recorder_check=recorder_check)
 
     def get_state_wrapper(self, entity_id=None, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
         return self.base.get_state_wrapper(entity_id, default=default, attribute=attribute, refresh=refresh, required_unit=required_unit, raw=raw)
