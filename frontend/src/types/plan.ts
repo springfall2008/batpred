@@ -100,6 +100,8 @@ export type PlanData = {
   baseline: Plan | null
   overrides: PlanOverrides
   overrides_hash: string
+  history_days?: string[]
+  history_day_events?: Record<string, string[]>
 }
 
 export type ManualRateOverride = {

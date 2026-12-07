@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import PlanSummary from '../components/PlanSummary'
 import PlanTable from '../components/PlanTable'
@@ -17,6 +17,8 @@ type PlanPageProps = {
   batteryStale: boolean
   socBoundaries: { low: number; medium: number }
   yesterday: Plan | null
+  historyDays: string[]
+  historyDayEvents: Record<string, string[]>
   baseline: Plan | null
   overrides: PlanOverrides
   debugEnabled: boolean
@@ -42,13 +44,34 @@ export default function PlanPage({
   batteryStale,
   socBoundaries,
   yesterday,
+  historyDays,
+  historyDayEvents,
   baseline,
   overrides,
   debugEnabled,
   onOverrideSubmitted
 }: PlanPageProps) {
   const [view, setView] = useState<PlanView>('plan')
-  const selectedPlan = selectPlanView(view, plan, yesterday, baseline)
+  const [historyDay, setHistoryDay] = useState('yesterday')
+  const [olderPlan, setOlderPlan] = useState<{ day: string; plan: Plan } | null>(null)
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'error' | null>(null)
+  const [retry, setRetry] = useState(0)
+
+  useEffect(() => {
+    if (view !== 'yesterday' || historyDay === 'yesterday') return
+    const controller = new AbortController()
+    fetch(`../api/plan_history?date=${encodeURIComponent(historyDay)}`, { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error('History unavailable')
+        return response.json() as Promise<Plan>
+      })
+      .then((data) => { if (!controller.signal.aborted) { setOlderPlan({ day: historyDay, plan: data }); setHistoryStatus(null) } })
+      .catch(() => { if (!controller.signal.aborted) setHistoryStatus('error') })
+    return () => controller.abort()
+  }, [view, historyDay, retry])
+
+  const selectedPlan = view === 'yesterday' && historyDay !== 'yesterday'
+    ? olderPlan?.day === historyDay ? olderPlan.plan : null : selectPlanView(view, plan, yesterday, baseline)
   const historical = view !== 'plan'
   const showPlanDebug = shouldShowPlanDebug(view, plan, debugEnabled)
 
@@ -75,14 +98,36 @@ export default function PlanPage({
             className={view === value ? 'is-active' : ''}
             aria-pressed={view === value}
             key={value}
-            onClick={() => setView(value)}
+            onClick={() => {
+              setView(value)
+              if (value === 'yesterday' && historyDay !== 'yesterday' && view !== value) setHistoryStatus('loading')
+            }}
           >
             {label}
           </button>
         ))}
       </div>
 
-      {selectedPlan ? (
+      {view === 'yesterday' && historyDays.length > 0 && (
+        <div className="plan-history-picker" role="group" aria-label="History day">
+          {[...historyDays].sort().map((day) => (
+            <button key={day} type="button" className={historyDay === day ? 'is-active' : ''} aria-pressed={historyDay === day}
+              onClick={() => { if (day !== historyDay) { setHistoryDay(day); setHistoryStatus('loading') } }}>
+              {new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}
+              {historyDayEvents[day]?.length > 0 && <span className="plan-history-event" title={`${historyDayEvents[day].join(', ')} on this day: the bill may not show it the way Predbat priced it`} aria-label={`Events: ${historyDayEvents[day].join(', ')}`}> ●</span>}
+            </button>
+          ))}
+          <button type="button" className={historyDay === 'yesterday' ? 'is-active' : ''} aria-pressed={historyDay === 'yesterday'}
+            onClick={() => { setHistoryDay('yesterday'); setHistoryStatus(null) }}>Yesterday + today</button>
+        </div>
+      )}
+
+      {view === 'yesterday' && historyDay !== 'yesterday' && historyStatus ? (
+        <section className="plan-view-empty" role="status">
+          <p>{historyStatus === 'loading' ? 'Loading history…' : 'Unable to load this day’s history. Select another day or try again.'}</p>
+          {historyStatus === 'error' && <button type="button" onClick={() => { setHistoryStatus('loading'); setRetry((value) => value + 1) }}>Try again</button>}
+        </section>
+      ) : selectedPlan ? (
         <>
           <PlanVisual plan={selectedPlan} socBoundaries={socBoundaries} />
 

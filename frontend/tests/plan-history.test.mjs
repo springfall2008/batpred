@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+const source = fs.readFileSync(new URL('../src/pages/PlanPage.tsx', import.meta.url), 'utf8')
+const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText
+
+function render(states, fetch) {
+  let index = 0
+  const updates = []
+  let effect
+  const module = { exports: {} }
+  const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback) { effect = callback } }
+  vm.runInNewContext(compiled, { module, exports: module.exports, fetch, AbortController, encodeURIComponent, require(name) {
+    if (name === 'react') return react
+    if (name === 'react/jsx-runtime') return require(name)
+    if (name.endsWith('.css')) return {}
+    if (name === '../utils/plan') return { selectPlanView: (view, plan, yesterday, baseline) => view === 'plan' ? plan : view === 'yesterday' ? yesterday : baseline, shouldShowPlanDebug: () => false }
+    return { __esModule: true, default: () => null }
+  } })
+  const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {} })
+  return { tree, effect, updates }
+}
+
+function find(node, predicate) {
+  if (!node || typeof node !== 'object') return null
+  if (predicate(node)) return node
+  const children = node.props?.children
+  for (const child of Array.isArray(children) ? children.flat(Infinity) : [children]) {
+    const result = find(child, predicate)
+    if (result) return result
+  }
+  return null
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test('history picker shows dated buttons and events, with yesterday selected', () => {
+  const { tree } = render(['yesterday'], () => { throw new Error('unexpected fetch') })
+  const picker = find(tree, (node) => node.props?.['aria-label'] === 'History day')
+  const buttons = picker.props.children.flat()
+  assert.equal(buttons.length, 3)
+  assert.equal(buttons[0].props.children[0], new Date('2026-12-03T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
+  assert.match(buttons[1].props.children[1].props.title, /Free electricity/)
+  assert.equal(buttons[2].props.children, 'Yesterday + today')
+  assert.equal(buttons[2].props['aria-pressed'], true)
+})
+
+test('selecting a history day loads its plan and handles failures', async () => {
+  const plan = { rows: [], id: 'older' }
+  let requested
+  const page = render(['yesterday', '2026-12-05'], async (url) => { requested = url; return { ok: true, json: async () => plan } })
+  page.effect()
+  await settle()
+  assert.equal(requested, '../api/plan_history?date=2026-12-05')
+  assert.equal(page.updates[2].day, '2026-12-05')
+  assert.equal(page.updates[2].plan, plan)
+  assert.equal(page.updates[3], null)
+  const failed = render(['yesterday', '2026-12-03'], async () => ({ ok: false }))
+  failed.effect()
+  await settle()
+  assert.equal(failed.updates[3], 'error')
+})
+
+test('aborted history requests cannot replace a newer selection', async () => {
+  let resolve
+  const page = render(['yesterday', '2026-12-03'], () => new Promise((done) => { resolve = done }))
+  const cancel = page.effect()
+  cancel()
+  resolve({ ok: true, json: async () => ({ rows: [] }) })
+  await settle()
+  assert.equal(page.updates[2], undefined)
+  assert.equal(page.updates[3], undefined)
+})
