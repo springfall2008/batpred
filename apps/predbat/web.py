@@ -808,15 +808,11 @@ class WebInterface(ComponentBase):
 
     def web_auth_required(self, request):
         """Return True if this request must carry the web login: any write, or a read of a settings/advanced page."""
-        # Plugin API endpoints are also exposed below /ui/api/ for relative URLs
-        # used by fragments rendered inside the React interface. Apply the same
-        # protection rules as the canonical /api/ route.
-        path = request.path[3:] if request.path.startswith("/ui/api/") else request.path
-        if path in WEB_AUTH_EXEMPT_PATHS:
+        if request.path in WEB_AUTH_EXEMPT_PATHS:
             return False
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             return True
-        return path.startswith(WEB_AUTH_PROTECTED_PREFIXES)
+        return request.path.startswith(WEB_AUTH_PROTECTED_PREFIXES)
 
     def web_auth_valid(self, request):
         """Check the request's HTTP Basic credentials against web_username and web_password in constant time."""
@@ -856,13 +852,7 @@ class WebInterface(ComponentBase):
         self.log(f"Registered endpoint: {method.upper()} {path}")
 
     def register_plugin_endpoint_routes(self, app):
-        """Register plugin endpoints, including /ui/api aliases for React plugin pages.
-
-        The modern UI is hosted at /ui/plugin. Plugin fragments use relative API
-        URLs such as ./api/example, which the browser resolves below /ui/. Keep
-        the canonical /api route and expose an equivalent /ui/api route so the
-        same plugin works in both interfaces.
-        """
+        """Register each plugin endpoint once at its canonical route."""
         for endpoint in self.registered_endpoints:
             path = endpoint["path"]
             method = endpoint["method"]
@@ -874,14 +864,6 @@ class WebInterface(ComponentBase):
                 app.router.add_post(path, handler)
             else:
                 continue
-
-            if path == "/api" or path.startswith("/api/"):
-                ui_path = "/ui" + path
-                if method == "GET":
-                    app.router.add_get(ui_path, handler)
-                elif method == "POST":
-                    app.router.add_post(ui_path, handler)
-                self.log(f"Added React UI API alias: {method} {ui_path}")
 
             self.log(f"Added registered endpoint: {method} {path}")
 
@@ -935,20 +917,27 @@ class WebInterface(ComponentBase):
 
         return fragment, None
 
+    def web_root_from_request(self, request):
+        """Return the browser-visible Predbat root, including a Home Assistant ingress prefix."""
+        ingress_path = request.headers.get("X-Ingress-Path", "").strip()
+        if ingress_path and ingress_path.startswith("/") and not ingress_path.startswith("//"):
+            return ingress_path.rstrip("/") + "/"
+        return "/"
+
     async def html_plugin_page(self, request, page):
-        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        """Render a plugin fragment with an ingress-aware API helper in the classic shell."""
         fragment, error = await self.plugin_page_fragment(request, page)
         if error is not None:
             return error
 
-        # Plugin pages live below /plugin/, but the dashboard's existing API and asset
-        # URLs are relative to the web root (for example ./api/tariff_savings). Without
-        # a base URL the browser resolves those as /plugin/api/..., which has no route.
-        # Walk back to the web root while preserving any ingress prefix in the request URL.
-        page_depth = len(page["path"].strip("/").split("/")) - 1
-        base_href = "../" * page_depth
-        header = self.get_header(page["title"])
-        header = header.replace("<head>", '<head><base href="{}">'.format(base_href), 1)
+        web_root = self.web_root_from_request(request)
+        header = self.get_header(page["title"], web_root=web_root)
+        bootstrap = (
+            "<script>window.predbat={base:"
+            + json.dumps(web_root)
+            + ",api:function(route){return this.base+'api/'+String(route).replace(/^\\/+/, '');}};</script>"
+        )
+        header = header.replace("</head>", bootstrap + "</head>", 1)
 
         return web.Response(
             text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
@@ -2355,14 +2344,19 @@ class WebInterface(ComponentBase):
         results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
         return results
 
-    def get_header(self, title, refresh=0, codemirror=False):
+    def get_header(self, title, refresh=0, codemirror=False, web_root=None):
         calculating = self.get_arg("active", False)
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(
+        header = web_helper.get_header_html(
             title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values())
         )
+        if web_root:
+            # Re-anchor shared navigation and image assets without changing page-local
+            # query strings or fragment links.
+            header = re.sub(r'((?:href|src)=["\\'])\\./', lambda match: match.group(1) + web_root, header)
+        return header
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
