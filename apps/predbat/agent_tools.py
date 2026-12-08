@@ -21,6 +21,7 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
+from const import MANUAL_TIME_MAX_MINUTES
 from utils import (
     PackedRates,
     SECRET_MASK,
@@ -802,7 +803,6 @@ class PredbatTools:
         self.base = base
         self.prefix = base.prefix
         self.log = log_func or print
-        self.plan_interval_minutes = base.plan_interval_minutes
 
     async def execute(self, name, arguments):
         """Run one tool by name and return its result dict.
@@ -883,6 +883,13 @@ class PredbatTools:
         except Exception as e:
             return {"success": False, "error": f"Error retrieving entities data: {str(e)}", "data": None}
 
+    def _manual_slot_stored(self, config_item, override_time):
+        """
+        Whether a manual override select currently holds the slot starting at override_time, decoded by manual_times() itself
+        """
+        midnight_utc, _ = self.base.manual_time_origin()
+        return int((override_time - midnight_utc).total_seconds() / 60) in self.base.manual_times(config_item, update=False)
+
     async def _execute_set_plan_override(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """
         Execute a plan override request
@@ -897,17 +904,25 @@ class PredbatTools:
             action = action.lower()
             action = action.replace(" ", "_")
 
+            # Parse and window the time exactly as manual_times() will when it stores it - same clock, slot length and
+            # origin, measured from the start of the current slot - so a slot it would drop is refused here instead of reported as applied
             now_utc = self.base.now_utc
-            override_time = get_override_time_from_string(now_utc, time_str, self.plan_interval_minutes)
+            plan_interval = self.base.get_arg("plan_interval_minutes", 30)
+            override_time = get_override_time_from_string(now_utc, time_str, plan_interval)
             if not override_time:
                 return {"success": False, "error": "Invalid time format. Use 'Day HH:MM' format e.g. Sat 14:30", "data": None}
 
-            minutes_from_now = (override_time - now_utc).total_seconds() / 60
-            if minutes_from_now >= 17 * 60:
-                return {"success": False, "error": "Override time must be within 17 hours from now.", "data": None}
+            midnight_utc, minutes_now = self.base.manual_time_origin()
+            minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
+            minutes_from_slot = int((override_time - midnight_utc).total_seconds() / 60) - minutes_now_slot
+            if minutes_from_slot < 0:
+                return {"success": False, "error": "Override time is in the past; use a slot from the current one onwards.", "data": None}
+            if minutes_from_slot >= MANUAL_TIME_MAX_MINUTES:
+                return {"success": False, "error": "Override time must be within {} hours of the start of the current slot.".format(MANUAL_TIME_MAX_MINUTES // 60), "data": None}
 
-            selection_option = "{}".format(override_time.strftime("%H:%M:%S"))
-            clear_option = "[{}]".format(override_time.strftime("%H:%M:%S"))
+            # Same "Ddd HH:MM" form as the select options and the web plan override, which manual_times() can parse (#6600)
+            selection_option = "{}".format(override_time.strftime("%a %H:%M"))
+            clear_option = "[{}]".format(override_time.strftime("%a %H:%M"))
             if action == "clear":
                 await self.base.async_manual_select("manual_demand", selection_option)
                 await self.base.async_manual_select("manual_demand", clear_option)
@@ -924,6 +939,15 @@ class PredbatTools:
                     await self.base.async_manual_select("manual_freeze_export", selection_option)
                 else:
                     return {"success": False, "error": "Unknown action {}".format(action), "data": None}
+
+            # The window check can still race the clock moving into the next slot before manual_times() stores the
+            # selection, so report success only once the selects show the slot added (or, for clear, removed)
+            if action == "clear":
+                stored = not any(self._manual_slot_stored(item, override_time) for item in ("manual_demand", "manual_charge", "manual_export", "manual_freeze_charge", "manual_freeze_export"))
+            else:
+                stored = self._manual_slot_stored("manual_" + action, override_time)
+            if not stored:
+                return {"success": False, "error": "Plan override {} at {} was not applied as requested (the slot may have just passed); check the manual override selects before trying again.".format(action, selection_option), "data": None}
 
             return {"success": True, "error": None, "data": {"action": action, "time": override_time.isoformat()}, "timestamp": datetime.now().isoformat(), "description": f"Plan override applied: {action} at {override_time.isoformat()}"}
         except Exception as e:
