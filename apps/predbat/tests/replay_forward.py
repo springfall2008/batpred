@@ -790,6 +790,19 @@ def apply_run(my_predbat, prev, run):
         set_export_window(my_predbat, prev.get("force"), my_predbat.minutes_now, prev.get("next_limit"))
 
 
+def rebuild_io_confirmed_credit(my_predbat):
+    """Rebuild the Octopus Intelligent "bird in hand" credit for this run, as fetch does every live cycle.
+
+    io_confirmed_credit_update() reads the dispatch check's decision for each car (dynamic_load_car_effective), the
+    car slots and the dispatch minutes (io_adjusted), all of which the run has just restored from the log. Without
+    this the replay kept the yaml's credit for every run, so a plan that depends on it could not be reproduced and a
+    change to it could not be tried (#6158). A log from before the decision was logged keeps the yaml's decision, so
+    its credit is only as good as that. Run every run, re-plan or not, so the state it keeps between runs (whether a
+    run is in force, and the one-off tie-break when one starts) advances as it did live.
+    """
+    my_predbat.io_confirmed_credit_update()
+
+
 def model_car_charging_now(my_predbat):
     """Model a car charging now outside its plan, as dynamic_load() does every live cycle.
 
@@ -981,6 +994,7 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
         if run.get("octopus_slots") is not None and not my_predbat.replay_rates_logged:
             my_predbat.octopus_slots = run["octopus_slots"]
             rebuild_io_rates(my_predbat)
+        rebuild_io_confirmed_credit(my_predbat)
         model_car_charging_now(my_predbat)
         # Live rebuilds the load forecast every run, re-plan or not, so the instance holds what live held at each run
         refresh_load_forecast(my_predbat, run)

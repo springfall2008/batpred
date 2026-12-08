@@ -398,12 +398,13 @@ def test_cars_logged_on_change(my_predbat):
     my_predbat.car_charging_battery_size = [77.0]
     my_predbat.car_charging_slots = [[{"start": 1290, "end": 1350, "kwh": 7.658, "average": 7.62, "cost": 58.35, "soc": 40.16, "octopus": True}]]
     my_predbat.car_energy_reported_load = False
+    my_predbat.dynamic_load_car_effective = {0: True}
     lines = capture(my_predbat, my_predbat.log_replay_cars)
     if len(lines) != 1 or not lines[0].startswith("Replay input: cars changed {"):
         print("ERROR: expected one cars line, got {}".format(lines))
         return 1
     cars = ast.literal_eval(lines[0].split("cars changed ", 1)[1])
-    if cars["car_charging_slots"] != my_predbat.car_charging_slots or cars["car_charging_limit_model"] != [9999.0] or cars["car_charging_planned"] != [True]:
+    if cars["car_charging_slots"] != my_predbat.car_charging_slots or cars["car_charging_limit_model"] != [9999.0] or cars["car_charging_planned"] != [True] or cars.get("dynamic_load_car_effective") != {0: True}:
         print("ERROR: cars line does not read back: {}".format(cars))
         return 1
     if capture(my_predbat, my_predbat.log_replay_cars):

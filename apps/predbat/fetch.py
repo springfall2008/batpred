@@ -99,6 +99,9 @@ REPLAY_CAR_FIELDS = (
     "car_charging_battery_size",
     "car_charging_slots",
     "car_energy_reported_load",
+    # The dispatch check's decision for each car this cycle. It is built from car_charging_now readings over several
+    # cycles, which a replay cannot rebuild, and io_confirmed_credit_update() needs it to find a confirmed dispatch
+    "dynamic_load_car_effective",
 )
 # The inverter's programmed state as fetched each cycle, which the plan and prediction start from
 REPLAY_INVERTER_FIELDS = (
