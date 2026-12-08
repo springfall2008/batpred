@@ -575,7 +575,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.power_flow_updated_at = None
         self.car_charging_power = 0
         self.car_charging_power_configured = False
-        self.car_charging_power_negative_warned = False
+        self.car_charging_power_negative_warned = set()
         self.io_adjusted = {}
         # Bird-in-hand credit for a confirmed dispatch run and whether one is in force (io_confirmed_credit_update)
         self.io_confirmed_credit = {}

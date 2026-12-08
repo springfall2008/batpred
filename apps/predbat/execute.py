@@ -2142,22 +2142,23 @@ class Execute:
             # grows by it. Clamp each charger at zero here, so all of them agree and a wrongly-signed
             # charger cannot cancel out another one, and warn so the sensor gets fixed. Discharging
             # a car into the house (V2H) is not modelled; it would need its own setting.
+            # Warned once per sensor rather than every cycle. A wrongly-signed sensor still reads 0
+            # whenever the car is idle, so only a genuine positive charging reading re-arms it -
+            # proof the sensor has been fixed - and a fixed sensor that later breaks is reported again.
             if value <= -CAR_CHARGING_POWER_NEGATIVE_W:
-                negative_sensors.append("{} ({} W)".format(sensor, dp0(value)))
+                if sensor not in self.car_charging_power_negative_warned:
+                    negative_sensors.append("{} ({} W)".format(sensor, dp0(value)))
+                    self.car_charging_power_negative_warned.add(sensor)
+            elif value >= CAR_CHARGING_POWER_NEGATIVE_W:
+                self.car_charging_power_negative_warned.discard(sensor)
             car_charging_power += max(0.0, value)
 
-        # Warn once per incident rather than every cycle; re-armed once every charger reads at or
-        # above zero again, so a sensor that has been fixed and later breaks is reported again.
         if negative_sensors:
-            if not self.car_charging_power_negative_warned:
-                self.log(
-                    "Warn: car_charging_power reads negative for {}. Predbat expects the charger power to be positive while the car is charging, so the negative reading is treated as zero; point car_charging_power at a sensor (or a template) that reads positive while charging".format(
-                        ", ".join(negative_sensors)
-                    )
+            self.log(
+                "Warn: car_charging_power reads negative for {}. Predbat expects the charger power to be positive while the car is charging, so the negative reading is treated as zero; point car_charging_power at a sensor (or a template) that reads positive while charging".format(
+                    ", ".join(negative_sensors)
                 )
-                self.car_charging_power_negative_warned = True
-        else:
-            self.car_charging_power_negative_warned = False
+            )
 
         # Published together, after every sensor has been read, so the web server - which runs in
         # its own thread and reads the pair independently - can never see a car declared but its
