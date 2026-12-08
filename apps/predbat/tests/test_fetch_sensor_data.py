@@ -40,6 +40,7 @@ RATE_SOURCE_ARGS = (
     "metric_stromligning_export_tomorrow",
     "rates_import",
     "rates_export",
+    "metric_octopus_gas",
     "rates_gas",
     "carbon_intensity",
     # URL sources the fixture's default args carry: popped so no run reaches the network
@@ -108,10 +109,13 @@ def _run_fetch(my_predbat, args=None, save=False, logs=None, statuses=None, patc
     the sources the test configures. history maps entity ids to record lists for the get_history_wrapper patch;
     entities not listed have no history. patches replaces instance attributes for the run (method stubs included)
     and watch names instance attributes captured after the last run, before the restore. Everything is restored
-    by the finally block, so the instance is left exactly as it was found.
+    by the finally block, so the instance is left exactly as it was found. The __dict__ restore is shallow:
+    nested objects a seeded run mutates in place (e.g. days_previous) are not restored; ha_interface.dummy_items
+    now is, from an explicit snapshot, so a raise mid-run cannot leak seeded entities into later sub-tests.
     """
     saved_state = dict(my_predbat.__dict__)
     saved_args = dict(my_predbat.args)
+    saved_items = dict(my_predbat.ha_interface.dummy_items)
     watched = {}
     replans = []
     history = history or {}
@@ -141,6 +145,8 @@ def _run_fetch(my_predbat, args=None, save=False, logs=None, statuses=None, patc
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
+        my_predbat.ha_interface.dummy_items.clear()
+        my_predbat.ha_interface.dummy_items.update(saved_items)
         for name in [name for name in my_predbat.__dict__ if name not in saved_state]:
             delattr(my_predbat, name)
         my_predbat.__dict__.update(saved_state)
