@@ -298,8 +298,9 @@ SIGENERGY_KEEP_USER_SETTINGS = ("export_limit", "battery_min_soc")
 # inverter_type values (lowercased) of a slot written by hand for a Sigenergy system: the Modbus template's SIG, or SIGCLOUD
 SIGENERGY_INVERTER_TYPES = ("sig", "sigcloud")
 
-# Inverter args automatic_config() binds to the component's control entities. With sigenergy_automatic
-# off, the component sends commands only if at least one of these names one of them (GH#4894).
+# Inverter args bound to the component's control entities - by the discovery coordinator from each record's entities
+# with sigenergy_automatic on. With it off, the component sends commands only if at least one of these names one of
+# them (GH#4894).
 SIGENERGY_CONTROL_ARGS = (
     "charge_start_time",
     "charge_end_time",
@@ -2849,9 +2850,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     # -----------------------------------------------------------------------
 
     def _discovery_entities(self, system_id):
-        """Every setting automatic_config() binds for one system, as discovery entity descriptors.
+        """Every setting the record binds for one system, as discovery entity descriptors - what the previous automatic configuration bound.
 
-        Entity ids use _system_slug() and the same format strings automatic_config() uses, so the two
+        Entity ids use _system_slug() and the same format strings _legacy_bindings() uses, so the two
         cannot drift; tests/test_sigenergy.py checks they agree both ways. reserve is read-only: SIGCLOUD
         has no reserve control, and the component overwrites the entity from the discharge cut-off.
         inverter_time carries the ISO format the sensor really publishes. pv_today is this system's own
@@ -3167,8 +3168,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             for index, slot in sorted(slots.items()):
                 expected = slot_value(value, index)
                 actual = slot_value(live, slot)
-                if setting in SIGENERGY_KEEP_USER_SETTINGS + ("inverter_limit_charge", "inverter_limit_discharge") and single is not None and not isinstance(single, (list, tuple)):
-                    # Bound with overwrite=False, the previous configuration kept a single apps.yaml value whole, for every system
+                if setting in ("inverter_limit_charge", "inverter_limit_discharge") and single is not None and not isinstance(single, (list, tuple)):
+                    # Reported tuning bound with overwrite=False: the previous configuration kept a single apps.yaml value whole,
+                    # for every system, where the coordinator gives it to system 0 only (a kept setting's single value is every slot's)
                     expected = single
                 if setting in user_wins:
                     user = self._user_value(setting, slot)
@@ -3332,8 +3334,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
         The plan only reaches the component through its own control entities: Predbat writes a
         window to switch.predbat_sigenergy_<slug>_export_enable and friends, and the component
-        turns what it receives into a command. automatic_config() binds them, so with automatic
-        on they are bound by construction. With automatic off they are bound only if apps.yaml
+        turns what it receives into a command. With automatic on the discovery coordinator binds
+        them from each record, so they are bound by construction. With automatic off they are bound only if apps.yaml
         names them; when it doesn't, the plan's writes land elsewhere, the controls sit at their
         defaults, and apply_controls() would send self-consumption every minute, overriding
         whatever else is driving the plant (GH#4894).
