@@ -3206,7 +3206,9 @@ chart.render();
                     "temperature_unit": weather_temperature_unit or "",
                 }
 
-            pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
+            pv_forecast_today = _optional_float(self.get_state_wrapper(entity_id="sensor." + self.prefix + "_pv_today", default=None, required_unit="kWh"))
+            if pv_forecast_today is None:
+                pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
             car_status_values = self.get_arg("car_charging_status", default=[])
             if not car_status_values:
