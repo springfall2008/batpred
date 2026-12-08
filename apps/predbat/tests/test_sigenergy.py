@@ -274,7 +274,7 @@ class MockSigenergyAPI(SigenergyAPI):
         self.set_args = {}
         self.args = {}
         # The parts of PredBat that ComponentBase.set_arg_auto() reads: the apps.yaml snapshot and its one-time warning set
-        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set(), component_clock=InstantClock())
+        self.base = SimpleNamespace(args_from_apps_yaml={}, apps_yaml_override_warned=set(), component_clock=InstantClock(), components=None)
 
         # Now call the SigenergyAPI initialize directly
         self.initialize(
@@ -623,7 +623,7 @@ def test_sigenergy_automatic_config_charge_discharge_limits(my_predbat):
     api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert api.set_args.get("inverter_limit_charge") == ["sensor.predbat_sigenergy_sig001_battery_charge_rate_max"], api.set_args.get("inverter_limit_charge")
     assert api.set_args.get("inverter_limit_discharge") == ["sensor.predbat_sigenergy_sig001_battery_discharge_rate_max"], api.set_args.get("inverter_limit_discharge")
@@ -634,7 +634,7 @@ def test_sigenergy_automatic_config_charge_discharge_limits(my_predbat):
     api.base.args_from_apps_yaml = {"inverter_limit_discharge": 5000}
     api.args["inverter_limit_discharge"] = 5000
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "inverter_limit_discharge" not in api.set_args, "apps.yaml inverter_limit_discharge kept, got {}".format(api.set_args.get("inverter_limit_discharge"))
     assert api.args["inverter_limit_discharge"] == 5000
@@ -813,7 +813,7 @@ def test_sigenergy_automatic_config(my_predbat):
 
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "num_inverters" in api.set_args, "num_inverters set"
     assert api.set_args["num_inverters"] == 2, "num_inverters == 2"
@@ -847,7 +847,7 @@ def test_sigenergy_automatic_config_keeps_user_export_limit(my_predbat):
     api.base.args_from_apps_yaml = {"export_limit": 3680}
     api.args["export_limit"] = 3680
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "export_limit" not in api.set_args, "automatic_config must not set export_limit over the user's own, got {}".format(api.set_args.get("export_limit"))
     assert api.args["export_limit"] == 3680, "The user's 3680 W export_limit is kept, got {}".format(api.args["export_limit"])
@@ -1078,7 +1078,7 @@ def test_sigenergy_automatic_config_battery_min_soc(my_predbat):
     api.automatic = True
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert api.set_args.get("battery_min_soc") == [
         "sensor.predbat_sigenergy_sig001_battery_reserve_min",
@@ -1097,7 +1097,7 @@ def test_sigenergy_automatic_config_keeps_user_battery_min_soc(my_predbat):
     api.base.args_from_apps_yaml = {"battery_min_soc": 5}
     api.args["battery_min_soc"] = 5
 
-    run_async(api.automatic_config())
+    _apply_legacy(api)
 
     assert "battery_min_soc" not in api.set_args, "automatic_config must not set battery_min_soc over the user's own, got {}".format(api.set_args.get("battery_min_soc"))
     assert api.args["battery_min_soc"] == 5, "The user's 5% battery_min_soc is kept, got {}".format(api.args["battery_min_soc"])
@@ -1141,11 +1141,12 @@ def test_sigenergy_automatic_config_maps_ac_charger_energy(my_predbat):
     api.systems = {"SIG001": {"systemName": "Home"}, "SIG002": {"systemName": "Office"}}
     api.history_totals = {"SIG001": {"TO_LOAD": 987.6}, "SIG002": {"TO_LOAD": 3899.57, "TO_EVAC": 1291.47}}
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_sig002_ac_ev_charge_lifetime"], "car_charging_energy should name SIG002's charger only, got {}".format(api.set_args.get("car_charging_energy"))
     # load_today is unchanged: the same load_lifetime sensors, which now carry the charger themselves
-    assert api.set_args.get("load_today") == ["sensor.predbat_sigenergy_sig001_load_lifetime", "sensor.predbat_sigenergy_sig002_load_lifetime"], api.set_args.get("load_today")
+    assert api._legacy_bindings().get("load_today") == ["sensor.predbat_sigenergy_sig001_load_lifetime", "sensor.predbat_sigenergy_sig002_load_lifetime"], api._legacy_bindings().get("load_today")
 
     return failed
 
@@ -1158,6 +1159,7 @@ def test_sigenergy_automatic_config_no_ac_charger(my_predbat):
     api.systems = {"SIG001": {"systemName": "Home"}}
     api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0}}
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert "car_charging_energy" not in api.set_args, "car_charging_energy must not be set without an AC charger, got {}".format(api.set_args.get("car_charging_energy"))
@@ -1175,6 +1177,7 @@ def test_sigenergy_automatic_config_keeps_user_car_charging_energy(my_predbat):
     api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
     api.args["car_charging_energy"] = "sensor.my_charger_energy"
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert "car_charging_energy" not in api.set_args, "automatic_config must not set car_charging_energy over the user's own, got {}".format(api.set_args.get("car_charging_energy"))
@@ -1199,6 +1202,7 @@ def test_sigenergy_automatic_config_zero_ac_charger(my_predbat):
     api.systems = {"SIG001": {"systemName": "Home"}}
     api.history_totals = {"SIG001": {"TO_LOAD": 987.6, "TO_EVDC": 0.0, "TO_EVAC": 0.0}}
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert "car_charging_energy" not in api.set_args, "a zero TO_EVAC must not bind car_charging_energy, got {}".format(api.set_args.get("car_charging_energy"))
@@ -1211,6 +1215,7 @@ def test_sigenergy_automatic_config_zero_ac_charger(my_predbat):
     api.base.args_from_apps_yaml = {"car_charging_energy": "sensor.my_charger_energy"}
     api.args["car_charging_energy"] = "sensor.my_charger_energy"
 
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
 
     assert api.args["car_charging_energy"] == "sensor.my_charger_energy", api.args["car_charging_energy"]
@@ -1245,7 +1250,9 @@ def test_sigenergy_run_binds_ac_charger_after_history_refresh(my_predbat):
 
     # First run: the restored cache predates TO_EVAC, so nothing is bound
     api.history_totals = {sid: {"TO_LOAD": 3899.57}}
+    _sig_opt_in_only(api)
     run_async(api.automatic_config())
+    api.automatic_config_done = True  # as run() records it
     assert "car_charging_energy" not in api.set_args, api.set_args.get("car_charging_energy")
 
     async def _fetch_history(system_id):
@@ -6269,15 +6276,15 @@ def test_sigenergy_record_rebuilds_its_inverter_def_row(my_predbat):
 
 
 def test_sigenergy_record_agrees_with_automatic_config(my_predbat):
-    """Each system's record binds exactly what automatic_config() binds at its index, for one and for two systems."""
+    """Each system's record binds exactly what the previous automatic configuration (_legacy_bindings()) bound at its index, for one and for two systems."""
     import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
-    from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+    from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 
     for systems in (1, 2):
         api = _discovery_sigenergy(systems)
         records = validated_inverters(api.build_discovery())
         assert len(records) == systems
-        captured = capture_automatic_config(api)
+        captured = api._legacy_bindings()
         for index, record in enumerate(records):
             assert_record_agrees(record, captured, index=index)
             assert_record_binds_nothing_extra(record, captured, index=index)
@@ -6299,6 +6306,315 @@ def test_sigenergy_round_trip_keeps_system_id(my_predbat):
     entity = catalogue["inverters"][0]["entities"]["soc_kw"]["entity_id"]
     assert entity == "sensor.predbat_sigenergy_{}_battery_soc".format(sid[-12:].lower()), entity
     assert not [line for line in logs if line.startswith("Warn")], logs
+    return False
+
+
+# Automatic configuration through the discovery coordinator (batch B)
+
+
+def _sig_third_party(api, sid):
+    """The third-party PV lifetime sensor of one system."""
+    return "sensor.predbat_sigenergy_{}_third_party_pv_lifetime".format(api._system_slug(sid))
+
+
+def _sig_opt_in_only(api, answer=True):
+    """Replace api's coordinator calls (not its setters) with recorders: (opt-in keyword dicts, refresh count list)."""
+    opt_ins, refreshes = [], []
+
+    def allow(**kwargs):
+        """Record one opt-in and answer as the coordinator would."""
+        opt_ins.append(kwargs)
+        return answer
+
+    api.allow_automatic_config = allow
+    api.refresh_discovery = lambda: refreshes.append(1)
+    return opt_ins, refreshes
+
+
+def _apply_legacy(api):
+    """Write api._legacy_bindings() as the previous automatic_config() did: set_arg_auto, overwrite=False where it used that; return the bindings."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
+    bindings = api._legacy_bindings()
+    for setting, value in bindings.items():
+        api.set_arg_auto(setting, value, overwrite=setting not in SIGENERGY_KEEP_USER_SETTINGS + ("inverter_limit_charge", "inverter_limit_discharge"))
+    return bindings
+
+
+def _sigenergy_site(systems=1, apps_yaml=None, ev=False, automatic=True):
+    """_discovery_sigenergy(systems) on a MockBase with a real Coordinator (CoordinatorHarness), opted in as run() would: (base, api, harness).
+
+    apps_yaml is the snapshot and the starting args; ev gives every system an AC charger with recorded energy.
+    """
+    import copy
+
+    from mock_base import CoordinatorHarness, MockBase as SharedMockBase
+
+    base = SharedMockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    base.apps_yaml_override_warned = set()
+    base.component_clock = InstantClock()
+    api = _discovery_sigenergy(systems)
+    if ev:
+        for sid in api.systems:
+            api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    api.automatic = automatic
+    api.base = base
+    api.component_name = "sigenergy"
+    harness.register("sigenergy", api)
+    if automatic:
+        assert run_async(api.automatic_config()) is True
+    return base, api, harness
+
+
+def _sig_site_lines(api, harness):
+    """Every line the site logged: the coordinator's and the component's."""
+    return list(harness.log_lines) + list(api.log_messages)
+
+
+def _assert_sig_matches_legacy(base, api, offset=0, skip=()):
+    """Every key the previous automatic configuration bound has the same value in args, Sigenergy's slots from offset (skip: settings the user's value replaced)."""
+    from bindings import SUMMED_SETTINGS, slot_value
+    from tests.test_discovery_automatic import _summed_ids
+
+    legacy = api._legacy_bindings()
+    assert legacy, "the previous automatic configuration bound nothing"
+    systems = legacy["num_inverters"]
+    for setting, value in legacy.items():
+        if setting in skip:
+            continue
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
+        elif setting == "num_inverters":
+            assert live == value + offset, (setting, live, value)
+        elif setting == "inverter_type":
+            assert list(live)[offset:] == value, (setting, live, value)
+        else:
+            assert [slot_value(live, offset + index) for index in range(systems)] == value, (setting, live, value)
+
+
+def test_sigenergy_record_has_third_party_pv_extra(my_predbat):
+    """Each record counts its own system's third-party PV lifetime in pv_today, through extra_entities."""
+    import predbat  # noqa: F401 - imported before tests.discovery_contract, which imports config (circular-import guard)
+    from tests.discovery_contract import validated_inverters
+
+    api = _discovery_sigenergy(2)
+    report = api.build_discovery()
+    for record, sid in zip(report["inverters"], api.systems):
+        assert record["extra_entities"] == {"pv_today": [{"entity_id": _sig_third_party(api, sid), "access": "r", "unit": "kWh"}]}, record.get("extra_entities")
+    for record, sid in zip(validated_inverters(report), api.systems):
+        assert [descriptor["entity_id"] for descriptor in record["extra_entities"]["pv_today"]] == [_sig_third_party(api, sid)], record.get("extra_entities")
+    return False
+
+
+def test_sigenergy_legacy_bindings(my_predbat):
+    """_legacy_bindings() is the previous automatic configuration, pure: native PV lifetimes then the third-party ones."""
+    api = _discovery_sigenergy(2)
+    legacy = api._legacy_bindings()
+    slugs = [api._system_slug(sid) for sid in api.systems]
+    assert legacy["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and legacy["num_inverters"] == 2, legacy
+    assert legacy["pv_today"] == ["sensor.predbat_sigenergy_{}_pv_lifetime".format(slug) for slug in slugs] + [_sig_third_party(api, sid) for sid in api.systems], legacy["pv_today"]
+    assert legacy["export_limit"] == ["sensor.predbat_sigenergy_{}_export_limit".format(slug) for slug in slugs], legacy["export_limit"]
+    assert "car_charging_energy" not in legacy, "the car stays with the integration"
+    assert api.set_args == {}, "pure: nothing written"
+    assert MockSigenergyAPI()._legacy_bindings() == {}, "nothing with no system"
+    return False
+
+
+def test_sigenergy_legacy_bindings_write_no_none(my_predbat):
+    """Drift guard: the previous configuration never wrote None, so Sigenergy needs no reset_settings."""
+    for systems in (1, 2):
+        legacy = _discovery_sigenergy(systems)._legacy_bindings()
+        assert legacy
+        for setting, value in legacy.items():
+            assert value is not None and None not in (value if isinstance(value, list) else [value]), (setting, value)
+    return False
+
+
+def test_sigenergy_automatic_config_opts_in(my_predbat):
+    """automatic_config() opts in keeping the user's export_limit and battery_min_soc, files the report, then binds only the car energy."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
+    assert SIGENERGY_KEEP_USER_SETTINGS == ("export_limit", "battery_min_soc")
+    api = _discovery_sigenergy()
+    sid = next(iter(api.systems))
+    api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    opt_ins, refreshes = _sig_opt_in_only(api)
+    assert run_async(api.automatic_config()) is True
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], opt_ins
+    assert refreshes == [1], refreshes
+    assert set(api.set_args) == {"car_charging_energy"}, api.set_args
+    return False
+
+
+def test_sigenergy_no_coordinator_warns_once(my_predbat):
+    """With no coordinator automatic_config() returns False, warns once and binds nothing, not even the car energy."""
+    api = _discovery_sigenergy()
+    sid = next(iter(api.systems))
+    api.history_totals[sid] = {"TO_LOAD": 100.0, "TO_EVAC": 50.0}
+    assert run_async(api.automatic_config()) is False
+    assert run_async(api.automatic_config()) is False
+    warned = [line for line in api.log_messages if line == "Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"]
+    assert len(warned) == 1, api.log_messages
+    assert api.set_args == {}, api.set_args
+    return False
+
+
+def test_sigenergy_run_asks_until_opted_in(my_predbat):
+    """run() asks every cycle until automatic_config() answers True, and never after - not only on the first run."""
+    sid = "SIG001"
+    api = MockSigenergyAPI()
+    api.automatic = True
+    api.systems = {sid: {"systemName": "Home", "deviceList": []}}
+    api.current_mode = {sid: SIGENERGY_MODE_VPP}
+    api.system_id_filter = {sid}
+    task = MagicMock()
+    task.done = MagicMock(return_value=False)
+    api._mqtt_task = task
+    api._manage_vpp_registration = AsyncMock(return_value=True)
+    api.fetch_inverter_realtime = AsyncMock(return_value=True)
+    api.fetch_energy_flow = AsyncMock(return_value=True)
+    api.fetch_daily_summary = AsyncMock(return_value=True)
+    api.fetch_history_totals = AsyncMock(return_value=False)
+    api.publish_system_entities = AsyncMock()
+    api.apply_controls = AsyncMock()
+    answers = [False, True]
+    calls = []
+
+    async def fake_automatic_config():
+        """Record the call and answer False, then True."""
+        calls.append(1)
+        return answers.pop(0) if answers else True
+
+    api.automatic_config = fake_automatic_config
+    for seconds in (300, 600, 900):
+        run_async(api.run(seconds=seconds, first=False))
+    assert len(calls) == 2, calls
+    assert api.automatic_config_done is True
+    return False
+
+
+def test_sigenergy_automatic_off_writes_nothing(my_predbat):
+    """With automatic off nothing opts in and nothing is written, but the report is still filed."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml, automatic=False)
+    assert run_async(api.automatic_config()) is False
+    api.refresh_discovery()
+    assert base.args["inverter_type"] == ["GE"] and base.args["num_inverters"] == 1, base.args
+    assert "soc_kw" not in base.args, base.args
+    assert next(iter(api.systems)) in str(harness.coordinator.catalogue()), "the report is filed"
+    return False
+
+
+def test_accept_sigenergy_two_systems(my_predbat):
+    """Through the real Coordinator: args equal the previous configuration for two systems (pv_today by what it counts, in any order) and the checker is quiet."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _sigenergy_site(systems=2)
+    lines = _sig_site_lines(api, harness)
+    _assert_sig_matches_legacy(base, api)
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    assert "SigenergyAPI: discovery configuration matches the previous automatic configuration" in lines, lines
+    return False
+
+
+def test_accept_sigenergy_apps_yaml_holds_old_config(my_predbat):
+    """An apps.yaml holding the previous configuration names the system slug, never a serial: its SIGCLOUD slot is kept beside the discovered one, with the hand-slot Warn (spec decision A)."""
+    old = _discovery_sigenergy()._legacy_bindings()
+    base, api, harness = _sigenergy_site(apps_yaml=old)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["SIGCLOUD", "SIGCLOUD"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIGCLOUD")]) == 1, lines
+    return False
+
+
+def test_accept_sigenergy_user_values_win(my_predbat):
+    """export_limit and battery_min_soc from apps.yaml are kept, each with one Info line and no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"export_limit": [3000], "battery_min_soc": [8]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    for setting, value in apps_yaml.items():
+        assert base.args[setting][0] == value[0], (setting, base.args.get(setting))
+        assert len([line for line in lines if line.startswith("Info: SigenergyAPI: {}[0] keeps your apps.yaml value".format(setting))]) == 1, (setting, lines)
+    _assert_sig_matches_legacy(base, api, skip=tuple(apps_yaml))
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    return False
+
+
+def test_accept_sigenergy_manual_slot_kept(my_predbat):
+    """A hand-written GivTCP slot stays slot 0 and Sigenergy takes slot 1, with no Warn."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["GE", "SIGCLOUD"] and base.args["num_inverters"] == 2, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_sig_matches_legacy(base, api, offset=1)
+    assert not _checker_warnings(lines, "SigenergyAPI"), _checker_warnings(lines, "SigenergyAPI")
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
+def test_accept_sigenergy_leftover_sig_slot_warns(my_predbat):
+    """A slot left over from the Sigenergy Modbus template (inverter_type SIG) is kept, with one Warn naming it."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["SIG"], "charge_rate": ["number.sigen_charge_rate"]}
+    base, api, harness = _sigenergy_site(apps_yaml=apps_yaml)
+    lines = _sig_site_lines(api, harness)
+    assert base.args["inverter_type"] == ["SIG", "SIGCLOUD"], base.args.get("inverter_type")
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: inverter slot 0 is configured by hand as SIG")]) == 1, lines
+    return False
+
+
+def test_accept_sigenergy_scalar_tuning_is_slot_zero_only(my_predbat):
+    """A single apps.yaml inverter_limit_charge is system 0's only (the coordinator's rule for reported tuning): the checker warns for system 1 rather than claiming it was kept."""
+    base, api, harness = _sigenergy_site(systems=2, apps_yaml={"inverter_limit_charge": 3000})
+    lines = _sig_site_lines(api, harness)
+    second = list(api.systems)[1]
+    assert base.args["inverter_limit_charge"] == [3000, "sensor.predbat_sigenergy_{}_battery_charge_rate_max".format(api._system_slug(second))], base.args.get("inverter_limit_charge")
+    assert not [line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: discovery set inverter_limit_charge[1]")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[0] keeps your apps.yaml value 3000")]) == 1, lines
+    return False
+
+
+def test_accept_sigenergy_car_energy_still_bound(my_predbat):
+    """The integration still binds car_charging_energy to the AC charger once it has opted in."""
+    base, api, harness = _sigenergy_site(ev=True)
+    sid = next(iter(api.systems))
+    assert api.set_args.get("car_charging_energy") == ["sensor.predbat_sigenergy_{}_ac_ev_charge_lifetime".format(api._system_slug(sid))], api.set_args.get("car_charging_energy")
+    return False
+
+
+def test_sigenergy_checker_warns_on_difference(my_predbat):
+    """A setting changed after configuring is one Warn naming it at the slot."""
+    from tests.test_discovery_automatic import _checker_warnings
+
+    base, api, harness = _sigenergy_site()
+    base.args["reserve"][0] = "number.someone_else"
+    warnings = api.check_automatic_config([])
+    assert len(warnings) == 1 and "reserve[0]" in warnings[0], warnings
+    assert len(_checker_warnings(api.log_messages, "SigenergyAPI")) == 1, api.log_messages
+    return False
+
+
+def test_sigenergy_checker_never_raises(my_predbat):
+    """A checker failure is one Info line and no warnings."""
+    base, api, harness = _sigenergy_site()
+
+    def broken():
+        """Fail as a bug in the legacy bindings would."""
+        raise ValueError("boom")
+
+    api._legacy_bindings = broken
+    assert api.check_automatic_config([]) == []
+    assert api.check_automatic_config([]) == []
+    assert len([line for line in api.log_messages if line.startswith("Info: SigenergyAPI: could not compare")]) == 1, api.log_messages
     return False
 
 
@@ -7736,11 +8052,13 @@ def test_sigenergy_publish_system_entities_last_mqtt_update(my_predbat):
 
 
 def test_sigenergy_automatic_config_no_systems(my_predbat):
-    """automatic_config with no systems warns and configures nothing."""
+    """automatic_config with no systems does not opt in and configures nothing (run() has already returned False then)."""
     failed = False
     api = MockSigenergyAPI()
-    run_async(api.automatic_config())
-    assert any("automatic_config called with no systems" in m for m in api.log_messages), "the warning was logged"
+    api.automatic = True
+    opt_ins, _ = _sig_opt_in_only(api)
+    assert run_async(api.automatic_config()) is False
+    assert opt_ins == [], "no system: no opt-in, got {}".format(opt_ins)
     assert api.set_args == {}, "nothing configured, got {}".format(api.set_args)
     return failed
 
@@ -7979,15 +8297,19 @@ def test_sigenergy_run_starts_and_restarts_mqtt_task(my_predbat):
 
 
 def test_sigenergy_run_first_automatic_config(my_predbat):
-    """The first run with automatic on wires the config args through automatic_config."""
+    """The first run with automatic on opts in to the discovery coordinator through automatic_config, writing no inverter setting itself."""
+    from sigenergy import SIGENERGY_KEEP_USER_SETTINGS
+
     failed = False
     api = _make_discovery_api()
     api.automatic = True
     _device_list_ok(api)
     api.fetch_system_list = AsyncMock(return_value=True)
+    opt_ins, _ = _sig_opt_in_only(api)
     run_async(api.run(seconds=0, first=True))
-    assert api.set_args.get("num_inverters") == 1, "num_inverters wired, got {}".format(api.set_args)
-    assert api.set_args.get("inverter_type") == ["SIGCLOUD"], "inverter_type wired"
+    assert opt_ins == [{"keep_user_settings": SIGENERGY_KEEP_USER_SETTINGS}], "opted in, got {}".format(opt_ins)
+    assert api.automatic_config_done is True
+    assert "num_inverters" not in api.set_args and "inverter_type" not in api.set_args, "the coordinator writes these, got {}".format(api.set_args)
     return failed
 
 
@@ -8226,6 +8548,22 @@ def run_sigenergy_tests(my_predbat):
         ("record_rebuilds_its_inverter_def_row", test_sigenergy_record_rebuilds_its_inverter_def_row),
         ("record_agrees_with_automatic_config", test_sigenergy_record_agrees_with_automatic_config),
         ("round_trip_keeps_system_id", test_sigenergy_round_trip_keeps_system_id),
+        ("record_has_third_party_pv_extra", test_sigenergy_record_has_third_party_pv_extra),
+        ("legacy_bindings", test_sigenergy_legacy_bindings),
+        ("legacy_bindings_write_no_none", test_sigenergy_legacy_bindings_write_no_none),
+        ("automatic_config_opts_in", test_sigenergy_automatic_config_opts_in),
+        ("no_coordinator_warns_once", test_sigenergy_no_coordinator_warns_once),
+        ("run_asks_until_opted_in", test_sigenergy_run_asks_until_opted_in),
+        ("automatic_off_writes_nothing", test_sigenergy_automatic_off_writes_nothing),
+        ("accept_two_systems", test_accept_sigenergy_two_systems),
+        ("accept_apps_yaml_holds_old_config", test_accept_sigenergy_apps_yaml_holds_old_config),
+        ("accept_user_values_win", test_accept_sigenergy_user_values_win),
+        ("accept_manual_slot_kept", test_accept_sigenergy_manual_slot_kept),
+        ("accept_leftover_sig_slot_warns", test_accept_sigenergy_leftover_sig_slot_warns),
+        ("accept_car_energy_still_bound", test_accept_sigenergy_car_energy_still_bound),
+        ("accept_scalar_tuning_is_slot_zero_only", test_accept_sigenergy_scalar_tuning_is_slot_zero_only),
+        ("checker_warns_on_difference", test_sigenergy_checker_warns_on_difference),
+        ("checker_never_raises", test_sigenergy_checker_never_raises),
         ("instances_use_their_own_mqtt_factory", test_sigenergy_instances_use_their_own_mqtt_factory),
         ("virtual_clock_drives_rate_limit_and_retry", test_sigenergy_virtual_clock_drives_rate_limit_and_retry),
         ("wall_clock_jump_does_not_change_rate_limit", test_sigenergy_wall_clock_jump_does_not_change_rate_limit),

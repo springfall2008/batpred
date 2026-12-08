@@ -84,6 +84,7 @@ except ImportError:
 
 from datetime import datetime, timedelta, timezone
 from axle import fetch_axle_active
+from bindings import SUMMED_SETTINGS, WRITTEN_TUNING, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase as SharedMockBase
@@ -290,8 +291,16 @@ SIGENERGY_INVERTER_CEILING_FIELDS = {"charge": "inverterMaxAbsorptionActivePower
 # A reported ceiling more than this many times the inverters' rating is taken as a bad reading and ignored
 SIGENERGY_INVERTER_CEILING_MAX_RATIO = 1.5
 
-# Inverter args automatic_config() binds to the component's control entities. With sigenergy_automatic
-# off, the component sends commands only if at least one of these names one of them (GH#4894).
+# Settings whose apps.yaml value wins over the system's, as the previous automatic configuration bound them with
+# set_arg_auto(overwrite=False). inverter_limit_charge and inverter_limit_discharge were bound that way too, but are
+# reported tuning (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
+SIGENERGY_KEEP_USER_SETTINGS = ("export_limit", "battery_min_soc")
+# inverter_type values (lowercased) of a slot written by hand for a Sigenergy system: the Modbus template's SIG, or SIGCLOUD
+SIGENERGY_INVERTER_TYPES = ("sig", "sigcloud")
+
+# Inverter args bound to the component's control entities - by the discovery coordinator from each record's entities
+# with sigenergy_automatic on. With it off, the component sends commands only if at least one of these names one of
+# them (GH#4894).
 SIGENERGY_CONTROL_ARGS = (
     "charge_start_time",
     "charge_end_time",
@@ -491,6 +500,10 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     state, publishes Home Assistant entities, and applies charge/discharge
     control commands on behalf of Predbat's planner.
     """
+
+    automatic_config_done = False  # Opted in to the discovery coordinator, so run() does not ask again
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the systems
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
 
     def initialize(self, app_key, app_secret=None, base_url=None, mqtt_host=None, ca_cert=None, client_cert=None, client_key=None, system_id=None, automatic=False, enable_controls=True, auth_method=None, **kwargs):
         """Initialise the Sigenergy API component.
@@ -2837,14 +2850,14 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
     # -----------------------------------------------------------------------
 
     def _discovery_entities(self, system_id):
-        """Every setting automatic_config() binds for one system, as discovery entity descriptors.
+        """Every setting the record binds for one system, as discovery entity descriptors - what the previous automatic configuration bound.
 
-        Entity ids use _system_slug() and the same format strings automatic_config() uses, so the two
+        Entity ids use _system_slug() and the same format strings _legacy_bindings() uses, so the two
         cannot drift; tests/test_sigenergy.py checks they agree both ways. reserve is read-only: SIGCLOUD
         has no reserve control, and the component overwrites the entity from the discharge cut-off.
         inverter_time carries the ISO format the sensor really publishes. pv_today is this system's own
-        native PV lifetime; automatic_config() also binds its third-party PV lifetime into the same summed
-        list, which the record's third_party_gen flag stands for.
+        native PV lifetime; its third-party PV lifetime is counted in the same summed list through the record's
+        extra_entities (_discovery_extra_entities()).
         """
         stem = "{}_sigenergy_{}".format(self.prefix, self._system_slug(system_id))
 
@@ -2889,6 +2902,17 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             "discharge_rate": control("number", "export_rate", unit="W"),
             "reserve": control("number", "reserve", access="r", unit="%"),
         }
+
+    def _discovery_extra_entities(self, system_id):
+        """The record's extra_entities for one system: its third-party PV lifetime, counted in pv_today beside its own.
+
+        A Sigenergy system can have a co-located third-party inverter feeding the same battery, and the previous automatic
+        configuration summed both lifetimes into pv_today for every system, whether or not one is fitted (the sensor then
+        reads 0). A record binds one entity per setting, so entities holds the native lifetime and this one goes here; the
+        coordinator adds it to the summed list wherever the system has a slot.
+        """
+        stem = "{}_sigenergy_{}".format(self.prefix, self._system_slug(system_id))
+        return {"pv_today": [{"entity_id": "sensor.{}_third_party_pv_lifetime".format(stem), "access": "r", "unit": "kWh"}]}
 
     def _discovery_ratings(self, system_id):
         """The figures the system reports, under Predbat's setting names (spec D14).
@@ -2950,6 +2974,7 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                     functions=["battery"] if ac_coupled is True else ["solar", "battery"],
                     capabilities=dict(SIGENERGY_CAPABILITIES),
                     flags=["third_party_gen"],
+                    extra_entities=self._discovery_extra_entities(system_id),
                     hardware_ids=hardware_ids,
                     info={"vendor": "Sigenergy"},
                     ratings=self._discovery_ratings(system_id),
@@ -2960,74 +2985,204 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
         return {"automatic": self.automatic, "inverters": inverters}
 
     async def automatic_config(self):
-        """Wire Predbat config args to the published Sigenergy entity IDs.
+        """Hand the Sigenergy systems to the discovery coordinator, which configures them from build_discovery()'s records.
 
-        Called once on the first run when self.automatic is True.  Sets
-        inverter_type, soc_kw, battery_power, pv_power, grid_power, etc. so
-        that the core prediction engine can read the data it needs.
+        Sigenergy writes no inverter binding itself: it opts in keeping the user's apps.yaml export_limit and
+        battery_min_soc (SIGENERGY_KEEP_USER_SETTINGS), as the previous configuration bound them with overwrite=False, and
+        the coordinator binds what each record names - the third-party PV lifetime through its extra_entities. Inverter
+        slots configured by hand in apps.yaml keep their place. No match_account_ids: no record carries an account id.
+
+        Once opted in it binds car_charging_energy (bind_car_charging_energy(), the car stays with the integration until
+        the coordinator gives out car slots) and logs any system still undecided between hybrid and AC coupled.
+
+        Returns True once opted in, so run() stops asking; False with automatic off or no system yet (run() has already
+        returned False then), or when there is no coordinator (logged once). Never raises.
+        """
+        if not self.automatic or not self.systems:
+            return False
+        if not self.allow_automatic_config(keep_user_settings=SIGENERGY_KEEP_USER_SETTINGS):
+            if not self.automatic_unavailable_warned:
+                self.automatic_unavailable_warned = True
+                self.log("Warn: SigenergyAPI: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+            return False
+        self.log("SigenergyAPI: discovery configures {} system(s) from this component's report".format(len(self.systems)))
+        # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+        self.refresh_discovery()
+        self.bind_car_charging_energy()
+        await self.log_undecided_hybrid()
+        return True
+
+    def _legacy_bindings(self):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound, one entry per system in self.systems order.
+
+        Pure: it writes nothing. {} with no system. pv_today is every system's native PV lifetime followed by every
+        system's third-party one, as before. SIGENERGY_KEEP_USER_SETTINGS, inverter_limit_charge and
+        inverter_limit_discharge were bound with overwrite=False, the rest with set_arg. car_charging_energy is not here:
+        the integration still binds it.
         """
         system_ids = list(self.systems.keys())
-        num = len(system_ids)
-        if not num:
-            self.log("Warn: SigenergyAPI: automatic_config called with no systems")
-            return
-
-        self.log("SigenergyAPI: automatic_config — configuring {} system(s)".format(num))
+        if not system_ids:
+            return {}
         slugs = [self._system_slug(sid) for sid in system_ids]
+        bindings = {"num_inverters": len(system_ids), "inverter_type": ["SIGCLOUD" for _ in system_ids]}
+        sensors = {
+            "soc_kw": "battery_soc",
+            "soc_max": "battery_capacity",
+            "battery_power": "battery_power",
+            "battery_rate_max": "battery_rate_max",
+            # The modules are rated separately to charge and discharge, and discharge can be the higher, so battery_rate_max
+            # is the larger and each direction's rating goes to inverter_limit_charge/_discharge
+            "inverter_limit_charge": "battery_charge_rate_max",
+            "inverter_limit_discharge": "battery_discharge_rate_max",
+            "inverter_limit": "inverter_limit",
+            # The sensor reads 99999 until the plant has reported its limit
+            "export_limit": "export_limit",
+            # The plan's floor is the plant's backup cut-off, its hard low limit, rather than Predbat's 4% default
+            "battery_min_soc": "battery_reserve_min",
+            "pv_power": "pv_power",
+            "grid_power": "grid_power",
+            "load_power": "load_power",
+        }
+        for setting, leaf in sensors.items():
+            bindings[setting] = ["sensor.{}_sigenergy_{}_{}".format(self.prefix, slug, leaf) for slug in slugs]
+        # pv_today accepts a flat list of entities that get summed: the native PV lifetime and the third-party inverter's
+        bindings["pv_today"] = ["sensor.{}_sigenergy_{}_pv_lifetime".format(self.prefix, s) for s in slugs] + ["sensor.{}_sigenergy_{}_third_party_pv_lifetime".format(self.prefix, s) for s in slugs]
+        for setting, leaf in (("load_today", "load_lifetime"), ("import_today", "grid_import_lifetime"), ("export_today", "grid_export_lifetime"), ("inverter_time", "time")):
+            bindings[setting] = ["sensor.{}_sigenergy_{}_{}".format(self.prefix, slug, leaf) for slug in slugs]
+        controls = {
+            "charge_start_time": "select.{}_sigenergy_{}_charge_start_time",
+            "charge_end_time": "select.{}_sigenergy_{}_charge_end_time",
+            "charge_limit": "number.{}_sigenergy_{}_charge_target_soc",
+            "scheduled_charge_enable": "switch.{}_sigenergy_{}_charge_enable",
+            "charge_rate": "number.{}_sigenergy_{}_charge_rate",
+            "discharge_start_time": "select.{}_sigenergy_{}_export_start_time",
+            "discharge_end_time": "select.{}_sigenergy_{}_export_end_time",
+            "discharge_target_soc": "number.{}_sigenergy_{}_export_target_soc",
+            "scheduled_discharge_enable": "switch.{}_sigenergy_{}_export_enable",
+            "discharge_rate": "number.{}_sigenergy_{}_export_rate",
+            "reserve": "number.{}_sigenergy_{}_reserve",
+        }
+        for setting, pattern in controls.items():
+            bindings[setting] = [pattern.format(self.prefix, slug) for slug in slugs]
+        return bindings
 
-        self.set_arg("num_inverters", num)
-        self.set_arg("inverter_type", ["SIGCLOUD" for _ in range(num)])
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args for the slots discovery gave the systems; log and return one line per difference.
 
-        self.set_arg("soc_kw", ["sensor.{}_sigenergy_{}_battery_soc".format(self.prefix, s) for s in slugs])
-        self.set_arg("soc_max", ["sensor.{}_sigenergy_{}_battery_capacity".format(self.prefix, s) for s in slugs])
-        self.set_arg("battery_power", ["sensor.{}_sigenergy_{}_battery_power".format(self.prefix, s) for s in slugs])
-        self.set_arg("battery_rate_max", ["sensor.{}_sigenergy_{}_battery_rate_max".format(self.prefix, s) for s in slugs])
-        # The modules are rated separately to charge and discharge, and discharge can be the higher, so
-        # battery_rate_max is the larger and each direction's rating goes to inverter_limit_charge/_discharge.
-        # overwrite=False so a limit stated in apps.yaml still wins.
-        self.set_arg_auto("inverter_limit_charge", ["sensor.{}_sigenergy_{}_battery_charge_rate_max".format(self.prefix, s) for s in slugs], overwrite=False)
-        self.set_arg_auto("inverter_limit_discharge", ["sensor.{}_sigenergy_{}_battery_discharge_rate_max".format(self.prefix, s) for s in slugs], overwrite=False)
-        self.set_arg("inverter_limit", ["sensor.{}_sigenergy_{}_inverter_limit".format(self.prefix, s) for s in slugs])
-        # An export_limit the user wrote in apps.yaml wins - the sensor reads 99999 until the plant has reported its limit
-        self.set_arg_auto("export_limit", ["sensor.{}_sigenergy_{}_export_limit".format(self.prefix, s) for s in slugs], overwrite=False)
-        # The plan's floor is the plant's backup cut-off, its hard low limit, rather than Predbat's 4% default, which a
-        # plant set to 0% never needs. Forced exports stop at it or at the discharge cut-off (the reserve), whichever is
-        # higher (apply_controls); the planner has no separate export floor, so a discharge cut-off above the backup
-        # cut-off is honoured at execution only. A battery_min_soc in apps.yaml still wins.
-        self.set_arg_auto("battery_min_soc", ["sensor.{}_sigenergy_{}_battery_reserve_min".format(self.prefix, s) for s in slugs], overwrite=False)
-        self.set_arg("pv_power", ["sensor.{}_sigenergy_{}_pv_power".format(self.prefix, s) for s in slugs])
-        self.set_arg("grid_power", ["sensor.{}_sigenergy_{}_grid_power".format(self.prefix, s) for s in slugs])
-        self.set_arg("load_power", ["sensor.{}_sigenergy_{}_load_power".format(self.prefix, s) for s in slugs])
-        # pv_today accepts a flat list of entities that get summed, so include both the native PV
-        # lifetime total and the third-party inverter's PV lifetime total (FROM_THIRD_PARTY_INV) —
-        # Sigenergy systems can have a co-located third-party inverter feeding into the same battery.
-        self.set_arg(
-            "pv_today",
-            ["sensor.{}_sigenergy_{}_pv_lifetime".format(self.prefix, s) for s in slugs] + ["sensor.{}_sigenergy_{}_third_party_pv_lifetime".format(self.prefix, s) for s in slugs],
-        )
-        self.set_arg("load_today", ["sensor.{}_sigenergy_{}_load_lifetime".format(self.prefix, s) for s in slugs])
-        self.set_arg("import_today", ["sensor.{}_sigenergy_{}_grid_import_lifetime".format(self.prefix, s) for s in slugs])
-        self.set_arg("export_today", ["sensor.{}_sigenergy_{}_grid_export_lifetime".format(self.prefix, s) for s in slugs])
-        self.set_arg("inverter_time", ["sensor.{}_sigenergy_{}_time".format(self.prefix, s) for s in slugs])
+        Called by the coordinator after a configure pass that wrote one of this component's slots. Legacy entry i is the
+        i-th system, found in discovery_slot_map() by its record's device_id (slots, the coordinator's per-record list, is
+        accepted for the interface and not needed). A system with no slot that is not on standby is one Warn line.
+        Per-system settings are compared at that slot; num_inverters not at all, as hand-configured slots now keep their
+        place. A summed setting is compared by content, so pv_today's native and third-party lifetimes may come in any
+        order. Where apps.yaml gives a slot a value for a setting whose user value wins (SIGENERGY_KEEP_USER_SETTINGS and
+        the reported tuning) it is one Info line, not compared. A slot configured by hand as a Sigenergy inverter is a Warn
+        (_check_manual_sigenergy_slots()). With no Warn it logs once that the two match.
 
-        self.bind_car_charging_energy()
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: SigenergyAPI: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
 
-        # Control entities
-        self.set_arg("charge_start_time", ["select.{}_sigenergy_{}_charge_start_time".format(self.prefix, s) for s in slugs])
-        self.set_arg("charge_end_time", ["select.{}_sigenergy_{}_charge_end_time".format(self.prefix, s) for s in slugs])
-        self.set_arg("charge_limit", ["number.{}_sigenergy_{}_charge_target_soc".format(self.prefix, s) for s in slugs])
-        self.set_arg("scheduled_charge_enable", ["switch.{}_sigenergy_{}_charge_enable".format(self.prefix, s) for s in slugs])
-        self.set_arg("charge_rate", ["number.{}_sigenergy_{}_charge_rate".format(self.prefix, s) for s in slugs])
-        self.set_arg("discharge_start_time", ["select.{}_sigenergy_{}_export_start_time".format(self.prefix, s) for s in slugs])
-        self.set_arg("discharge_end_time", ["select.{}_sigenergy_{}_export_end_time".format(self.prefix, s) for s in slugs])
-        self.set_arg("discharge_target_soc", ["number.{}_sigenergy_{}_export_target_soc".format(self.prefix, s) for s in slugs])
-        self.set_arg("scheduled_discharge_enable", ["switch.{}_sigenergy_{}_export_enable".format(self.prefix, s) for s in slugs])
-        self.set_arg("discharge_rate", ["number.{}_sigenergy_{}_export_rate".format(self.prefix, s) for s in slugs])
-        self.set_arg("reserve", ["number.{}_sigenergy_{}_reserve".format(self.prefix, s) for s in slugs])
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
 
-        await self.log_undecided_hybrid()
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
 
-        self.log("SigenergyAPI: automatic_config complete")
+    def _check_manual_sigenergy_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as a Sigenergy inverter beside the systems discovery configures.
+
+        Discovery takes over a hand-written slot only when its entities name a serial of the record (bindings._matches()),
+        and no Sigenergy entity does: the Modbus template (templates/sigenergy_sigenstor.yaml, inverter_type SIG) names
+        its own integration's entities, and Sigenergy Cloud's are named by the system id's slug. Such a slot may be the
+        same system, counted twice and driven twice until it is removed from apps.yaml; the previous automatic
+        configuration overwrote it. Never taken over (maintainer, 8 Dec 2026). Keep this warning when the rest of the
+        checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in SIGENERGY_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: SigenergyAPI: inverter slot {} is configured by hand as {} beside the Sigenergy system(s) discovery configures - if it is the same system, remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _user_value(self, setting, slot):
+        """The apps.yaml value the coordinator keeps for setting at slot, or None.
+
+        A single value is the user's for every slot for a kept setting, but system 0's only for reported tuning
+        (bindings.WRITTEN_TUNING), as the coordinator decides it.
+        """
+        value = self.apps_yaml_value(setting)
+        if value is not None and not isinstance(value, (list, tuple)):
+            return value if setting not in WRITTEN_TUNING or slot == 0 else None
+        return slot_value(value, slot)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        report = self.build_discovery() if legacy else None
+        if not report or not report.get("inverters"):
+            return []
+        slot_of = self.discovery_slot_map()
+        standby = {entry.get("device_id") for entry in self.discovery_standby()}
+        args = self.base.args
+        warnings = []
+        slots = {}
+        for index, record in enumerate(report["inverters"]):
+            device_id = record["device_id"]
+            if device_id in slot_of:
+                slots[index] = slot_of[device_id]
+            elif device_id not in standby:
+                self._warn_check(warnings, "Warn: SigenergyAPI: discovery gave system {} no slot, the previous automatic configuration would configure it".format(device_id))
+        if slots:
+            self._check_manual_sigenergy_slots(warnings, set(slot_of.values()), args)
+
+        user_wins = set(SIGENERGY_KEEP_USER_SETTINGS) | set(WRITTEN_TUNING)
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: SigenergyAPI: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: SigenergyAPI: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+                continue
+            single = self.apps_yaml_value(setting)
+            for index, slot in sorted(slots.items()):
+                expected = slot_value(value, index)
+                actual = slot_value(live, slot)
+                if setting in ("inverter_limit_charge", "inverter_limit_discharge") and single is not None and not isinstance(single, (list, tuple)):
+                    # Reported tuning bound with overwrite=False: the previous configuration kept a single apps.yaml value whole,
+                    # for every system, where the coordinator gives it to system 0 only (a kept setting's single value is every slot's)
+                    expected = single
+                if setting in user_wins:
+                    user = self._user_value(setting, slot)
+                    if user is not None:
+                        self._log_check_once("Info: SigenergyAPI: {}[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(setting, slot, user))
+                        continue
+                if actual != expected:
+                    self._warn_check(warnings, "Warn: SigenergyAPI: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("SigenergyAPI: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     def bind_car_charging_energy(self):
         """Bind car_charging_energy to the AC EV charger lifetime of each system whose charger has recorded energy.
@@ -3179,8 +3334,8 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
 
         The plan only reaches the component through its own control entities: Predbat writes a
         window to switch.predbat_sigenergy_<slug>_export_enable and friends, and the component
-        turns what it receives into a command. automatic_config() binds them, so with automatic
-        on they are bound by construction. With automatic off they are bound only if apps.yaml
+        turns what it receives into a command. With automatic on the discovery coordinator binds
+        them from each record, so they are bound by construction. With automatic off they are bound only if apps.yaml
         names them; when it doesn't, the plan's writes land elsewhere, the controls sit at their
         defaults, and apply_controls() would send self-consumption every minute, overriding
         whatever else is driving the plant (GH#4894).
@@ -4070,9 +4225,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
                 await self._save_cache("daily_summary", self.daily_summary)
             if history_updated:
                 await self._save_cache("history_totals", self.history_totals)
-                # automatic_config() only runs on the first run, which can see a history_totals cache
-                # from before an AC charger recorded energy (or from before TO_EVAC was read), or a
-                # failed first fetch, so re-check the car_charging_energy binding on fresh totals
+                # automatic_config() binds car_charging_energy once, when it opts in (normally the first run),
+                # which can see a history_totals cache from before an AC charger recorded energy (or from
+                # before TO_EVAC was read), or a failed first fetch, so re-check the binding on fresh totals
                 if self.automatic and not first:
                     self.bind_car_charging_energy()
 
@@ -4081,9 +4236,9 @@ class SigenergyAPI(ComponentBase, OAuthMixin):
             for sid in list(self.systems.keys()):
                 await self.publish_system_entities(sid)
 
-        # Automatic configuration
-        if first and self.automatic:
-            await self.automatic_config()
+        # Automatic configuration: asked every cycle until this component has opted in to the discovery coordinator
+        if self.automatic and not self.automatic_config_done:
+            self.automatic_config_done = bool(await self.automatic_config())
 
         # Filed every cycle that reaches here, outside the first-only block above, so a report that
         # failed to file is retried. refresh_discovery() owns the compare/retry/guard loop and never raises.
