@@ -1252,11 +1252,11 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         return all(results.values())
 
     def _discovery_entities(self):
-        """Every setting automatic_config() binds, as discovery entity descriptors.
+        """Every setting the record binds, as discovery entity descriptors - what the previous automatic configuration bound.
 
-        Entity ids come from the same self.entity() calls automatic_config() makes, so the two cannot
+        Entity ids come from the same self.entity() calls _legacy_bindings() makes, so the two cannot
         drift; tests/test_teslemetry.py checks they agree both ways. The four limits are bound only when
-        their entity exists - the test automatic_config() itself applies, since fetch_site_info()
+        their entity exists - the test _legacy_bindings() applies too, since fetch_site_info()
         publishes each only when site_info carried a basis for it. grid_power is published with the
         opposite sign to Predbat's convention, hence invert; battery_power is not inverted.
         """
@@ -1350,7 +1350,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
 
         Ratings are the figures site_info reports (nameplate energy and power, the configured export
         limit). inverter_limit_charge is derived per battery unit and the battery_count capacity
-        estimate is a guess, so neither is a rating; both stay bound as entities where automatic_config()
+        estimate is a guess, so neither is a rating; both stay bound as entities where _legacy_bindings()
         binds them. battery_min_soc is a fixed constant rather than a reported figure, so it is an entity
         value stand-in, not a rating.
 
@@ -1555,8 +1555,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             expected = slot_value(value, 0)
             actual = slot_value(live, slot)
             single = self.apps_yaml_value(setting)
-            if setting in TESLEMETRY_KEEP_USER_SETTINGS + ("inverter_limit_charge",) and single is not None and not isinstance(single, (list, tuple)):
-                # Bound with overwrite=False, the previous configuration kept a single apps.yaml value whole
+            if setting == "inverter_limit_charge" and single is not None and not isinstance(single, (list, tuple)):
+                # Reported tuning bound with overwrite=False: the previous configuration kept a single apps.yaml value whole,
+                # where the coordinator gives it to slot 0 only (a kept setting's single value is the user's at every slot)
                 expected = single
             if setting in user_wins:
                 user = self._user_value(setting, slot)
