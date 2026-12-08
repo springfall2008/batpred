@@ -1702,6 +1702,18 @@ def test_accept_sunsynk_ignore_pv():
     return False
 
 
+def test_accept_sunsynk_scalar_tuning_is_slot_zero_only():
+    """A single apps.yaml soc_max_fallback is inverter 0's only (the coordinator's rule for reported tuning): the checker warns for inverter 1 rather than claiming it was kept."""
+
+    base, s, harness = _sunsynk_site(apps_yaml={"soc_max_fallback": 10})
+    lines = _sk_lines(s, harness)
+    assert base.args["soc_max_fallback"] == [10, s._sensor_name(SK_B, "battery_capacity")], base.args.get("soc_max_fallback")
+    assert not [line for line in lines if line.startswith("Info: Sunsynk: soc_max_fallback[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: Sunsynk: discovery set soc_max_fallback[1]")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Info: Sunsynk: soc_max_fallback[0] keeps your apps.yaml value 10")]) == 1, lines
+    return False
+
+
 def test_accept_sunsynk_leftover_sk_slot_warns():
     """A slot left over from the Sunsynk HA template (inverter_type SK) is kept, with one Warn naming it."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["SK"], "charge_rate": ["number.sunsynk_charge_rate"]}
@@ -1794,6 +1806,7 @@ def run_sunsynk_config_tests(my_predbat):
         ("accept_counter_arrives_later", test_accept_sunsynk_counter_arrives_later),
         ("accept_ignore_pv", test_accept_sunsynk_ignore_pv),
         ("accept_leftover_sk_slot_warns", test_accept_sunsynk_leftover_sk_slot_warns),
+        ("accept_scalar_tuning_is_slot_zero_only", test_accept_sunsynk_scalar_tuning_is_slot_zero_only),
         ("checker_warns_on_difference", test_sunsynk_checker_warns_on_difference),
         ("checker_never_raises", test_sunsynk_checker_never_raises),
     ]:
