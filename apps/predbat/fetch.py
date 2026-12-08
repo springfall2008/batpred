@@ -1493,7 +1493,7 @@ class Fetch:
                 return None if value is None else repr(float(value))
 
             self.log(
-                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {}".format(
+                "Replay input: state soc_kw {} soc_max {} inday {} cost_today {} load_today {} import_today {} export_today {} pv_today {} charge_rate_now {} discharge_rate_now {} battery_temperature {} iboost_today {} load_forecast_only {} now_real {}".format(
                     exact(self.soc_kw),
                     exact(self.soc_max),
                     exact(self.load_inday_adjustment),
@@ -1507,6 +1507,9 @@ class Fetch:
                     exact(self.battery_temperature),
                     exact(self.iboost_today),
                     exact(self.load_forecast_only),
+                    # The exact clock this cycle judged dispatches by (dynamic_load_car_minute()), as epoch seconds; the
+                    # "update at" line has it floored to the 5-minute step and with clock skew added
+                    exact(self.now_utc_real.timestamp()) if self.now_utc_real else None,
                 )
             )
         except Exception as e:

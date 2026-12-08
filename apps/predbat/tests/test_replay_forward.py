@@ -14,7 +14,7 @@ import pytz
 
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
-from tests.replay_forward import parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, rebuild_io_confirmed_credit, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
+from tests.replay_forward import apply_logged_state, parse_state, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, rebuild_io_confirmed_credit, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
 
 SAMPLE_LOG = """2026-10-01 08:30:00.575570: --------------- PredBat - update at 2026-10-01 08:30:00+01:00 with clock skew 0 minutes, minutes now 510
 2026-10-01 08:30:00.577646: Predbat /config/github.py repository springfall2008/batpred version v9.3.3 currently running, latest version is v9.3.3, latest beta is v9.3.3
@@ -1328,15 +1328,15 @@ def test_rebuild_io_confirmed_credit(my_predbat):
     A car in its Intelligent dispatch that the check has not cancelled gets the credit over the dispatch minutes from
     now, and the one-off tie-break starts with it; the check cancelling the car clears it again, as live does.
     """
-    names = ("num_cars", "car_charging_slots", "octopus_intelligent_dynamic", "dynamic_load_car_effective", "io_adjusted", "io_confirmed_credit", "io_confirmed_active", "io_confirmed_tiebreak", "now_utc_real", "minutes_now")
-    saved = {name: getattr(my_predbat, name, None) for name in names}
+    names = ("num_cars", "car_charging_slots", "dynamic_load_car_effective", "io_adjusted", "io_confirmed_credit", "io_confirmed_active", "io_confirmed_tiebreak", "now_utc_real", "minutes_now")
+    missing = object()
+    saved = {name: getattr(my_predbat, name, missing) for name in names}
     failed = 0
     try:
         my_predbat.now_utc_real = my_predbat.midnight_utc + timedelta(minutes=1205)  # 20:05
         my_predbat.minutes_now = 1205
         my_predbat.num_cars = 1
         my_predbat.car_charging_slots = [[{"start": 1200, "end": 1290, "kwh": 10.0, "octopus": True}]]
-        my_predbat.octopus_intelligent_dynamic = True
         my_predbat.io_adjusted = {minute: True for minute in range(1200, 1290)}
         # What the yaml left: a stale credit from an earlier moment, and no run in force
         my_predbat.io_confirmed_credit = {600: 0.1}
@@ -1344,7 +1344,9 @@ def test_rebuild_io_confirmed_credit(my_predbat):
         my_predbat.io_confirmed_tiebreak = False
 
         my_predbat.dynamic_load_car_effective = {0: False}
-        rebuild_io_confirmed_credit(my_predbat)
+        if not rebuild_io_confirmed_credit(my_predbat):
+            print("ERROR: the rebuild should report a dispatch run newly boosted, as live's fetch does to force a re-plan")
+            failed += 1
         credit = my_predbat.io_confirmed_credit
         if sorted(credit) != list(range(1205, 1290)) or not credit[1205] > credit[1230] > credit[1260]:
             print("ERROR: a car charging in its dispatch should get the credit from now to the dispatch end, tapering by half hour, got {}".format(sorted(credit)[:3]))
@@ -1360,9 +1362,28 @@ def test_rebuild_io_confirmed_credit(my_predbat):
             failed += 1
     finally:
         for name, value in saved.items():
-            setattr(my_predbat, name, value)
+            if value is missing:
+                if hasattr(my_predbat, name):
+                    delattr(my_predbat, name)
+            else:
+                setattr(my_predbat, name, value)
     return failed
 
+
+def test_logged_clock():
+    """The state line's exact clock replaces apply_run's floored "update at" time, which judged a dispatch that starts or
+    ends inside the 5-minute step differently from live (#6158)."""
+    bat = SimpleNamespace(now_utc=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), now_utc_real=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), inverters=[])
+    real = datetime(2026, 12, 7, 20, 3, 10, 250000, tzinfo=timezone.utc)
+    apply_logged_state(bat, parse_state("soc_kw None now_real {!r}".format(real.timestamp())))
+    if bat.now_utc_real != real:
+        print("ERROR: the logged exact clock should set now_utc_real, got {}".format(bat.now_utc_real))
+        return 1
+    apply_logged_state(bat, parse_state("soc_kw None now_real None"))
+    if bat.now_utc_real != real:
+        print("ERROR: a state line without the clock should leave now_utc_real alone, got {}".format(bat.now_utc_real))
+        return 1
+    return 0
 
 def run_replay_forward_tests(my_predbat):
     """Run every forward replay test, returning a non-zero count on failure."""
@@ -1409,5 +1430,6 @@ def run_replay_forward_tests(my_predbat):
     failed += test_old_log_formats()
     failed += test_rebuild_io_rates(my_predbat)
     failed += test_rebuild_io_confirmed_credit(my_predbat)
+    failed += test_logged_clock()
     failed += test_multi_inverter_soc()
     return failed

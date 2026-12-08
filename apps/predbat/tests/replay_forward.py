@@ -799,8 +799,11 @@ def rebuild_io_confirmed_credit(my_predbat):
     change to it could not be tried (#6158). A log from before the decision was logged keeps the yaml's decision, so
     its credit is only as good as that. Run every run, re-plan or not, so the state it keeps between runs (whether a
     run is in force, and the one-off tie-break when one starts) advances as it did live.
+
+    Returns True when a dispatch run has just become boosted: live re-plans that cycle, so a run the log shows no
+    re-plan for means the replay and live disagree about the dispatch.
     """
-    my_predbat.io_confirmed_credit_update()
+    return my_predbat.io_confirmed_credit_update()
 
 
 def model_car_charging_now(my_predbat):
@@ -866,6 +869,8 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
     my_predbat.replay_inverter_logged = any(run.get("inverter") for run in runs)
     # A log with rates lines has the dispatch-adjusted rates already; an older one has them rebuilt from its dispatch list
     my_predbat.replay_rates_logged = any(run.get("rates") for run in runs)
+    if not quiet and any(run.get("cars") for run in runs) and not any("dynamic_load_car_effective" in (run.get("cars") or {}) for run in runs):
+        print("Replay note: this log does not record the Intelligent dispatch check's decision, so the bird-in-hand credit is rebuilt from the yaml's decision for every run")
     if not quiet:
         last_minute = min(until_minutes, runs[-1]["minute"]) if until_minutes is not None else runs[-1]["minute"]
         for note in pv_outcome_notes(my_predbat, pv_outcome, pv_series, last_minute):
@@ -994,7 +999,7 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
         if run.get("octopus_slots") is not None and not my_predbat.replay_rates_logged:
             my_predbat.octopus_slots = run["octopus_slots"]
             rebuild_io_rates(my_predbat)
-        rebuild_io_confirmed_credit(my_predbat)
+        credit_started = rebuild_io_confirmed_credit(my_predbat)
         model_car_charging_now(my_predbat)
         # Live rebuilds the load forecast every run, re-plan or not, so the instance holds what live held at each run
         refresh_load_forecast(my_predbat, run)
@@ -1029,6 +1034,8 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
             "replayed_candidate": None,
             "after_version_change": change_index is not None and index >= change_index,
         }
+        if credit_started and not row["replanned"] and not quiet:
+            print("Replay note: at {} the replay finds a car newly charging in its Intelligent dispatch, but live did not re-plan here as it would have; the dispatch decision differs from live's from this run".format(row["time"]))
         # Marks the replay's own log the way the live log marks each run, so the two can be read side by side
         my_predbat.log("--------------- Replay of run at {} minutes now {}".format(run["time"], my_predbat.minutes_now))
         if row["replanned"]:
@@ -1223,6 +1230,9 @@ def apply_logged_state(my_predbat, state):
     # Moved here from the inverter line so a one-degree change does not re-log the whole inverter; an int live
     if state.get("battery_temperature") is not None:
         my_predbat.battery_temperature = int(state["battery_temperature"])
+    # The exact clock live judged dispatches by; apply_run's now_utc_real is the "update at" time, floored and skewed
+    if state.get("now_real") is not None:
+        my_predbat.now_utc_real = datetime.fromtimestamp(state["now_real"], my_predbat.now_utc.tzinfo)
 
 
 def apply_logged_rates(my_predbat, rates_input):
