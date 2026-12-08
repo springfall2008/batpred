@@ -803,7 +803,6 @@ class PredbatTools:
         self.base = base
         self.prefix = base.prefix
         self.log = log_func or print
-        self.plan_interval_minutes = base.plan_interval_minutes
 
     async def execute(self, name, arguments):
         """Run one tool by name and return its result dict.
