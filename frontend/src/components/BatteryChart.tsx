@@ -403,6 +403,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               maxTicksLimit: 9,
               callback(value) {
                 return formatChartTimestamp(value, {
+                  timeZone: plan.timezone,
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
@@ -431,6 +432,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               title(items) {
                 const timestamp = Number(items[0]?.parsed.x)
                 return new Intl.DateTimeFormat(undefined, {
+                  timeZone: plan.timezone,
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',

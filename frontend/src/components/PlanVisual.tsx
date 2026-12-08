@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 
 import {
   FontAwesomeIcon,
@@ -915,15 +915,17 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const rows = plan.rows
 
+  const slotDuration = inferSlotDuration(rows)
+  const timelineStart = rows.length ? new Date(rows[0].time).getTime() : 0
+  const timelineEnd = rows.length ? new Date(rows[rows.length - 1].time).getTime() + slotDuration : 0
+  const ticks = useMemo(
+    () => timelineEnd > timelineStart ? buildTimeTicks(timelineStart, timelineEnd, plan.timezone) : [],
+    [timelineStart, timelineEnd, plan.timezone]
+  )
+
   if (rows.length === 0) {
     return null
   }
-
-  const slotDuration = inferSlotDuration(rows)
-
-  const timelineStart = new Date(rows[0].time).getTime()
-
-  const timelineEnd = new Date(rows[rows.length - 1].time).getTime() + slotDuration
 
   const timelineDuration = Math.max(1, timelineEnd - timelineStart)
 
@@ -979,8 +981,6 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
   const activeRateEvent = activeEvent?.rateEventType
     ? RATE_EVENT_DETAILS[activeEvent.rateEventType]
     : null
-
-  const ticks = buildTimeTicks(timelineStart, timelineEnd, plan.timezone)
 
   const socPoints = buildSocPoints(plan, timelineEnd)
 

@@ -419,3 +419,16 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
+
+test('plan rows show local slot times and mark only weather alerts', () => {
+  const rows = [
+    { ...row, time: '2099-01-01T23:30:00Z', alert: true },
+    { ...row, time: '2099-01-02T00:00:00Z', alert: false }
+  ]
+  const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
+  const html = render('Europe/London')
+  assert.match(html, /class="plan-time">23:30/)
+  assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
+  assert.match(html, /class="plan-number plan-soc">[^<]*<svg[^>]*data-icon="cloud-bolt"/)
+  assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
+})
