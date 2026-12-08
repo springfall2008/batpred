@@ -1511,10 +1511,14 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
                 )
 
     def _user_value(self, setting, slot):
-        """The apps.yaml value of setting at slot, or None: a single value is the user's for every slot."""
+        """The apps.yaml value the coordinator keeps for setting at slot, or None.
+
+        A single value is the user's for every slot for a kept setting, but slot 0's only for reported tuning
+        (bindings.WRITTEN_TUNING), as the coordinator decides it.
+        """
         value = self.apps_yaml_value(setting)
         if value is not None and not isinstance(value, (list, tuple)):
-            return value
+            return value if setting not in WRITTEN_TUNING or slot == 0 else None
         return slot_value(value, slot)
 
     def _check_automatic_config(self):
@@ -1550,6 +1554,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
                 continue
             expected = slot_value(value, 0)
             actual = slot_value(live, slot)
+            single = self.apps_yaml_value(setting)
+            if setting in TESLEMETRY_KEEP_USER_SETTINGS + ("inverter_limit_charge",) and single is not None and not isinstance(single, (list, tuple)):
+                # Bound with overwrite=False, the previous configuration kept a single apps.yaml value whole
+                expected = single
             if setting in user_wins:
                 user = self._user_value(setting, slot)
                 if user is not None:

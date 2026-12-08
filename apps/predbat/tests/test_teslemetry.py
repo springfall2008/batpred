@@ -4262,6 +4262,17 @@ def test_accept_teslemetry_leftover_tesla_slot_warns():
     print("  ✓ accept a leftover TESLA slot: one Warn")
 
 
+def test_accept_teslemetry_scalar_tuning_is_slot_zero_only():
+    """Behind a hand-written slot 0, a single apps.yaml inverter_limit_charge is that slot's only (the coordinator's rule for reported tuning): the checker warns at the Powerwall's slot rather than claiming it was kept."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"], "inverter_limit_charge": 4000}
+    base, api, harness = _teslemetry_site(apps_yaml=apps_yaml)
+    lines = _tesla_site_lines(api, harness)
+    assert base.args["inverter_limit_charge"] == [4000, api.entity("inverter_limit_charge")], base.args.get("inverter_limit_charge")
+    assert not [line for line in lines if line.startswith("Info: Teslemetry: inverter_limit_charge[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: Teslemetry: discovery set inverter_limit_charge[1]")]) == 1, lines
+    print("  ✓ accept a single tuning value as slot 0's only")
+
+
 def test_accept_teslemetry_limit_published_later():
     """A limit published after the opt-in is bound on the next report, which the previous one-shot configuration never did."""
     site_info = copy.deepcopy(SITE_INFO_PW3_SUPPLY_METER)
@@ -4546,6 +4557,7 @@ def test_teslemetry(my_predbat=None):
     test_accept_teslemetry_manual_slot_kept()
     test_accept_teslemetry_leftover_tesla_slot_warns()
     test_accept_teslemetry_limit_published_later()
+    test_accept_teslemetry_scalar_tuning_is_slot_zero_only()
     test_teslemetry_checker_warns_on_difference()
     test_teslemetry_checker_never_raises()
     print("**** Teslemetry tests passed ****")
