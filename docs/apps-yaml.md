@@ -1690,7 +1690,7 @@ your EV charger's load balancing or your own automations to keep the site under 
 Predbat does not throttle the car to make room for the battery - if the car is stopping the battery charging enough, reduce the car's rate with your charger's own controls
 and set **input_number.predbat_car_charging_rate** to match.
 
-The car planner uses the base house load forecast (load history, load scaling, **load_forecast** and manual load adjustments) as the in-day adjustment is not known when the cars are planned.
+The cars are planned around the same house load forecast the rest of the plan uses, including its in-day adjustment, so in every slot the cars plus the house stay within the limit (unless the house alone is over it).
 
 ### **export_limit**
 

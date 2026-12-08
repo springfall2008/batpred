@@ -2339,7 +2339,9 @@ def merge_car_slots(slots):
     Merge time-sorted car slots that run back to back at the same rate and price into one slot.
 
     With a site import limit the car planner works one plan slot at a time (#5490), so this keeps
-    the published plan as short as it was when the whole window runs at one rate.
+    the published plan as short as it was when the whole window runs at one rate. Only slots at the
+    same rate (to within 0.06 W) are merged: averaging two nearly equal rates would put one of them
+    over the limit.
     """
     merged = []
     for slot in slots:
@@ -2347,7 +2349,7 @@ def merge_car_slots(slots):
             last = merged[-1]
             last_rate = last["kwh"] / (last["end"] - last["start"]) if last["end"] > last["start"] else 0
             rate = slot["kwh"] / (slot["end"] - slot["start"]) if slot["end"] > slot["start"] else 0
-            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 0.0005:
+            if last["end"] == slot["start"] and last.get("average") == slot.get("average") and last.get("octopus") == slot.get("octopus") and abs(last_rate - rate) < 1e-6:
                 last["end"] = slot["end"]
                 last["kwh"] = dp3(last["kwh"] + slot["kwh"])
                 last["cost"] = dp2(last.get("cost", 0) + slot.get("cost", 0))

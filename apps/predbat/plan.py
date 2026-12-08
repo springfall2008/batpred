@@ -2744,6 +2744,10 @@ class Plan:
             pv_forecast_minute10_step = self.step_data_history(self.pv_forecast_minute10, self.minutes_now, forward=True, cloud_factor=min(self.metric_cloud_coverage + CLOUD_FACTOR_PV10, 1.0) if self.metric_cloud_coverage else None, flip=True)
             pv_forecast_minute90_step = self.step_data_history(self.pv_forecast_minute90, self.minutes_now, forward=True, cloud_factor=self.metric_cloud_coverage)
 
+        # With a site import limit, re-plan the cars against this final house load forecast so cars plus house
+        # stay under the limit in every slot - they were first planned against an earlier forecast (#5490)
+        self.recap_car_slots_for_site_import(load_minutes_step)
+
         # Save step data for debug
         self.load_minutes_step = load_minutes_step
         self.load_minutes_step10 = load_minutes_step10
@@ -6965,15 +6969,18 @@ class Plan:
         plan = self.sort_window_by_time(plan)
         return plan
 
-    def plan_car_charging(self, car_n, low_rates):
+    def plan_car_charging(self, car_n, low_rates, load_step=None):
         """
-        Plan when the car will charge, taking into account ready time and pricing
+        Plan when the car will charge, taking into account ready time and pricing.
+
+        With a site import limit, load_step is the house load forecast to plan the car around (kWh per
+        PREDICT_STEP keyed by minutes from now); without one the base forecast is built here (#5490).
         """
         plan = []
         car_soc = self.car_charging_soc[car_n]
         max_price = self.car_charging_plan_max_price[car_n]
         # Grid import left for this car under the site import limit, None when no limit is set (#5490)
-        headroom = self.car_site_import_headroom(car_n)
+        headroom = self.car_site_import_headroom(car_n, load_step=load_step)
 
         if self.car_charging_plan_smart[car_n]:
             price_sorted = self.sort_window_by_price(low_rates, reverse_time=True)
@@ -7064,27 +7071,30 @@ class Plan:
             plan = merge_car_slots(plan)
         return plan
 
-    def car_site_import_headroom(self, car_n):
+    def car_site_import_headroom(self, car_n, load_step=None):
         """
         Grid import left for car car_n under site_import_limit, as kWh per PREDICT_STEP keyed by absolute minute,
         or None when no site import limit is set (#5490).
 
         The site import limit less the forecast house load, less what lower-numbered cars already plan to
         draw - cars share the headroom in car-number order, and the battery gets whatever is left in the
-        prediction. The house load forecast is the base one (load history, load_scaling, any load_forecast
-        sensor and manual load adjustments) as the in-day adjustment is not known yet when cars are planned.
+        prediction. load_step is the house load forecast to use: calculate_plan() passes the plan's own final
+        forecast when it re-caps the cars (recap_car_slots_for_site_import()). Without it - when cars are first
+        planned during the data fetch, before that forecast exists - the base forecast is built here (load
+        history, load_scaling, any load_forecast sensor and manual load adjustments).
         """
         if not self.site_import_limit or self.site_import_limit <= 0:
             return None
-        load_step = self.step_data_history(
-            self.load_minutes,
-            self.minutes_now,
-            forward=False,
-            scale_fixed=self.load_scaling,
-            type_load=True,
-            load_forecast=self.load_forecast,
-            load_adjust=self.manual_load_adjust,
-        )
+        if load_step is None:
+            load_step = self.step_data_history(
+                self.load_minutes,
+                self.minutes_now,
+                forward=False,
+                scale_fixed=self.load_scaling,
+                type_load=True,
+                load_forecast=self.load_forecast,
+                load_adjust=self.manual_load_adjust,
+            )
         limit_step = self.site_import_limit * PREDICT_STEP
         headroom = {}
         for minute in range(0, self.forecast_minutes, PREDICT_STEP):
@@ -7106,11 +7116,37 @@ class Plan:
 
         return {minute_absolute: max(available, 0) for minute_absolute, available in headroom.items()}
 
+    def recap_car_slots_for_site_import(self, load_minutes_step):
+        """
+        Re-plan the cars Predbat planned itself against the plan's final house load forecast, so cars plus house
+        stay within site_import_limit in every slot (#5490).
+
+        Cars are first planned during the data fetch, before the in-day adjustment, load divergence and dynamic
+        baseline shape the final forecast, so their slots were capped against a different house load - higher
+        or lower - than the plan then uses. Re-planning here, in car-number order, makes the two agree; the
+        prediction's battery clamp already uses this forecast. Cars Predbat did not plan (Octopus Intelligent,
+        car_charging_plan_enable off, not plugged in) keep their slots and still take their headroom first if
+        lower-numbered. Nothing happens without a limit.
+        """
+        if not self.site_import_limit or self.site_import_limit <= 0:
+            return
+        planned = getattr(self, "car_planned_by_predbat", None) or set()
+        for car_n in range(min(self.num_cars, len(self.car_charging_slots))):
+            if car_n not in planned:
+                continue
+            slots = self.plan_car_charging(car_n, self.low_rates_tariff, load_step=load_minutes_step)
+            if slots != self.car_charging_slots[car_n]:
+                self.log("Car {} charging plan re-capped to site_import_limit with the final house load forecast: {}".format(car_n, slots))
+            self.car_charging_slots[car_n] = slots
+
     def car_site_import_pieces(self, car_n, start, end, headroom):
         """
         Split a car charging window into plan_interval_minutes slots, each with the grid kWh the car can
         draw in it under the site import limit: its full car_charging_rate where there is room, less where
         the house and earlier cars leave less, nothing where they leave none. Returns (start, end, kWh) tuples.
+
+        A slot's energy is spread evenly across it, so each slot runs at the lowest headroom of any 5-minute
+        step in it - the house load can vary within a slot, and an average would put some steps over the limit.
         """
         pieces = []
         rate_step = self.car_charging_rate[car_n] * PREDICT_STEP / 60.0
@@ -7118,11 +7154,14 @@ class Plan:
         piece_start = start
         while piece_start < end:
             piece_end = min(end, (piece_start // interval + 1) * interval)
-            kwh = 0.0
+            step_kwh = rate_step
             for minute_absolute in range(piece_start, piece_end, PREDICT_STEP):
                 key = self.minutes_now + ((minute_absolute - self.minutes_now) // PREDICT_STEP) * PREDICT_STEP
-                step_minutes = min(PREDICT_STEP, piece_end - minute_absolute)
-                kwh += min(rate_step, headroom.get(key, 0)) * step_minutes / PREDICT_STEP
+                step_kwh = min(step_kwh, headroom.get(key, 0))
+            # A window can start or end part way through a 5-minute step: that step's headroom still applies
+            last_key = self.minutes_now + ((piece_end - 1 - self.minutes_now) // PREDICT_STEP) * PREDICT_STEP
+            step_kwh = min(step_kwh, headroom.get(last_key, 0))
+            kwh = step_kwh * (piece_end - piece_start) / PREDICT_STEP
             if kwh > 0.0001:
                 pieces.append((piece_start, piece_end, kwh))
             piece_start = piece_end

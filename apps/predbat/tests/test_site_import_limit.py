@@ -15,6 +15,8 @@ These cover the car planner (cars share the headroom left after the house load, 
 order), the slot merge, the battery clamp helper and that the C++ kernel is still used with a limit set.
 """
 
+import contextlib
+import io
 from types import SimpleNamespace
 
 from const import PREDICT_STEP, PV_SCENARIO_NOMINAL
@@ -41,6 +43,8 @@ def _setup_cars(my_predbat, num_cars, house_kw, site_limit_kw, car_kwh=21.0, los
         {"start": now + start_offset, "end": now + 360, "average": CHEAP_RATE},
         {"start": now + 360, "end": now + 720, "average": DEAR_RATE},
     ]
+    my_predbat.low_rates_tariff = my_predbat.low_rates
+    my_predbat.car_planned_by_predbat = set(range(num_cars))
     ready = (now + 720) % (24 * 60)
     my_predbat.num_cars = num_cars
     my_predbat.car_charging_battery_size = [100.0] * num_cars
@@ -224,6 +228,142 @@ def run_site_import_limit_car_tests(my_predbat):
     return failed
 
 
+def _flat_load_step(my_predbat, house_kw):
+    """A flat house load forecast in the plan's format: kWh per PREDICT_STEP keyed by minutes from now."""
+    return {minute: house_kw * PREDICT_STEP / 60.0 for minute in range(0, my_predbat.forecast_minutes + my_predbat.plan_interval_minutes, PREDICT_STEP)}
+
+
+def run_site_import_limit_recap_tests(my_predbat):
+    """
+    recap_car_slots_for_site_import(): cars first planned against the fetch-time house forecast are re-planned
+    against the plan's final one, so cars plus house stay under the limit in every slot.
+    """
+    failed = False
+    now = my_predbat.minutes_now
+
+    # Planned against a 2 kW house, re-capped against a final 5 kW one: the car drops from 7 kW to the 5 kW left
+    # and spills into more of the cheap window to still reach 21 kWh
+    _setup_cars(my_predbat, 1, house_kw=2.0, site_limit_kw=10.0)
+    _plan_cars(my_predbat, 1)
+    failed |= _check("recap_higher", _max_step_kw(my_predbat) > 5.0 + 0.01, "test setup: the fetch-time plan should use the car's full rate")
+    my_predbat.recap_car_slots_for_site_import(_flat_load_step(my_predbat, 5.0))
+    slots = my_predbat.car_charging_slots[0]
+    failed |= _check("recap_higher", _max_step_kw(my_predbat) <= 5.0 + 0.01, "car planned above the 5 kW the final forecast leaves, peak {} kW".format(_max_step_kw(my_predbat)))
+    failed |= _check("recap_higher", _total_kwh(slots) == 21.0, "planned {} kWh, expected 21".format(_total_kwh(slots)))
+
+    # The other way: planned against an 8 kW house, the final forecast is 2 kW, so the car gets its full 7 kW back
+    _setup_cars(my_predbat, 1, house_kw=8.0, site_limit_kw=10.0)
+    _plan_cars(my_predbat, 1)
+    my_predbat.recap_car_slots_for_site_import(_flat_load_step(my_predbat, 2.0))
+    slots = my_predbat.car_charging_slots[0]
+    failed |= _check("recap_lower", abs(_max_step_kw(my_predbat) - CAR_KW) < 0.01, "car should get its full rate back, peak {} kW".format(_max_step_kw(my_predbat)))
+    failed |= _check("recap_lower", len(slots) == 1 and slots[0]["end"] - slots[0]["start"] == 180, "expected the one 3 hour slot, got {}".format(slots))
+
+    # Two cars, re-capped in car-number order: car 0 keeps 7 kW, car 1 takes what car 0 and the final 4 kW house leave
+    _setup_cars(my_predbat, 2, house_kw=1.0, site_limit_kw=12.0)
+    _plan_cars(my_predbat, 2)
+    my_predbat.recap_car_slots_for_site_import(_flat_load_step(my_predbat, 4.0))
+    failed |= _check("recap_two_cars", _max_step_kw(my_predbat) <= 8.0 + 0.01, "cars planned above the 8 kW left, peak {} kW".format(_max_step_kw(my_predbat)))
+    failed |= _check("recap_two_cars", abs(_max_step_kw(my_predbat, car_n=0) - CAR_KW) < 0.01, "car 0 should keep its full rate, peak {} kW".format(_max_step_kw(my_predbat, car_n=0)))
+    failed |= _check(
+        "recap_two_cars",
+        _total_kwh(my_predbat.car_charging_slots[0]) == 21.0 and _total_kwh(my_predbat.car_charging_slots[1]) == 21.0,
+        "planned {} and {} kWh, expected 21 each".format(_total_kwh(my_predbat.car_charging_slots[0]), _total_kwh(my_predbat.car_charging_slots[1])),
+    )
+
+    # A car Predbat did not plan (here an Octopus dispatch on car 0) keeps its slots, and still takes its headroom first
+    _setup_cars(my_predbat, 2, house_kw=1.0, site_limit_kw=10.0)
+    octopus_slots = [{"start": now, "end": now + 120, "kwh": 14.0, "average": CHEAP_RATE, "octopus": True}]
+    my_predbat.car_charging_slots[0] = [dict(slot) for slot in octopus_slots]
+    my_predbat.car_planned_by_predbat = {1}
+    my_predbat.car_charging_slots[1] = my_predbat.plan_car_charging(1, my_predbat.low_rates)
+    my_predbat.recap_car_slots_for_site_import(_flat_load_step(my_predbat, 2.0))
+    failed |= _check("recap_octopus", my_predbat.car_charging_slots[0] == octopus_slots, "the Octopus car's slots changed: {}".format(my_predbat.car_charging_slots[0]))
+    car1_first_two_hours = _max_step_kw(my_predbat, car_n=1, end=120)
+    failed |= _check("recap_octopus", car1_first_two_hours <= 1.0 + 0.01, "car 1 planned above the 1 kW car 0 and the house leave, peak {} kW".format(car1_first_two_hours))
+
+    # No limit: nothing is re-planned, whatever the forecast
+    _setup_cars(my_predbat, 1, house_kw=2.0, site_limit_kw=10.0)
+    _plan_cars(my_predbat, 1)
+    my_predbat.site_import_limit = 0
+    before = my_predbat.car_charging_slots[0]
+    my_predbat.recap_car_slots_for_site_import(_flat_load_step(my_predbat, 9.0))
+    failed |= _check("recap_no_limit", my_predbat.car_charging_slots[0] is before, "slots were re-planned without a limit")
+
+    _restore(my_predbat)
+    return failed
+
+
+def run_site_import_limit_plan_test():
+    """
+    End to end through calculate_plan(): a car slot planned at the full 11 kW (as if against a lower fetch-time
+    forecast) is re-capped so that, in every step, the car plus the plan's own house forecast stays within the 12 kW limit.
+    """
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    from unit_test import create_predbat
+    from tests.test_random_scenarios import RANDOM_TEMPLATE, apply_scenario_to_predbat
+
+    failed = False
+    minutes_now = 12 * 60
+    night_start = 23 * 60 + 30
+    scenario = {
+        "id": 0,
+        "seed": 0,
+        "params": {
+            "battery": {"soc_max_kwh": 20.0, "initial_soc_percent": 20.0, "rate_max_charge_kw": 5.0, "rate_max_discharge_kw": 5.0},
+            "inverter": {"hybrid": False, "inverter_limit_kw": 5.0, "export_limit_kw": 5.0},
+            "clock": {"minutes_now": minutes_now},
+            "load_scaling": {"nominal": 1.0, "pv10": 1.0, "pv90": 1.0},
+            "cars": {"num_cars": 1, "battery_kwh": [100.0], "slots": [[{"start": night_start, "end": night_start + 180, "kwh": 33.0, "average": 7.0, "cost": 231.0, "octopus": False}]]},
+        },
+        "data": {
+            "rate_import_day": [7.0 if (minute >= night_start or minute < 5 * 60 + 30) else 30.0 for minute in range(1440)],
+            "rate_export_day": [5.0] * 1440,
+            "load_day_kwh": [4.0 / 60.0] * 1440,
+            "pv_day_kw": [0.0] * 1440,
+        },
+    }
+    plan_predbat = create_predbat()
+    with contextlib.redirect_stdout(io.StringIO()):
+        reset_inverter(plan_predbat)
+        plan_predbat.read_debug_yaml(RANDOM_TEMPLATE)
+        plan_predbat.config_root = "./"
+        plan_predbat.save_restore_dir = "./"
+        plan_predbat.load_user_config()
+        apply_scenario_to_predbat(plan_predbat, scenario)
+        plan_predbat.car_charging_now_slots = [[]]
+        plan_predbat.car_charging_rate = [11.0]
+        plan_predbat.car_charging_limit = [33.0]
+        plan_predbat.car_charging_soc = [0.0]
+        plan_predbat.car_charging_loss = 1.0
+        plan_predbat.car_charging_plan_smart = [True]
+        plan_predbat.car_charging_plan_time = ["07:00:00"]
+        plan_predbat.car_planned_by_predbat = {0}
+        plan_predbat.low_rates_tariff = [{"start": night_start, "end": night_start + 360, "average": 7.0}]
+        plan_predbat.site_import_limit = 12.0 / 60.0
+        plan_predbat.prediction_kernel_enable = True
+        plan_predbat.args["threads"] = 0
+        plan_predbat.plan_valid = False
+        plan_predbat.debug_enable = False
+        plan_predbat.calculate_plan(recompute=True)
+
+    slots = plan_predbat.car_charging_slots[0]
+    total = round(sum(slot["kwh"] for slot in slots), 2)
+    failed |= _check("plan_recap", total == 33.0, "planned {} kWh, expected 33".format(total))
+    worst = 0.0
+    for minute in range(0, 24 * 60, PREDICT_STEP):
+        car_kwh = 0.0
+        for slot in slots:
+            overlap = min(slot["end"], minutes_now + minute + PREDICT_STEP) - max(slot["start"], minutes_now + minute)
+            if overlap > 0:
+                car_kwh += slot["kwh"] / (slot["end"] - slot["start"]) * overlap
+        house_kwh = plan_predbat.load_minutes_step.get(minute, 0)
+        worst = max(worst, (car_kwh + house_kwh) * 60.0 / PREDICT_STEP)
+    failed |= _check("plan_recap", worst <= 12.0 + 0.001, "car plus the plan's house forecast reach {} kW, over the 12 kW limit".format(round(worst, 3)))
+    failed |= _check("plan_recap", worst > 11.0, "test setup: the car should use the room left, peak {} kW".format(round(worst, 3)))
+    return failed
+
+
 def run_site_import_limit_step_tests(my_predbat):
     """The planner's coarse fast-mode steps (here 30 minutes) clamp the battery to the same limit as 5-minute steps."""
     failed = False
@@ -344,8 +484,10 @@ def run_site_import_limit_tests(my_predbat):
     failed = run_site_import_limit_unit_tests()
     failed |= run_site_import_limit_config_tests(my_predbat)
     failed |= run_site_import_limit_step_tests(my_predbat)
+    failed |= run_site_import_limit_plan_test()
     try:
         failed |= run_site_import_limit_car_tests(my_predbat)
+        failed |= run_site_import_limit_recap_tests(my_predbat)
     finally:
         _restore(my_predbat)
     return failed
