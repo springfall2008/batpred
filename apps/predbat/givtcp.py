@@ -1428,8 +1428,13 @@ class GivTCPComponent(ComponentBase):
         return entities
 
     def _site_total_source(self, key):
-        """The endpoint whose counter binds grid-CT total key (GIVTCP_SITE_TOTAL_KEYS): the lowest driven one that published it, or None."""
-        sources = [m for m in self.discovered if not self._gateway_not_driven(m) and key in self.published_discovery.get(m, set())]
+        """
+        The endpoint whose counter binds grid-CT total key (GIVTCP_SITE_TOTAL_KEYS): the lowest driven one that published it, or None.
+
+        Published is judged as _discovery_descriptor() judges it, by the entity's presence in the state store, so the
+        source always has a descriptor to bind - never published_discovery, which only grows.
+        """
+        sources = [m for m in self.discovered if not self._gateway_not_driven(m) and self.get_state_wrapper(self._entity_id("sensor", m, key)) is not None]
         return min(sources) if sources else None
 
     def build_discovery(self):

@@ -49,10 +49,11 @@ pred_bat:
   #
   # For pv_today if you have multiple solar inverter inputs then you should include one entry for each inverter
   #
-  # Only needed if you are NOT using givtcp_rest below - with REST set Predbat publishes these four
-  # itself from GivTCP's own daily totals and points itself at them: load, import and export from the
-  # first inverter only (inverters on one site share the grid CT), PV from every inverter.
-  # A key you do list here is used exactly as written, so list every inverter you want counted.
+  # A key you list here is used exactly as written, even with givtcp_rest set, so list every inverter
+  # you want counted (for a second inverter's PV, uncomment the givtcp2 line under pv_today).
+  # With givtcp_rest set you can instead delete a key: Predbat then publishes it from GivTCP's own daily
+  # totals and points itself at it - load, import and export from the first inverter only (inverters on
+  # one site share the grid CT), PV from every inverter.
   #
   load_today:
     - sensor.givtcp_{geserial}_load_energy_today_kwh
@@ -62,6 +63,7 @@ pred_bat:
     - sensor.givtcp_{geserial}_export_energy_today_kwh
   pv_today:
     - sensor.givtcp_{geserial}_pv_energy_today_kwh
+  #  - sensor.givtcp2_{geserial2}_pv_energy_today_kwh
 
   # Load forecast can be used to add to the historical load data (heat-pump)
   # To link to Predheat

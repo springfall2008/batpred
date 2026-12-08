@@ -2066,8 +2066,8 @@ If you get a bunch of inverter information back then it's working!
 
 With **givtcp_rest** set, Predbat reads the GivTCP REST API itself and publishes what it finds as its own
 entities (`sensor.predbat_givtcp_0_*` and friends), then points its own settings at them - including
-**inverter_type**, **num_inverters**, the control entities, and the daily energy totals **load_today**,
-**import_today**, **export_today** and **pv_today**. You do not need to configure any of those by hand.
+**inverter_type**, **num_inverters**, the control entities, and whichever of the daily energy totals **load_today**,
+**import_today**, **export_today** and **pv_today** your `apps.yaml` leaves out. You do not need to configure any of those by hand.
 
 If part of your fleet is not on GivTCP - another vendor's inverter, or one you configure by hand -
 keep **num_inverters** in `apps.yaml` set to the size of the whole fleet. Auto-configuration only ever
@@ -2076,7 +2076,8 @@ configured for the inverters after them is left as you wrote it.
 
 The four daily energy totals are the one exception to auto-configuration winning: if you name a sensor
 of your own for **load_today**, **import_today**, **export_today** or **pv_today** in `apps.yaml`,
-Predbat keeps yours. It reads days of recorded history back from these to build its load model, and
+Predbat uses your list exactly as written, as the whole total, and adds no inverter's own counter to it -
+so list every inverter you want counted (the shipped `apps.yaml` lists inverter 0's sensors only). It reads days of recorded history back from these to build its load model, and
 repointing them at a sensor it has only just created would throw that history away and leave it
 planning with no load model until the days build back up. This applies per setting, so naming one of
 the four by hand leaves the other three auto-configured. Everything else Predbat auto-configures here
