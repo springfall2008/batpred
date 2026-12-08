@@ -1404,13 +1404,21 @@ def test_web_override_handlers(my_predbat):
             print(f"  ERROR: an unparseable rate override time should 500, got {response.status}")
             failed = True
 
+        # A plan override must be within MANUAL_TIME_MAX_MINUTES (48 hours) of now, so a fixed day such as "Mon 03:00"
+        # only passes on some days of the week. Use a time two hours from the web interface's own clock instead
+        near_time = (web_iface.now_utc + timedelta(hours=2)).strftime("%a %H:%M")
+        far_time = (web_iface.now_utc + timedelta(days=3)).strftime("%a %H:%M")
         plan_actions = ["Clear", "Manual Demand", "Manual Charge", "Manual Export", "Manual Freeze Charge", "Manual Freeze Export"]
         for action in plan_actions:
-            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": action})))
+            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": near_time, "action": action})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
-                print(f"  ERROR: plan override {action!r} should succeed, got {response.status}")
+                print(f"  ERROR: plan override {action!r} at {near_time} should succeed, got {response.status}")
                 failed = True
-        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": "Bogus"})))
+        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": far_time, "action": "Manual Charge"})))
+        if response.status != 400:
+            print(f"  ERROR: a plan override more than 48 hours ahead ({far_time}) should 400, got {response.status}")
+            failed = True
+        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": near_time, "action": "Bogus"})))
         if response.status != 400:
             print("  ERROR: an unknown plan override action should 400")
             failed = True
