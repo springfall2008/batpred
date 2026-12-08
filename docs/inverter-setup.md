@@ -53,6 +53,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [Huawei](#huawei) | [Huawei Solar](https://github.com/wlcrs/huawei_solar) | [huawei.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/huawei.yaml) |
    | [Kostal Plenticore](#kostal-plenticore) | [Kostal Plenticore](https://www.home-assistant.io/integrations/kostal_plenticore) | [kostal.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/kostal.yaml) |
    | [LuxPower](#luxpower) | [LuxPython](https://github.com/guybw/LuxPython_DEV) | [luxpower.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/luxpower.yaml) |
+   | [Predbat Gateway](#predbat-gateway) | Predbat built-in | Configured when the Gateway is paired through Predbat.com |
    | [SigEnergy](#sigenergy-sigenstor) | [SigEnergy](https://github.com/TypQxQ/Sigenergy-Local-Modbus) | [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) |
    | [SigEnergy Cloud](#sigenergy-cloud) | Predbat built-in | [sigenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_cloud.yaml) |
    | [Sofar inverters](#sofar-inverters) | [Sofar MQTT integration](https://github.com/cmcgerty/Sofar2mqtt) | [sofar.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar.yaml) |
@@ -1801,6 +1802,15 @@ increase the delay in the LuxPower Freeze Predbat Override automation.
 - Increase the delay by a few additional seconds.
 - Save the updated automation.
 - Confirm that the warnings stop appearing when Freeze Charging is active and solar generation exceeds house load.
+
+## Predbat Gateway
+
+The Predbat Gateway (also called the Predbat Hub) is a small device that connects to your inverter locally and talks to Predbat over MQTT, so Predbat can read and control the inverter without a Home Assistant integration in between. Predbat uses inverter type `GWMQTT` for it.
+
+The Gateway is for Predbat.com users: when you pair a Gateway there, its device ID and the MQTT connection settings are supplied for you.
+
+Once paired, Predbat configures the inverters the Gateway reports for you; per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`.
+See [Predbat Gateway (gateway)](components.md#predbat-gateway-gateway) for the options and what they do.
 
 ## SigEnergy Sigenstor
 

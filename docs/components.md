@@ -30,6 +30,7 @@ This document provides a comprehensive overview of all Predbat components, their
     - [Sunsynk Cloud API (sunsynk)](#sunsynk-cloud-api-sunsynk)
     - [AlphaESS Cloud API (alphaess)](#alphaess-cloud-api-alphaess)
     - [Growatt OpenAPI (growatt)](#growatt-openapi-growatt)
+    - [Predbat Gateway (gateway)](#predbat-gateway-gateway)
     - [Alert Feed (alert_feed)](#alert-feed-alert_feed)
     - [Carbon Intensity API (carbon)](#carbon-intensity-api-carbon)
     - [Temperature API (temperature)](#temperature-api-temperature)
@@ -2051,6 +2052,41 @@ Connects to Growatt's public OAuth OpenAPI, discovers the inverter authorised du
 | `min_write_interval` | Integer | No | 6 | `growatt_min_write_interval` | Minimum seconds between dispatch requests for one inverter, never below 6 - Growatt's five-second limit plus a second of margin |
 
 For a read-only check from the command line, `python3 growatt.py --config apps.yaml` (run from `apps/predbat`) runs one cycle with automatic configuration on and prints what it found. See [Growatt Cloud setup](inverter-setup.md#growatt-cloud-openapi) for the command-line options, setup and field-testing notes.
+
+---
+
+### Predbat Gateway (gateway)
+
+**Can be restarted:** Yes
+
+#### What it does (gateway)
+
+Connects to a Predbat Gateway (also called the Predbat Hub), a device that reads and controls your inverter locally, through the MQTT broker (TLS) that the Gateway reports to. It publishes the inverters' battery, solar, grid and load readings as `predbat_gateway_*` entities, sends Predbat's charge and export plan back to the Gateway, and can show prices, costs and the plan on the Gateway's display.
+Predbat's [automatic configuration](discovery-catalogue.md#automatic-configuration) sets up each inverter the Gateway reports (or those listed in `gateway_inverter_serial`) as inverter type `GWMQTT`, unless `gateway_display_only` is on.
+Per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`, which automatic configuration always sets.
+
+#### When to enable (gateway)
+
+- You use Predbat.com with a Predbat Gateway. The Gateway is for Predbat.com users: pairing it there supplies the device ID, MQTT host and access token
+
+#### Configuration Options (gateway)
+
+| Option | Type | Required | Default | Config Key | Description |
+| ------ | ---- | -------- | ------- | ---------- | ----------- |
+| `gateway_device_id` | String | Yes | - | `gateway_device_id` | The Gateway's device ID, supplied at pairing (secret) |
+| `mqtt_host` | String | Yes | - | `gateway_mqtt_host` | MQTT broker host, supplied at pairing |
+| `mqtt_port` | Integer | No | 8883 | `gateway_mqtt_port` | MQTT broker port (TLS) |
+| `mqtt_token` | String | Yes | - | `gateway_mqtt_token` | MQTT access token, supplied at pairing (secret) |
+| `gateway_inverter_serial` | String/List | No | All | `gateway_inverter_serial` | Only configure the inverters with these serial numbers |
+| `gateway_shared_ct` | Boolean | No | true | `gateway_shared_ct` | Several inverters share one grid CT clamp; see **gateway_shared_ct** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
+| `gateway_integrate_power` | Boolean | No | false | `gateway_integrate_power` | Work out today's import, export and load from power readings; see **gateway_integrate_power** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
+| `gateway_display_only` | Boolean | No | false | `gateway_display_only` | Only send prices, costs and the plan to the display while another integration controls the battery; turns off automatic configuration; see **gateway_display_only** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
+| `gateway_display_enabled` | Boolean | No | true | `gateway_display_enabled` | Send display data to the Gateway; `false` turns the Gateway's screen off |
+| `gateway_live_display` | Boolean | No | false | `gateway_live_display` | Live power display; only takes effect with `gateway_display_only` and a display binding issued by Predbat.com |
+| `gateway_display_visibility` | - | No | - | `gateway_display_visibility` | Set by Predbat.com; leave unset |
+| `gateway_live_display_binding` | - | No | - | `gateway_live_display_binding` | Set by Predbat.com; leave unset |
+| `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car; see [the Gateway's OCPP EV charger](car-charging.md#givenergy-gateway-ocpp-ev-charger) |
+| `gateway_evc_control` | Boolean | No | false | `gateway_evc_control` | Let Predbat start and stop that charger (needs `gateway_evc_automatic`) |
 
 ---
 
