@@ -97,6 +97,10 @@ def run_test_plan_json_rate_adjust(my_predbat):
 
     html_plan, raw_plan = my_predbat.publish_html_plan(pv_step, pv_step, load_step, load_step, my_predbat.end_record, publish=False)
 
+    if raw_plan.get("timezone") != my_predbat.local_tz.zone:
+        print("ERROR: plan JSON timezone does not match Predbat's configured timezone")
+        failed = True
+
     if not raw_plan or "rows" not in raw_plan:
         print("ERROR: raw_plan has no rows")
         failed = True

@@ -1521,6 +1521,7 @@ class Output:
         raw_plan["soc_max"] = prediction.soc_max if prediction is not None else self.soc_max
         raw_plan["reserve"] = self.reserve
         raw_plan["time"] = self.midnight_utc.strftime(TIME_FORMAT)
+        raw_plan["timezone"] = getattr(self.local_tz, "zone", self.args.get("timezone", "Europe/London"))
         raw_plan["mode"] = mode
         raw_plan["plan_debug"] = plan_debug
         raw_plan["plan_daily_cost"] = self.get_arg("plan_daily_cost", False)

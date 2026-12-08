@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
 const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 const planUtilityPath = fileURLToPath(new URL('../src/utils/plan.ts', import.meta.url))
+const planTimeUtilityPath = fileURLToPath(new URL('../src/utils/planTime.ts', import.meta.url))
 const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-split-actions.json', import.meta.url))
 
 function loadTypeScriptModule(path) {
@@ -56,6 +57,10 @@ function loadPlanTable() {
 
       if (specifier.endsWith('/utils/plan')) {
         return loadTypeScriptModule(planUtilityPath)
+      }
+
+      if (specifier.endsWith('/utils/planTime')) {
+        return loadTypeScriptModule(planTimeUtilityPath)
       }
 
       if (specifier === './NordPoolIcon') {

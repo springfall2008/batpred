@@ -32,6 +32,7 @@ import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
 import { useStoredState } from '../hooks/useStoredState'
 import { formatMajorCurrency, formatRate, resolveCurrencySymbols } from '../utils/currency'
+import { formatPlanTime } from '../utils/planTime'
 import { formatCarStatus, formatOverviewStatus, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint, type OverviewWeatherEffect } from '../utils/overview'
 
 import { formatMetricAge } from '../utils/metrics'
@@ -118,9 +119,9 @@ function formatEnergy(value: number | null): string {
   return value === null ? 'Unavailable' : `${value.toFixed(2)} kWh`
 }
 
-function formatActionTime(value: string | null): string {
+function formatActionTime(value: string | null, timezone?: string): string {
   if (!value) return ''
-  return new Date(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return formatPlanTime(value, timezone, { hour: '2-digit', minute: '2-digit' })
 }
 
 function formatTemperature(value: number, unit: string): string {
@@ -309,8 +310,8 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
   const heatPumpStatus = powerFlow.ashp?.status?.trim().toLowerCase()
   const heatPumpRunning = Boolean(heatPumpStatus && heatPumpStatus !== 'off')
   const carbon = getOverviewCarbonValues(Boolean(plan.carbon_enable), currentRow)
-  const nextStartTime = formatActionTime(actions.next.startsAt)
-  const nextEndTime = formatActionTime(actions.next.endsAt)
+  const nextStartTime = formatActionTime(actions.next.startsAt, plan.timezone)
+  const nextEndTime = formatActionTime(actions.next.endsAt, plan.timezone)
   const currentActionDetail = actions.current.limit !== null && ['Charge', 'Hold Charge', 'Freeze Charge'].includes(actions.current.label)
     ? `Target ${actions.current.limit}%`
     : null
