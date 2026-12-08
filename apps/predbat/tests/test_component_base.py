@@ -474,6 +474,19 @@ def test_component_base_set_arg_auto_keeps_user_setting(my_predbat):
     print("PASS: set_arg_auto(overwrite=False) keeps an explicit apps.yaml setting and still fills in unset keys")
 
 
+def test_component_base_apps_yaml_value(my_predbat):
+    """ComponentBase.apps_yaml_value() gives the raw apps.yaml snapshot value, None when apps.yaml does not set the key."""
+    print("\n*** Test: ComponentBase.apps_yaml_value reads the apps.yaml snapshot ***")
+    base = MockBase()
+    base.args_from_apps_yaml = {"inverter_mode": ["switch.my_eco", None], "export_limit": 3600}
+    component = TestComponent(base)
+    assert component.apps_yaml_value("inverter_mode") == ["switch.my_eco", None]
+    assert component.apps_yaml_value("export_limit") == 3600
+    assert component.apps_yaml_value("load_today") is None, "a key apps.yaml does not set"
+    print("PASS: apps_yaml_value reads the snapshot")
+    return False
+
+
 def test_component_base_set_state_external(my_predbat):
     """
     Test ComponentBase.set_state_external() forwards to the HA interface with the attributes intact.
@@ -1727,9 +1740,21 @@ def test_component_base_write_methods_components(my_predbat):
         (FoxAPI, ["set_device_setting", "set_scheduler", "set_battery_charging_time"], ["get_device_setting", "get_scheduler", "get_real_time_data", "run"]),
         (SolisAPI, ["write_cid", "read_and_write_cid", "write_time_windows_if_changed"], ["read_cid", "read_batch", "get_inverter_detail", "run"]),
         (TeslemetryAPI, ["set_operation_mode", "set_backup_reserve", "set_tariff"], ["run", "publish_site_info"]),
-        (OhmeAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "select_event_handler", "number_event_handler", "switch_event_handler"], ["run", "publish_data", "select_event", "apply_slot_mode"]),
-        (MyEnergiAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler"], ["run", "publish_data", "switch_event", "number_event_handler"]),
-        (HypervoltAPI, ["send_command", "charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler", "number_event_handler", "select_event_handler"], ["run", "publish_data", "switch_event"]),
+        (
+            OhmeAPI,
+            ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "select_event_handler", "number_event_handler", "switch_event_handler"],
+            ["run", "publish_data", "select_event", "apply_slot_mode"],
+        ),
+        (
+            MyEnergiAPI,
+            ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "switch_event_handler"],
+            ["run", "publish_data", "switch_event", "number_event_handler"],
+        ),
+        (
+            HypervoltAPI,
+            ["send_command", "charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "charger_control_force_pause", "charger_control_force_resume", "switch_event_handler", "number_event_handler", "select_event_handler"],
+            ["run", "publish_data", "switch_event"],
+        ),
         (WallboxAPI, ["charger_control_send", "charger_control_release_one", "charger_control_hand_to_octopus", "switch_event_handler", "number_event_handler", "select_event_handler"], ["run", "publish_data", "switch_event", "poll"]),
     ]
     for cls, writers, readers in cases:
@@ -1935,6 +1960,7 @@ def test_component_base_all(my_predbat):
         ("first_cleared_preset", test_component_base_first_cleared_when_run_presets_api_started, "first flag clears even when run() pre-sets api_started"),
         ("set_arg_auto", test_component_base_set_arg_auto, "set_arg_auto warns once on an apps.yaml override, silent otherwise"),
         ("set_arg_auto_keep", test_component_base_set_arg_auto_keeps_user_setting, "set_arg_auto(overwrite=False) keeps an explicit apps.yaml setting"),
+        ("apps_yaml_value", test_component_base_apps_yaml_value, "apps_yaml_value reads the apps.yaml snapshot"),
         ("set_state_external", test_component_base_set_state_external, "set_state_external forwards to the HA interface"),
         ("midnight_utc_rewound", test_component_base_midnight_utc_ignores_rewound_base, "midnight_utc ignores a rewound base.midnight_utc"),
         ("minutes_now_derived", test_component_base_minutes_now_follows_update_time, "minutes_now follows update_time and ignores the faked value"),

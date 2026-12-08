@@ -46,7 +46,8 @@ pred_bat:
   # solis_nominal_voltage: 512
 
   #
-  # Inverter and battery sensors will be auto-configured from the Solis Cloud if solis_automatic is set to true and any entries in apps.yaml will be ignored
+  # Inverter and battery sensors will be auto-configured from the Solis Cloud if solis_automatic is set to true, replacing any you set for them in apps.yaml.
+  # Settings Solis Cloud does not configure (such as soc_max below) keep the value you set here.
   #
   # If the Solis cloud does not provide accurate house load and PV data then you can override the Solis Cloud sensors and use custom sensors defined in apps.yaml
   #
@@ -60,10 +61,14 @@ pred_bat:
   # pv_power:
   #   - sensor.pv_power
 
-  # Solis Cloud does not report soc_max directly, so set it here in kwh (a sensor.*_battery_capacity
-  # entity is published for reference, most accurate once solis_nominal_voltage above is set, but
-  # it is not auto-bound to soc_max - set the value manually here)
-  soc_max: 7.5
+  # Battery size (soc_max) in kWh. Solis Cloud does not report it, so it is not configured automatically.
+  # Leave it unset and Predbat calculates each battery's size automatically from its charging history
+  # (this takes several days of data). To set it yourself instead, give a list with one entry per
+  # inverter, in the same order as the inverters - a single value applies to the first inverter only.
+  # A sensor.*_battery_capacity entity is published for reference, most accurate once
+  # solis_nominal_voltage above is set.
+  # soc_max:
+  #   - 7.5
 
   #
 
@@ -256,6 +261,7 @@ pred_bat:
   #       event.octopus_energy_electricity_xxxxxxxx_export_current_day_rates
   #       event.octopus_energy_electricity_xxxxxxxx_export_next_day_rates
   # Predbat will automatically find the event. entities from the link below to the sensors
+  # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: with octopus_automatic on (the default) Predbat sets them itself
   metric_octopus_import: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_rate)'
   metric_octopus_export: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_export_current_rate)'
 

@@ -33,7 +33,7 @@ from fox import (
     FOX_CLI_OAUTH_KEYS,
     FOX_CAPABILITIES,
 )
-from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
+from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, assert_summed_settings_agree, validated_inverters
 from tests.test_infra import run_async, create_aiohttp_mock_response, create_aiohttp_mock_session
 
 
@@ -61,6 +61,7 @@ class MockFoxAPI:
         self.device_settings = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         self.inverter_sn_filter = []
 
@@ -102,6 +103,7 @@ class MockFoxAPIWithRequests(FoxAPI):
         self.local_schedule = {}
         self.fdpwr_max = {}
         self.fdsoc_min = {}
+        self.maxsoc_min = {}
         self.device_scheduler_count = {}
         self.data_age = {}
         self.realtime_refresh_minutes = FOX_REFRESH_REALTIME
@@ -125,6 +127,9 @@ class MockFoxAPIWithRequests(FoxAPI):
 
         # Track set_arg calls for automatic_config testing
         self.args_set = {}
+        self.automatic_unavailable_warned = False
+        self.automatic_check_logged = set()
+        self.automatic_options = None
 
         # Track method calls for run() testing
         self.method_calls = []
@@ -2492,6 +2497,7 @@ def test_api_get_scheduler_v2_uses_real_properties(my_predbat):
             "properties": {
                 "fdpwr": {"unit": "W", "precision": 1.0, "range": {"min": 0.0, "max": 12000.0}},
                 "fdsoc": {"unit": "%", "precision": 1.0, "range": {"min": 5.0, "max": 100.0}},
+                "maxsoc": {"unit": "%", "precision": 1.0, "range": {"min": 10.0, "max": 100.0}},
                 "exportlimit": {"unit": "W", "precision": 1.0, "range": {"min": 0.0, "max": 100000.0}},
             },
         },
@@ -2503,6 +2509,8 @@ def test_api_get_scheduler_v2_uses_real_properties(my_predbat):
     assert fox.fdpwr_max[deviceSN] == 12000
     # Real reported min (5) must win over the generic 10 default
     assert fox.fdsoc_min[deviceSN] == 5
+    # maxSoc has its own range, above the fdSoc one on EVO, and must be kept separately (#6543)
+    assert fox.maxsoc_min[deviceSN] == 10
     # The properties block itself must be preserved on the result, not discarded
     assert result["properties"]["exportlimit"]["range"] == {"min": 0.0, "max": 100000.0}
 
@@ -6291,6 +6299,90 @@ def test_apply_battery_schedule_discharge_only(my_predbat):
     return False
 
 
+def test_apply_battery_schedule_maxsoc_floored_at_device_min(my_predbat):
+    """
+    Test apply_battery_schedule keeps maxSoc inside the device's own maxsoc range (#6543)
+
+    EVO reports an fdsoc minimum of 5 but a maxsoc minimum of 10. With a 5% reserve the
+    ForceDischarge group used to carry maxSoc 5 (and a ForceCharge group with a 5% target
+    the same), which Fox accepts with errno 0 but the device then drops the whole schedule.
+    fdSoc and minSocOnGrid have their own range and must still carry the 5% reserve.
+    """
+    print("  - test_apply_battery_schedule_maxsoc_floored_at_device_min")
+
+    fox = MockFoxAPIWithSchedulerTracking()
+    deviceSN = "EVO1234567"
+
+    fox.device_detail[deviceSN] = {"hasBattery": True}
+    fox.fdpwr_max[deviceSN] = 5000
+    fox.fdsoc_min[deviceSN] = 5
+    fox.maxsoc_min[deviceSN] = 10
+    fox.local_schedule[deviceSN] = {
+        "reserve": 5,
+        "charge": {"enable": 1, "start_time": "02:00:00", "end_time": "03:00:00", "soc": 5, "power": 5000},
+        "discharge": {"enable": 1, "start_time": "04:55:00", "end_time": "05:00:00", "soc": 5, "power": 5000},
+    }
+
+    run_async(fox.apply_battery_schedule(deviceSN))
+
+    assert len(fox.set_scheduler_calls) == 1
+    groups = fox.set_scheduler_calls[0]["groups"]
+    for group in groups:
+        assert group["maxSoc"] >= 10, f"maxSoc below the device's maxsoc minimum of 10 in {group}"
+
+    discharge_groups = [group for group in groups if group.get("workMode") == "ForceDischarge"]
+    assert len(discharge_groups) == 1, f"Expected one ForceDischarge group, got {discharge_groups}"
+    group = discharge_groups[0]
+    assert group["maxSoc"] == 10, f"Expected maxSoc=10, got {group['maxSoc']}"
+    assert group["fdSoc"] == 5, f"Expected fdSoc=5 (fdsoc minimum is 5), got {group['fdSoc']}"
+    assert group["minSocOnGrid"] == 5, f"Expected minSocOnGrid=5, got {group['minSocOnGrid']}"
+
+    charge_groups = [group for group in groups if group.get("workMode") == "ForceCharge"]
+    assert len(charge_groups) == 1, f"Expected one ForceCharge group, got {charge_groups}"
+    group = charge_groups[0]
+    assert group["maxSoc"] == 10, f"Expected maxSoc=10, got {group['maxSoc']}"
+    assert group["fdSoc"] == 5, f"Expected fdSoc=5, got {group['fdSoc']}"
+    assert group["minSocOnGrid"] == 5, f"Expected minSocOnGrid=5, got {group['minSocOnGrid']}"
+
+    return False
+
+
+def test_scheduler_state_keeps_maxsoc_min(my_predbat):
+    """
+    Test the cached scheduler state carries maxsoc_min, so a restart restores it with fdsoc_min (#6543)
+    """
+    print("  - test_scheduler_state_keeps_maxsoc_min")
+
+    fox = MockFoxAPIWithRequests()
+    deviceSN = "EVO1234567"
+    fox.fdsoc_min[deviceSN] = 5
+    fox.maxsoc_min[deviceSN] = 10
+    state = fox._scheduler_state()
+    assert state["maxsoc_min"] == {deviceSN: 10}, f"Expected maxsoc_min in scheduler state, got {state}"
+
+    restarted = MockFoxAPIWithRequests()
+
+    class _Components:
+        """Report a storage component so load_cached_data does not return early."""
+
+        def get_component(self, name):
+            """Return a stand-in storage component."""
+            return object()
+
+    restarted.base.components = _Components()
+
+    async def _load_cache(key):
+        """Return the saved scheduler state and nothing else."""
+        return state if key == "scheduler_state" else None
+
+    restarted._load_cache = _load_cache
+    run_async(restarted.load_cached_data())
+    assert restarted.fdsoc_min == {deviceSN: 5}
+    assert restarted.maxsoc_min == {deviceSN: 10}, f"Expected maxsoc_min restored, got {restarted.maxsoc_min}"
+
+    return False
+
+
 def test_apply_battery_schedule_both_enabled(my_predbat):
     """
     Test apply_battery_schedule with both charge and discharge enabled
@@ -6600,7 +6692,7 @@ def test_automatic_config_single_battery(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify num_inverters was set
     assert fox.args_set.get("num_inverters") == 1
@@ -6630,7 +6722,7 @@ def test_automatic_config_multiple_batteries(my_predbat):
     fox.device_detail[deviceSN1] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     fox.device_detail[deviceSN2] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify num_inverters was set to 2
     assert fox.args_set.get("num_inverters") == 2
@@ -6660,7 +6752,7 @@ def test_automatic_config_battery_and_pv_inverter(my_predbat):
     # Separate PV inverter
     fox.device_detail[pvSN] = {"hasPV": True, "hasBattery": False, "capacity": 0, "function": {}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify only 1 battery inverter configured
     assert fox.args_set.get("num_inverters") == 1
@@ -6686,14 +6778,8 @@ def test_automatic_config_no_scheduler_error(my_predbat):
     # Device has battery but NO scheduler support
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": False}}
 
-    error_raised = False
-    try:
-        run_async(fox.automatic_config())
-    except ValueError as e:
-        error_raised = True
-        assert "No batteries with scheduler found" in str(e)
-
-    assert error_raised, "Expected ValueError to be raised"
+    # The previous automatic configuration refused this site (it raised); its plan binds nothing
+    assert fox._legacy_bindings() == {}, fox._legacy_bindings()
 
     return False
 
@@ -6711,7 +6797,7 @@ def test_automatic_config_custom_prefix(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify entity mappings use custom prefix
     sn_lower = deviceSN.lower()
@@ -6747,7 +6833,7 @@ def test_automatic_config_does_not_wire_inverter_mode(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     assert "inverter_mode" not in fox.args_set, f"inverter_mode should not be wired, got {fox.args_set.get('inverter_mode')}"
     # The rest of the control surface is untouched
@@ -6774,7 +6860,7 @@ def test_automatic_config_export_limit_all_devices(my_predbat):
     fox.device_settings[deviceSN1] = {"exportLimit": {"value": 5000}}
     fox.device_settings[deviceSN2] = {"exportLimit": {"value": 3000}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices
     export_limit = fox.args_set.get("export_limit", [])
@@ -6803,7 +6889,7 @@ def test_automatic_config_export_limit_some_devices(my_predbat):
     fox.device_settings[deviceSN1] = {"exportLimit": {"value": 5000}}
     fox.device_settings[deviceSN2] = {}  # No exportLimit
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices, with 99999 for device without setting
     export_limit = fox.args_set.get("export_limit", [])
@@ -6832,7 +6918,7 @@ def test_automatic_config_export_limit_no_devices(my_predbat):
     fox.device_settings[deviceSN1] = {}
     fox.device_settings[deviceSN2] = {}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # Verify export_limit includes both devices with 99999 for each
     export_limit = fox.args_set.get("export_limit", [])
@@ -6858,7 +6944,7 @@ def test_automatic_config_export_limit_case_insensitive(my_predbat):
     # Setting key with different case - should be detected because code uses setting.lower()
     fox.device_settings[deviceSN] = {"ExportLimit": {"value": 5000}}
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # The code checks setting.lower() == "exportlimit", so it SHOULD match "ExportLimit"
     export_limit = fox.args_set.get("export_limit", [])
@@ -6880,7 +6966,7 @@ def test_automatic_config_pv_ignore_enabled(my_predbat):
     fox.device_list = [{"deviceSN": deviceSN}]
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     fox.automatic_ignore_pv = True  # Enable PV ignoring
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # pv_today and pv_power must NOT be set when fox_pv_ignore is enabled
     assert fox.args_set.get("pv_today") is None, f"pv_today should not be set when fox_pv_ignore=True, got {fox.args_set.get('pv_today')}"
@@ -6907,7 +6993,7 @@ def test_automatic_config_pv_ignore_disabled(my_predbat):
     fox.device_detail[deviceSN] = {"hasPV": True, "hasBattery": True, "capacity": 8, "function": {"scheduler": True}}
     # fox_pv_ignore defaults to False when not set
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     # pv_today and pv_power MUST be set when fox_pv_ignore is False
     assert fox.args_set.get("pv_today") == [f"sensor.predbat_fox_{sn_lower}_pvenergytotal_today"], f"pv_today should be set, got {fox.args_set.get('pv_today')}"
@@ -6937,7 +7023,7 @@ def test_automatic_config_third_party_gen(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     assert fox.args_set.get("num_inverters") == 1
 
@@ -6974,7 +7060,7 @@ def test_automatic_config_battery_only_no_third_party(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     pv_power = fox.args_set.get("pv_power", [])
     pv_today = fox.args_set.get("pv_today", [])
@@ -7006,7 +7092,7 @@ def test_automatic_config_third_party_gen_with_own_pv(my_predbat):
         "function": {"scheduler": True},
     }
 
-    run_async(fox.automatic_config())
+    _run_legacy(fox)
 
     pv_power = fox.args_set.get("pv_power", [])
     pv_today = fox.args_set.get("pv_today", [])
@@ -7791,6 +7877,48 @@ def test_fox_build_discovery_describes_each_device(my_predbat):
     return 0
 
 
+def test_fox_build_discovery_reports_hybrid_from_the_model(my_predbat):
+    """hybrid is False for the AC-coupled AC1/AC3 range, True for the H1/H3/KH hybrids, absent for anything else.
+
+    deviceType and productType are static device detail; each states its own verdict and the record carries the
+    one they agree on. A disagreement, or a model neither names, leaves hybrid out - unknown is always safe.
+    """
+    print("**** test_fox_build_discovery_reports_hybrid_from_the_model ****")
+    cases = [
+        ("KH as captured", "KH8", "KH", True),
+        ("KH half-kW model", "KH10.5", "KH", True),
+        ("H1", "H1-3.7-E-G2-WL", None, True),
+        ("H3", "H3-10.0-E", None, True),
+        ("H3 Pro", "H3-Pro-15.0", None, True),
+        ("H1 from productType alone", None, "H1", True),
+        ("lower case", "h1-5.0-e", None, True),
+        ("AC1", "AC1-5.0-E", None, False),
+        ("AC3", "AC3-10.0", "AC3", False),
+        ("AC1 from productType alone", None, "AC1", False),
+        ("a PV-only string inverter", "S1-5.0", None, "absent"),
+        ("an all-in-one names no prefix it knows", "AIO-H3-10.0", None, "absent"),
+        ("H1 with a further digit is not H1", "H10-5.0", None, "absent"),
+        ("AC1 with a further digit is not AC1", "AC10-5.0", None, "absent"),
+        ("KH followed by a letter is not KH", "KHX8", None, "absent"),
+        ("an unknown model", "P3-8.0", None, "absent"),
+        ("deviceType and productType disagree", "KH8", "AC1", "absent"),
+        ("neither field", None, None, "absent"),
+    ]
+    for label, device_type, product_type, expected in cases:
+        fox = _fox_discovery_api(my_predbat)
+        detail = fox.device_detail["BATT001"]
+        for field, value in (("deviceType", device_type), ("productType", product_type)):
+            if value is None:
+                detail.pop(field, None)
+            else:
+                detail[field] = value
+        record = {record["device_id"]: record for record in validated_inverters(fox.build_discovery())}["fox:BATT001"]
+        actual = record.get("hybrid", "absent")
+        assert actual == expected and type(actual) is type(expected), "{}: expected hybrid {!r}, got {!r}".format(label, expected, actual)
+    print("PASS: Fox build_discovery reports hybrid from the model")
+    return 0
+
+
 def test_fox_build_discovery_round_trips_through_validate_report(my_predbat):
     """A realistic Fox report survives validate_report() with every field intact.
 
@@ -7821,7 +7949,9 @@ def test_fox_build_discovery_round_trips_through_validate_report(my_predbat):
 
     by_id = {record["device_id"]: record for record in cleaned["inverters"]}
     battery = by_id["fox:BATT001"]
-    assert set(battery) == {"device_id", "inverter_type", "composition", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities"}, set(battery)
+    # The fixture sets thirdPartyGen beside the device's own PV, so the generator rides in extra_entities
+    assert set(battery) == {"device_id", "inverter_type", "composition", "hybrid", "connection", "functions", "capabilities", "flags", "hardware_ids", "info", "ratings", "entities", "extra_entities"}, set(battery)
+    assert battery["hybrid"] is True, "a KH is a hybrid"
     assert set(battery["info"]) == {"model", "product_type", "firmware"}, battery["info"]
     assert set(battery["ratings"]) == {"inverter_limit", "export_limit", "battery_capacity_entries", "battery_capacity_serials"}, battery["ratings"]
     assert battery["entities"]["pv_power"]["entity_id"] == "sensor.predbat_fox_batt001_pvpower" and battery["entities"]["export_limit"]["access"] == "r", battery["entities"]
@@ -7911,11 +8041,8 @@ def test_fox_build_discovery_sets_inverter_type_only_where_automatic_config_woul
         fox.device_settings = {"BATT001": device_settings["BATT001"]}
 
         record = fox.build_discovery()["inverters"][0]
-        try:
-            run_async(fox.automatic_config())
-            configured = True
-        except ValueError:
-            configured = False
+        _run_legacy(fox)
+        configured = bool(fox.args_set)
 
         assert ("inverter_type" in record) == configured, f"{name}: inverter_type {record.get('inverter_type')!r} but automatic_config() configured={configured}"
         assert "battery" in record["functions"], f"{name}: the battery is reported whether or not Predbat can drive it"
@@ -8016,12 +8143,46 @@ def test_fox_build_discovery_record_rebuilds_the_foxcloud_row(my_predbat):
     return 0
 
 
+def _run_legacy(fox):
+    """Record the previous automatic configuration in fox.args_set, as automatic_config() wrote it with set_arg.
+
+    automatic_config() now opts in to the discovery coordinator; the old plan's decisions live on in _legacy_bindings(),
+    which check_automatic_config() compares against, so these tests check that.
+    """
+    for key, value in fox._legacy_bindings().items():
+        fox.set_arg(key, value)
+
+
+def _capture_legacy(fox):
+    """The previous automatic configuration, {setting: value}, as capture_automatic_config() captured it from automatic_config()."""
+    return dict(fox._legacy_bindings())
+
+
+def test_fox_driven_serials_match_the_legacy_batteries(my_predbat):
+    """_driven_serials() names the devices the previous automatic configuration drove, in its list order."""
+    print("**** test_fox_driven_serials_match_the_legacy_batteries ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = _fox_discovery_api(my_predbat)
+    fox.device_list = [device_list[1], device_list[0], {"deviceSN": "BATT002"}]
+    fox.device_detail["BATT002"] = dict(device_detail["BATT001"], deviceSN="BATT002")
+    fox.device_settings["BATT002"] = {}
+    assert fox._driven_serials() == ["BATT001", "BATT002"], fox._driven_serials()
+    legacy = fox._legacy_bindings()["soc_percent"]
+    assert legacy == ["sensor.predbat_fox_{}_soc".format(serial.lower()) for serial in fox._driven_serials()], legacy
+    fox.device_detail["BATT002"]["function"] = {"scheduler": False}
+    assert fox._driven_serials() == ["BATT001"], fox._driven_serials()
+    print("PASS: _driven_serials() matches the legacy battery list")
+    return 0
+
+
 def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
     """Agreement both ways: the record binds exactly what the real automatic_config() binds for the device.
 
     Run over each shape automatic_config() treats differently: an ExportLimit setting or the 99999
     stand-in, the device's own PV, no PV at all (the [0] stand-ins), a metered third-party generator
-    with and without the device's own PV, and fox_automatic_ignore_pv. The last is the user's opt-out,
+    with and without the device's own PV, and fox_automatic_ignore_pv. The summed settings are checked
+    whole too (assert_summed_settings_agree), so a second entry - the metered generator beside the
+    device's own PV - is held to the record's extra_entities. The last case is the user's opt-out,
     not a fact about the device (spec D11): automatic_config() binds no PV, while the record still
     carries it, so pv_power and pv_today are the only settings allowed beyond what was bound.
     """
@@ -8038,10 +8199,11 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
         fox = _fox_driven_api(my_predbat, settings=settings, **detail)
         fox.automatic_ignore_pv = ignore_pv
         record = validated_inverters(fox.build_discovery())[0]
-        captured = capture_automatic_config(fox)
+        captured = _capture_legacy(fox)
         try:
             assert_record_agrees(record, captured, index=0)
             assert_record_binds_nothing_extra(record, captured, index=0, allowed_extra=("pv_power", "pv_today") if ignore_pv else ())
+            assert_summed_settings_agree(validated_inverters(fox.build_discovery()), captured)
         except AssertionError as error:
             raise AssertionError(f"{name}: {error}")
         entities = record["entities"]
@@ -8053,6 +8215,26 @@ def test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat):
             assert "pv_power" not in captured and "pv_today" not in captured, "automatic_config() binds no PV setting when told to ignore PV"
             assert entities["pv_power"]["entity_id"] == "sensor.predbat_fox_batt001_pvpower", "the record still describes the device's PV"
     print("PASS: Fox's record agrees with automatic_config()")
+    return 0
+
+
+def test_fox_build_discovery_reports_ct2_generation_as_extra_entities(my_predbat):
+    """A driven device with its own PV and a metered third-party generator names the generator's entities as extra_entities."""
+    print("**** test_fox_build_discovery_reports_ct2_generation_as_extra_entities ****")
+    record = validated_inverters(_fox_driven_api(my_predbat, thirdPartyGen=True).build_discovery())[0]
+    assert record["extra_entities"] == {
+        "pv_today": [{"entity_id": "sensor.predbat_fox_batt001_feedin2", "access": "r"}],
+        "pv_power": [{"entity_id": "sensor.predbat_fox_batt001_meterpower2", "access": "r"}],
+    }, record.get("extra_entities")
+    assert record["entities"]["pv_today"]["entity_id"] == "sensor.predbat_fox_batt001_pvenergytotal_today", record["entities"]["pv_today"]
+    for detail in ({"thirdPartyGen": False}, {"hasPV": False, "thirdPartyGen": True}):
+        record = validated_inverters(_fox_driven_api(my_predbat, **detail).build_discovery())[0]
+        assert "extra_entities" not in record, (detail, record)
+    fox = _fox_discovery_api(my_predbat)
+    fox.device_detail["PVONLY1"] = dict(fox.device_detail["PVONLY1"], thirdPartyGen=True)
+    pv_only = [record for record in validated_inverters(fox.build_discovery()) if not record.get("inverter_type")]
+    assert pv_only and all("extra_entities" not in record for record in pv_only), pv_only
+    print("PASS: Fox reports CT2 generation as extra_entities")
     return 0
 
 
@@ -8077,7 +8259,7 @@ def test_fox_build_discovery_two_inverters_get_their_own_entities(my_predbat):
     entity_ids = [{descriptor["entity_id"] for descriptor in record["entities"].values() if "entity_id" in descriptor} for record in driven]
     assert entity_ids[0] and entity_ids[1] and not entity_ids[0] & entity_ids[1], f"entity ids shared between inverters: {entity_ids[0] & entity_ids[1]}"
 
-    captured = capture_automatic_config(fox)
+    captured = _capture_legacy(fox)
     for index, record in enumerate(driven):
         assert_record_agrees(record, captured, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
@@ -8097,7 +8279,7 @@ def test_fox_build_discovery_pv_only_device_carries_its_pv(my_predbat):
     fox = _fox_discovery_api(my_predbat)
     fox.device_detail["BATT001"]["hasPV"] = False
     pv = {record["device_id"]: record for record in validated_inverters(fox.build_discovery())}["fox:PVONLY1"]
-    captured = capture_automatic_config(fox)
+    captured = _capture_legacy(fox)
 
     assert "inverter_type" not in pv and "capabilities" not in pv, pv
     assert pv["entities"] == {
@@ -8191,46 +8373,333 @@ def test_fox_run_reports_discovery_and_survives_a_failure(my_predbat):
     return 0
 
 
-def test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat):
-    """A cycle whose automatic_config() raises still files a report - and still raises exactly as before.
+def test_fox_run_reports_discovery_when_nothing_qualifies(my_predbat):
+    """A first cycle with no device Predbat can drive files its report, warns, and raises nothing.
 
-    With fox_automatic: true and no device automatic_config() can drive (here a battery inverter
-    whose function.scheduler is False), automatic_config() raises ValueError out of run(). run()
-    then never returns True, so ComponentBase.start() keeps retrying it with first=True, and it
-    raises every time. Those are exactly the installs whose debug dump most needs the catalogue to
-    say why - "battery present, no scheduler" - so the report has to be filed BEFORE
-    automatic_config() runs, the placement GivTCP's run() uses for the same reason.
-
-    Discovery is observe-only, so the failure itself must be untouched: the same ValueError, with
-    the same message, still out of run() on every retry. The REAL automatic_config() is bound here
-    (MockFoxAPIWithRunTracking stubs it out) so the failure is the production one, not a stand-in.
+    With fox_automatic: true and a battery inverter whose function.scheduler is False, the previous
+    automatic_config() raised ValueError out of run() on every retry. Now Fox opts in to the coordinator and warns:
+    the record still shows the battery it cannot drive, and Predbat itself stops only when no source configures any
+    inverter. The REAL automatic_config() is bound here (MockFoxAPIWithRunTracking stubs it out).
     """
-    print("**** test_fox_run_reports_discovery_when_automatic_config_fails ****")
+    print("**** test_fox_run_reports_discovery_when_nothing_qualifies ****")
     device_list, device_detail, device_settings = _fox_discovery_devices()
     fox = MockFoxAPIWithRunTracking()
     fox.automatic = True
     fox.automatic_config = FoxAPI.automatic_config.__get__(fox)
+    fox.automatic_unavailable_warned = False
     fox.device_list = [device_list[0]]
     fox.device_detail = {"BATT001": dict(device_detail["BATT001"], function={"scheduler": False})}
     fox.device_settings = {"BATT001": device_settings["BATT001"]}
     reports = []
     fox.report_discovery = lambda report: reports.append(report)
+    fox.allow_automatic_config = lambda **kwargs: True
 
-    # Two start()-style retries: first stays True because run() never returned True
-    for seconds in (0, 120):
-        try:
-            run_async(fox.run(seconds, first=True))
-        except ValueError as error:
-            assert "No batteries with scheduler found" in str(error), error
-        else:
-            raise AssertionError("automatic_config() must still raise out of run() - discovery must not change that")
-
-    assert len(reports) == 1, f"a cycle whose automatic_config() fails must still file a report (and an unchanged one only once), got {len(reports)}"
+    assert run_async(fox.run(0, first=True)) is True
+    assert len(reports) == 1, f"the first cycle must file a report, got {len(reports)}"
     record = reports[0]["inverters"][0]
-    assert record["device_id"] == "fox:BATT001", record
-    assert "battery" in record["functions"], "the report must show the battery automatic_config() could not configure"
-    assert reports[0]["automatic"] is True
-    print("PASS: Fox files its report even on a cycle where automatic_config() fails")
+    assert record["device_id"] == "fox:BATT001" and "battery" in record["functions"] and "inverter_type" not in record, record
+    warns = [line for line in fox.log_messages if line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive")]
+    assert len(warns) == 1, fox.log_messages
+    print("PASS: Fox files its report and warns when nothing qualifies")
+    return 0
+
+
+def _fox_opt_in_recorder(fox, answer=True):
+    """Replace allow_automatic_config and refresh_discovery on fox with recorders: (opt-in calls, refresh count list)."""
+    calls = []
+    refreshes = []
+
+    def allow(**kwargs):
+        """Record the opt-in arguments and give the coordinator's answer."""
+        calls.append(kwargs)
+        return answer
+
+    fox.allow_automatic_config = allow
+    fox.refresh_discovery = lambda: refreshes.append(1)
+    fox.automatic_unavailable_warned = False
+    return calls, refreshes
+
+
+def _fox_driven_mock(**detail):
+    """A MockFoxAPIWithRequests driving one battery inverter (BATT001) with fox_automatic on, detail fields replaced."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = MockFoxAPIWithRequests()
+    fox.automatic = True
+    fox.device_list = [device_list[0]]
+    fox.device_detail = {"BATT001": dict(device_detail["BATT001"], **detail)}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    return fox
+
+
+def test_fox_automatic_config_opts_in(my_predbat):
+    """automatic_config() opts in with no skipped or kept settings, files the report, and writes no arg."""
+    print("**** test_fox_automatic_config_opts_in ****")
+    fox = _fox_driven_mock()
+    calls, refreshes = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    # BATT001 has PV of its own, so PV-only devices are left out, as #2943 left them out
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}], calls
+    assert refreshes == [1], refreshes
+    assert fox.args_set == {}, fox.args_set
+    print("PASS: Fox opts in to the coordinator")
+    return 0
+
+
+def test_fox_automatic_config_ignore_pv_skips_pv(my_predbat):
+    """fox_automatic_ignore_pv leaves pv_today and pv_power to apps.yaml."""
+    print("**** test_fox_automatic_config_ignore_pv_skips_pv ****")
+    fox = _fox_driven_mock()
+    fox.automatic_ignore_pv = True
+    calls, _ = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    assert calls[0]["skip_settings"] == ("pv_today", "pv_power"), calls
+    print("PASS: fox_automatic_ignore_pv skips the PV settings")
+    return 0
+
+
+def test_fox_automatic_config_nothing_qualifies_warns(my_predbat):
+    """No device Predbat can drive: one Warn, no exception, and still opted in so a later report can configure it."""
+    print("**** test_fox_automatic_config_nothing_qualifies_warns ****")
+    fox = _fox_driven_mock(function={"scheduler": False})
+    calls, refreshes = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    warns = [line for line in fox.log_messages if line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive")]
+    assert len(warns) == 1, fox.log_messages
+    assert len(calls) == 1 and refreshes == [1], (calls, refreshes)
+    print("PASS: nothing qualifies warns and still opts in")
+    return 0
+
+
+def test_fox_automatic_config_without_coordinator(my_predbat):
+    """With no coordinator to opt in to, one Warn says nothing is configured - once, however often it runs."""
+    print("**** test_fox_automatic_config_without_coordinator ****")
+    fox = _fox_driven_mock()
+    _, refreshes = _fox_opt_in_recorder(fox, answer=False)
+    run_async(fox.automatic_config())
+    run_async(fox.automatic_config())
+    line = "Warn: Fox API: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured"
+    assert fox.log_messages.count(line) == 1, fox.log_messages
+    assert refreshes == [], refreshes
+    print("PASS: no coordinator warns once")
+    return 0
+
+
+def test_fox_run_opts_in_before_first_report(my_predbat):
+    """run() opts in before its first refresh_discovery(), so the coordinator configures from the first report."""
+    print("**** test_fox_run_opts_in_before_first_report ****")
+    fox = MockFoxAPIWithRunTracking()
+    fox.automatic = True
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    fox.refresh_discovery = lambda: fox.method_calls.append("refresh_discovery")
+    assert run_async(fox.run(0, first=True)) is True
+    assert fox.method_calls.index("automatic_config") < fox.method_calls.index("refresh_discovery"), fox.method_calls
+    print("PASS: Fox opts in before its first report")
+    return 0
+
+
+def _fox_on_coordinator(my_predbat=None, automatic_ignore_pv=False):
+    """A real FoxAPI with fox_automatic on, registered with a real discovery Coordinator (CoordinatorHarness): (base, harness, fox)."""
+    from mock_base import CoordinatorHarness, MockBase
+
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    fox = FoxAPI(base, key="test_key", automatic=True, automatic_ignore_pv=automatic_ignore_pv)
+    fox.component_name = "fox"
+    harness.register("fox", fox)
+    return base, harness, fox
+
+
+def test_fox_detail_arrives_after_first_run(my_predbat):
+    """A first cycle that has the device list but no detail warns; when detail arrives the coordinator configures the inverter."""
+    print("**** test_fox_detail_arrives_after_first_run ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator()
+    fox.device_list = [device_list[0]]
+    run_async(fox.automatic_config())
+    assert any(line.startswith("Warn: Fox API: no device is a battery inverter Predbat can drive") for line in harness.log_lines), harness.log_lines
+    assert not [line for line in harness.log_lines if "fox reported no inverter to configure" in line], "one transient, one warning: Fox's own"
+    assert not base.args.get("inverter_type"), base.args.get("inverter_type")
+    fox.device_detail = {"BATT001": device_detail["BATT001"]}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    fox.refresh_discovery()
+    assert base.args.get("inverter_type") == ["FoxCloud"], base.args.get("inverter_type")
+    assert base.args.get("soc_percent") == ["sensor.predbat_fox_batt001_soc"], base.args.get("soc_percent")
+    print("PASS: Fox is configured once its detail arrives")
+    return 0
+
+
+def _fox_configured_site(my_predbat, **detail):
+    """A real FoxAPI configured through a real Coordinator from BATT001 (own PV and a metered generator unless detail says otherwise): (base, harness, fox)."""
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = [device_list[0]]
+    fox.device_detail = {"BATT001": dict(device_detail["BATT001"], **dict({"thirdPartyGen": True}, **detail))}
+    fox.device_settings = {"BATT001": device_settings["BATT001"]}
+    run_async(fox.automatic_config())
+    assert base.args.get("inverter_type") == ["FoxCloud"], base.args.get("inverter_type")
+    return base, harness, fox
+
+
+def _fox_checker_warns(harness):
+    """The Warn lines Fox's checker logged."""
+    return [line for line in harness.log_lines if line.startswith("Warn: Fox API: discovery")]
+
+
+def test_fox_checker_quiet_on_a_matching_site(my_predbat):
+    """A site configured through discovery matches the previous automatic configuration: no Warn, one matches line."""
+    print("**** test_fox_checker_quiet_on_a_matching_site ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    assert "sensor.predbat_fox_batt001_feedin2" in base.args["pv_today"], base.args["pv_today"]
+    assert fox.check_automatic_config([]) == []
+    assert _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    matches = [line for line in harness.log_lines if line.startswith("Fox API: discovery configuration matches the previous automatic configuration")]
+    assert len(matches) == 1, harness.log_lines
+    print("PASS: Fox checker quiet on a matching site")
+    return 0
+
+
+def test_fox_checker_warns_on_a_changed_slot_setting(my_predbat):
+    """A per-inverter setting that differs at the inverter's slot is a Warn naming the slot and both values."""
+    print("**** test_fox_checker_warns_on_a_changed_slot_setting ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["soc_percent"] = ["sensor.other"]
+    warnings = fox.check_automatic_config([])
+    assert warnings == ["Warn: Fox API: discovery set soc_percent[0] to sensor.other, the previous automatic configuration would set sensor.predbat_fox_batt001_soc"], warnings
+    print("PASS: Fox checker warns on a changed slot setting")
+    return 0
+
+
+def test_fox_checker_warns_on_missing_generation(my_predbat):
+    """A summed entity the previous configuration counted and discovery does not is a Warn naming the setting and the entity."""
+    print("**** test_fox_checker_warns_on_missing_generation ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["pv_today"] = [entity for entity in base.args["pv_today"] if entity != "sensor.predbat_fox_batt001_feedin2"]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and "pv_today" in warnings[0] and "sensor.predbat_fox_batt001_feedin2" in warnings[0], warnings
+    print("PASS: Fox checker warns on missing generation")
+    return 0
+
+
+def test_fox_checker_warns_on_double_counting(my_predbat):
+    """A summed entity discovery lists twice is a Warn: it is counted twice."""
+    print("**** test_fox_checker_warns_on_double_counting ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+    base.args["pv_today"] = list(base.args["pv_today"]) + ["sensor.predbat_fox_batt001_pvenergytotal_today"]
+    warnings = fox.check_automatic_config([])
+    assert len(warnings) == 1 and "counted twice" in warnings[0] and "sensor.predbat_fox_batt001_pvenergytotal_today" in warnings[0], warnings
+    print("PASS: Fox checker warns on double counting")
+    return 0
+
+
+def test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat):
+    """A PV-only device is counted exactly as the previous rule counted it (#2943), and zero stand-ins are not differences."""
+    print("**** test_fox_checker_ignores_extra_pv_and_zero_stand_ins ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = list(device_list[:2])
+    fox.device_detail = dict(device_detail)
+    fox.device_settings = dict(device_settings)
+    run_async(fox.automatic_config())
+    assert not any("pvonly1" in entity for entity in base.args["pv_today"]), "every battery has PV: the PV-only device is left out, as #2943 leaves it out"
+    assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    base, harness, fox = _fox_configured_site(my_predbat, hasPV=False, thirdPartyGen=False)
+    assert fox._legacy_bindings()["pv_today"] == [0], fox._legacy_bindings()["pv_today"]
+    assert fox.check_automatic_config([]) == [] and _fox_checker_warns(harness) == [], _fox_checker_warns(harness)
+    print("PASS: Fox checker ignores extra PV and zero stand-ins")
+    return 0
+
+
+def test_fox_checker_never_raises(my_predbat):
+    """A failure inside the comparison is one Info line and no Warn."""
+    print("**** test_fox_checker_never_raises ****")
+    base, harness, fox = _fox_configured_site(my_predbat)
+
+    def broken():
+        """Stand in for a _legacy_bindings() that fails."""
+        raise RuntimeError("boom")
+
+    fox._legacy_bindings = broken
+    assert fox.check_automatic_config([]) == []
+    assert "Info: Fox API: could not compare the discovery configuration with the previous automatic configuration: boom" in harness.log_lines, harness.log_lines
+    print("PASS: Fox checker never raises")
+    return 0
+
+
+def test_fox_include_pv_only_follows_the_previous_rule(my_predbat):
+    """PV-only devices count only while some Fox battery inverter has no PV of its own (#2943), or when Fox drives no battery at all."""
+    print("**** test_fox_include_pv_only_follows_the_previous_rule ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = _fox_discovery_api(my_predbat)
+    assert fox._include_pv_only() is False, "BATT001 sees its own PV"
+    fox.device_detail["BATT001"] = dict(device_detail["BATT001"], hasPV=False)
+    assert fox._include_pv_only() is True, "the battery does not see the PV"
+    fox.device_list = [device_list[1]]
+    assert fox._include_pv_only() is True, "no Fox battery: the PV-only device is the site's Fox generation"
+    print("PASS: Fox counts PV-only devices by the previous rule")
+    return 0
+
+
+def test_fox_pv_only_option_follows_the_devices(my_predbat):
+    """When a later report changes whether PV-only devices count, Fox re-sends its options and the coordinator follows."""
+    print("**** test_fox_pv_only_option_follows_the_devices ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    base, harness, fox = _fox_on_coordinator(my_predbat)
+    fox.device_list = [device_list[1]]
+    fox.device_detail = {"PVONLY1": device_detail["PVONLY1"]}
+    run_async(fox.automatic_config())
+    assert harness.coordinator.automatic["fox"]["include_pv_only"] is True
+    fox.device_list = list(device_list[:2])
+    fox.device_detail = dict(device_detail)
+    fox.device_settings = dict(device_settings)
+    fox._sync_automatic_options()
+    assert harness.coordinator.automatic["fox"]["include_pv_only"] is False
+    fox.refresh_discovery()
+    assert not any("pvonly1" in entity for entity in base.args["pv_today"]), base.args["pv_today"]
+    print("PASS: Fox's PV-only option follows the devices")
+    return 0
+
+
+def test_fox_run_syncs_options_after_the_first_cycle(my_predbat):
+    """A later run() re-sends the opt-in options when they have changed, and not otherwise."""
+    print("**** test_fox_run_syncs_options_after_the_first_cycle ****")
+    fox = MockFoxAPIWithRunTracking()
+    fox.automatic = True
+    fox.device_list = [{"deviceSN": "TEST123"}]
+    calls, _ = _fox_opt_in_recorder(fox)
+    fox.refresh_discovery = lambda: None
+    fox.automatic_options = {"skip_settings": (), "keep_user_settings": (), "include_pv_only": False}
+    run_async(fox.run(120, first=False))
+    assert calls == [{"skip_settings": (), "keep_user_settings": (), "include_pv_only": True}], calls
+    run_async(fox.run(240, first=False))
+    assert len(calls) == 1, calls
+    print("PASS: run() re-sends changed options only")
+    return 0
+
+
+def test_fox_automatic_config_solar_only_is_info(my_predbat):
+    """Fox with only PV-only devices (solar beside another make's battery) logs Info, not a Warn."""
+    print("**** test_fox_automatic_config_solar_only_is_info ****")
+    device_list, device_detail, device_settings = _fox_discovery_devices()
+    fox = MockFoxAPIWithRequests()
+    fox.automatic = True
+    fox.device_list = [device_list[1]]
+    fox.device_detail = {"PVONLY1": device_detail["PVONLY1"]}
+    calls, _ = _fox_opt_in_recorder(fox)
+    run_async(fox.automatic_config())
+    assert not [line for line in fox.log_messages if line.startswith("Warn:")], fox.log_messages
+    assert "Info: Fox API: Fox reports solar only (1 PV device, no battery inverter) - its PV is added to pv_today and pv_power beside your battery inverter" in fox.log_messages, fox.log_messages
+    assert calls and calls[0]["include_pv_only"] is True, calls
+    print("PASS: Fox solar only is Info")
+    return 0
+
+
+def test_fox_keeps_settings_its_record_never_binds(my_predbat):
+    """Fox names no fallback or reset settings: what its record never binds (battery_charge_today, inverter_mode, ...) keeps the user's value by the coordinator's default."""
+    print("**** test_fox_keeps_settings_its_record_never_binds ****")
+    fox = _fox_driven_mock()
+    options = fox._automatic_options()
+    assert "fallback_user_settings" not in options and "reset_settings" not in options, options
+    print("PASS: Fox leaves settings its record never binds to the coordinator's default")
     return 0
 
 
@@ -8445,6 +8914,8 @@ def run_fox_api_tests(my_predbat):
         failed |= test_apply_battery_schedule_charge_only(my_predbat)
         failed |= test_apply_battery_schedule_charge_target_below_reserve(my_predbat)
         failed |= test_apply_battery_schedule_discharge_only(my_predbat)
+        failed |= test_apply_battery_schedule_maxsoc_floored_at_device_min(my_predbat)
+        failed |= test_scheduler_state_keeps_maxsoc_min(my_predbat)
         failed |= test_apply_battery_schedule_both_enabled(my_predbat)
         failed |= test_apply_battery_schedule_neither_enabled(my_predbat)
         failed |= test_apply_battery_schedule_limited_charge_power_sent_to_api(my_predbat)
@@ -8500,6 +8971,7 @@ def run_fox_api_tests(my_predbat):
 
         # Discovery catalogue tests
         failed |= test_fox_build_discovery_describes_each_device(my_predbat)
+        failed |= test_fox_build_discovery_reports_hybrid_from_the_model(my_predbat)
         failed |= test_fox_build_discovery_round_trips_through_validate_report(my_predbat)
         failed |= test_fox_build_discovery_battery_ratings_tell_the_aio_bug_from_a_healthy_stack(my_predbat)
         failed |= test_fox_build_discovery_sets_inverter_type_only_where_automatic_config_would(my_predbat)
@@ -8508,12 +8980,31 @@ def run_fox_api_tests(my_predbat):
         failed |= test_fox_build_discovery_reports_the_configured_import_limit(my_predbat)
         failed |= test_fox_build_discovery_record_rebuilds_the_foxcloud_row(my_predbat)
         failed |= test_fox_build_discovery_record_agrees_with_automatic_config(my_predbat)
+        failed |= test_fox_driven_serials_match_the_legacy_batteries(my_predbat)
+        failed |= test_fox_build_discovery_reports_ct2_generation_as_extra_entities(my_predbat)
         failed |= test_fox_build_discovery_two_inverters_get_their_own_entities(my_predbat)
         failed |= test_fox_build_discovery_pv_only_device_carries_its_pv(my_predbat)
         failed |= test_fox_build_discovery_claims_no_controls_for_a_device_it_does_not_drive(my_predbat)
         failed |= test_fox_build_discovery_returns_none_before_discovery(my_predbat)
         failed |= test_fox_run_reports_discovery_and_survives_a_failure(my_predbat)
-        failed |= test_fox_run_reports_discovery_when_automatic_config_fails(my_predbat)
+        failed |= test_fox_run_reports_discovery_when_nothing_qualifies(my_predbat)
+        failed |= test_fox_automatic_config_opts_in(my_predbat)
+        failed |= test_fox_automatic_config_ignore_pv_skips_pv(my_predbat)
+        failed |= test_fox_automatic_config_nothing_qualifies_warns(my_predbat)
+        failed |= test_fox_automatic_config_without_coordinator(my_predbat)
+        failed |= test_fox_run_opts_in_before_first_report(my_predbat)
+        failed |= test_fox_detail_arrives_after_first_run(my_predbat)
+        failed |= test_fox_checker_quiet_on_a_matching_site(my_predbat)
+        failed |= test_fox_checker_warns_on_a_changed_slot_setting(my_predbat)
+        failed |= test_fox_checker_warns_on_missing_generation(my_predbat)
+        failed |= test_fox_checker_warns_on_double_counting(my_predbat)
+        failed |= test_fox_checker_ignores_extra_pv_and_zero_stand_ins(my_predbat)
+        failed |= test_fox_checker_never_raises(my_predbat)
+        failed |= test_fox_include_pv_only_follows_the_previous_rule(my_predbat)
+        failed |= test_fox_pv_only_option_follows_the_devices(my_predbat)
+        failed |= test_fox_run_syncs_options_after_the_first_cycle(my_predbat)
+        failed |= test_fox_automatic_config_solar_only_is_info(my_predbat)
+        failed |= test_fox_keeps_settings_its_record_never_binds(my_predbat)
     except Exception as e:
         print(f"ERROR: Fox API test failed with exception: {e}")
         import traceback
