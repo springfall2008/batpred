@@ -6542,7 +6542,8 @@ class Octopus:
         Returns one dict per session: its rate in pence, the predicted net import per half hour (half hours already
         over use the net import Predbat recorded), whether each half hour beats the baseline, the expected reward
         (None without a baseline), the value the plan credits it with when the session is priced into the rates
-        (plan_assumed_pence) and the difference between the two (correction_pence).
+        (plan_assumed_pence) and the difference between the two (correction_pence). plan_assumed_remaining_pence is the
+        part of plan_assumed_pence still to come, which is all the plan's metric includes once a session is under way.
         """
         octopoints_per_penny = self.get_arg("octopus_saving_session_octopoints_per_penny", 8) or 8
         default_rate_pence = self.get_arg("octopus_saving_session_rate", 100.0)
@@ -6568,9 +6569,12 @@ class Octopus:
             turn_up = session.get("event_type") == "TURN_UP"
             reward = expected_reward_pence(baseline, predicted, rate_pence, turn_up=turn_up) if baseline else None
             assumed = assumed_session_value_pence(predicted, rate_pence)
+            # The plan's metric only covers from now on, so its credit for a session under way is only for what is still to come
+            assumed_remaining = assumed_session_value_pence(predicted_session_net(import_kwh_time, export_kwh_time, start_time, slots, self.now_utc), rate_pence)
             if turn_up:
                 # A Power Up's rate is taken off the plan's rates (#6470), so the plan credits it for net import
                 assumed = -assumed
+                assumed_remaining = -assumed_remaining
             beats = None
             if baseline:
                 beats = [None if base is None or actual is None else ((actual > base) if turn_up else (actual < base)) for base, actual in zip(baseline, predicted)]
@@ -6586,6 +6590,7 @@ class Octopus:
                     "expected_reward_pence": reward,
                     "expected_octopoints": None if reward is None else int(reward * octopoints_per_penny),
                     "plan_assumed_pence": assumed,
+                    "plan_assumed_remaining_pence": assumed_remaining,
                     "correction_pence": None if reward is None else reward - assumed,
                 }
             )
@@ -6774,7 +6779,7 @@ class Octopus:
         """
         What the plan in force really costs once its candidate saving sessions are valued against their baselines (#2090).
 
-        The plan's metric, plus what the rates credited the candidate sessions with when they were priced in
+        The plan's metric, plus what the rates credited the candidate sessions with from now on when they were priced in
         (Octopus pays nothing for net import above the baseline), less the reward Octopus would pay on the plan's
         predicted net import. Returns (cost in pence, the session values), or (None, None) when a candidate has no reward.
         """
@@ -6787,7 +6792,8 @@ class Octopus:
                 return None, None
             cost -= value["expected_reward_pence"]
             if priced:
-                cost += value["plan_assumed_pence"]
+                # Only what the metric still includes: credit for half hours (or minutes) already over is not in it
+                cost += value.get("plan_assumed_remaining_pence", value["plan_assumed_pence"])
         return cost, values
 
     def saving_rate_deltas(self, candidates):

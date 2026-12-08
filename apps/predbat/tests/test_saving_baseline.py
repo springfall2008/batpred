@@ -579,7 +579,7 @@ def _test_saving_plan_true_cost(my_predbat):
     if my_predbat is None:
         return failed
     start = "2026-12-04T17:00:00+00:00"
-    values = [{"start": start, "expected_reward_pence": 60, "plan_assumed_pence": 150}, {"start": "2026-12-05T17:00:00+00:00", "expected_reward_pence": 99, "plan_assumed_pence": 99}]
+    values = [{"start": start, "expected_reward_pence": 60, "plan_assumed_pence": 150, "plan_assumed_remaining_pence": 150}, {"start": "2026-12-05T17:00:00+00:00", "expected_reward_pence": 99, "plan_assumed_pence": 99}]
     patched = {
         "run_prediction_metric": lambda *args, **kwargs: (1000.0, 0, 0, 0, 0, 0, 0, 0),
         "run_prediction": lambda *args, **kwargs: None,
@@ -591,6 +591,9 @@ def _test_saving_plan_true_cost(my_predbat):
         candidates = {datetime(2026, 12, 4, 17, tzinfo=timezone.utc)}
         failed |= _check(my_predbat.saving_plan_true_cost(True, candidates)[0] == 1000.0 + 150 - 60, "priced: metric plus what the rates credited, less the reward")
         failed |= _check(my_predbat.saving_plan_true_cost(False, candidates)[0] == 1000.0 - 60, "unpriced: metric less the reward")
+        # A session under way: only the credit still to come goes back on, as the metric holds nothing for the past
+        values[0]["plan_assumed_remaining_pence"] = 40
+        failed |= _check(my_predbat.saving_plan_true_cost(True, candidates)[0] == 1000.0 + 40 - 60, "priced, under way: metric plus the credit still to come, less the reward")
         values[0]["expected_reward_pence"] = None
         failed |= _check(my_predbat.saving_plan_true_cost(True, candidates) == (None, None), "no reward, no cost")
     finally:
@@ -814,6 +817,42 @@ def _test_saving_plan_late_recompute(my_predbat):
     return failed
 
 
+def _test_saving_session_under_way(my_predbat):
+    """
+    value_saving_sessions() part way through a session (#2090): the half hour already over uses the recorded net and the one in
+    progress adds what has already been exported, so the reward and plan_assumed_pence cover the whole session, while
+    plan_assumed_remaining_pence covers only what the plan still has to do, the part its metric includes.
+    """
+    failed = False
+    if my_predbat is None:
+        return failed
+    saved = {name: getattr(my_predbat, name) for name in ("now_utc", "saving_session_baselines", "saving_baseline", "import_today", "export_today")}
+    try:
+        start_utc = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
+        my_predbat.now_utc = start_utc + timedelta(minutes=40)
+        my_predbat.saving_session_baselines = [{"start": start_utc.isoformat(), "end": (start_utc + timedelta(hours=1)).isoformat(), "joined": True, "octopoints_per_kwh": 144, "baseline": [-2.0, -2.0]}]
+        net = {"2026-12-08": [None] * SLOTS_PER_DAY}
+        net["2026-12-08"][34] = -3.6
+        my_predbat.saving_baseline = SavingBaseline({"version": 1, "net": net, "session_days": {}, "axle_events": {}})
+        # 1.2 kWh exported in the 10 minutes of the 17:30 half hour already gone, nothing imported
+        my_predbat.import_today = {minute: 5.0 for minute in range(0, 120)}
+        my_predbat.export_today = {minute: 1.2 * max(0, 10 - minute) / 10 + 20.0 for minute in range(0, 120)}
+        # The plan exports 2.4 kWh in the remaining 20 minutes
+        series_export = _plan_series(my_predbat.now_utc, lambda at: 0.6 if at < start_utc + timedelta(hours=1) else 0.0, 40)
+        series_import = _plan_series(my_predbat.now_utc, lambda at: 0.0, 40)
+        values = my_predbat.value_saving_sessions(series_import, series_export)
+        failed |= _check(len(values) == 1, "expected one session, got {}".format(values))
+        value = values[0] if values else {}
+        failed |= _check(value.get("predicted_net") == [-3.6, -3.6], "whole-session net should be [-3.6, -3.6], got {}".format(value.get("predicted_net")))
+        failed |= _check(value.get("expected_reward_pence") == int(round(3.2 * 18)), "reward should be on the whole session, got {}".format(value.get("expected_reward_pence")))
+        failed |= _check(value.get("plan_assumed_pence") == int(round(7.2 * 18)), "plan_assumed_pence should cover the whole session, got {}".format(value.get("plan_assumed_pence")))
+        failed |= _check(value.get("plan_assumed_remaining_pence") == int(round(2.4 * 18)), "plan_assumed_remaining_pence should cover only the 20 minutes to come, got {}".format(value.get("plan_assumed_remaining_pence")))
+    finally:
+        for name, item in saved.items():
+            setattr(my_predbat, name, item)
+    return failed
+
+
 def run_saving_baseline_tests(my_predbat):
     """Run the saving session baseline tests; returns True on failure."""
     print("**** Running Octopus saving session baseline tests ****")
@@ -822,7 +861,7 @@ def run_saving_baseline_tests(my_predbat):
         if test():
             print("ERROR: {} failed".format(test.__name__))
             failed = True
-    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute):
+    for test in (_test_predbat_update, _test_saving_plan_choice, _test_saving_plan_true_cost, _test_saving_plan_end_to_end, _test_saving_display_rates, _test_saving_plan_late_recompute, _test_saving_session_under_way):
         if test(my_predbat):
             print("ERROR: {} failed".format(test.__name__))
             failed = True
