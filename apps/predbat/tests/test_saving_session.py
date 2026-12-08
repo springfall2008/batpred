@@ -2015,7 +2015,10 @@ def test_saving_session_fetch_fallback_and_malformed(my_predbat):
         failed = 1
 
     # Phase B: the configured binary_sensor entity carries neither attribute - the fetch must adopt
-    # the rewritten event entity's joined events instead of reporting nothing
+    # the rewritten event entity's joined events instead of reporting nothing. The entity is absent from
+    # the mock HA, so the test drives the absent-entity path that TestHAInterface maps to the caller's
+    # default (_ATTRIBUTE_UNSET); a present-but-attribute-less entity would yield "" under the harness,
+    # while in production both cases take the same fallback.
     ha.dummy_items.clear()
     legacy_entity = "binary_sensor.octopus_energy_a_12345678_octoplus_saving_sessions"
     fallback_entity = "event.octopus_energy_a_12345678_octoplus_saving_session_events"
@@ -2044,10 +2047,15 @@ def test_saving_session_fetch_fallback_and_malformed(my_predbat):
     typed_good = dict(good_event, event_type="TURN_DOWN")
     bad_happy = {"start": "not-a-time", "end": "nope", "octopoints_per_kwh": None, "event_type": "WEEKEND_HAPPY_HOUR"}
     bad_plain = {"start": "not-a-time", "end": "nope", "octopoints_per_kwh": 300}
-    ha.dummy_items[event_entity] = {"state": "off", "joined_events": [typed_good, bad_happy, bad_plain], "available_events": []}
+    # The list order is load-bearing: octopus.py's generic joined-event branch binds start_time/end_time
+    # inside its try and its except handler references both, so a malformed event first would raise an
+    # uncaught UnboundLocalError that propagates out of fetch_octopus_sessions, aborting the cycle's rate
+    # fetch. The good event first masks that production bug (the fix is held for maintainer sign-off).
+    # The entity state is seeded "on" so the trailing "if state:" log branch is covered here too.
+    ha.dummy_items[event_entity] = {"state": "on", "joined_events": [typed_good, bad_happy, bad_plain], "available_events": []}
     my_predbat.args["octopus_saving_session"] = event_entity
     octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
-    expected_typed_slot = dict(expected_slot, event_type="TURN_DOWN")
+    expected_typed_slot = dict(expected_slot, event_type="TURN_DOWN", state=True)
     if octopus_saving_slots != [expected_typed_slot]:
         print("ERROR: Phase C - expecting the good slot {}, got {}".format([expected_typed_slot], octopus_saving_slots))
         failed = 1
