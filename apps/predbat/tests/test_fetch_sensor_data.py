@@ -1,0 +1,493 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# fmt: off
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+"""
+Behaviour-class tests for the branches of fetch_sensor_data(): the alert feed hand-off, the iBoost sensor
+read and smart plan, the Octopus saving/free and Axle session change detection that forces a replan, the
+import/export rate source selection (fixed URL, metric entity, Energi Data Service, Strømligning, the basic
+fallback), the gas and carbon intensity reads, the load source bands, and the change-detection tail.
+
+Every date fixture derives from the component's own clock (my_predbat.midnight_utc), never from a hardcoded
+weekday name (the wave-0 lesson, PR #6627). Every monkeypatch is undone by the _run_fetch() harness's finally
+block, so the tests stay order-independent (#5079). No network: every rate source is fed from a seeded entity
+or a patched method.
+"""
+
+from datetime import timedelta
+
+# Args that select the load source or read history; the harness pops them before each run so every run
+# starts from a known load source, whatever the fixture's default args hold.
+LOAD_SOURCE_ARGS = ("load_today", "load_forecast", "ge_cloud_data", "load_power", "load_ml_enable", "load_ml_source", "iboost_energy_today", "battery_temperature_history", "import_today", "export_today", "pv_today")
+
+# Args that select an import/export/gas rate source; the harness pops them too, so each rate-source test
+# exercises exactly the source it configures.
+RATE_SOURCE_ARGS = (
+    "rates_import_octopus_url",
+    "metric_octopus_import",
+    "metric_energidataservice_import",
+    "metric_stromligning_import_today",
+    "metric_stromligning_import_tomorrow",
+    "rates_export_octopus_url",
+    "metric_octopus_export",
+    "metric_energidataservice_export",
+    "metric_stromligning_export_today",
+    "metric_stromligning_export_tomorrow",
+    "rates_import",
+    "rates_export",
+    "rates_gas",
+    "carbon_intensity",
+    # URL sources the fixture's default args carry: popped so no run reaches the network
+    "octopus_free_url",
+    "futurerate_url",
+)
+
+
+class _AlertFeedStub:
+    """Stand-in for the alert_feed component: records each process_alerts() call and returns a fixed outcome."""
+
+    def __init__(self, alerts, keep):
+        """Hold the outcome process_alerts() returns and the list its calls are recorded in."""
+        self.alerts = alerts
+        self.keep = keep
+        self.calls = []
+
+    def process_alerts(self, minutes_now, midnight_utc, testing=False):
+        """Record the clock the fetch passed and return the configured alerts and keep floors."""
+        self.calls.append((minutes_now, midnight_utc))
+        return self.alerts, self.keep
+
+
+class _Components:
+    """Minimal components registry: get_component() returns the stub held under each name, None for any other."""
+
+    def __init__(self, **components):
+        """Hold the components by their registry name."""
+        self._components = components
+
+    def get_component(self, name):
+        """The component registered under name, None for any other."""
+        return self._components.get(name)
+
+
+def _iso(my_predbat, **kwargs):
+    """An ISO timestamp kwargs after the fixture's midnight, derived from the component's own clock."""
+    return (my_predbat.midnight_utc + timedelta(**kwargs)).isoformat()
+
+
+def _check(failed, condition, message):
+    """Print OK/ERROR for a single assertion and accumulate the failure count."""
+    if condition:
+        return failed
+    print("ERROR: {}".format(message))
+    return failed + 1
+
+
+def _cumulative_history(my_predbat, state_at):
+    """A cumulative kWh history of 5-minute records, from 30 days back to the fixture's now."""
+    history = []
+    start = my_predbat.midnight_utc - timedelta(days=29)
+    count = 0
+    while start + timedelta(minutes=count) <= my_predbat.now_utc:
+        when = start + timedelta(minutes=count)
+        history.append({"state": state_at(count), "last_updated": when.isoformat(), "attributes": {"unit_of_measurement": "kWh"}})
+        count += 5
+    return history
+
+
+def _run_fetch(my_predbat, args=None, save=False, logs=None, statuses=None, patches=None, history=None, watch=(), runs=1):
+    """
+    Run the real fetch_sensor_data() runs times and return its (force_replan per run, watched attributes).
+
+    The fixture's default args are stripped of every source-selecting key first, so each run exercises exactly
+    the sources the test configures. history maps entity ids to record lists for the get_history_wrapper patch;
+    entities not listed have no history. patches replaces instance attributes for the run (method stubs included)
+    and watch names instance attributes captured after the last run, before the restore. Everything is restored
+    by the finally block, so the instance is left exactly as it was found.
+    """
+    saved_state = dict(my_predbat.__dict__)
+    saved_args = dict(my_predbat.args)
+    watched = {}
+    replans = []
+    history = history or {}
+
+    def fake_history(entity_id=None, days=None, **kwargs):
+        """The seeded history for entity_id, empty for any other entity."""
+        records = history.get(entity_id)
+        return [records] if records else []
+
+    try:
+        for key in LOAD_SOURCE_ARGS + RATE_SOURCE_ARGS:
+            my_predbat.args.pop(key, None)
+        if args:
+            my_predbat.args.update(args)
+        if patches:
+            for name, value in patches.items():
+                setattr(my_predbat, name, value)
+        my_predbat.get_history_wrapper = fake_history
+        if logs is not None:
+            my_predbat.log = lambda message, *a, **k: logs.append(str(message))
+        if statuses is not None:
+            my_predbat.record_status = lambda message, **k: statuses.append(message)
+        for _ in range(runs):
+            replans.append(my_predbat.fetch_sensor_data(save=save))
+        for name in watch:
+            watched[name] = my_predbat.__dict__[name] if name in my_predbat.__dict__ else None
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        for name in [name for name in my_predbat.__dict__ if name not in saved_state]:
+            delattr(my_predbat, name)
+        my_predbat.__dict__.update(saved_state)
+    return replans, watched
+
+
+def test_fetch_sensor_data(my_predbat):
+    """
+    Runner for the fetch_sensor_data() behaviour-class tests: alerts, iBoost, change detection,
+    import/export rate sources, gas and carbon, load bands and the change-detection tail.
+    """
+    print("**** Running fetch_sensor_data behaviour tests ****")
+    failed = 0
+    failed += _test_alerts(my_predbat)
+    failed += _test_iboost(my_predbat)
+    failed += _test_change_detection(my_predbat)
+    failed += _test_import_rate_sources(my_predbat)
+    failed += _test_export_rate_sources(my_predbat)
+    failed += _test_gas_and_carbon(my_predbat)
+    failed += _test_load_bands(my_predbat)
+    failed += _test_tail_bands(my_predbat)
+    if failed:
+        print("**** Some fetch_sensor_data behaviour tests FAILED ****")
+    else:
+        print("**** All fetch_sensor_data behaviour tests PASSED ****")
+    return failed
+
+
+def _test_alerts(my_predbat):
+    """
+    The alert feed component's processed alerts become self.alerts/self.alert_active_keep, and
+    combine_active_keep() carries the alert keep floors into all_active_keep - the state the optimiser reads.
+    """
+    failed = 0
+    print("*** Test: the alert feed component's alerts reach self.alerts and all_active_keep ***")
+    alerts = [{"event": "Wind warning", "severity": "Severe"}]
+    keep = {my_predbat.minutes_now: 100.0}
+    stub = _AlertFeedStub(alerts, keep)
+
+    _replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test"}, patches={"components": _Components(alert_feed=stub)}, watch=("alerts", "alert_active_keep", "all_active_keep"))
+
+    failed = _check(failed, watched["alerts"] == alerts, "self.alerts should hold the alert feed's alerts, got {!r}".format(watched["alerts"]))
+    failed = _check(failed, watched["alert_active_keep"] == keep, "self.alert_active_keep should hold the alert feed's keep floors, got {!r}".format(watched["alert_active_keep"]))
+    failed = _check(failed, stub.calls == [(my_predbat.minutes_now, my_predbat.midnight_utc)], "process_alerts should be called with the fetch's clock, got {!r}".format(stub.calls))
+    failed = _check(failed, watched["all_active_keep"].get(my_predbat.minutes_now) == 100.0, "combine_active_keep should carry the alert keep floor into all_active_keep, got {!r}".format(watched["all_active_keep"]))
+
+    # No components at all: the fetch completes and the alert feed is not asked again
+    _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test"}, patches={"components": None})
+    failed = _check(failed, len(stub.calls) == 1, "no components: the alert feed must not be asked again, got {!r}".format(stub.calls))
+
+    return failed
+
+
+def _test_iboost(my_predbat):
+    """
+    The iboost_energy_today sensor's history sets iboost_today when the reading is at least a day old, and an
+    enabled iBoost without solar/charging control gets a smart plan.
+    """
+    failed = 0
+    print("*** Test: iBoost sensor read and smart plan ***")
+
+    history = {"sensor.iboost_energy_today_test": _cumulative_history(my_predbat, lambda count: count / 60.0)}
+    logs = []
+    _replans, watched = _run_fetch(
+        my_predbat,
+        args={"load_today": "sensor.load_today_test", "iboost_energy_today": "sensor.iboost_energy_today_test", "iboost_enable": True},
+        save=False,
+        logs=logs,
+        patches={"iboost_enable": True, "iboost_solar": False, "iboost_charging": False},
+        history=history,
+        watch=("iboost_energy_today", "iboost_today", "iboost_plan"),
+    )
+
+    failed = _check(failed, bool(watched["iboost_energy_today"]), "the iboost_energy_today sensor history should be read, got {!r}".format(watched["iboost_energy_today"]))
+    failed = _check(failed, isinstance(watched["iboost_today"], float) and watched["iboost_today"] > 0, "the sensor reading is a day old, so iboost_today should be today's iBoost energy, got {!r}".format(watched["iboost_today"]))
+    failed = _check(failed, any("iBoost energy today from sensor reads" in line for line in logs), "the iboost sensor read should be logged, got {!r}".format(logs[:20]))
+    failed = _check(failed, isinstance(watched["iboost_plan"], list), "an enabled iBoost without solar/charging should get a smart plan, got {!r}".format(watched["iboost_plan"]))
+    failed = _check(failed, any("iBoost iboost_solar False" in line for line in logs), "the iBoost plan should be logged, got {!r}".format(logs[:20]))
+
+    return failed
+
+
+def _test_change_detection(my_predbat):
+    """
+    Saving slot, free slot and Axle session changes each force a replan on the cycle they appear, and a stable
+    second cycle with the same entities forces none - the change detection at the tail of fetch_sensor_data().
+    """
+    failed = 0
+    print("*** Test: Octopus saving/free and Axle session change detection forces a replan ***")
+
+    ha = my_predbat.ha_interface
+    ha.dummy_items["event.predbat_saving_test"] = {"state": "off", "joined_events": [{"start": _iso(my_predbat, hours=16, minutes=30), "end": _iso(my_predbat, hours=17, minutes=30), "octopoints_per_kwh": 576}]}
+    ha.dummy_items["sensor.predbat_free_test"] = {"state": "off", "events": [{"start": _iso(my_predbat, hours=18, minutes=30), "end": _iso(my_predbat, hours=19, minutes=30)}]}
+    ha.dummy_items["sensor.predbat_axle_test"] = {"state": "off", "event_current": [{"start_time": _iso(my_predbat, hours=20), "end_time": _iso(my_predbat, hours=21), "import_export": "import", "pence_per_kwh": 5}]}
+    args = {"load_today": "sensor.load_today_test", "octopus_saving_session": "event.predbat_saving_test", "octopus_free_session": "sensor.predbat_free_test", "axle_session": "sensor.predbat_axle_test"}
+
+    logs = []
+    replans, watched = _run_fetch(my_predbat, args=args, save=False, logs=logs, runs=2, watch=("octopus_saving_slots", "octopus_free_slots", "axle_sessions"))
+
+    failed = _check(failed, replans[0] is True, "first cycle with new saving/free/Axle sessions should force a replan, got {!r}".format(replans[0]))
+    failed = _check(failed, replans[1] is False, "a stable second cycle should force no replan, got {!r}".format(replans[1]))
+    failed = _check(failed, sum("Octopus saving slots changed from" in line for line in logs) == 1, "the saving slot change should be logged exactly once: {!r}".format(logs))
+    failed = _check(failed, sum("Octopus free slots changed from" in line for line in logs) == 1, "the free slot change should be logged exactly once: {!r}".format(logs))
+    failed = _check(failed, sum("Axle sessions changed from" in line for line in logs) == 1, "the Axle session change should be logged exactly once: {!r}".format(logs))
+
+    # The fetched sessions themselves: the joined saving session carries the rate the octopoints convert to
+    # (576 octopoints/kWh over the default 8 octopoints/penny), the free session and the Axle event are kept
+    failed = _check(failed, len(watched["octopus_saving_slots"]) == 1 and watched["octopus_saving_slots"][0]["rate"] == 72.0, "the joined saving session should become one 72.0 p/kWh slot, got {!r}".format(watched["octopus_saving_slots"]))
+    failed = _check(failed, len(watched["octopus_free_slots"]) == 1 and watched["octopus_free_slots"][0]["rate"] == 0, "the free session should become one free slot, got {!r}".format(watched["octopus_free_slots"]))
+    failed = _check(failed, len(watched["axle_sessions"]) == 1, "the Axle event should be kept, got {!r}".format(watched["axle_sessions"]))
+
+    # Clean up the entities this test added, so later tests on the same instance see a clean store
+    for entity_id in ("event.predbat_saving_test", "sensor.predbat_free_test", "sensor.predbat_axle_test"):
+        ha.dummy_items.pop(entity_id, None)
+
+    return failed
+
+
+def _test_import_rate_sources(my_predbat):
+    """
+    The import rate source selection: a fixed URL is downloaded, a misconfigured metric entity is reported,
+    Energi Data Service and Strømligning entities are read, and with no source at all the fetch reports the
+    missing import rates.
+    """
+    failed = 0
+    print("*** Test: import rate source selection ***")
+    ha = my_predbat.ha_interface
+    load_args = {"load_today": "sensor.load_today_test"}
+
+    # A fixed URL: the fetch downloads the rates from it and builds rate_import from what comes back
+    downloaded = []
+
+    def fake_download(url):
+        """Record the URL the fetch asked for and return a fixed per-minute rate dict."""
+        downloaded.append(url)
+        return {0: 15.5, 30: 16.25}
+
+    logs = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, rates_import_octopus_url="https://example.invalid/import"), save=False, logs=logs, patches={"download_octopus_rates": fake_download}, watch=("rate_import",))
+    failed = _check(failed, downloaded == ["https://example.invalid/import"], "the fetch should download the configured import URL, got {!r}".format(downloaded))
+    failed = _check(failed, any("Downloading import rates directly from URL" in line for line in logs), "the URL download should be logged: {!r}".format(logs[:20]))
+    failed = _check(failed, watched["rate_import"].get(0) == 15.5 and watched["rate_import"].get(30) == 16.25, "rate_import should hold the downloaded rates, got minute 0 {!r} / 30 {!r}".format(watched["rate_import"].get(0), watched["rate_import"].get(30)))
+
+    # A misconfigured metric entity: no rates can be read, and the fetch reports them as missing
+    ha.dummy_items["sensor.metric_octopus_import_broken"] = {"state": "15.5"}
+    statuses = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_octopus_import="sensor.metric_octopus_import_broken"), save=False, statuses=statuses, watch=("rate_import",))
+    failed = _check(failed, any("metric_octopus_import not set correctly" in status for status in statuses), "a misconfigured metric_octopus_import should be recorded as an error, got {!r}".format(statuses))
+    failed = _check(failed, watched["rate_import"] == {}, "a misconfigured metric_octopus_import with no basic rates should leave no import rates, got {!r}".format(watched["rate_import"]))
+    failed = _check(failed, any("No import rate data provided" in status for status in statuses), "no import rate source should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.metric_octopus_import_broken", None)
+
+    # A working metric entity: the rates are read from its rates attribute and flow to rate_import
+    ha.dummy_items["sensor.metric_octopus_import"] = {"state": "on", "rates": [{"value_inc_vat": 25.5, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=1)}]}
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_octopus_import="sensor.metric_octopus_import"), save=False, watch=("rate_import",))
+    failed = _check(failed, watched["rate_import"].get(0) == 25.5, "the metric_octopus_import rate should reach minute 0, got {!r}".format(watched["rate_import"].get(0)))
+    ha.dummy_items.pop("sensor.metric_octopus_import", None)
+
+    # Energi Data Service: today's rates are read from the entity's raw_today attribute (use_cent keeps
+    # the prices in pence rather than scaling pounds to pence)
+    ha.dummy_items["sensor.edf_rates"] = {"state": "on", "use_cent": True, "raw_today": [{"hour": _iso(my_predbat, hours=0), "price": 20.0}, {"hour": _iso(my_predbat, hours=1), "price": 25.0}]}
+    statuses = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_energidataservice_import="sensor.edf_rates"), save=False, statuses=statuses, watch=("rate_import",))
+    failed = _check(failed, watched["rate_import"].get(0) == 20.0, "the Energi Data Service rate should reach minute 0, got {!r}".format(watched["rate_import"].get(0)))
+    failed = _check(failed, not any("metric_energidataservice_import not set correctly" in status for status in statuses), "a working Energi Data Service entity should record no error, got {!r}".format(statuses))
+
+    # ... and an entity with no rate data is reported
+    ha.dummy_items["sensor.edf_rates_broken"] = {"state": "on"}
+    statuses = []
+    _run_fetch(my_predbat, args=dict(load_args, metric_energidataservice_import="sensor.edf_rates_broken"), save=False, statuses=statuses)
+    failed = _check(failed, any("metric_energidataservice_import not set correctly" in status for status in statuses), "an empty Energi Data Service entity should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.edf_rates", None)
+    ha.dummy_items.pop("sensor.edf_rates_broken", None)
+
+    # Strømligning: today's prices are read from the entity's prices_today attribute
+    ha.dummy_items["sensor.stromligning_today"] = {"state": "on", "prices_today": [{"price": 30.0, "start": _iso(my_predbat, hours=0), "end": _iso(my_predbat, hours=1)}]}
+    statuses = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_stromligning_import_today="sensor.stromligning_today"), save=False, statuses=statuses, watch=("rate_import",))
+    failed = _check(failed, watched["rate_import"].get(0) == 30.0, "the Strømligning rate should reach minute 0, got {!r}".format(watched["rate_import"].get(0)))
+
+    # ... and an entity with no price data is reported
+    ha.dummy_items["sensor.stromligning_today_broken"] = {"state": "on"}
+    statuses = []
+    _run_fetch(my_predbat, args=dict(load_args, metric_stromligning_import_today="sensor.stromligning_today_broken"), save=False, statuses=statuses)
+    failed = _check(failed, any("metric_stromligning_import sensors not set correctly" in status for status in statuses), "empty Strømligning entities should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.stromligning_today", None)
+    ha.dummy_items.pop("sensor.stromligning_today_broken", None)
+
+    return failed
+
+
+def _test_export_rate_sources(my_predbat):
+    """
+    The export rate source selection mirrors the import one: a fixed URL, a misconfigured metric entity,
+    Energi Data Service and Strømligning entities.
+    """
+    failed = 0
+    print("*** Test: export rate source selection ***")
+    ha = my_predbat.ha_interface
+    load_args = {"load_today": "sensor.load_today_test"}
+
+    downloaded = []
+
+    def fake_download(url):
+        """Record the URL the fetch asked for and return a fixed per-minute rate dict."""
+        downloaded.append(url)
+        return {0: 5.0, 30: 6.5}
+
+    logs = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, rates_export_octopus_url="https://example.invalid/export"), save=False, logs=logs, patches={"download_octopus_rates": fake_download}, watch=("rate_export",))
+    failed = _check(failed, downloaded == ["https://example.invalid/export"], "the fetch should download the configured export URL, got {!r}".format(downloaded))
+    failed = _check(failed, any("Downloading export rates directly from URL" in line for line in logs), "the URL download should be logged: {!r}".format(logs[:20]))
+    failed = _check(failed, watched["rate_export"].get(0) == 5.0 and watched["rate_export"].get(30) == 6.5, "rate_export should hold the downloaded rates, got minute 0 {!r} / 30 {!r}".format(watched["rate_export"].get(0), watched["rate_export"].get(30)))
+
+    # A misconfigured metric entity: no rates can be read, and the fetch reports them as missing
+    ha.dummy_items["sensor.metric_octopus_export_broken"] = {"state": "5.0"}
+    statuses = []
+    _run_fetch(my_predbat, args=dict(load_args, metric_octopus_export="sensor.metric_octopus_export_broken"), save=False, statuses=statuses)
+    failed = _check(failed, any("metric_octopus_export not set correctly" in status for status in statuses), "a misconfigured metric_octopus_export should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.metric_octopus_export_broken", None)
+
+    # Energi Data Service: tomorrow's rates are read from the entity's raw_tomorrow attribute
+    ha.dummy_items["sensor.edf_export"] = {"state": "on", "use_cent": True, "raw_tomorrow": [{"hour": _iso(my_predbat, days=1, hours=0), "price": 7.5}]}
+    statuses = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_energidataservice_export="sensor.edf_export"), save=False, statuses=statuses, watch=("rate_export",))
+    failed = _check(failed, watched["rate_export"].get(24 * 60) == 7.5, "the Energi Data Service export rate should reach tomorrow's minute 0, got {!r}".format(watched["rate_export"].get(24 * 60)))
+    ha.dummy_items.pop("sensor.edf_export", None)
+
+    # ... and an entity with no rate data is reported
+    ha.dummy_items["sensor.edf_export_broken"] = {"state": "on"}
+    statuses = []
+    _run_fetch(my_predbat, args=dict(load_args, metric_energidataservice_export="sensor.edf_export_broken"), save=False, statuses=statuses)
+    failed = _check(failed, any("metric_energidataservice_export not set correctly" in status for status in statuses), "an empty Energi Data Service export entity should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.edf_export_broken", None)
+
+    # Strømligning: today's export prices are read from the entity's prices_today attribute
+    ha.dummy_items["sensor.stromligning_export"] = {"state": "on", "prices_today": [{"price": 8.0, "start": _iso(my_predbat, hours=0), "end": _iso(my_predbat, hours=1)}]}
+    statuses = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_stromligning_export_today="sensor.stromligning_export"), save=False, statuses=statuses, watch=("rate_export",))
+    failed = _check(failed, watched["rate_export"].get(0) == 8.0, "the Strømligning export rate should reach minute 0, got {!r}".format(watched["rate_export"].get(0)))
+
+    # ... and an entity with no price data is reported
+    ha.dummy_items["sensor.stromligning_export_broken"] = {"state": "on"}
+    statuses = []
+    _run_fetch(my_predbat, args=dict(load_args, metric_stromligning_export_today="sensor.stromligning_export_broken"), save=False, statuses=statuses)
+    failed = _check(failed, any("metric_stromligning_export sensors not set correctly" in status for status in statuses), "empty Strømligning export entities should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.stromligning_export", None)
+    ha.dummy_items.pop("sensor.stromligning_export_broken", None)
+
+    return failed
+
+
+def _test_gas_and_carbon(my_predbat):
+    """
+    The gas rate read (metric_octopus_gas: an error when it reads nothing, a replicated rate when it works)
+    and the carbon intensity forecast read.
+    """
+    failed = 0
+    print("*** Test: gas rates and carbon intensity ***")
+    ha = my_predbat.ha_interface
+    load_args = {"load_today": "sensor.load_today_test"}
+
+    # A misconfigured gas entity: warned about and recorded as an error
+    ha.dummy_items["sensor.octopus_gas_broken"] = {"state": "7.0"}
+    statuses = []
+    logs = []
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_octopus_gas="sensor.octopus_gas_broken"), save=False, logs=logs, statuses=statuses)
+    failed = _check(failed, any("metric_octopus_gas is not set correctly" in line for line in logs), "a misconfigured metric_octopus_gas should be logged as an error, got {!r}".format(logs[:20]))
+    failed = _check(failed, any("rate_import_gas not set correctly" in status for status in statuses), "a misconfigured metric_octopus_gas should be recorded as an error, got {!r}".format(statuses))
+    ha.dummy_items.pop("sensor.octopus_gas_broken", None)
+
+    # A working gas entity: the rate is read, replicated and packed
+    ha.dummy_items["sensor.octopus_gas"] = {"state": "7.0", "rates": [{"value_inc_vat": 7.0, "valid_from": _iso(my_predbat, hours=0), "valid_to": _iso(my_predbat, hours=1)}]}
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, metric_octopus_gas="sensor.octopus_gas"), save=False, watch=("rate_gas",))
+    failed = _check(failed, watched["rate_gas"] and watched["rate_gas"].get(0) == 7.0, "the gas rate should reach minute 0, got {!r}".format(watched["rate_gas"].get(0) if watched["rate_gas"] else None))
+    ha.dummy_items.pop("sensor.octopus_gas", None)
+
+    # Carbon intensity: with carbon enabled and the entity configured, the forecast is read
+    ha.dummy_items["sensor.carbon_forecast"] = {"state": "on", "forecast": [{"intensity": 150.0, "from": _iso(my_predbat, hours=12), "to": _iso(my_predbat, hours=13)}, {"intensity": 250.0, "from": _iso(my_predbat, hours=13), "to": _iso(my_predbat, hours=14)}]}
+    _replans, watched = _run_fetch(my_predbat, args=dict(load_args, carbon_intensity="sensor.carbon_forecast"), save=False, patches={"carbon_enable": True}, watch=("carbon_intensity",))
+    failed = _check(failed, watched["carbon_intensity"] and watched["carbon_intensity"].get(0) == 150.0, "the carbon forecast should reach minute 0, got {!r}".format(watched["carbon_intensity"].get(0) if watched["carbon_intensity"] else None))
+    ha.dummy_items.pop("sensor.carbon_forecast", None)
+
+    return failed
+
+
+def _test_load_bands(my_predbat):
+    """
+    The load source bands: the missing import/export/PV today warnings, the load ML forecast-only mode, and
+    the GE Cloud Data load_power gap fill.
+    """
+    failed = 0
+    print("*** Test: load source bands ***")
+
+    # No import_today/export_today/pv_today configured: each is warned about
+    logs = []
+    _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test"}, save=False, logs=logs)
+    failed = _check(failed, any("you will have no previous import data" in line for line in logs), "the missing import_today warning should be logged: {!r}".format(logs[:20]))
+    failed = _check(failed, any("you will have no previous export data" in line for line in logs), "the missing export_today warning should be logged: {!r}".format(logs[:20]))
+    failed = _check(failed, any("you will have no previous PV data" in line for line in logs), "the missing pv_today warning should be logged: {!r}".format(logs[:20]))
+
+    # With load_today history and load_forecast_only off (the fixture's apps.yaml pins it on, which is what
+    # suppresses the band) the modal filter runs over the historical days and reports what it used
+    history = {"sensor.load_today_test": _cumulative_history(my_predbat, lambda count: count / 60.0)}
+    logs = []
+    _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test"}, save=False, logs=logs, patches={"load_forecast_only": False}, history=history)
+    failed = _check(failed, any("Historical days now" in line for line in logs), "load_today history should reach the historical-days modal filter, got {!r}".format(logs[:20]))
+
+    # Load ML: with a forecast to use, the fetch goes forecast-only
+    _replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "load_ml_enable": True, "load_ml_source": True}, save=False, patches={"fetch_ml_load_forecast": lambda *a, **k: {my_predbat.minutes_now: 0.25}, "load_forecast_only": False}, watch=("load_forecast_only",))
+    failed = _check(failed, watched["load_forecast_only"] is True, "a non-empty load ML forecast should make the fetch forecast-only, got {!r}".format(watched["load_forecast_only"]))
+
+    # ... and without one, the fetch stays off forecast-only
+    _replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "load_ml_enable": True, "load_ml_source": True}, save=False, patches={"fetch_ml_load_forecast": lambda *a, **k: {}, "load_forecast_only": False}, watch=("load_forecast_only",))
+    failed = _check(failed, watched["load_forecast_only"] is False, "an empty load ML forecast should not make the fetch forecast-only, got {!r}".format(watched["load_forecast_only"]))
+
+    # GE Cloud Data with a load_power sensor: the power data fills the load gaps
+    from tests.test_ge_cloud import _cloud_data, _direct_devices
+
+    ge_cloud_data = _cloud_data(_direct_devices("battery001"))
+    logs = []
+    power_history = {"sensor.load_power_test": [{"state": float(count), "last_updated": (my_predbat.midnight_utc + timedelta(minutes=count)).isoformat(), "attributes": {"unit_of_measurement": "W"}} for count in range(0, 24 * 60, 5)]}
+    _run_fetch(my_predbat, args={"ge_cloud_data": True, "load_power": "sensor.load_power_test"}, save=False, logs=logs, patches={"components": _Components(gecloud_data=ge_cloud_data)}, history=power_history)
+    failed = _check(failed, any("Using load_power data to fill gaps in load_today data" in line for line in logs), "the GE Cloud load_power fill should be logged: {!r}".format(logs[:20]))
+    failed = _check(failed, not any("No power data provided to fill_load_from_power" in line for line in logs), "the load_power history should reach fill_load_from_power: {!r}".format(logs[:20]))
+
+    return failed
+
+
+def _test_tail_bands(my_predbat):
+    """
+    The change-detection tail: the Octopus surplus change forces a replan on the cycle it appears and not on
+    the one after, the held dispatch update asks for a replan, and with no load minutes at all the in-day
+    adjustment falls back to 1.0.
+    """
+    failed = 0
+    print("*** Test: change-detection tail bands ***")
+
+    # Pre-set the watched attributes to values no band would produce, so the assertions below can only
+    # pass if the band itself ran
+    patches = {"octopus_surplus_minutes": lambda: {750, 780}, "octopus_held_update": lambda: True, "update_pending": False, "load_inday_adjustment": -1.0}
+    logs = []
+    replans, watched = _run_fetch(my_predbat, args={"load_today": "sensor.load_today_test", "rates_import": [{"start": "00:00", "end": "23:59", "rate": 15.0}]}, save=True, logs=logs, patches=patches, runs=2, watch=("update_pending", "load_inday_adjustment", "octopus_surplus"))
+
+    failed = _check(failed, replans[0] is True and replans[1] is False, "a changed Octopus surplus should force a replan once, not twice, got {!r}".format(replans))
+    failed = _check(failed, sum("dispatch minutes no car needs changed to" in line for line in logs) == 1, "the surplus change should be logged exactly once: {!r}".format(logs))
+    failed = _check(failed, watched["update_pending"] is True, "the held dispatch update should set update_pending, got {!r}".format(watched["update_pending"]))
+    failed = _check(failed, watched["load_inday_adjustment"] == 1.0, "with no load minutes the in-day adjustment should fall back to 1.0, got {!r}".format(watched["load_inday_adjustment"]))
+
+    return failed
