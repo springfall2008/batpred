@@ -65,6 +65,7 @@ def apply_currency_icon(config_items, symbol):
         if item.get("icon") == CURRENCY_ICON_PLACEHOLDER and item.get("unit") in CURRENCY_UNITS:
             item["icon"] = icon
 
+
 # Release notes page for a Predbat release tag
 PREDBAT_RELEASE_URL = "https://github.com/springfall2008/batpred/releases/tag/{}"
 
