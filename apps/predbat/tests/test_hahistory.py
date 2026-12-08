@@ -1422,22 +1422,26 @@ def test_sigenergy_lifetime_history_keeps_change_times():
     records = [{"state": value, "last_updated": (start + timedelta(minutes=minute)).isoformat()} for minute, value in enumerate(values)]
     now = start + timedelta(minutes=len(records) - 1)
     sigenergy = "sensor.custom_sigenergy_test_grid_export_lifetime"
-    unrelated = "sensor.custom_other_grid_export_lifetime"
+    unaffected = ("sensor.custom_other_grid_export_lifetime", "sensor.custom_sigenergy_test_battery_power")
     mock_base = MockBase()
     cache = HAHistory(mock_base)
     mock_base.components.register_component("ha_history", cache)
     # Refreshes each retained a sample from the previous reported value.
-    for entity in (sigenergy, unrelated):
+    for entity in (sigenergy, *unaffected):
         cache.add_entity(entity, 1)
         for offset in range(0, len(records), 2):
             cache.update_entity(entity, records[offset : offset + 2])
     base = SimpleNamespace(prefix="custom", components=mock_base.components, ha_interface=object(), get_state_wrapper=lambda *args, **kwargs: "kWh")
     history = PredBat.get_history_wrapper(base, sigenergy, days=1)[0]
     changes = [records[i]["last_updated"] for i in (0, 10, 20, 30, 40, 45)]
-    other_history = PredBat.get_history_wrapper(base, unrelated, days=1)[0]
-    if [row["last_updated"] for row in history] != changes or len(other_history) != len(records):
+    if [row["last_updated"] for row in history] != changes:
         print("ERROR: Sigenergy lifetime history must retain change times and the last sample only")
         return 1
+    for entity in unaffected:
+        other_history = PredBat.get_history_wrapper(base, entity, days=1)[0]
+        if [row["last_updated"] for row in other_history] != [row["last_updated"] for row in records]:
+            print("ERROR: History samples changed for {}".format(entity))
+            return 1
 
     data, _ = minute_data(history, 1, now, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh")
     if abs(data[0] - 4.3) > 0.0001:
