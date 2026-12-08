@@ -225,6 +225,7 @@ class Prediction(PredictionBatch):
             self.prediction_cache_enable = base.prediction_cache_enable
             self.prediction_cache = {}
             self.plan_interval_minutes = base.plan_interval_minutes
+            self.export_charge_slot_minutes = base.export_charge_slot_minutes()
             self.charge_scaling10 = base.charge_scaling10
 
             # C++ prediction kernel context (0 = kernel unavailable, Python engine is used)
@@ -739,7 +740,7 @@ class Prediction(PredictionBatch):
         car_load_energy_bypass = 0
 
         # Remove intersecting windows and optimise the data format of the charge/discharge window
-        charge_limit, charge_window = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window)
+        charge_limit, charge_window = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window, self.export_charge_slot_minutes)
         charge_window_optimised = self.find_charge_window_optimised(charge_window, charge_limit)
         export_window_optimised = self.find_charge_window_optimised(export_window, export_limits, is_export=True)
 

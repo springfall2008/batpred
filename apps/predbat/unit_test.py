@@ -131,6 +131,7 @@ from tests.test_export_commitment import run_export_commitment_tests
 from tests.test_export_threshold_per_step import run_export_threshold_per_step_tests
 from tests.test_export_gate_nominal import run_export_gate_nominal_tests
 from tests.test_min_export_length import run_min_export_length_tests
+from tests.test_export_oncharge_slot import run_export_oncharge_slot_tests
 from tests.test_band_hold_penalty import run_band_hold_penalty_tests
 from tests.test_optimise_export_copy import run_optimise_export_copy_tests
 from tests.test_energydataservice import run_energydataservice_tests
@@ -1212,6 +1213,7 @@ def main():
         ("export_threshold_per_step", run_export_threshold_per_step_tests, "metric_min_improvement_export charged per 5 minutes of export", False),
         ("export_gate_nominal", run_export_gate_nominal_tests, "An export must earn its keep on the nominal metric", False),
         ("min_export_length", run_min_export_length_tests, "Minimum export window length per inverter type (#6434)", False),
+        ("export_oncharge_slot", run_export_oncharge_slot_tests, "No slot both charges and exports with export-on-charge off (#6553)", False),
         ("band_hold_penalty", run_band_hold_penalty_tests, "Powerwall 81-96% hold costs its grid top-up losses in metric_keep (#6423)", False),
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),

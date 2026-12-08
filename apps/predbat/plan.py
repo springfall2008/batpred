@@ -2804,7 +2804,7 @@ class Plan:
             self.update_target_values()
 
             # Remove charge windows that overlap with export windows
-            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best)
+            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, self.export_charge_slot_minutes())
 
             # Snapshot the plan as optimised, before clipping adjusts the percentages for execution
             preclip_new = (self.charge_limit_best.copy(), clone_windows(self.charge_window_best), clone_windows(self.export_window_best), self.export_limits_best.copy())
@@ -4793,7 +4793,7 @@ class Plan:
         if debug_mode:
             orig_charge_limit_best = self.charge_limit_best.copy()
             orig_charge_window_best = clone_windows(self.charge_window_best)
-            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best)
+            self.charge_limit_best, self.charge_window_best = remove_intersecting_windows(self.charge_limit_best, self.charge_window_best, self.export_limits_best, self.export_window_best, self.export_charge_slot_minutes())
 
             (
                 cost10,
@@ -5345,6 +5345,17 @@ class Plan:
                         break
 
             self.log("Swap charge optimisation finished metric {}{}, cost {}{}".format(dp2(selected_metric), curr, dp2(selected_cost), curr))
+
+    def export_charge_slot_minutes(self):
+        """
+        The plan slot length that active exports clip charge windows out to, or 0 for no widening.
+
+        With calculate_export_oncharge off a plan slot never both charges and exports (#6553), so each active
+        export clips charges back to whole slots - see remove_intersecting_windows and the kernel's
+        build_export_active. With it on, a slot may hold both and exports clip only what they cover.
+        """
+        # int: plan_interval_minutes comes from apps.yaml as written, and the kernel context holds an int32
+        return 0 if self.calculate_export_oncharge else int(self.plan_interval_minutes)
 
     def allow_this_charge_window(self, charge_window_n):
         """
