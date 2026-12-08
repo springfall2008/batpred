@@ -371,7 +371,7 @@ Multiple cars can be planned with Predbat, in which case you should set **num_ca
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1
 
 - **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
-The exception is a car with Octopus Intelligent charging on and **octopus_ready_time** set: its ready time, and its charge limit, come from Octopus instead (see [Octopus-led charging](#octopus-led-charging)).
+The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
 
 #### One charger shared by more than one car
 
