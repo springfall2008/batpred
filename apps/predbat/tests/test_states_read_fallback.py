@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from aiohttp import WSMsgType
 
 from ha import HA_WS_MAX_MSG_BYTES, STATES_REFRESH_RETRY_SECONDS
-from http_sync import run_async
+from http_sync import HttpTimeout, run_async
 from tests.test_hainterface_common import MockBase, create_ha_interface, create_mock_requests_response
 from tests.test_hainterface_websocket import create_mock_websocket_message
 
@@ -77,8 +77,32 @@ def test_update_states_websocket_fallback(my_predbat=None):
         print("ERROR: a working /api/states should be used alone, result {} web socket asked {}".format(result, bool(asked)))
         failed = 1
 
+    # With no answer, or a gateway's restart status, the web socket is down too and is not asked
+    for name, reply in [("502", create_mock_requests_response(502)), ("timeout", None)]:
+        interface = _interface()
+        asked = []
+        interface.get_states_websocket = lambda: asked.append(True)
+        if reply is None:
+            with patch("ha.http_get", side_effect=HttpTimeout("Mocked timeout")):
+                interface.update_states()
+        else:
+            with patch("ha.http_get", return_value=reply):
+                interface.update_states()
+        if asked:
+            print("ERROR: a {} from /api/states should not ask the web socket".format(name))
+            failed = 1
+
+    # A 500 answered over the web socket is not an outage
+    interface = _interface()
+    interface.get_states_websocket = lambda: list(STATES)
+    with patch("ha.http_get", return_value=_rest_500()):
+        interface.update_states()
+    if interface.outage.since is not None:
+        print("ERROR: a read the web socket answered should end the outage the 500 started")
+        failed = 1
+
     if not failed:
-        print("OK: web socket fallback fills the cache, and is only used when /api/states fails")
+        print("OK: web socket fallback fills the cache, and is only used when Home Assistant answered /api/states with an error")
     return failed
 
 
@@ -111,6 +135,18 @@ def test_update_states_failure_owes_read(my_predbat=None):
         interface.update_states()
     if interface.states_refresh_since != 123.0:
         print("ERROR: an owed read's start time should be kept, got {}".format(interface.states_refresh_since))
+        failed = 1
+
+    # Through the retry path, which clears pending before it reads, a failure still keeps the first failure's start
+    interface = _interface()
+    interface.get_states_websocket = lambda: None
+    interface.ha_core_running = lambda: False
+    interface.states_refresh_pending = True
+    interface.states_refresh_since = 123.0
+    with patch("ha.http_get", return_value=_rest_500()):
+        interface.refresh_states_after_reconnect()
+    if interface.states_refresh_since != 123.0 or not interface.states_refresh_pending:
+        print("ERROR: a failed retry should keep the first failure's start time, got {}".format(interface.states_refresh_since))
         failed = 1
 
     # The retry is held until retry_at, then made, and a success clears the spacing
@@ -204,7 +240,7 @@ def test_get_states_websocket(my_predbat=None):
 
 
 def test_socketloop_get_states(my_predbat=None):
-    """socketLoop sends get_states, routes its list result, raises the message size limit, and a reconnect clears the retry spacing"""
+    """socketLoop sends get_states, routes its list result, raises the message size limit, and a reconnect keeps the retry spacing"""
     print("*** Running test: socketLoop get_states command and list result (#6622)")
     failed = 0
 
@@ -268,12 +304,12 @@ def test_socketloop_get_states(my_predbat=None):
     if mock_session.ws_connect.call_args.kwargs.get("max_msg_size") != HA_WS_MAX_MSG_BYTES:
         print("ERROR: the web socket should accept messages up to {} bytes, got {}".format(HA_WS_MAX_MSG_BYTES, mock_session.ws_connect.call_args))
         failed = 1
-    if interface.states_refresh_retry_at is not None or not interface.states_refresh_pending:
-        print("ERROR: a reconnect should owe a read without waiting out an earlier failure's retry spacing")
+    if interface.states_refresh_retry_at is None or not interface.states_refresh_pending:
+        print("ERROR: a reconnect should owe a read but keep a failed read's retry spacing, so a get_states that breaks the socket is not retried every tick")
         failed = 1
 
     if not failed:
-        print("OK: get_states sent and its list routed back; message size raised; reconnect clears the retry spacing")
+        print("OK: get_states sent and its list routed back; message size raised; reconnect keeps the retry spacing")
     return failed
 
 

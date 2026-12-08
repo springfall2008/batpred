@@ -694,6 +694,21 @@ class HAInterface(ComponentBase):
             if self.ws_event_loop and self.ws_async_event and not loop.is_closed():
                 loop.call_soon_threadsafe(self.ws_async_event.set)
 
+    def queue_websocket_command(self, domain, service, service_data, return_response):
+        """
+        Queue a command for socketLoop to send, and wait up to HA_SERVICE_CALL_TIMEOUT for its result.
+
+        :return: The result holder: success, response, error (a local send or transport failure) and ha_error (HA's reason).
+        """
+        event = threading.Event()
+        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
+        with self.ws_pending_lock:
+            self.ws_command_queue.append((domain, service, service_data, return_response, event, result_holder))
+        # Signal bridge thread to wake socketLoop
+        self.ws_sync_event.set()
+        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
+        return result_holder
+
     def call_service_websocket_command(self, domain, service, data):
         """
         Call a service via the web socket interface
@@ -708,19 +723,7 @@ class HAInterface(ComponentBase):
         if "return_response" in service_data:
             del service_data["return_response"]
 
-        # Create event and result holder for this request
-        event = threading.Event()
-        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
-
-        # Add to command queue
-        with self.ws_pending_lock:
-            self.ws_command_queue.append((domain, service, service_data, return_response, event, result_holder))
-
-        # Signal bridge thread to wake socketLoop
-        self.ws_sync_event.set()
-
-        # Wait for response with 2 minute timeout
-        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
+        result_holder = self.queue_websocket_command(domain, service, service_data, return_response)
 
         # Extract result
         if result_holder.get("error"):
@@ -825,9 +828,9 @@ class HAInterface(ComponentBase):
                             # Re-read every state once HA has finished starting: it may have restarted and dropped
                             # every state Predbat posted (#6355). Not on the first connect, which startup's read covers
                             # (and owes a read itself if it fails, #6622). Timed from this reconnect, so a second HA
-                            # restart gets its own wait, and not held back by an earlier failed read's retry spacing
+                            # restart gets its own wait. A failed read's retry spacing is kept: if the get_states reply
+                            # itself broke the socket, clearing it would retry, and break it, every tick
                             self.states_refresh_since = time.monotonic()
-                            self.states_refresh_retry_at = None
                             self.states_refresh_pending = True
                         self.ws_connected_before = True
                         self.base.update_pending = True  # Force an update when web-socket reconnects
@@ -978,7 +981,7 @@ class HAInterface(ComponentBase):
                                     error_count = 0  # Reset error count on successful result
                                 except Exception as e:
                                     # Failed to send - notify caller immediately
-                                    self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
+                                    self.log("Warn: Failed to send {}: exception: {}".format("get_states" if domain == "get_states" else "service call {}/{}".format(domain, service), e))
                                     error_count += 1
                                     result_holder["error"] = "send_failed: {}".format(e)
                                     result_holder["success"] = False
@@ -1193,13 +1196,17 @@ class HAInterface(ComponentBase):
             return True
 
         res = self.api_call("/api/states")
-        if not isinstance(res, list) or not res:
+        status = self.last_api_status
+        if (not isinstance(res, list) or not res) and status is not None and status not in HA_RESTARTING_STATUSES:
             # Home Assistant answers /api/states with a 500 when any one entity's state cannot be serialised, while
             # its web socket get_states skips that entity and logs it. Without a full read only the entities that
-            # change afterwards reach the cache, and every other one reads as missing (#6622).
+            # change afterwards reach the cache, and every other one reads as missing (#6622). Only when Home
+            # Assistant answered: with no answer, or a gateway's restart status, the web socket is down too.
             res = self.get_states_websocket()
             if res:
-                self.log("Info: Read {} states from Home Assistant over the web socket, as /api/states failed".format(len(res)))
+                self.log("Info: Read {} states from Home Assistant over the web socket, as /api/states failed with HTTP {}".format(len(res), status))
+                # Home Assistant answered, so the failed REST read was not an outage
+                self.ha_available()
         if res:
             self.state_data = {}
             for item in res:
@@ -1209,12 +1216,14 @@ class HAInterface(ComponentBase):
                 else:
                     self.log("Warn: Failed to update state data from HA, item has no entity_id {}".format(item))
             # An owed read is left owed: a reconnect during this read may have asked for it, and it costs one more read
+            self.states_refresh_since = None
             self.states_refresh_retry_at = None
             return True
         self.log("Warn: Failed to update state data from HA, will try again in {} seconds".format(STATES_REFRESH_RETRY_SECONDS))
         # Owe a read, so the 15-second loop tries again (refresh_states_after_reconnect). Before, a failed read at
-        # start-up was never retried. Keeps an earlier owed read's start time, so its wait for HA to start still ends.
-        if not self.states_refresh_pending or self.states_refresh_since is None:
+        # start-up was never retried. The start of the first failure is kept until a read works, so the retry's
+        # wait for Home Assistant to finish starting still ends after HA_START_WAIT_SECONDS.
+        if self.states_refresh_since is None:
             self.states_refresh_since = time.monotonic()
         self.states_refresh_pending = True
         self.states_refresh_retry_at = time.monotonic() + STATES_REFRESH_RETRY_SECONDS
@@ -1236,13 +1245,7 @@ class HAInterface(ComponentBase):
             # Waiting here would block socketLoop, the only thing that can send the command
             return None
 
-        event = threading.Event()
-        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
-        with self.ws_pending_lock:
-            self.ws_command_queue.append(("get_states", None, None, True, event, result_holder))
-        self.ws_sync_event.set()
-        event.wait(timeout=HA_SERVICE_CALL_TIMEOUT)
-
+        result_holder = self.queue_websocket_command("get_states", None, None, True)
         states = result_holder.get("response")
         if result_holder.get("success") and isinstance(states, list):
             return states
@@ -1717,7 +1720,7 @@ class HAInterface(ComponentBase):
                 detail = ""
                 if not 200 <= response.status_code < 300:
                     # The error body is Home Assistant's (or a proxy's) own reason, which the status alone does not give (#6622)
-                    body = " ".join(response.text.split())[:HA_ERROR_BODY_LOG_CHARS]
+                    body = " ".join(response.text[: HA_ERROR_BODY_LOG_CHARS * 4].split())[:HA_ERROR_BODY_LOG_CHARS]
                     if body:
                         detail = ": {}".format(body)
                 self.log("Warn: Failed to decode response {} from {}{}".format(response, url, detail))
