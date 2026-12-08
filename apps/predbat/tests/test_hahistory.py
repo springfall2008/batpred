@@ -1415,34 +1415,27 @@ def test_entity_history_packed_attributes(my_predbat=None):
     return failed
 
 
-def test_sigenergy_lifetime_history_keeps_change_times():
-    """Held lifetime readings keep the real interval for energy increments, even in a warm cache."""
+def test_held_lifetime_counter_history_counts_every_increment():
+    """A warm cache of held lifetime readings, each rise one minute after a repeat, still counts every real increment."""
     start = datetime(2026, 12, 3, 23, 40, tzinfo=pytz.UTC)
     values = [100.0] * 10 + [101.8] * 10 + [0.0] * 10 + [2.5] * 10 + [22.5] * 6
     records = [{"state": value, "last_updated": (start + timedelta(minutes=minute)).isoformat()} for minute, value in enumerate(values)]
     now = start + timedelta(minutes=len(records) - 1)
-    sigenergy = "sensor.custom_sigenergy_test_grid_export_lifetime"
-    unaffected = ("sensor.custom_other_grid_export_lifetime", "sensor.custom_sigenergy_test_battery_power")
+    entity = "sensor.custom_grid_export_lifetime"
     mock_base = MockBase()
     cache = HAHistory(mock_base)
     mock_base.components.register_component("ha_history", cache)
     # Refreshes each retained a sample from the previous reported value.
-    for entity in (sigenergy, *unaffected):
-        cache.add_entity(entity, 1)
-        for offset in range(0, len(records), 2):
-            cache.update_entity(entity, records[offset : offset + 2])
+    cache.add_entity(entity, 1)
+    for offset in range(0, len(records), 2):
+        cache.update_entity(entity, records[offset : offset + 2])
     base = SimpleNamespace(prefix="custom", components=mock_base.components, ha_interface=object(), get_state_wrapper=lambda *args, **kwargs: "kWh")
-    history = PredBat.get_history_wrapper(base, sigenergy, days=1)[0]
-    changes = [records[i]["last_updated"] for i in (0, 10, 20, 30, 40, 45)]
-    if [row["last_updated"] for row in history] != changes:
-        print("ERROR: Sigenergy lifetime history must retain change times and the last sample only")
+    history = PredBat.get_history_wrapper(base, entity, days=1)[0]
+    if [row["last_updated"] for row in history] != [row["last_updated"] for row in records]:
+        print("ERROR: The history wrapper must return every cached sample unchanged")
         return 1
-    for entity in unaffected:
-        other_history = PredBat.get_history_wrapper(base, entity, days=1)[0]
-        if [row["last_updated"] for row in other_history] != [row["last_updated"] for row in records]:
-            print("ERROR: History samples changed for {}".format(entity))
-            return 1
 
+    # 1.8 kWh over 10 minutes and 2.5 kWh over 10 minutes are real; the midnight reset is handled and 20 kWh over 10 minutes is a spike
     data, _ = minute_data(history, 1, now, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh")
     if abs(data[0] - 4.3) > 0.0001:
         print("ERROR: The history should count both energy increments, handle the reset and reject the spike, got {}".format(data[0]))
@@ -1471,7 +1464,7 @@ def run_hahistory_tests(my_predbat):
     failed += test_hahistory_expand_from_7_to_30_days(my_predbat)
     failed += test_hahistory_empty_vs_failed_reads(my_predbat)
     failed += test_hahistory_refresh_window_quiet_store(my_predbat)
-    failed += test_sigenergy_lifetime_history_keeps_change_times()
+    failed += test_held_lifetime_counter_history_counts_every_increment()
 
     # Data management tests
     failed += test_hahistory_update_entity_filter_attributes(my_predbat)
