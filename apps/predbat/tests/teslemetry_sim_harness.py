@@ -22,6 +22,7 @@ put a freeze exactly where the question is, and what it measures is how the batt
 """
 
 import contextlib
+import copy
 from dataclasses import dataclass, field
 from datetime import timedelta
 from unittest.mock import patch
@@ -64,13 +65,38 @@ class TeslemetryHAInterface(ComponentRoutingHAInterface):
 class NoComponents:
     """Stands in for Predbat's component registry, which a test build leaves unset.
 
-    automatic_config writes Predbat's own inverter_hybrid switch through set_state_external, and the user
-    interface then offers the event to every component; the harness's one component is driven directly.
+    It holds a real discovery Coordinator, as components.Components does, so Teslemetry's automatic
+    configuration configures the inverter args from its record exactly as in production. The coordinator
+    writes Predbat's own inverter_hybrid switch through set_state_external, and the user interface then
+    offers the event to every component; the harness's one component is driven directly, so the events
+    go nowhere. get_component() finds only that component (set as .component), for the coordinator's
+    check_automatic_config() call.
     """
 
+    def __init__(self, base):
+        """Build the real Coordinator on base; the harness sets .component when it starts Teslemetry."""
+        from coordinator import Coordinator
+
+        self.component = None
+        self.coordinator = Coordinator(base)
+
     def get_component(self, name):
-        """No other component is running."""
+        """The harness's Teslemetry under its own name; no other component is running."""
+        if self.component is not None and name == self.component.component_name:
+            return self.component
         return None
+
+    def get_all(self):
+        """The one component's name, once it is started."""
+        return [self.component.component_name] if self.component is not None else []
+
+    def is_active(self, name):
+        """Whether name is the harness's component."""
+        return self.get_component(name) is not None
+
+    def is_alive(self, name):
+        """Same as is_active: the harness has no component threads."""
+        return self.is_active(name)
 
     async def switch_event(self, entity_id, service):
         """No other component to tell."""
@@ -202,7 +228,9 @@ class TeslemetryHoldHarness:
         for arg in [arg for arg, value in my_predbat.args.items() if "givtcp" in str(value) or "predbat_GE_0" in str(value)]:
             del my_predbat.args[arg]
         my_predbat.args.update(self.extra_args)
-        my_predbat.components = NoComponents()
+        # What is left is the user's apps.yaml: the snapshot the discovery coordinator keeps user values from
+        my_predbat.args_from_apps_yaml = copy.deepcopy(my_predbat.args)
+        my_predbat.components = NoComponents(my_predbat)
         self.my_predbat = my_predbat
         self.midnight = my_predbat.midnight_utc
         my_predbat.update_time(print=False, now=self.sim_time(start_minute))
@@ -227,6 +255,7 @@ class TeslemetryHoldHarness:
         self.teslemetry.sim_now = self.sim_time(minute)
         self.teslemetry.test_storage = self.storage
         self.my_predbat.ha_interface.component = self.teslemetry
+        self.my_predbat.components.component = self.teslemetry
         run_async(self.teslemetry.run(0, True))
 
     def simulate(self, start_minute, end_minute):
