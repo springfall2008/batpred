@@ -17,8 +17,8 @@ from datetime import datetime, timedelta
 from unittest.mock import PropertyMock, patch
 import pytz
 import sunsynk
-from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, capture_automatic_config, validated_inverters
-from tests.test_sunsynk_config import RunSunsynk, _fake_token, _live_plan_entities
+from tests.discovery_contract import assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
+from tests.test_sunsynk_config import RunSunsynk, _fake_token, _live_plan_entities, _sk_opt_in_only
 from tests.test_sunsynk_publish import PublishingSunsynk
 from tests.test_infra import run_async as run_async_local
 
@@ -565,12 +565,12 @@ def test_parallel_ratings():
 
 
 def test_parallel_automatic_config_registers_one_inverter():
-    """automatic_config() binds one SunsynkCloud inverter, on the master's entities only."""
+    """The previous automatic configuration (_legacy_bindings()) binds one SunsynkCloud inverter, on the master's entities only."""
     failed = False
     s = _parallel_pair()
     s.battery_energy[MASTER] = {"date": "2026-10-18", "charge": 1.0, "discharge": 1.0, "time": LONDON.localize(datetime(2026, 10, 18, 9, 0)).isoformat(), "power": 0.0}
     with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
-        captured = capture_automatic_config(s)
+        captured = s._legacy_bindings()
     if captured.get("num_inverters") != 1 or captured.get("inverter_type") != ["SunsynkCloud"]:
         print(f"ERROR: expected one SunsynkCloud inverter, got {captured.get('num_inverters')} {captured.get('inverter_type')}")
         failed = True
@@ -585,13 +585,38 @@ def test_parallel_automatic_config_registers_one_inverter():
     return failed
 
 
+def test_accept_parallel_group_one_slot():
+    """Through the real Coordinator: a parallel group is one slot on the master's entities, and the checker is quiet."""
+    from tests.test_sunsynk_config import _attach_coordinator
+
+    s = _parallel_pair()
+    s.automatic = True
+    s.battery_energy[MASTER] = {"date": "2026-10-18", "charge": 1.0, "discharge": 1.0, "time": LONDON.localize(datetime(2026, 10, 18, 9, 0)).isoformat(), "power": 0.0}
+    with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
+        base, harness = _attach_coordinator(s)
+        assert run_async_local(s.automatic_config()) is True
+    lines = list(harness.log_lines) + list(s.log_messages)
+    if base.args.get("num_inverters") != 1 or base.args.get("inverter_type") != ["SunsynkCloud"]:
+        print(f"ERROR: expected one SunsynkCloud slot, got {base.args.get('num_inverters')} {base.args.get('inverter_type')}")
+        return True
+    for setting, value in base.args.items():
+        if isinstance(value, list) and any(SLAVE.lower() in str(item) for item in value):
+            print(f"ERROR: {setting} is bound to the slave: {value}")
+            return True
+    warnings = [line for line in lines if line.startswith("Warn: Sunsynk: discovery")]
+    if warnings:
+        print(f"ERROR: the checker should be quiet, got {warnings}")
+        return True
+    return False
+
+
 def test_parallel_discovery_record():
     """build_discovery() files one record per group, listing every member serial and agreeing with automatic_config()."""
     failed = False
     s = _parallel_pair()
     with _clock(s, LONDON.localize(datetime(2026, 10, 18, 9, 5))):
         records = validated_inverters(s.build_discovery())
-        captured = capture_automatic_config(s)
+        captured = s._legacy_bindings()
     if [record["device_id"] for record in records] != [f"sunsynk:{MASTER}"]:
         print(f"ERROR: expected one record for the master, got {[record['device_id'] for record in records]}")
         return True
@@ -634,6 +659,7 @@ def test_parallel_run_drives_the_master_only():
     failed = False
     s = RunSunsynk(control_enable=True)
     s.automatic = True
+    _sk_opt_in_only(s)
     _live_plan_entities(s, MASTER)
     posts = []
     fake_get, fake_post = _pair_transport(posts)
@@ -642,8 +668,8 @@ def test_parallel_run_drives_the_master_only():
         run_async_local(s.run(0, True))
         run_async_local(s.switch_event(s._control_name("switch", MASTER, "battery_schedule_charge_write"), "turn_on"))
         run_async_local(s.run(0, False))
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: expected one inverter, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: expected one inverter configured, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
     if any(SLAVE.lower() in entity and "battery_schedule" in entity for entity in s.published):
         print("ERROR: the slave must not get control entities")
@@ -666,13 +692,14 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
     slave_up = [False]
     s = RunSunsynk()
     s.automatic = True
+    _sk_opt_in_only(s)
     fake_get, fake_post = _pair_transport([], slave_battery=lambda: slave_up[0])
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
         if run_async_local(s.run(0, True)) is not False:
             print("ERROR: startup must wait while the slave's battery reading is missing")
             failed = True
-        if "num_inverters" in s.args_set:
-            print(f"ERROR: automatic_config() must not run before the slave is read, got {s.args_set.get('num_inverters')}")
+        if s.automatic_config_done:
+            print("ERROR: automatic configuration must not opt in before the slave is read")
             failed = True
         if not any("waiting for parallel slave" in message for message in s.log_messages):
             print(f"ERROR: the wait must be logged, got {s.log_messages}")
@@ -681,13 +708,14 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
         if run_async_local(s.run(0, True)) is not True:
             print("ERROR: startup must complete once the slave answers")
             failed = True
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: expected one inverter once the slave is read, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: expected one inverter configured once the slave is read, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
 
     # A slave that never answers must not keep the master uncontrolled for ever.
     s = RunSunsynk()
     s.automatic = True
+    _sk_opt_in_only(s)
     fake_get, fake_post = _pair_transport([], slave_battery=lambda: False)
     results = []
     with patch.object(s, "_get", side_effect=fake_get), patch.object(s, "_post", side_effect=fake_post), patch.object(s, "fetch_token", side_effect=_fake_token):
@@ -696,8 +724,8 @@ def test_parallel_first_cycle_waits_for_the_slaves_battery_reading():
     if results != [False] * sunsynk.SUNSYNK_SLAVE_STARTUP_RETRIES + [True]:
         print(f"ERROR: expected {sunsynk.SUNSYNK_SLAVE_STARTUP_RETRIES} waits and then a start, got {results}")
         failed = True
-    if s.args_set.get("num_inverters") != 1:
-        print(f"ERROR: the master must be configured after giving up on the slave, got {s.args_set.get('num_inverters')}")
+    if not s.automatic_config_done or s._legacy_bindings().get("num_inverters") != 1:
+        print(f"ERROR: the master must be configured after giving up on the slave, got {s.automatic_config_done} {s._legacy_bindings().get('num_inverters')}")
         failed = True
     if not any("treated as sharing" in message for message in s.log_messages):
         print(f"ERROR: giving up on the slave must be logged, got {s.log_messages}")
@@ -920,6 +948,7 @@ def run_sunsynk_parallel_tests(my_predbat):
         ("battery_integrator", test_parallel_battery_integrator),
         ("ratings", test_parallel_ratings),
         ("automatic_config", test_parallel_automatic_config_registers_one_inverter),
+        ("accept_parallel_group_one_slot", test_accept_parallel_group_one_slot),
         ("discovery_record", test_parallel_discovery_record),
         ("publish", test_parallel_publish),
         ("run_drives_master_only", test_parallel_run_drives_the_master_only),

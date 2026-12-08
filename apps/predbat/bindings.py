@@ -54,8 +54,9 @@ CONTROL_SERVICE_SETTINGS = ("charge_start_service", "charge_stop_service", "disc
 # is not the test - several settings inverter.py reads by name (schedule_write_button, battery_min_soc) have
 # no schema entry. Nor is it "every APPS_SCHEMA key with entries: num_inverters": user tuning such as
 # inverter_limit_charge or soc_max_fallback is never cleared here (tests/discovery_contract.py REPORTED_TUNING).
-# battery_charge_today and battery_discharge_today have not been checked for whether they are summed lists
-# like load_today; that is settled when a component that binds them is converted (GE Cloud does not).
+# battery_charge_today and battery_discharge_today are per-inverter settings, not summed lists like load_today:
+# nothing in Predbat reads them, and Sunsynk, the first converted component to bind them, binds them per inverter,
+# all-or-none across its inverters as before (batch B, 8 Dec 2026).
 BINDING_SETTINGS = frozenset(
     {
         # GE Cloud's _device_entities()
