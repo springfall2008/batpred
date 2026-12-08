@@ -321,8 +321,8 @@ Every other tool above reads *Predbat's own* entities and configuration. `search
 `get_entity_state` and `get_entity_history` are different: they can read **any** entity in your
 Home Assistant install - presence sensors, device names, anything else in the state machine -
 not just the ones Predbat publishes itself. That is a materially larger disclosure to whichever
-third-party model is asking than everything else on this page, so all three are off by default
-and gated behind `switch.predbat_ai_ha_state_enable`. With the switch off, each tool still
+third-party model is asking than everything else on this page, so all three are gated behind
+`switch.predbat_ai_ha_state_enable`, which is on by default. With the switch off, each tool still
 appears in the tool list but returns a clean failure naming the switch, rather than vanishing -
 so an assistant can tell you which switch to turn on instead of just failing silently. The
 switch is prefixed `ai_`, not `chat_`: it controls this for MCP as well as the Chat tab, since an
@@ -389,14 +389,16 @@ disappear - the static system prompt may still be cached.
 
 #### Security note (chat)
 
-***CAUTION*** The web UI has **no authentication** of its own. Anyone who can reach port 5052 can
-open the Chat tab, read every saved conversation, and spend your OpenRouter credit - the same
-caution about exposing the web/MCP port outside your home network applies here, more so.
+***CAUTION*** The web UI has no login unless you set **web_username** and **web_password**
+(see [Web interface in apps.yaml](apps-yaml.md#web-interface)); both are unset by default. Without
+them, anyone who can reach port 5052 can open the Chat tab, read every saved conversation, and
+spend your OpenRouter credit - the same caution about exposing the web/MCP port outside your home
+network applies here, more so. With them set, the Chat tab asks for the login first.
 
 - Tool results - including log lines and configuration - are sent to OpenRouter, and on to
   whichever provider serves the model you selected. `get_apps` always redacts credential-like
   values before they leave; unlike MCP, chat cannot ask for the unmasked `masked: false` form.
-- Conversations are stored on disk and expire after `chat_expiry_days` of inactivity. Deleting a
+- Conversations are stored on disk and expire after `expiry_days` of inactivity. Deleting a
   conversation hides it immediately, but Predbat's storage layer has no delete operation -
   deletion is a flag, not a removal - so **its stored copy remains readable to anyone with
   filesystem access until it expires**.
@@ -454,8 +456,8 @@ Thirteen tools are shared with the [MCP server](#mcp-server-mcp) - see
 `set_plan_override`
 
 `search_entities`, `get_entity_state` and `get_entity_history` are the three that read arbitrary
-Home Assistant state rather than just Predbat's own, and are off by default behind
-`switch.predbat_ai_ha_state_enable` - see the Security note above and
+Home Assistant state rather than just Predbat's own, and sit behind
+`switch.predbat_ai_ha_state_enable` (on by default) - see the Security note above and
 [Reading Home Assistant state](#reading-home-assistant-state-mcp) in the MCP section. The Chat
 tab's footer carries a live toggle for this switch, next to the model picker.
 
@@ -1063,7 +1065,7 @@ solax_client_secret: !secret solax_client_secret
 5. Add to your `secrets.yaml` file
 6. Reference in `apps.yaml` using `!secret` notation
 
-*Note:* Do configure Predbat to reuse existing Solax Cloud API credentials that are being used for any other purpose (e.g. with the SolaX Developer Integration) as this will cause token key expiry errors if both Predbat and another service are trying to use the same credentials at the same time.
+*Note:* Do not configure Predbat to reuse existing Solax Cloud API credentials that are being used for any other purpose (e.g. with the SolaX Developer Integration) as this will cause token key expiry errors if both Predbat and another service are trying to use the same credentials at the same time.
 
 #### Published Entities (solax)
 
@@ -1123,7 +1125,7 @@ continues to include every inverter on the plant.
 You can test your SolaX Cloud API connection independently:
 
 ```bash
-cd /config/appdaemon/apps/predbat
+cd /app_configs/6adb4f0d_predbat
 python3 solax.py --client-id YOUR_CLIENT_ID --client-secret YOUR_CLIENT_SECRET --region eu
 ```
 
@@ -1305,7 +1307,7 @@ The one case it cannot see is a small session. A drop of less than 1 kWh is smoo
 You can test either transport independently of Predbat:
 
 ```bash
-cd /config/appdaemon/apps/predbat
+cd /app_configs/6adb4f0d_predbat
 python3 myenergi.py --hub-serial YOUR_HUB_SERIAL --api-key YOUR_API_KEY
 ```
 

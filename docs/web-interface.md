@@ -53,7 +53,7 @@ all the input settings for Predbat and all Predbat's output data including the c
 This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
-- **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
+- **History** - a **Download recent** link that downloads the 16 most recent automatically-captured [debug history snapshots](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
 
 Note that GitHub does not accept .yaml file attachments. The debug file download arrives already named `predbat_debug.yaml.txt`, so it can be attached to an issue as-is, but a downloaded apps.yaml still needs renaming, e.g. to `apps.txt`, before GitHub will take it.
 
@@ -194,8 +194,9 @@ lines and configuration - are sent to whichever provider you have configured, an
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
 [chat component's security note](components.md#security-note-chat) before enabling the feature -
-in particular, the web interface has no login of its own, so anyone who can reach it can use the
-chat and read every saved conversation.
+in particular, unless you set `web_username` and `web_password` (see
+[Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
+anyone who can reach it can use the chat and read every saved conversation.
 
 #### Finding your way around
 
