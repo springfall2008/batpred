@@ -697,11 +697,22 @@ def test_allow_automatic_config_wrapper():
     component.base = base
     component.component_name = "gecloud"
     assert component.allow_automatic_config(skip_settings=("load_today",), keep_user_settings=("inverter_mode",), include_pv_only=True) is True
-    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "fallback_user_settings": frozenset()}
+    assert coordinator.automatic["gecloud"] == {"skip_settings": frozenset({"load_today"}), "keep_user_settings": frozenset({"inverter_mode"}), "include_pv_only": True, "reset_settings": frozenset()}
     component.base = _Base(args={"num_inverters": 1})  # no registry
     assert component.allow_automatic_config() is False
     print("PASS: allow_automatic_config wrapper")
     return 0
+
+
+def test_allow_automatic_rejects_fallback_user_settings():
+    """fallback_user_settings is gone: keeping the user's value is the default, so a component still passing it fails loudly rather than being silently ignored."""
+    _, _, coordinator = _setup()
+    try:
+        coordinator.allow_automatic("gecloud", fallback_user_settings=("soc_max",))
+    except TypeError:
+        print("PASS: allow_automatic rejects fallback_user_settings")
+        return 0
+    raise AssertionError("allow_automatic accepted fallback_user_settings")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1738,6 +1749,49 @@ def test_accept_template_takeover():
     return 0
 
 
+def test_accept_gecloud_keeps_hand_set_settings_it_does_not_bind():
+    """Settings GE Cloud never configures keep the user's apps.yaml values, as the previous automatic configuration left them."""
+    apps_yaml = {"battery_size_power": [3.6], "battery_voltage": ["sensor.my_voltage"], "soc_kw": ["sensor.my_soc_kwh"]}
+    old, new, log = run_old_and_new(*_one_battery(), apps_yaml=apps_yaml)
+    _assert_accepted(old, new, log)
+    assert new["battery_size_power"] == [3.6], new.get("battery_size_power")
+    assert new["soc_kw"] == ["sensor.my_soc_kwh"], new.get("soc_kw")
+    print("PASS: accept GE Cloud keeps hand-set settings it does not bind")
+    return 0
+
+
+def test_accept_gecloud_template_controls_the_device_lacks_are_cleared():
+    """A GivTCP template's pause and charge-limit switch on a GE Cloud device without those registers are cleared, as the previous configuration cleared them."""
+    devices, _, info = _one_battery()
+    lacking = ("Pause_Battery", "Pause_Battery_Start_Time", "Enable_AC_Charge_Upper_Percent_Limit")
+    settings = {"battery001": {key: value for key, value in GEC_FULL_REGISTERS.items() if value["name"] not in lacking}}
+    apps_yaml = dict(_template_apps_yaml("battery001"), charge_limit_enable=["switch.ge_inverter_battery001_enable_charge_target"])
+    old, new, log = run_old_and_new(devices, settings, info, apps_yaml=apps_yaml)
+    assert _normal(new.get("pause_mode")) is None, new.get("pause_mode")
+    assert _normal(new.get("charge_limit_enable")) is None, new.get("charge_limit_enable")
+    differences = compare_configuration(old, new)
+    assert differences == [], "\n".join(differences)
+    assert not [line for line in log if line.startswith("Warn: GECloud: discovery set")], log
+    print("PASS: accept GE Cloud clears template controls the device lacks")
+    return 0
+
+
+def test_gecloud_reset_settings_are_what_the_old_configuration_wrote():
+    """GE_CLOUD_RESET_SETTINGS is every per-inverter setting the previous automatic configuration wrote, less its kept and summed ones, and never one it left alone."""
+    from gecloud import GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS
+
+    ge = _AutoGECloud(_Base(args={}, apps_yaml={}))
+    devices, settings, info = _one_battery()
+    _install(ge, devices, settings, info, (5000, ["battery001"]))
+    wrote = set(ge._legacy_bindings(ge.devices_dict))
+    assert set(GE_CLOUD_RESET_SETTINGS) == (wrote & BINDING_SETTINGS) - set(GE_CLOUD_KEEP_USER_SETTINGS) - set(SUMMED_SETTINGS) - {"inverter_type"}, sorted(set(GE_CLOUD_RESET_SETTINGS) ^ ((wrote & BINDING_SETTINGS) - set(GE_CLOUD_KEEP_USER_SETTINGS) - set(SUMMED_SETTINGS) - {"inverter_type"}))
+    assert list(GE_CLOUD_RESET_SETTINGS) == sorted(GE_CLOUD_RESET_SETTINGS), GE_CLOUD_RESET_SETTINGS
+    for setting in ("battery_size_power", "battery_voltage", "soc_kw", "idle_start_time"):
+        assert setting not in GE_CLOUD_RESET_SETTINGS, setting
+    print("PASS: GE Cloud resets what its old configuration wrote")
+    return 0
+
+
 def _assert_gateway_template_collapse(gateway):
     """The two-serial givenergy_cloud.yaml bindings with a gateway in front of both batteries: one GEC slot, the gateway's, and it stays that way."""
     devices, _, info = _two_batteries(None, gateway=gateway)
@@ -2185,6 +2239,19 @@ def test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind():
         assert base.args.get(key) == value, (key, base.args.get(key))
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
     print("PASS: accept GivTCP keeps user values the inverter cannot bind")
+    return 0
+
+
+def test_accept_givtcp_keeps_hand_set_settings_it_does_not_bind():
+    """Settings GivTCP never configures keep the user's apps.yaml values, as the previous configuration left them, and the checker stays quiet."""
+    from tests.test_givtcp_component import _aged_blob
+
+    apps_yaml = {"battery_min_soc": [4], "battery_size_power": [3.6]}
+    base, _, lines = _givtcp_site([_aged_blob(1, serial="AB123456")], apps_yaml=apps_yaml)
+    for key, value in apps_yaml.items():
+        assert base.args.get(key) == value, (key, base.args.get(key))
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    print("PASS: accept GivTCP keeps hand-set settings it does not bind")
     return 0
 
 
@@ -2711,6 +2778,422 @@ def test_accept_solis_no_battery_report_releases_the_slot():
     return 0
 
 
+def _gateway_site(status, apps_yaml=None, records=None, **attrs):
+    """
+    A real GatewayMQTT on a MockBase with a real Coordinator (CoordinatorHarness), configured once from status: (base, gateway, log lines).
+
+    The gateway is built as test_gateway.py's TestAutomaticConfig builds it, but writes through the base, files its report
+    with the harness's coordinator and is registered there, so the coordinator calls its check_automatic_config(). apps_yaml
+    is the snapshot and the starting args. records, when given, is {source name: [inverter records]}: each source opts in
+    and reports first, as another integration starting before the hub would. attrs are set on the gateway.
+    """
+    from mock_base import CoordinatorHarness, MockBase
+    from tests.test_gateway import TestAutomaticConfig
+
+    base = MockBase()
+    harness = CoordinatorHarness(base)
+    base.args_from_apps_yaml = copy.deepcopy(apps_yaml or {})
+    base.args.update(copy.deepcopy(apps_yaml or {}))
+    gw = TestAutomaticConfig()._make_gateway()
+    del gw.set_arg  # write through the base, as in Predbat
+    gw.base = base
+    gw.log = base.log
+    gw.component_name = "gateway"
+    for name, value in attrs.items():
+        setattr(gw, name, value)
+    harness.register("gateway", gw)
+    for name, source_records in (records or {}).items():
+        harness.coordinator.allow_automatic(name)
+        harness.coordinator.report(name, {"automatic": True, "inverters": source_records})
+    gw._last_status = status
+    gw.automatic_config()
+    return base, gw, harness.log_lines
+
+
+def _hub_status(device_id="pbgw_test"):
+    """An empty hub status."""
+    import gateway_status_pb2 as pb
+
+    status = pb.GatewayStatus()
+    status.device_id = device_id
+    status.timestamp = 1741789200
+    return status
+
+
+def _hub_unit(status, serial, kind=None, primary=False, battery=False, pv_w=0, pv_today_wh=0, capacity_wh=9500):
+    """One unit as current hub firmware reports it (test_gateway.py's TestDiscovery._unit), with a chosen battery size."""
+    import gateway_status_pb2 as pb
+    from tests.test_gateway import TestDiscovery
+
+    unit = TestDiscovery._unit(status, serial, inv_type=kind if kind is not None else pb.INVERTER_TYPE_GIVENERGY, primary=primary, battery=battery, pv_w=pv_w, pv_today_wh=pv_today_wh)
+    if battery:
+        unit.battery.capacity_wh = capacity_wh
+    return unit
+
+
+def _assert_hub_matches_legacy(base, gw, lines, differences=()):
+    """The coordinator's args equal the hub's _legacy_bindings() (summed settings as totals, an all-None entry as absent), and no checker warning."""
+    legacy = gw._legacy_bindings()
+    assert legacy, "nothing chosen"
+    for setting, value in legacy.items():
+        if setting in differences:
+            continue
+        live = base.args.get(setting)
+        if setting in SUMMED_SETTINGS:
+            assert sorted(entry for entry in (live or []) if entry is not None) == sorted(entry for entry in value if entry is not None), (setting, live, value)
+        elif value is None or (isinstance(value, list) and all(entry is None for entry in value)):
+            assert live is None or (isinstance(live, list) and all(entry is None for entry in live)), (setting, live)
+        else:
+            assert live == value, (setting, live, value)
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+
+
+def test_accept_gateway_single_aio():
+    """One AIO: the coordinator writes exactly what the hub used to, and the checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["inverter_type"] == ["GWMQTT"] and base.args["num_inverters"] == 1
+    assert base.args["charge_rate"] == ["number.predbat_gateway_456789_charge_rate"], base.args["charge_rate"]
+    print("PASS: accept gateway single AIO")
+    return 0
+
+
+def _hub_pb():
+    """The hub's protobuf module."""
+    import gateway_status_pb2 as pb
+
+    return pb
+
+
+def test_accept_gateway_two_aios_behind_gateway():
+    """Two AIOs behind a GivEnergy Gateway: one slot, the Gateway's."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_gateway")
+    _hub_unit(status, "GW00000001", kind=pb.INVERTER_TYPE_GIVENERGY_GATEWAY, primary=True)
+    _hub_unit(status, "CE00000002", primary=True, battery=True)
+    _hub_unit(status, "CE00000003", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["num_inverters"] == 1 and base.args["charge_rate"] == ["number.predbat_gateway_000001_charge_rate"], base.args.get("charge_rate")
+    print("PASS: accept gateway two AIOs behind a Gateway")
+    return 0
+
+
+def test_accept_gateway_ems():
+    """A Plant EMS is the one slot."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_ems")
+    ems = _hub_unit(status, "EM00000001", kind=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+    ems.ems.num_inverters = 2
+    _hub_unit(status, "CE00000002", battery=True)
+    _hub_unit(status, "CE00000003", battery=True)
+    base, gw, lines = _gateway_site(status)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["num_inverters"] == 1 and base.args["reserve"] == ["number.predbat_gateway_000001_reserve_soc"], base.args.get("reserve")
+    assert not [key for key in base.args if key.startswith("ems_total")]
+    print("PASS: accept gateway EMS")
+    return 0
+
+
+def _battery_and_pv_status(pv_unit=True):
+    """A battery inverter, and a battery-less PV inverter when pv_unit."""
+    status = _hub_status("pbgw_pv")
+    _hub_unit(status, "FA0000A001", primary=True, battery=True, pv_w=1400, pv_today_wh=5000)
+    if pv_unit:
+        _hub_unit(status, "PD0000A002", pv_w=900, pv_today_wh=2000)
+    return status
+
+
+def test_accept_gateway_pv_only():
+    """With no serial list a PV-only inverter adds its pv_power, not its pv_today."""
+    base, gw, lines = _gateway_site(_battery_and_pv_status())
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert "sensor.predbat_gateway_00a002_pv_power" in base.args["pv_power"], base.args["pv_power"]
+    assert "sensor.predbat_gateway_00a002_pv_today" not in base.args["pv_today"], base.args["pv_today"]
+    assert base.args["num_inverters"] == 1
+    print("PASS: accept gateway PV-only")
+    return 0
+
+
+def test_accept_gateway_pv_only_listed():
+    """Listed in gateway_inverter_serial, a PV-only inverter adds its pv_power and its pv_today."""
+    base, gw, lines = _gateway_site(_battery_and_pv_status(), gateway_inverter_serial=["FA0000A001", "PD0000A002"])
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert "sensor.predbat_gateway_00a002_pv_power" in base.args["pv_power"], base.args["pv_power"]
+    assert "sensor.predbat_gateway_00a002_pv_today" in base.args["pv_today"], base.args["pv_today"]
+    print("PASS: accept gateway PV-only listed")
+    return 0
+
+
+def test_accept_gateway_pv_only_appears_later():
+    """A PV inverter the hub starts reading later is added on the re-run (Review Focus 2)."""
+    base, gw, lines = _gateway_site(_battery_and_pv_status(pv_unit=False), gateway_inverter_serial=["FA0000A001", "PD0000A002"])
+    assert "sensor.predbat_gateway_00a002_pv_power" not in (base.args.get("pv_power") or [])
+    gw._last_status = _battery_and_pv_status()
+    gw.automatic_config()
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert "sensor.predbat_gateway_00a002_pv_power" in base.args["pv_power"], base.args["pv_power"]
+    assert "sensor.predbat_gateway_00a002_pv_today" in base.args["pv_today"], base.args["pv_today"]
+    print("PASS: accept gateway PV-only appears later")
+    return 0
+
+
+def _two_aios():
+    """Two AIOs with their own batteries."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    _hub_unit(status, "CE987654321", primary=True, battery=True)
+    return status
+
+
+def test_accept_gateway_shared_ct():
+    """On one shared CT the second slot reads grid and load as 0 and the site totals come from the first."""
+    base, gw, lines = _gateway_site(_two_aios(), gateway_shared_ct=True)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["grid_power"] == ["sensor.predbat_gateway_456789_grid_power", 0], base.args["grid_power"]
+    assert base.args["import_today"] == ["sensor.predbat_gateway_456789_import_today"], base.args["import_today"]
+    print("PASS: accept gateway shared CT")
+    return 0
+
+
+def test_accept_gateway_integrate_power():
+    """With integrated power the site totals come from the first inverter, each clamp's power from its own."""
+    base, gw, lines = _gateway_site(_two_aios(), gateway_shared_ct=False, gateway_integrate_power=True)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["load_today"] == ["sensor.predbat_gateway_456789_load_today"], base.args["load_today"]
+    assert base.args["grid_power"] == ["sensor.predbat_gateway_456789_grid_power", "sensor.predbat_gateway_654321_grid_power"], base.args["grid_power"]
+    print("PASS: accept gateway integrated power")
+    return 0
+
+
+def test_accept_gateway_listed_inverter_unread():
+    """A listed inverter the hub stops reading keeps its slot and entities from its stored record (Review Focus 1)."""
+    base, gw, lines = _gateway_site(_two_aios(), gateway_inverter_serial=["CE123456789", "CE987654321"])
+    before = copy.deepcopy(base.args["charge_rate"])
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    gw._last_status = status
+    gw.automatic_config()
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["charge_rate"] == before == ["number.predbat_gateway_456789_charge_rate", "number.predbat_gateway_654321_charge_rate"], base.args["charge_rate"]
+    print("PASS: accept gateway listed inverter unread")
+    return 0
+
+
+def test_accept_gateway_battery_size_arrives_later():
+    """No battery size: soc_max unbound; once the hub reports one, the re-run binds it (Review Focus 3)."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True, capacity_wh=0)
+    base, gw, lines = _gateway_site(status)
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert not any(base.args.get("soc_max") or []), base.args.get("soc_max")
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True, capacity_wh=9500)
+    gw._last_status = status
+    gw.automatic_config()
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["soc_max"] == ["sensor.predbat_gateway_456789_battery_capacity"], base.args.get("soc_max")
+    print("PASS: accept gateway battery size arrives later")
+    return 0
+
+
+def test_accept_gateway_deferred_keeps_slots():
+    """A status with no battery telemetry after a good configuration defers and clears nothing (Review Focus 5)."""
+    base, gw, lines = _gateway_site(_two_aios())
+    before = {key: copy.deepcopy(base.args.get(key)) for key in BINDING_SETTINGS | {"inverter_type", "num_inverters"}}
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True)
+    _hub_unit(status, "CE987654321", primary=True)
+    gw._last_status = status
+    gw.automatic_config()
+    gw.refresh_discovery()
+    assert not gw._auto_configured
+    after = {key: base.args.get(key) for key in before}
+    assert after == before, [key for key in before if after[key] != before[key]]
+    print("PASS: accept gateway deferred keeps slots")
+    return 0
+
+
+def test_accept_gateway_new_inverter_keeps_existing_slots():
+    """A new AIO whose serial sorts first takes the next free slot; the existing one keeps slot 0, and the checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE500000002", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status)
+    status = _hub_status()
+    _hub_unit(status, "CE500000002", primary=True, battery=True)
+    _hub_unit(status, "CE100000001", primary=True, battery=True)
+    gw._last_status = status
+    gw.automatic_config()
+    assert base.args["charge_rate"] == ["number.predbat_gateway_000002_charge_rate", "number.predbat_gateway_000001_charge_rate"], base.args["charge_rate"]
+    assert gw._slot_serials() == {0: "CE500000002", 1: "CE100000001"}, gw._slot_serials()
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+    print("PASS: accept gateway new inverter keeps existing slots")
+    return 0
+
+
+def test_accept_gateway_charger_only_report_then_inverters_no_warning():
+    """An EV charger reported while the first status defers, then the inverters: no "reported no inverter" warning (the report is filed before the opt-in)."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True)
+    ev = status.ev_chargers.add()
+    ev.connected = True
+    ev.charge_point_id = "CP1"
+    base, gw, lines = _gateway_site(status)
+    gw.refresh_discovery()  # run() files the charger-only report after the deferred cycle
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    ev = status.ev_chargers.add()
+    ev.connected = True
+    ev.charge_point_id = "CP1"
+    gw._last_status = status
+    gw.automatic_config()
+    assert not [line for line in lines if "reported no inverter" in line], [line for line in lines if "reported no inverter" in line]
+    assert base.args["charge_rate"] == ["number.predbat_gateway_456789_charge_rate"], base.args.get("charge_rate")
+    print("PASS: accept gateway charger-only report then inverters, no warning")
+    return 0
+
+
+def test_accept_gateway_ems_beats_gecloud_ems():
+    """The hub and GE Cloud both report the same EMS: the hub drives it, as the local source."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_ems")
+    ems = _hub_unit(status, "EM00000001", kind=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+    ems.ems.num_inverters = 2
+    _hub_unit(status, "CE00000002", battery=True)
+    _hub_unit(status, "CE00000003", battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("EM00000001", composition="ems", serials=["CE00000002", "CE00000003"])]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["num_inverters"] == 1 and base.args["inverter_type"] == ["GWMQTT"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    assert [entry["device_id"] for entry in base.components.coordinator.standby_records("gecloud")] == ["gecloud:EM00000001"]
+    print("PASS: accept gateway EMS beats GE Cloud's EMS")
+    return 0
+
+
+def test_accept_gateway_gateway_beats_gecloud_gateway():
+    """The hub and GE Cloud both report the same GivEnergy Gateway in front of two AIOs: the hub drives it."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_gateway")
+    _hub_unit(status, "GW00000001", kind=pb.INVERTER_TYPE_GIVENERGY_GATEWAY, primary=True)
+    _hub_unit(status, "CE00000002", primary=True, battery=True)
+    _hub_unit(status, "CE00000003", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("GW00000001", composition="gateway", serials=["CE00000002", "CE00000003"])]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    assert base.args["inverter_type"] == ["GWMQTT"], base.args.get("inverter_type")
+    assert [entry["device_id"] for entry in base.components.coordinator.standby_records("gecloud")] == ["gecloud:GW00000001"]
+    print("PASS: accept gateway Gateway beats GE Cloud's Gateway")
+    return 0
+
+
+def test_accept_gecloud_ems_beats_gateway_aios():
+    """GE Cloud reports the EMS and the hub only the AIOs behind it: GE Cloud's EMS drives them, the hub's records wait, and its checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE00000002", primary=True, battery=True)
+    _hub_unit(status, "CE00000003", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("EM00000001", composition="ems", serials=["CE00000002", "CE00000003"])]})
+    assert base.args["inverter_type"] == ["GEC"] and base.args["num_inverters"] == 1, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert sorted(entry["device_id"] for entry in base.components.coordinator.standby_records("gateway")) == ["gateway:CE00000002", "gateway:CE00000003"]
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+    print("PASS: accept GE Cloud EMS beats the hub's AIOs")
+    return 0
+
+
+def test_accept_gateway_ems_leaves_another_brand_to_its_own_source():
+    """A hub reading a GivEnergy EMS and a Solis inverter: Solis Cloud's record for the Solis inverter is not taken for one behind the EMS."""
+    pb = _hub_pb()
+    status = _hub_status("pbgw_ems_mixed")
+    ems = _hub_unit(status, "EM00000001", kind=pb.INVERTER_TYPE_GIVENERGY_EMS, primary=True)
+    ems.ems.num_inverters = 1
+    _hub_unit(status, "CE00000002", battery=True)
+    _hub_unit(status, "SO00000009", kind=pb.INVERTER_TYPE_SOLIS_HYBRID, battery=True)
+    solis = _record("SO00000009", inverter_type="SolisCloud")
+    solis["device_id"] = "solis:SO00000009"
+    solis["connection"] = "cloud"
+    base, gw, lines = _gateway_site(status, records={"solis": [solis]})
+    coordinator = base.components.coordinator
+    assert coordinator.standby_records("solis") == [], coordinator.standby_records("solis")
+    assert sorted(base.args["inverter_type"]) == ["GWMQTT", "SolisCloud"], base.args.get("inverter_type")
+    print("PASS: accept gateway EMS leaves another brand to its own source")
+    return 0
+
+
+def test_accept_gateway_after_fox_checker_quiet():
+    """Fox Cloud (which sorts first) and the hub drive different inverters: battery_temperature_history comes from Fox's slot 0, and the hub's checker is quiet."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    entities = dict(_entities("FX0000001"))
+    entities["battery_temperature_history"] = _ro("sensor.predbat_fox_fx0000001_battemperature")
+    fox = _record("FX0000001", entities=entities, inverter_type="FoxCloud")
+    fox["device_id"] = "fox:FX0000001"
+    fox["connection"] = "cloud"
+    base, gw, lines = _gateway_site(status, records={"fox": [fox]})
+    assert base.args["battery_temperature_history"] == "sensor.predbat_fox_fx0000001_battemperature", base.args.get("battery_temperature_history")
+    assert base.args["inverter_type"] == ["FoxCloud", "GWMQTT"], base.args.get("inverter_type")
+    assert not _checker_warnings(lines, "GatewayMQTT"), _checker_warnings(lines, "GatewayMQTT")
+    print("PASS: accept gateway after Fox, checker quiet")
+    return 0
+
+
+def test_accept_gateway_display_only():
+    """A display-only hub configures nothing and does not opt in."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, gateway_display_only=True)
+    assert "gateway" not in base.components.coordinator.automatic
+    assert "charge_rate" not in base.args and "inverter_type" not in base.args
+    print("PASS: accept gateway display only")
+    return 0
+
+
+def test_accept_gateway_user_override_wins():
+    """apps.yaml values win for a per-inverter and a site setting: kept, Info lines, no warning (spec D1, D3)."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    apps_yaml = {"inverter_limit": ["sensor.mine"], "battery_temperature_history": "sensor.mine_temp"}
+    base, gw, lines = _gateway_site(status, apps_yaml=apps_yaml)
+    _assert_hub_matches_legacy(base, gw, lines, differences=("inverter_limit", "battery_temperature_history"))
+    assert base.args["inverter_limit"] == ["sensor.mine"], base.args["inverter_limit"]
+    assert base.args["battery_temperature_history"] == "sensor.mine_temp", base.args["battery_temperature_history"]
+    info = [line for line in lines if line.startswith("Info: GatewayMQTT: discovery differs")]
+    assert any("inverter_limit" in line for line in info) and any("battery_temperature_history" in line for line in info), info
+    print("PASS: accept gateway user override wins")
+    return 0
+
+
+def _local_record(source, serial):
+    """Another integration's local, direct record for serial."""
+    record = _record(serial)
+    record["device_id"] = "{}:{}".format(source, serial)
+    record["connection"] = "local"
+    return record
+
+
+def test_accept_gateway_beats_givtcp_same_serial():
+    """The hub and GivTCP report the same AIO, both local: the hub drives it and GivTCP's record is on standby (spec D7)."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"givtcp": [_local_record("givtcp", "CE123456789")]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    standby = base.components.coordinator.standby_records("givtcp")
+    assert [entry["device_id"] for entry in standby] == ["givtcp:CE123456789"], standby
+    assert base.args["num_inverters"] == 1
+    print("PASS: accept gateway beats GivTCP for the same serial")
+    return 0
+
+
+def test_accept_gateway_beats_gecloud_same_serial():
+    """The hub (local) and GE Cloud report the same AIO: the hub drives it."""
+    status = _hub_status()
+    _hub_unit(status, "CE123456789", primary=True, battery=True)
+    base, gw, lines = _gateway_site(status, records={"gecloud": [_ge_record("CE123456789")]})
+    _assert_hub_matches_legacy(base, gw, lines)
+    standby = base.components.coordinator.standby_records("gecloud")
+    assert [entry["device_id"] for entry in standby] == ["gecloud:CE123456789"], standby
+    print("PASS: accept gateway beats GE Cloud for the same serial")
+    return 0
+
+
 def test_discovery_automatic_all(my_predbat=None):
     """Run every automatic configuration test, returning the number of failures."""
     failures = 0
@@ -2742,6 +3225,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_release_compacts()
     failures += test_assemble_slots_follow_bindings()
     failures += test_allow_automatic_config_wrapper()
+    failures += test_allow_automatic_rejects_fallback_user_settings()
     # The hybrid site rule
     failures += test_hybrid_one_false_turns_off()
     failures += test_hybrid_all_true_turns_on()
@@ -2783,6 +3267,9 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_single_kept_values_two_batteries()
     failures += test_accept_manual_plus_discovered()
     failures += test_accept_template_takeover()
+    failures += test_accept_gecloud_keeps_hand_set_settings_it_does_not_bind()
+    failures += test_accept_gecloud_template_controls_the_device_lacks_are_cleared()
+    failures += test_gecloud_reset_settings_are_what_the_old_configuration_wrote()
     failures += test_accept_template_gateway()
     failures += test_accept_template_short_gateway()
     failures += test_accept_template_unexpanded()
@@ -2804,6 +3291,7 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_givtcp_with_real_gecloud_checkers_quiet()
     failures += test_accept_real_gateway_capture()
     failures += test_accept_givtcp_keeps_user_values_the_inverter_cannot_bind()
+    failures += test_accept_givtcp_keeps_hand_set_settings_it_does_not_bind()
     failures += test_accept_givtcp_native_entities_beat_template_values()
     failures += test_accept_battery_removed()
     failures += test_accept_run_loop_incremental()
@@ -2835,4 +3323,26 @@ def test_discovery_automatic_all(my_predbat=None):
     failures += test_accept_solis_parallel_slave_waits_for_its_master()
     failures += test_accept_solis_soh_missing_from_one_poll_keeps_the_slots()
     failures += test_accept_solis_no_battery_report_releases_the_slot()
+    failures += test_accept_gateway_single_aio()
+    failures += test_accept_gateway_two_aios_behind_gateway()
+    failures += test_accept_gateway_ems()
+    failures += test_accept_gateway_pv_only()
+    failures += test_accept_gateway_pv_only_listed()
+    failures += test_accept_gateway_pv_only_appears_later()
+    failures += test_accept_gateway_shared_ct()
+    failures += test_accept_gateway_integrate_power()
+    failures += test_accept_gateway_listed_inverter_unread()
+    failures += test_accept_gateway_battery_size_arrives_later()
+    failures += test_accept_gateway_deferred_keeps_slots()
+    failures += test_accept_gateway_new_inverter_keeps_existing_slots()
+    failures += test_accept_gateway_charger_only_report_then_inverters_no_warning()
+    failures += test_accept_gateway_ems_beats_gecloud_ems()
+    failures += test_accept_gateway_gateway_beats_gecloud_gateway()
+    failures += test_accept_gecloud_ems_beats_gateway_aios()
+    failures += test_accept_gateway_ems_leaves_another_brand_to_its_own_source()
+    failures += test_accept_gateway_after_fox_checker_quiet()
+    failures += test_accept_gateway_display_only()
+    failures += test_accept_gateway_user_override_wins()
+    failures += test_accept_gateway_beats_givtcp_same_serial()
+    failures += test_accept_gateway_beats_gecloud_same_serial()
     return failures

@@ -1,0 +1,4 @@
+.plugin-page { color: var(--color-text); }
+.plugin-page-message { margin-bottom: 1rem; padding: .75rem 1rem; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); }
+.plugin-page-message.is-error { color: var(--color-danger); }
+.plugin-page-message button { margin-left: .5rem; padding: .35rem .75rem; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text); cursor: pointer; }

@@ -48,6 +48,8 @@ def test_mock_base_attribute_superset(my_predbat):
         "num_cars",
         "currency_symbols",
         "arg_errors",
+        # Written by GECloudDirect.note_load_reading() on every poll, so the standalone gecloud.py harness needs it
+        "load_reading_at",
     ):
         assert hasattr(base, name), f"MockBase is missing attribute {name}"
     assert base.prefix == "predbat", "prefix should default to predbat"
