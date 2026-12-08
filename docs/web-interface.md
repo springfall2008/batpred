@@ -419,6 +419,12 @@ The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, co
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
 
+### Read the Dashboard Power Flow diagram
+
+**Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
+
+If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
+
 ### Configure the Overview page
 
 ![image](images/web-interface-overview-view.webp)
