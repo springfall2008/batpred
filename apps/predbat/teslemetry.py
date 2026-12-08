@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
+from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, WRITTEN_TUNING, slot_value
 from component_base import ComponentBase, writes
 from coordinator import inverter_record
 from mock_base import MockBase
@@ -87,6 +88,14 @@ POWERWALL_CHARGE_PER_UNIT_W = 5000
 # Lowest backup reserve a Powerwall accepts, on the same basis as live_status percentage_charged (the app's
 # percentage, which already hides the buffer Tesla keeps below 0%). Bound as battery_min_soc.
 TESLA_MIN_RESERVE = 0
+# Settings whose apps.yaml value wins over the Powerwall's, as the previous automatic configuration bound them with
+# set_arg_auto(overwrite=False) (GH#5275). inverter_limit_charge was bound that way too, but is reported tuning
+# (bindings.WRITTEN_TUNING), whose user value the coordinator keeps already.
+TESLEMETRY_KEEP_USER_SETTINGS = ("soc_max", "battery_rate_max", "inverter_limit", "export_limit", "battery_min_soc")
+# The limits bound only when fetch_site_info() published their sensor
+TESLEMETRY_LIMIT_SETTINGS = ("battery_rate_max", "inverter_limit", "inverter_limit_charge", "export_limit")
+# inverter_type values (lowercased) of a slot written by hand for a Powerwall: the HA Tesla templates use TESLA
+TESLEMETRY_INVERTER_TYPES = ("tesla",)
 
 # The TESLA INVERTER_DEF row's behaviour, stated in every discovery record so the record alone rebuilds
 # the row (coordinator.inverter_definition()). A reserve set above the live SoC is met from the grid,
@@ -183,6 +192,8 @@ DEFAULT_SCHEDULE = {
 class TeslemetryAPI(ComponentBase, OAuthMixin):
     """Tesla Powerwall component using the Teslemetry (or Fleet) REST API."""
 
+    automatic_unavailable_warned = False  # Warned that there is no coordinator to configure the Powerwall
+    automatic_check_logged = frozenset()  # The checker's lines already logged, replaced (never mutated) as lines are added
     EXPORT_SELL_RATE = 0.50  # GBP/kWh synthetic high sell price to force export now.
     DEFAULT_IMPORT_RATE = 0.28
     DEFAULT_EXPORT_RATE = 0.15
@@ -862,9 +873,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         # Auto-config once site info is read AND a battery-capacity sensor (soc_max) exists. soc_max may
         # come from live_status (total_pack_energy) rather than site_info on some hardware (e.g. PW3), so
         # this is gated on the published sensor and runs after the live poll rather than on site_info alone.
+        # Asked every cycle past the gate until it has opted in to the discovery coordinator.
         if self.automatic and not self.automatic_done and self.site_info_done and self.get_state_wrapper(self.entity("soc_max")) is not None:
-            await self.automatic_config()
-            self.automatic_done = True
+            self.automatic_done = bool(await self.automatic_config())
         # The estimate moves on every cycle, not only on a live poll, so the scheduler and Predbat see it change each minute
         self.refresh_soc()
         if self.schedule_loaded and self.last_soc is not None and not self._is_read_only():
@@ -1378,59 +1389,183 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         return {"automatic": self.automatic, "inverters": [record]}
 
     async def automatic_config(self):
-        """Automatically wire Predbat's inverter args to this component's virtual entities (fox parity).
+        """Hand the Powerwall to the discovery coordinator, which configures it from build_discovery()'s record.
 
-        With teslemetry_automatic enabled the user needs no manual inverter configuration in
-        apps.yaml: the TESLA inverter type plus these args make inverter.py program the
-        schedule entities directly and the emulator drive the device.
+        Teslemetry writes no inverter binding itself: it opts in keeping the user's apps.yaml value for the settings the
+        previous configuration bound with overwrite=False (TESLEMETRY_KEEP_USER_SETTINGS, GH#5275), and the coordinator
+        binds what the record names. Inverter slots configured by hand in apps.yaml keep their place - including a TESLA
+        slot left over from a template, which check_automatic_config() warns about. No match_account_ids: the energy
+        site id is an account id, but the entities are predbat_teslemetry_* and do not carry it.
 
-        The limits (battery_rate_max, inverter_limit, inverter_limit_charge, export_limit) are wired
-        conditionally: fetch_site_info only publishes each when site_info carried a basis for it, so
-        wiring them unconditionally would point Predbat at entities that never exist on a site missing
-        those fields. Predbat falls back to its own defaults for absent args, so skipping is safe. They
-        and soc_max use set_arg_auto(overwrite=False), so a value the user set in apps.yaml wins over the
-        device-derived one (GH#5275).
-
-        inverter_hybrid, one of Predbat's OWN config switches, is not written here: the discovery record
-        reports hybrid (_discovery_hybrid()) and the discovery coordinator sets the switch from it.
+        run() calls this once site_info is read and soc_max is published. Returns True once opted in, so run() stops
+        asking; False with automatic off, or when there is no coordinator (logged once). Never raises.
         """
-        self.log("Info: Teslemetry automatic configuration - wiring Predbat to the TESLA inverter type")
-        self.set_arg("inverter_type", ["TESLA"])
-        self.set_arg("num_inverters", 1)
-        self.set_arg("soc_percent", [self.entity("soc")])
-        self.set_arg_auto("soc_max", [self.entity("soc_max")], overwrite=False)
-        self.set_arg("battery_power", [self.entity("battery_power")])
-        self.set_arg("battery_power_invert", [False])
-        self.set_arg("grid_power", [self.entity("grid_power")])
-        self.set_arg("grid_power_invert", [True])
-        self.set_arg("load_power", [self.entity("load_power")])
-        self.set_arg("pv_power", [self.entity("solar_power")])
-        self.set_arg("load_today", [self.entity("load_today")])
-        self.set_arg("import_today", [self.entity("import_today")])
-        self.set_arg("export_today", [self.entity("export_today")])
-        self.set_arg("pv_today", [self.entity("solar_today")])
-        for limit_arg in ("battery_rate_max", "inverter_limit", "inverter_limit_charge", "export_limit"):
+        if not self.automatic:
+            return False
+        if self.allow_automatic_config(keep_user_settings=TESLEMETRY_KEEP_USER_SETTINGS):
+            self.log("Info: Teslemetry: discovery configures the Powerwall from this component's report")
+            # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
+            self.refresh_discovery()
+            return True
+        if not self.automatic_unavailable_warned:
+            self.automatic_unavailable_warned = True
+            self.log("Warn: Teslemetry: automatic configuration needs the discovery coordinator, which is not available - no inverter is configured")
+        return False
+
+    def _legacy_bindings(self):
+        """The previous automatic configuration as {setting: value}: what automatic_config() bound, for the one site.
+
+        Pure: it writes nothing. {} until site_info has been read (there is no record either). The four limits are bound
+        only when fetch_site_info() published their sensor, as before; TESLEMETRY_KEEP_USER_SETTINGS and
+        inverter_limit_charge were bound with overwrite=False, the rest with set_arg.
+        """
+        if not self.site_info_done:
+            return {}
+        bindings = {
+            "inverter_type": ["TESLA"],
+            "num_inverters": 1,
+            "soc_percent": [self.entity("soc")],
+            "soc_max": [self.entity("soc_max")],
+            "battery_power": [self.entity("battery_power")],
+            "battery_power_invert": [False],
+            "grid_power": [self.entity("grid_power")],
+            "grid_power_invert": [True],
+            "load_power": [self.entity("load_power")],
+            "pv_power": [self.entity("solar_power")],
+            "load_today": [self.entity("load_today")],
+            "import_today": [self.entity("import_today")],
+            "export_today": [self.entity("export_today")],
+            "pv_today": [self.entity("solar_today")],
+        }
+        for limit_arg in TESLEMETRY_LIMIT_SETTINGS:
             if self.get_state_wrapper(self.entity(limit_arg)) is not None:
-                self.set_arg_auto(limit_arg, [self.entity(limit_arg)], overwrite=False)
+                bindings[limit_arg] = [self.entity(limit_arg)]
         # A Powerwall's backup reserve goes down to 0% - its displayed SoC already hides the bottom buffer, as
         # teslemetry_local.yaml notes. Left unbound, battery_min_soc defaults to 4% and refresh_config() raises a
         # lower set_reserve_min straight back to 4%, so a user could never plan below it.
-        self.set_arg_auto("battery_min_soc", [TESLA_MIN_RESERVE], overwrite=False)
-        self.set_arg("reserve", [self.entity("schedule_reserve", domain="number")])
-        self.set_arg("charge_start_time", [self.entity("schedule_charge_start_time", domain="select")])
-        self.set_arg("charge_end_time", [self.entity("schedule_charge_end_time", domain="select")])
-        self.set_arg("charge_limit", [self.entity("schedule_charge_soc", domain="number")])
-        self.set_arg("scheduled_charge_enable", [self.entity("schedule_charge_enable", domain="switch")])
-        self.set_arg("discharge_start_time", [self.entity("schedule_discharge_start_time", domain="select")])
-        self.set_arg("discharge_end_time", [self.entity("schedule_discharge_end_time", domain="select")])
-        self.set_arg("discharge_target_soc", [self.entity("schedule_discharge_soc", domain="number")])
-        self.set_arg("scheduled_discharge_enable", [self.entity("schedule_discharge_enable", domain="switch")])
-        self.set_arg("schedule_write_button", [self.entity("schedule_write", domain="switch")])
-        # Published by fetch_site_info before automatic_config runs. Read every cycle by the inverter, so a
-        # later re-check that lifts the restriction needs no re-wiring (GH#5710).
-        self.set_arg("battery_export_permitted", [self.entity("battery_export_permitted", domain="binary_sensor")])
-        # inverter_hybrid is not set here: the record reports hybrid (_discovery_hybrid()) and the discovery
-        # coordinator sets the switch from it
+        bindings["battery_min_soc"] = [TESLA_MIN_RESERVE]
+        bindings["reserve"] = [self.entity("schedule_reserve", domain="number")]
+        bindings["charge_start_time"] = [self.entity("schedule_charge_start_time", domain="select")]
+        bindings["charge_end_time"] = [self.entity("schedule_charge_end_time", domain="select")]
+        bindings["charge_limit"] = [self.entity("schedule_charge_soc", domain="number")]
+        bindings["scheduled_charge_enable"] = [self.entity("schedule_charge_enable", domain="switch")]
+        bindings["discharge_start_time"] = [self.entity("schedule_discharge_start_time", domain="select")]
+        bindings["discharge_end_time"] = [self.entity("schedule_discharge_end_time", domain="select")]
+        bindings["discharge_target_soc"] = [self.entity("schedule_discharge_soc", domain="number")]
+        bindings["scheduled_discharge_enable"] = [self.entity("schedule_discharge_enable", domain="switch")]
+        bindings["schedule_write_button"] = [self.entity("schedule_write", domain="switch")]
+        # Read every cycle by the inverter, so a later re-check that lifts the restriction needs no re-wiring (GH#5710)
+        bindings["battery_export_permitted"] = [self.entity("battery_export_permitted", domain="binary_sensor")]
+        return bindings
+
+    def check_automatic_config(self, slots):
+        """Compare _legacy_bindings() with live args at the slot discovery gave the Powerwall; log and return one line per difference.
+
+        Called by the coordinator after a configure pass that wrote this component's slot (slots, the coordinator's
+        per-record list, is accepted for the interface and not needed: the slot is found in discovery_slot_map() by the
+        record's device_id). A Powerwall with no slot that is not on standby is one Warn line. Settings are compared at
+        that slot, the invert flags as bools; num_inverters not at all, as hand-configured slots now keep their place. A
+        summed setting is compared by content. Where apps.yaml gives the slot a value for a setting whose user value wins
+        (TESLEMETRY_KEEP_USER_SETTINGS and the reported tuning) it is one Info line, not compared. A slot configured by hand
+        as TESLA is a Warn (_check_manual_tesla_slots()). With no Warn it logs once that the two match.
+
+        Threading contract, as Solis's: synchronous, no I/O, takes no lock of its own, never calls refresh_discovery()
+        or allow_automatic_config(), changes no configuration and no health, and never raises - a failure is one Info
+        line and gives []. Each distinct line is logged once per process.
+        """
+        try:
+            return self._check_automatic_config()
+        except Exception as e:
+            self._log_check_once("Info: Teslemetry: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
+            return []
+
+    def _log_check_once(self, line):
+        """Log one check_automatic_config() line the first time it is seen in this process."""
+        if line not in self.automatic_check_logged:
+            self.automatic_check_logged = self.automatic_check_logged | {line}
+            self.log(line)
+
+    def _warn_check(self, warnings, line):
+        """Keep and log (once) one check_automatic_config() Warn line."""
+        warnings.append(line)
+        self._log_check_once(line)
+
+    def _check_manual_tesla_slots(self, warnings, discovered, args):
+        """Warn about each slot configured by hand as TESLA beside the Powerwall discovery configures.
+
+        Discovery takes over a hand-written slot only when its entities name a serial or account id of the record
+        (bindings._matches()), and no Tesla entity does: the HA Tesla templates (templates/tesla_powerwall.yaml,
+        templates/teslemetry_local.yaml) name the integration's entities, and Teslemetry's own are predbat_teslemetry_*.
+        Teslemetry drives one site, so such a slot is almost certainly the same Powerwall, counted twice and driven
+        twice until it is removed from apps.yaml; the previous automatic configuration overwrote it. Never taken over
+        (maintainer, 8 Dec 2026). Keep this warning when the rest of the checker is retired.
+        """
+        types = args.get("inverter_type")
+        for slot, inverter_type in enumerate(types if isinstance(types, (list, tuple)) else [types]):
+            if slot not in discovered and isinstance(inverter_type, str) and inverter_type.strip().lower() in TESLEMETRY_INVERTER_TYPES:
+                self._warn_check(
+                    warnings,
+                    "Warn: Teslemetry: inverter slot {} is configured by hand as {} beside the Powerwall discovery configures - it is almost certainly the same Powerwall, so remove that slot from apps.yaml, or it is counted and driven twice".format(
+                        slot, inverter_type
+                    ),
+                )
+
+    def _user_value(self, setting, slot):
+        """The apps.yaml value of setting at slot, or None: a single value is the user's for every slot."""
+        value = self.apps_yaml_value(setting)
+        if value is not None and not isinstance(value, (list, tuple)):
+            return value
+        return slot_value(value, slot)
+
+    def _check_automatic_config(self):
+        """The body of check_automatic_config(), which catches anything it raises."""
+        legacy = self._legacy_bindings()
+        report = self.build_discovery() if legacy else None
+        if not report or not report.get("inverters"):
+            return []
+        device_id = report["inverters"][0]["device_id"]
+        slot_of = self.discovery_slot_map()
+        args = self.base.args
+        warnings = []
+        slot = slot_of.get(device_id)
+        if slot is None:
+            if device_id not in {entry.get("device_id") for entry in self.discovery_standby()}:
+                self._warn_check(warnings, "Warn: Teslemetry: discovery gave the Powerwall {} no slot, the previous automatic configuration would configure it".format(device_id))
+            return warnings
+        self._check_manual_tesla_slots(warnings, set(slot_of.values()), args)
+
+        user_wins = set(TESLEMETRY_KEEP_USER_SETTINGS) | set(WRITTEN_TUNING)
+        for setting, value in legacy.items():
+            if setting == "num_inverters":
+                continue
+            live = args.get(setting)
+            if setting in SUMMED_SETTINGS:
+                live_list = list(live) if isinstance(live, (list, tuple)) else ([] if live is None else [live])
+                counted = [entry for entry in value if isinstance(entry, str)]
+                missing = [entry for entry in counted if entry not in live_list]
+                if missing:
+                    self._warn_check(warnings, "Warn: Teslemetry: discovery set {} to {}, the previous automatic configuration would also count {}".format(setting, live_list, missing))
+                for entry in sorted({entry for entry in counted if live_list.count(entry) > 1}):
+                    self._warn_check(warnings, "Warn: Teslemetry: discovery lists {} {} times in {} - counted twice".format(entry, live_list.count(entry), setting))
+                continue
+            expected = slot_value(value, 0)
+            actual = slot_value(live, slot)
+            if setting in user_wins:
+                user = self._user_value(setting, slot)
+                if user is not None:
+                    if setting in TESLEMETRY_KEEP_USER_SETTINGS or setting == "inverter_limit_charge":
+                        self._log_check_once("Info: Teslemetry: {}[{}] keeps your apps.yaml value {}, as the previous automatic configuration did".format(setting, slot, user))
+                    else:
+                        self._log_check_once("Info: Teslemetry: {}[{}] keeps your apps.yaml value {}, where the previous automatic configuration used {}".format(setting, slot, user, expected))
+                    continue
+            if setting in INVERT_SETTINGS:
+                expected, actual = str(expected).lower() == "true", str(actual).lower() == "true"
+            if actual != expected:
+                self._warn_check(warnings, "Warn: Teslemetry: discovery set {}[{}] to {}, the previous automatic configuration would set {}".format(setting, slot, actual, expected))
+
+        if not warnings:
+            self._log_check_once("Teslemetry: discovery configuration matches the previous automatic configuration")
+        return warnings
 
     @writes
     async def schedule_event(self, entity_id, value):
