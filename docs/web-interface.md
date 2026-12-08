@@ -48,7 +48,9 @@ If the switch is off then the charger is outside the clamp and its power was nev
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - turns Predbat's debug mode on and creates a Predbat debug file which contains your entire Predbat Home Assistant configuration;
+- **Create predbat_debug.yaml** - creates a debug file containing your Predbat Home Assistant configuration.
+
+To report a bug in the new web interface, open **Log** and select **Download log** for `predbat.log` and **Download debug YAML** for `predbat_debug.yaml.txt`. Both downloads work with debug mode off.
 all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
 This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running

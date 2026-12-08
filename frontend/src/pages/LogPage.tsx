@@ -108,7 +108,11 @@ export default function LogPage() {
           </button>
           <a href="../debug_log">
             <FontAwesomeIcon icon={faDownload} />
-            Download
+            Download log
+          </a>
+          <a href="../debug_yaml">
+            <FontAwesomeIcon icon={faDownload} />
+            Download debug YAML
           </a>
         </div>
       </header>
