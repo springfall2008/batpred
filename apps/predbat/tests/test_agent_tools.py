@@ -1812,7 +1812,7 @@ def test_agent_tools_get_entities_paths(my_predbat):
 
 def test_agent_tools_set_plan_override_paths(my_predbat):
     """set_plan_override validates its arguments before touching any state: missing parameters, an
-    unparseable time and a time beyond the 48-hour horizon are each refused with their own message,
+    unparseable time, a time beyond the 48-hour horizon and a time already past are each refused with their own message,
     while every action name routes to its manual_select entity, and a raising time parser surfaces as
     the generic error."""
     failed = False
@@ -1833,7 +1833,7 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         print("ERROR: set_plan_override did not refuse an unparseable time: {}".format(result))
         failed = True
 
-    # The horizon matches the select entities and the web page (MANUAL_TIME_MAX_MINUTES, 48 hours)
+    # The horizon is the select entities' own (MANUAL_TIME_MAX_MINUTES, 48 hours)
     result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 08:00".format(three_days)}))
     if result.get("success") or "48 hours" not in str(result.get("error")):
         print("ERROR: set_plan_override did not refuse a time beyond 48 hours: {}".format(result))
@@ -1845,24 +1845,29 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         failed = True
     my_predbat.manual_select("manual_demand", "off")
 
-    # The horizon is measured from the start of the current plan slot, as manual_times() does: with the
-    # clock off the slot grid (12:05) the slot exactly 48 hours after 12:00 must be refused rather than
-    # reported as applied and then dropped, while the slot before it is accepted and stored (#6600)
+    # The window is manual_times()' own, measured from the start of the current plan slot: with the clock
+    # off the slot grid (12:01, inside the 12:00 slot for any plan interval) the slot exactly 48 hours
+    # after 12:00 and a slot already past today must both be refused rather than reported as applied and
+    # then dropped, while the current slot and the last slot inside the horizon are accepted and stored (#6600)
     two_days = day_names[(now_utc.weekday() + 2) % 7]
     saved_now_utc = my_predbat.now_utc
     try:
-        my_predbat.now_utc = now_utc.replace(hour=12, minute=5, second=0, microsecond=0)
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=1, second=0, microsecond=0)
         result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 12:00".format(two_days)}))
         if result.get("success") or "48 hours" not in str(result.get("error")):
             print("ERROR: set_plan_override accepted the slot 48 hours after the current slot start: {}".format(result))
             failed = True
-        last_slot = "{} 11:30".format(two_days)
-        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": last_slot}))
-        if not result.get("success") or last_slot not in (my_predbat.config_index["manual_demand"].get("value") or ""):
-            print("ERROR: set_plan_override did not store the last slot inside the 48-hour horizon: {} value={}".format(result, my_predbat.config_index["manual_demand"].get("value")))
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 11:30".format(today)}))
+        if result.get("success") or "in the past" not in str(result.get("error")):
+            print("ERROR: set_plan_override accepted a slot already past today: {}".format(result))
             failed = True
-        my_predbat.manual_select("manual_demand", "off")
+        for slot in ("{} 12:00".format(today), "{} 11:30".format(two_days)):
+            result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": slot}))
+            if not result.get("success") or slot not in (my_predbat.config_index["manual_demand"].get("value") or ""):
+                print("ERROR: set_plan_override did not store {} inside the window: {} value={}".format(slot, result, my_predbat.config_index["manual_demand"].get("value")))
+                failed = True
     finally:
+        my_predbat.manual_select("manual_demand", "off")
         my_predbat.now_utc = saved_now_utc
 
     for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):

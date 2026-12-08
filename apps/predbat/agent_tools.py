@@ -898,17 +898,21 @@ class PredbatTools:
             action = action.lower()
             action = action.replace(" ", "_")
 
+            # Parse and window the time exactly as manual_times() will when it stores it - same clock, slot length and
+            # origin, measured from the start of the current slot - so a slot it would drop is refused here instead of reported as applied
             now_utc = self.base.now_utc
-            override_time = get_override_time_from_string(now_utc, time_str, self.plan_interval_minutes)
+            plan_interval = self.base.get_arg("plan_interval_minutes", 30)
+            override_time = get_override_time_from_string(now_utc, time_str, plan_interval)
             if not override_time:
                 return {"success": False, "error": "Invalid time format. Use 'Day HH:MM' format e.g. Sat 14:30", "data": None}
 
-            # Measure from the start of the current plan slot, as manual_times() does, so the edge slot it would drop is refused here instead of reported as applied
-            midnight_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-            minutes_now_slot = int((now_utc - midnight_utc).total_seconds() / 60 / self.plan_interval_minutes) * self.plan_interval_minutes
-            minutes_from_slot = (override_time - midnight_utc).total_seconds() / 60 - minutes_now_slot
+            midnight_utc, minutes_now = self.base.manual_time_origin()
+            minutes_now_slot = int(minutes_now / plan_interval) * plan_interval
+            minutes_from_slot = int((override_time - midnight_utc).total_seconds() / 60) - minutes_now_slot
+            if minutes_from_slot < 0:
+                return {"success": False, "error": "Override time is in the past; use a slot from the current one onwards.", "data": None}
             if minutes_from_slot >= MANUAL_TIME_MAX_MINUTES:
-                return {"success": False, "error": "Override time must be within {} hours from now.".format(MANUAL_TIME_MAX_MINUTES // 60), "data": None}
+                return {"success": False, "error": "Override time must be within {} hours of the start of the current slot.".format(MANUAL_TIME_MAX_MINUTES // 60), "data": None}
 
             # Same "Ddd HH:MM" form as the select options and the web plan override, which manual_times() can parse (#6600)
             selection_option = "{}".format(override_time.strftime("%a %H:%M"))
