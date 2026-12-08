@@ -201,6 +201,7 @@ def test_hainterface_api_call_json_decode_error(my_predbat=None):
     with patch("ha.http_get") as mock_get:
         # Mock response that raises JSONDecodeError
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.side_effect = HttpJSONDecodeError("msg")
         mock_get.return_value = mock_response
 
@@ -304,6 +305,7 @@ def test_hainterface_api_call_silent_mode(my_predbat=None):
 
     with patch("ha.http_get") as mock_get:
         mock_response = MagicMock()
+        mock_response.status_code = 200
         mock_response.json.side_effect = HttpJSONDecodeError("msg")
         mock_get.return_value = mock_response
 
