@@ -328,6 +328,20 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             history = self.ha_interface.get_history(entity_id, days=days, now=self.now_utc)
 
         if history and isinstance(history, list):
+            if history[0] and entity_id.startswith(f"sensor.{self.prefix}_sigenergy_") and entity_id.endswith("_lifetime"):
+                # Sigenergy polls cumulative energy less often than it republishes the held value.
+                # A history refresh can also put an unchanged boundary sample back into the cache.
+                # Keep the first sample of each run so minute_data uses the whole interval between
+                # changes for its rate check. Keep the last sample as evidence of recorder coverage.
+                records = history[0]
+                changes = [records[0]]
+                for record in records[1:]:
+                    if record.get("state") != changes[-1].get("state"):
+                        changes.append(record)
+                if changes[-1] is not records[-1]:
+                    changes.append(records[-1])
+                history = [changes, *history[1:]]
+
             ## Get default units and patch it into missing entries in the history
             unit_of_measurement = self.get_state_wrapper(entity_id, attribute="unit_of_measurement")
             if unit_of_measurement:
