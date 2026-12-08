@@ -3110,6 +3110,22 @@ APPS_SCHEMA = {
         "blank_entries": True,
         "description": "Writable state-of-charge target for each inverter's scheduled forced-discharge window.",
     },
+    # Real-time dispatch (see dispatch.py): optional per-inverter entities that let Predbat drive an
+    # export through an inverter's RAM-only remote dispatch block instead of arming the timed slot.
+    # String rather than "sensor" type because a button is not in the modify whitelist and the helper
+    # resolves these itself (including a single value shared by a multi-inverter install, which it
+    # refuses at runtime); leaving them absent changes nothing for anyone else.
+    "dispatch_power": {"type": "string|string_list", "description": "Writable remote-dispatch power entity (watts, signed) for each inverter, used instead of a timed export slot."},
+    "dispatch_apply_button": {"type": "string|string_list", "description": "Button that commits the staged remote-dispatch power and SOC window on each inverter."},
+    "dispatch_control_mode": {"type": "string|string_list", "description": "Remote-dispatch mode selector for each inverter; Predbat writes the mode the dispatch block needs."},
+    "dispatch_disable_button": {"type": "string|string_list", "description": "Button that clears the remote-dispatch block on each inverter."},
+    "dispatch_master": {"type": "string|string_list", "description": "Switch that arms the remote-dispatch block on each inverter; forced on before every apply."},
+    "dispatch_soc_min": {"type": "string|string_list", "description": "Remote-dispatch lower SOC limit (percent) for each inverter: the depth an export is planned to stop at."},
+    "dispatch_soc_max": {"type": "string|string_list", "description": "Remote-dispatch upper SOC limit (percent) for each inverter."},
+    "dispatch_status": {"type": "string|string_list", "description": "Optional status sensor for the remote-dispatch block, used to confirm a stop."},
+    "dispatch_failsafe_interval": {"type": "string|string_list", "description": "Remote-dispatch failsafe interval entity (minutes) for each inverter."},
+    "dispatch_failsafe_minutes": {"type": "integer|integer_list", "description": "Failsafe expiry in minutes written with each dispatch window."},
+    "dispatch_mode": {"type": "string|string_list", "description": "Optional remote-dispatch mode override for inverters whose dispatch block takes a named mode."},
     "battery_temperature": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters", "description": "Battery temperature sensor for each inverter, used when applying temperature-dependent charge limits."},
     "battery_temperature_history": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "blank_entries": True, "description": "Battery temperature history entity used to forecast temperature-dependent charge-rate limits."},
     # Optional. When the entity reports the battery is being calibrated, Predbat disables itself for
