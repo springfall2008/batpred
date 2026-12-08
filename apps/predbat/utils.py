@@ -1838,6 +1838,8 @@ def minute_data(
     io_adjusted = {}
     newest_state = 0
     newest_age = 999999
+    # Start of the current run of equal readings, so a held counter's rise is measured from its last change
+    run_start_time = None
 
     # Bounds on the data we store
     minute_min = -days * 24 * 60
@@ -2035,6 +2037,18 @@ def minute_data(
                         if debug:
                             print(f"Smoothing from minute {minute} to {minutes_to}, where diff = {diff} = ({state} - {last_state}) / {minutes_delta}")
 
+                        # A counter that republishes a held reading (or a cache refresh that keeps a boundary sample)
+                        # leaves a repeat just before each rise, so the rise looks as if it came in one minute.
+                        # Measure it from when the value last changed instead, as for a recorder that keeps changes only.
+                        if clean_increment and backwards and max_increment > 0 and diff > max_increment and run_start_time and run_start_time < prev_last_updated_time:
+                            run_minutes = (last_updated_time - run_start_time).total_seconds() / 60.0
+                            run_diff = (state - last_state) / run_minutes
+                            if run_diff <= max_increment:
+                                if debug:
+                                    print(f"    Increment over the held run from {run_start_time} is {run_diff}, spreading it over the run.")
+                                diff = run_diff
+                                minutes_to = int((now - run_start_time).total_seconds() / 60)
+
                         # If the spike is too big don't smooth it, it will removed in the clean function later
                         if clean_increment and max_increment > 0 and diff > max_increment:
                             if debug:
@@ -2080,7 +2094,9 @@ def minute_data(
                 if minutes >= minute_min and minutes <= minute_max:
                     mdata[minutes] = state
 
-        # Store previous time & state
+        # Store previous time & state, and when the value last changed
+        if run_start_time is None or state != last_state:
+            run_start_time = last_updated_time
         if to_time and not backwards:
             prev_last_updated_time = to_time
         else:
