@@ -221,6 +221,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -931,6 +932,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),

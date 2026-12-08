@@ -19,12 +19,12 @@ const data = {
 }
 
 test('subtraction uses inclusive load and never subtracts the EV twice', () => {
-  assert.equal(resolvePowerFlow(data, false).home, 1600)
+  assert.equal(resolvePowerFlow(data, false).home, 1100)
   assert.equal(resolvePowerFlow(data, true).home, 900)
-  const outside = { ...data, car: { ...data.car, inside_clamp: false } }
-  assert.equal(resolvePowerFlow(outside, false).home, 2100)
+  const outside = { ...data, house_power: 1600, car: { ...data.car, inside_clamp: false } }
+  assert.equal(resolvePowerFlow(outside, false).home, 1600)
   assert.equal(resolvePowerFlow(outside, true).home, 1400)
-  assert.equal(resolvePowerFlow({ ...data, load_power: 10 }, true).home, 0)
+  assert.equal(resolvePowerFlow({ ...data, house_power: 10 }, true).home, 0)
 })
 test('solar supplies household, battery and export without double-counting', () => {
   const flow = resolvePowerFlow(data, false)
@@ -43,7 +43,7 @@ test('grid charging and battery export use correct route powers', () => {
   assert.equal(exported.batteryGrid, 400)
 })
 test('optional devices and idle routes work without readings', () => {
-  const flow = resolvePowerFlow({ ...data, load_power: 0, pv_power: 0, grid_power: 0, battery_power: 0, car: { configured: false }, ashp: null }, true)
+  const flow = resolvePowerFlow({ ...data, load_power: 0, house_power: 0, pv_power: 0, grid_power: 0, battery_power: 0, car: { configured: false }, ashp: null }, true)
   assert.equal(flow.home, 0)
   assert.equal(flow.car, 0)
   assert.equal(flow.heatPump, 0)
@@ -97,11 +97,29 @@ test('configured devices stay visible below 100 W and their dots stop', () => {
 })
 test('optional nodes disappear and saved subtraction changes the home reading', () => {
   const minimal = renderDiagram({ ...data, car: { ...data.car, configured: false }, ashp: null })
-  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="ASHP:|Subtract devices/)
+  assert.doesNotMatch(minimal, /aria-label="Car:|aria-label="ASHP:|Subtract heat pump/)
   const html = renderDiagram(data, 'on')
   assert.match(html, /Home:  900 W/)
   assert.match(html, /type="checkbox" role="switch" checked/)
   assert.doesNotMatch(html, /simple-node-label">Home/)
   assert.match(html, /Grid: Exporting 400 W/)
   assert.match(html, /Battery: Charging 1.0 kW, 55% full/)
+})
+
+test('outside charging branches at Grid without inflating Home or battery demand', () => {
+  const outside = { ...data, house_power: 1600, car: { ...data.car, inside_clamp: false }, ashp: null }
+  const flow = resolvePowerFlow({ ...outside, pv_power: 0, grid_importing: true, grid_power: -3100 }, false)
+  assert.equal(flow.gridHome, 1600)
+  assert.equal(flow.gridBattery, 1000)
+  assert.equal(flow.gridCar, 500)
+  const sunny = resolvePowerFlow({ ...outside, grid_importing: true, grid_power: -100 }, false)
+  assert.equal(sunny.solarHome, 1600)
+  assert.equal(sunny.solarGrid, 400)
+  assert.equal(sunny.gridHome, 0)
+  const html = renderDiagram(outside, 'on')
+  assert.match(html, /M 110 233 L 110 283/)
+  assert.match(html, /translate\(110 326\)/)
+  assert.doesNotMatch(html, /Subtract/)
+  assert.equal(resolvePowerFlow(data, false).gridCar, 0)
+  assert.match(renderDiagram(data), /M 490 233 L 490 283/)
 })
