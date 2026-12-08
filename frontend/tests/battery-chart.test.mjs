@@ -158,7 +158,7 @@ test('cost helpers retain today history and format minor currency units', () => 
 
 test('battery axis and tooltip use the same plan time zone as the next action', () => {
   const source = fs.readFileSync(new URL('../src/components/BatteryChart.tsx', import.meta.url), 'utf8')
-  assert.match(source, /formatChartTimestamp\(value, \{\s*timeZone: plan\.timezone/)
-  assert.match(source, /new Intl.DateTimeFormat\(undefined, \{\s*timeZone: plan\.timezone/)
+  assert.match(source, /formatChartTimestamp\(value, \{\s*timeZone: resolvePlanTimeZone\(plan\.timezone\)/)
+  assert.match(source, /new Intl.DateTimeFormat\(undefined, \{\s*timeZone: resolvePlanTimeZone\(plan\.timezone\)/)
   assert.match(source, /formatPlanTime\(nextAction.time, plan\.timezone/)
 })

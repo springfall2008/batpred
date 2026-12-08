@@ -1359,7 +1359,12 @@ def test_web_override_handlers(my_predbat):
     """The rate and plan override POST routes accept every action the UI offers and reject bad input."""
     print("**** test_web_override_handlers ****")
     web_iface = WebInterface(my_predbat, web_port=5094)
-    override_time = (web_iface.now_utc + timedelta(hours=1)).strftime("%a %H:%M")
+    # The override parser resolves a weekday name to its NEXT occurrence, so a hardcoded
+    # "Mon 03:00" lands ~6 days out when the suite runs Tue-Fri and breaches the plan
+    # handler's 48-hour cap, 400ing every action. Derive the fixtures from the handler's
+    # own clock so the test is weekday-independent.
+    valid_time = (web_iface.now_utc + timedelta(minutes=30)).strftime("%a %H:%M")
+    far_time = (web_iface.now_utc + timedelta(days=3)).strftime("%a %H:%M")
     failed = False
     saved_pending = my_predbat.update_pending
     saved_valid = my_predbat.plan_valid
@@ -1376,14 +1381,14 @@ def test_web_override_handlers(my_predbat):
     try:
         rate_actions = ["Set Import", "Clear Import", "Set Export", "Clear Export", "Set Load", "Clear Load", "Set SOC", "Clear SOC", "Set SOC Max", "Clear SOC Max"]
         for action in rate_actions:
-            response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": override_time, "action": action, "rate": "12.5"})))
+            response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": valid_time, "action": action, "rate": "12.5"})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: rate override {action!r} should succeed, got {response.status}")
                 failed = True
 
         # A non-numeric rate falls back to zero, and a missing rate too
         for rate in ("abc", None):
-            form = {"time": override_time, "action": "Set Import"}
+            form = {"time": valid_time, "action": "Set Import"}
             if rate is not None:
                 form["rate"] = rate
             response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form=form)))
@@ -1392,7 +1397,7 @@ def test_web_override_handlers(my_predbat):
                 failed = True
 
         # Unknown action, missing parameters, and an unparseable time string
-        response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": override_time, "action": "Bogus", "rate": "1"})))
+        response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": valid_time, "action": "Bogus", "rate": "1"})))
         if response.status != 400:
             print("  ERROR: an unknown rate override action should 400")
             failed = True
@@ -1407,11 +1412,11 @@ def test_web_override_handlers(my_predbat):
 
         plan_actions = ["Clear", "Manual Demand", "Manual Charge", "Manual Export", "Manual Freeze Charge", "Manual Freeze Export"]
         for action in plan_actions:
-            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": override_time, "action": action})))
+            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": valid_time, "action": action})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: plan override {action!r} should succeed, got {response.status}")
                 failed = True
-        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": override_time, "action": "Bogus"})))
+        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": valid_time, "action": "Bogus"})))
         if response.status != 400:
             print("  ERROR: an unknown plan override action should 400")
             failed = True
@@ -1422,6 +1427,11 @@ def test_web_override_handlers(my_predbat):
         response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "not-a-time", "action": "Clear"})))
         if response.status != 400:
             print("  ERROR: an unparseable plan override time should 400")
+            failed = True
+        # A time beyond the 48-hour cap is refused whatever weekday the suite runs on
+        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": far_time, "action": "Clear"})))
+        if response.status != 400:
+            print(f"  ERROR: a plan override beyond the 48h cap should 400, got {response.status}")
             failed = True
     finally:
         my_predbat.update_pending = saved_pending

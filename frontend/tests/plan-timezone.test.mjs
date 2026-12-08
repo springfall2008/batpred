@@ -17,3 +17,15 @@ test('plan labels use the configured zone across a daylight-saving change', () =
   assert.equal(formatPlanTime('2026-03-29T01:30:00Z', 'Europe/London', options), '02:30')
   assert.equal(planDateKey('2026-12-07T23:30:00Z', 'Europe/Madrid'), '2026-12-08')
 })
+
+test('unsupported plan zones fall back to browser time for labels, dates and ticks', () => {
+  const value = '2026-12-07T23:30:00Z'
+  const options = { hour: '2-digit', minute: '2-digit' }
+  const { planHour, resolvePlanTimeZone } = module.exports
+  const zone = 'Invalid/Zone'
+  assert.equal(resolvePlanTimeZone(zone), undefined)
+  assert.equal(formatPlanTime(value, zone, options), formatPlanTime(value, undefined, options))
+  assert.equal(planDateKey(value, zone), planDateKey(value))
+  assert.equal(planHour(value, zone), planHour(value))
+  assert.equal(formatPlanTime(value, 'Europe/Madrid', options), '00:30')
+})
