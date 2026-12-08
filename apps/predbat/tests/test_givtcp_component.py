@@ -3549,8 +3549,14 @@ def test_build_discovery_temperature_history_on_the_first_record_only(my_predbat
     assert "battery_temperature_history" not in second["entities"], sorted(second["entities"])
     captured = _capture_legacy(component)
     assert captured["battery_temperature_history"] == "sensor.predbat_givtcp_0_battery_temperature", captured.get("battery_temperature_history")
+    # The grid-CT totals are the site's too (#6562): the previous configuration summed every inverter's, the records bind the first one's
+    from givtcp import GIVTCP_SITE_TOTAL_KEYS
+
+    for key in GIVTCP_SITE_TOTAL_KEYS:
+        assert key in first["entities"] and key not in second["entities"], (key, sorted(first["entities"]), sorted(second["entities"]))
+    site_free = {setting: value for setting, value in captured.items() if setting not in GIVTCP_SITE_TOTAL_KEYS}
     for index, record in enumerate((first, second)):
-        assert_record_agrees(record, captured, index=index)
+        assert_record_agrees(record, captured if index == 0 else site_free, index=index)
         assert_record_binds_nothing_extra(record, captured, index=index)
     print("PASS: temperature history on the first record only")
     return 0

@@ -295,6 +295,12 @@ GIVTCP_ENERGY_TODAY_FIELDS = {
 # Applied per key, so naming one of these by hand does not opt the others out.
 GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit",)
 
+# The energy totals a GivTCP site measures once, at the grid CT its inverters share: every inverter on one site reports the
+# same import, export and house load, so summing them double counts (#6562). Only the first driven inverter's record binds
+# them. pv_today stays per inverter, as each inverter measures its own PV. A site with one CT per inverter (three phase,
+# one inverter per phase) lists its load sensors in apps.yaml, as the template says.
+GIVTCP_SITE_TOTAL_KEYS = ("load_today", "import_today", "export_today")
+
 # Keys whose apps.yaml value wins only when it is more than the neutral value given here. A hand-set
 # battery_scaling has long been the documented correction for batteries GivTCP reports gross (an
 # All-in-One gives about 16.8 kWh for 13.5 kWh usable), so it must survive discovery (#6520). But the
@@ -359,6 +365,9 @@ GIVTCP_KNOWN_DIFFERENCES = {
     "charge_limit_enable": GIVTCP_FLEET_GATED,
     "battery_voltage": GIVTCP_FLEET_GATED,
     "discharge_target_soc": GIVTCP_FLEET_GATED,
+    "load_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
+    "import_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
+    "export_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
 }
 
 
@@ -1384,6 +1393,8 @@ class GivTCPComponent(ComponentBase):
         binds it, and inverter_time carries the format its value is published in. The site-wide
         battery_temperature_history goes on the lowest discovered inverter's record only, whenever
         that inverter published battery_temperature - the same per-device rule as every other key.
+        The grid-CT totals (GIVTCP_SITE_TOTAL_KEYS) go on the lowest driven inverter's record only, so
+        they are not summed across inverters that share one CT (#6562).
 
         The record describes this device alone (spec D10 and D11). automatic_config()'s fleet-wide
         gates - a key claimed only when every discovered inverter published it or runs GivTCP v3 -
@@ -1407,6 +1418,11 @@ class GivTCPComponent(ComponentBase):
         # Site-wide, so only the first device's record carries it (spec D15), bound as automatic_config() binds it
         if self.discovered and n == min(self.discovered) and "battery_temperature" in entities:
             entities["battery_temperature_history"] = dict(entities["battery_temperature"])
+        # A grid-CT total is the site's, so only the first inverter Predbat drives binds it (#6562)
+        driven = [m for m in self.discovered if not self._gateway_not_driven(m)]
+        if driven and n != min(driven):
+            for key in GIVTCP_SITE_TOTAL_KEYS:
+                entities.pop(key, None)
         return entities
 
     def build_discovery(self):

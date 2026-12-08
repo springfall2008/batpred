@@ -186,14 +186,16 @@ slots' entries, in slot order. Entries you put past your own `num_inverters` in 
 extras and are kept after those; the PV-only devices' entries follow them, for a component that
 counts PV-only devices (GE Cloud with `ge_cloud_automatic_split_pv`). An entity already in the list,
 because you listed it yourself, say, is not added a second time. `battery_temperature_history` is set once, from the lowest-numbered
-discovered slot.
+discovered slot. GivTCP puts `load_today`, `import_today` and `export_today` on its first driven inverter's record only, because
+inverters on one site share the grid CT and would each report the same figures.
 
 ### Options a component passes
 
 - **Skipped settings** are left exactly as `apps.yaml` has them: GE Cloud skips `load_today` when
   `ge_cloud_load_today_ignore` is set, Fox skips `pv_today` and `pv_power` when `fox_automatic_ignore_pv`
   is set, and Solis skips `load_today`, `pv_today`, `load_power` and `pv_power` when
-  `solis_cloud_pv_load_ignore` is set. A skipped summed setting such as `load_today` is left alone as a
+  `solis_cloud_pv_load_ignore` is set. GivTCP skips each of `load_today`, `import_today`, `export_today` and
+  `pv_today` that `apps.yaml` names, so your list is the whole total. A skipped summed setting such as `load_today` is left alone as a
   whole - no slot's entry, extra or PV-only device is added to it, whatever your `num_inverters`.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value

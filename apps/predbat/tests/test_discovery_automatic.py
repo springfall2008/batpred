@@ -2095,7 +2095,9 @@ def _energy_blob(serial):
 def test_accept_givtcp_whole_house_totals():
     """
     [2b] Two endpoints, apps.yaml naming one whole-site sensor for load, import and PV (#6562): each named total is the user's
-    whole list, as before discovery, so no slot adds its inverter's own counter; export_today, left out, is bound per inverter.
+    whole list, as before discovery, so no slot adds its inverter's own counter; export_today, left out, is a grid-CT total
+    and is bound from the first inverter only. With no total named, load, import and export come from the first inverter
+    and pv_today from both.
     Beside a hand-configured inverter, or in the template's num_inverters 1 layout, a named total is kept as written, no warning.
     """
     apps_yaml = {"num_inverters": 2, "load_today": ["sensor.house_load_today"], "import_today": ["sensor.house_import_today"], "pv_today": ["sensor.site_pv_today"]}
@@ -2103,8 +2105,14 @@ def test_accept_givtcp_whole_house_totals():
     assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
     assert base.args["import_today"] == ["sensor.house_import_today"], base.args.get("import_today")
     assert base.args["pv_today"] == ["sensor.site_pv_today"], base.args.get("pv_today")
-    assert base.args["export_today"] == ["sensor.predbat_givtcp_0_export_today", "sensor.predbat_givtcp_1_export_today"], base.args.get("export_today")
+    assert base.args["export_today"] == ["sensor.predbat_givtcp_0_export_today"], base.args.get("export_today")
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], base.args.get("charge_rate")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # No total named: the grid-CT totals come from the first inverter only, PV from each inverter
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_0_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
     assert not _checker_warnings(lines), _checker_warnings(lines)
     # A hand-configured inverter at slot 0 and GivTCP's at slot 1: the user's total is kept and the checker says so at Info, not Warn
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.my_inverter_charge_rate"], "load_today": ["sensor.house_load_today"]}
