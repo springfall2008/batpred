@@ -177,6 +177,8 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 - Now copy the template `givenergy_cloud.yaml` from templates over the top of your `apps.yaml` and edit
     - Set **ge_cloud_key** to your API key
 - The template sets **ge_cloud_automatic** to `true`, so Predbat finds your inverters and batteries in the GE Cloud and configures itself to use the appropriate GE Cloud controls; you don't need to set serial numbers or controls in `apps.yaml`, and any inverter and battery controls you add there are ignored
+- Predbat talks to GE Cloud itself, so no GivEnergy Home Assistant integration is needed.
+  If you set Predbat up with an older copy of this template, which pointed at the `sensor.ge_inverter_...` entities of the old `ge_cloud` Home Assistant integration, replace your `apps.yaml` with the new template and then remove that integration
 - Make sure that the 'discharge down to' registers are set to 4% and charge and discharge slots 2, 3 and 4 are disabled in the portal by setting the start and end times to 00:00 (if you have them).
 - Predbat does not use Freeze Export on GivEnergy 3-phase inverters, whether controlled through GE Cloud or through the Predbat hub.
   On the 3-phase hybrid there is no battery pause setting and the charge rate only limits charging from the grid, so solar carries on charging the battery during a Freeze Export slot.
