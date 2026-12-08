@@ -12,8 +12,6 @@ import pytz
 
 import tests.replay_forward as replay_forward_module
 
-import pytz
-
 from utils import MinuteArray
 from tests.test_single_debug import apply_overrides
 from tests.replay_forward import apply_logged_state, parse_state, parse_windows, parse_log, shift_counter, set_export_window, summarise, first_window, plan_state_now, model_car_charging_now, rebuild_io_rates, rebuild_io_confirmed_credit, live_midnight, dispatch_decision_note, run_soc, chart_replay, simulate_soc, add_gap_totals, pv_outcome_series, pv_outcome_notes, outcome_pv_kwh, outcome_filename, format_outcome_table, install_logged_load_divergence, remove_logged_load_divergence, soc_rms_error, version_change, apply_logged_load_forecast, apply_logged_pv_forecast, parse_log, parse_override, rescan_rate_stats, counter_gain, crosses_midnight, shift_cumulative, shift_windows, roll_over_midnight, apply_run, today_values, apply_logged_rates, apply_logged_load_exact, apply_logged_pv_exact, apply_logged_sessions, apply_logged_dispatch, replay_records, plan_metrics, write_replay_json, yaml_stand_in, run_gap
@@ -778,9 +776,10 @@ def test_replay_runs_reads_outcome_by_real_time():
     zone = pytz.timezone("Europe/London")
     yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
     today = (0.0, 0.0, 0.0, 0.0)
+    logged_clock = zone.localize(datetime(2026, 10, 25, 12, 3, 17)).astimezone(timezone.utc)
     runs = [
         {"time": "2026-10-25 11:00:00+00:00", "minute": 11 * 60, "minutes_now": 11 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
-        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None, "state": {"now_real": 1.0}},
+        {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None, "state": {"now_real": logged_clock.timestamp()}},
     ]
     series = {minute: 1.0 for minute in range(12 * 60, 13 * 60)}
     bat = SimpleNamespace(soc_kw=5.0, soc_max=10.0, soc_percent=50, minutes_now=30, now_utc=yaml_now, now_utc_real=yaml_now, inverters=[], reserve_percent=4, num_cars=0, car_charging_slots=[], replay_rates_logged=True, log=lambda *args: None, args={"clock_skew": 30}, io_confirmed_tiebreak=False)
@@ -801,8 +800,10 @@ def test_replay_runs_reads_outcome_by_real_time():
         return soc
 
     def fake_apply_run(my_predbat, prev, run):
-        """Move the clock to the run's own wall-clock minute, as apply_run does."""
+        """Move the clock to the run's own wall-clock minute and set the real clock, as apply_run does."""
         my_predbat.minutes_now = run["minutes_now"]
+        my_predbat.now_utc_real = my_predbat.now_utc
+        apply_logged_state(my_predbat, run.get("state"))
 
     stubs = {"simulate_soc": fake_simulate_soc, "apply_run": fake_apply_run, "rebuild_load_pv_models": lambda my_predbat: None, "model_car_charging_now": lambda my_predbat: None, "rebuild_io_confirmed_credit": fake_rebuild_io_confirmed_credit, "refresh_load_forecast": lambda my_predbat, run: None}
     saved = {name: getattr(replay_forward_module, name) for name in stubs}
@@ -821,7 +822,7 @@ def test_replay_runs_reads_outcome_by_real_time():
         print("ERROR: replay_runs should rebuild the Intelligent dispatch credit once per run after apply_run, got {}".format(credit_rebuilds))
         return 1
     # Without a logged exact clock the "update at" time stands in, less the skew it already carries; with one it is kept
-    if [clock for _, clock in credit_rebuilds] != [yaml_now - timedelta(minutes=30), yaml_now - timedelta(minutes=30)]:
+    if [clock for _, clock in credit_rebuilds] != [yaml_now - timedelta(minutes=30), logged_clock]:
         print("ERROR: the credit should be judged on the real clock, without the skew, got {}".format([clock for _, clock in credit_rebuilds]))
         return 1
     # A run that starts with no re-plan live is drift: live held no tie-break, so the replay must not keep one either
