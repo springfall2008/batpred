@@ -588,14 +588,12 @@ The structural field `hybrid` says whether the inverter is a hybrid: `true` (PV 
 `false` (AC coupled, or a battery-only unit), or left out when the component cannot tell. It must be a
 bool - anything else is dropped with a warning - and `false` is a fact, kept like any other value. It
 feeds the `inverter_hybrid` rule (see [The hybrid setting](#the-hybrid-setting)); pass it to
-`inverter_record(..., hybrid=...)`. See the design in
-`docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md`.
+`inverter_record(..., hybrid=...)`. See the [design](https://github.com/springfall2008/batpred/blob/main/docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md).
 
 The structural field `connection` says how the component reaches the device: `local` (its own
 connection on your network) or `cloud` (a vendor's cloud API). Every inverter record Predbat drives
 must carry it; any other value is dropped with a warning. When two components report the same inverter,
-discovery configures it from one of them and prefers the local one (see the design in
-`docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md`). Pass it to
+discovery configures it from one of them and prefers the local one (see the [design](https://github.com/springfall2008/batpred/blob/main/docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md)). Pass it to
 `inverter_record(..., connection=...)`; it is a constant per component:
 
 | Component | `connection` |

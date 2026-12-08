@@ -442,7 +442,7 @@ There are several potential causes of this problem:
 
 - Check that the inverter time is correctly set, especially that it is set to GMT (even if it's summertime).
 In the GivEnergy portal, go to My Inverters / Remote Control (cog symbol) / click SEND next to 'Set Date and Time'
-- The time zone for [Predbat in apps.yaml](apps-yaml.md#basics) needs to be set to the same value
+- Check that the time zone for [Predbat in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
 - Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml.md#rest-interface-inverter-control)
 is recommended to be set to a value of between 20 and 60 seconds.
 

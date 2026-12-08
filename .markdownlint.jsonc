@@ -12,9 +12,5 @@
     "MD036": false,
 
     // Disable "indented code blocks only"
-    "MD046": false,
-
-    // Link anchors are checked by 'mkdocs build --strict' instead: MkDocs builds the
-    // site and makes anchors differently (" - " becomes "-", non-ASCII letters are dropped)
-    "MD051": false
+    "MD046": false
 }

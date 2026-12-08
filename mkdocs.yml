@@ -45,3 +45,4 @@ exclude_docs: |
 # CI runs 'mkdocs build --strict', so a broken anchor fails the build
 validation:
   anchors: warn
+  unrecognized_links: warn
