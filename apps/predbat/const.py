@@ -207,6 +207,9 @@ PREDBAT_MAX_CARS = 8  # Matches PK_MAX_CARS in prediction_kernel.cpp and the car
 # on/off counts as charging from this power: above a charger's standby draw (a GivEnergy charger has read 270W while
 # suspended), below the smallest charge (about 1.4kW at 6A)
 CAR_CHARGING_NOW_POWER_W = 500
+# A car_charging_power reading at or below minus this many W is taken as a sensor using the wrong sign
+# (negative while charging) and warned about; the 10 W is the same noise floor the power flow diagrams use (#6587)
+CAR_CHARGING_POWER_NEGATIVE_W = 10
 # Planned Octopus dispatch sources the user asks for by hand - never cheap-rate slots, and, like every planned dispatch, dropped while Smart Control is off (#5339)
 OCTOPUS_MANUAL_DISPATCH_SOURCES = ("bump-charge", "BOOST")
 # A manually tracked car with no charge recorded keeps counting from up to this long ago, for energy its charger's history records late

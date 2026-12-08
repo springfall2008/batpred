@@ -107,6 +107,7 @@ car_charging_energy can be set to a list of energy sensors, one per line if you 
 to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Watts to kW). Default 1.0, i.e. no scaling.
 
 - **car_charging_power** - Set in `apps.yaml` to point to an entity giving the **live charging power** of your car charger (in Watts, or any unit Predbat can convert such as kW).
+The reading must be **positive while the car is charging**. A sensor that reads negative while charging (the sign some integrations use for a house battery) is treated as zero and Predbat logs a warning; use a template sensor that negates it.
 This has been pre-defined as a regular expression that should auto-detect the appropriate Wallbox and Zappi car charger sensors, or edit as necessary in `apps.yaml` for your charger sensor.<BR>
 Unlike **car_charging_energy** this is display only - it has no effect at all on the Predbat plan. When it is set:
 
