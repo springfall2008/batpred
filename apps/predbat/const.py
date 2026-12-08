@@ -268,8 +268,10 @@ EXPORT_MODE_IDLE = 2  # Window disabled entirely
 CURTAIL_MODE_OFF = 0  # No curtailment modelled
 CURTAIL_MODE_EXCESS = 1  # Negative export rate: grid export blocked, PV still charges the battery and serves the house
 CURTAIL_MODE_SOLAR_OFF = 2  # Negative export rate: PV off
-CURTAIL_MODE_EXCESS_NEGATIVE_BUY = 3  # As CURTAIL_MODE_EXCESS, and PV off while the battery charges from the grid at a negative import rate
+CURTAIL_MODE_EXCESS_NEGATIVE_BUY = 3  # As CURTAIL_MODE_EXCESS, and PV off in a charge window (charging or holding) at a negative import rate
 CURTAIL_MODE_NAMES = ["off", "curtail_excess", "solar_production_off", "curtail_excess_and_negative_buy"]
+# Plan PV colour for a slot where solar is held back under curtail_on_negative_export_price (lilac; see docs/predbat-plan-card.md)
+PV_COLOR_CURTAILED = "#C8A2C8"
 
 # Full export power - the power level a target window exports at unless the planner has chosen a
 # reduced rate. 1.0 = the inverter's configured maximum export rate.

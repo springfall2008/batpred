@@ -50,6 +50,8 @@ def test_mock_base_attribute_superset(my_predbat):
         "arg_errors",
         # Written by GECloudDirect.note_load_reading() on every poll, so the standalone gecloud.py harness needs it
         "load_reading_at",
+        # Read by the PV calibration scan in solcast.py (curtail_on_negative_export_price, issue #3986)
+        "curtail_mode",
     ):
         assert hasattr(base, name), f"MockBase is missing attribute {name}"
     assert base.prefix == "predbat", "prefix should default to predbat"

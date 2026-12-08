@@ -522,7 +522,7 @@ On tariffs where the import price can also go negative, **curtail_excess_and_neg
 For negative-price slots Predbat then models the export as curtailed instead of using the normal **export_limit**, and excludes the slot from PV calibration so the curtailment is not mistaken for panel underperformance.
 
 Predbat does not drive the curtailment, it only models it - the actual curtailment stays with your inverter or automation.
-The control is described in [Solar PV adjustment options](customisation.md#curtailment-on-a-negative-export-price), and the curtailed slots are shown in a distinct colour in the Predbat plan.
+The control is described in [Solar PV adjustment options](customisation.md#curtailment-on-a-negative-export-price), and slots where solar is expected to be held back are shown in Lilac in the PV column of the [Predbat plan](predbat-plan-card.md#understanding-the-predbat-plan).
 
 ## Rate Bands to manually configure Energy Rates
 

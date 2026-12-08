@@ -27,6 +27,8 @@ import copy
 from datetime import datetime
 import json
 
+from const import CURTAIL_MODE_OFF
+
 
 class MockHAInterface:
     """Minimal stand-in for the HA interface, used by the standalone CLI harnesses.
@@ -69,6 +71,8 @@ class MockBase:
         # As reset() leaves them: no car force-held off by a charger, and none a guest's (see car_charger_control.py)
         self.car_force_hold_until = {}
         self.car_charging_guest = {}
+        # As reset() leaves it: curtail_on_negative_export_price off, so no curtailment is modelled (read by solcast.py)
+        self.curtail_mode = CURTAIL_MODE_OFF
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)

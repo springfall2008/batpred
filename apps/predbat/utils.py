@@ -46,6 +46,8 @@ from const import (
     FULL_EXPORT_POWER,
     CURTAIL_MODE_OFF,
     CURTAIL_MODE_EXCESS,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
+    CURTAIL_MODE_SOLAR_OFF,
     CURTAIL_MODE_NAMES,
     POWER_SERVICES,
     OCTOPUS_API_URL,
@@ -4019,7 +4021,10 @@ def curtail_mode_of(value):
     if value is True:
         return CURTAIL_MODE_EXCESS, True
     if isinstance(value, (int, float)):
-        return (CURTAIL_MODE_EXCESS if value else CURTAIL_MODE_OFF), value in (0, 1)
+        # Only 0 and 1 can stand for a boolean; any other number is unknown, so off
+        if value in (0, 1):
+            return (CURTAIL_MODE_EXCESS if value == 1 else CURTAIL_MODE_OFF), True
+        return CURTAIL_MODE_OFF, False
     name = str(value).strip().lower()
     if name in ("", "off", "false", "no", "0", "none"):
         return CURTAIL_MODE_OFF, True
@@ -4028,3 +4033,20 @@ def curtail_mode_of(value):
     if name in CURTAIL_MODE_NAMES:
         return CURTAIL_MODE_NAMES.index(name), True
     return CURTAIL_MODE_OFF, False
+
+
+def curtailed_pv_slot(curtail_mode, pv_kwh, rate_export, rate_import, in_charge_window, clipped_kwh):
+    """
+    Whether the plan expects solar to be held back in a slot under curtail_on_negative_export_price (issue #3986), for
+    the plan's PV colour. Only a slot with solar forecast counts, and only when the mode is on:
+    - a negative export rate: in solar_production_off the PV is off for the whole slot; in the other modes the export
+      is blocked, so solar is only held back when the plan clips some of it (the house and battery did not take it all)
+    - in curtail_excess_and_negative_buy, a negative import rate in a charge window (charging or holding), where the
+      PV is off so the house and battery import at a rate that pays
+    """
+    if curtail_mode == CURTAIL_MODE_OFF or pv_kwh <= 0:
+        return False
+    if rate_export < 0:
+        if curtail_mode == CURTAIL_MODE_SOLAR_OFF or clipped_kwh > 0:
+            return True
+    return curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and rate_import < 0 and in_charge_window

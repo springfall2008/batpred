@@ -37,7 +37,10 @@ def run_curtail_mode_of_tests():
         ("curtail_excess_and_negative_buy", CURTAIL_MODE_EXCESS_NEGATIVE_BUY, True),
         (" Curtail_Excess ", CURTAIL_MODE_EXCESS, True),
         ("curtail", CURTAIL_MODE_OFF, False),
-        (2, CURTAIL_MODE_EXCESS, False),
+        (2, CURTAIL_MODE_OFF, False),
+        (-1, CURTAIL_MODE_OFF, False),
+        (0.5, CURTAIL_MODE_OFF, False),
+        (1.0, CURTAIL_MODE_EXCESS, True),
     ]
     for value, expect_mode, expect_recognised in cases:
         mode, recognised = curtail_mode_of(value)

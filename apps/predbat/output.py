@@ -22,7 +22,7 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
-    CURTAIL_MODE_OFF,
+    PV_COLOR_CURTAILED,
     FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
@@ -42,6 +42,7 @@ from const import (
 )
 from battery_rate_grid import rate_grid_curve
 from utils import (
+    curtailed_pv_slot,
     local_day_end_minute,
     start_of_local_day,
     dp0,
@@ -1740,11 +1741,12 @@ class Output:
             elif pv_forecast == 0.0:
                 pv_forecast = "&#9866;"
 
-            # Mark PV modelled as curtailed on a negative export price with a distinct colour, so curtailed solar
-            # is visually separated from normally-exported solar (issue #3986). With the feature off this never
-            # triggers, leaving the plan unchanged for existing users.
-            if raw_pv_forecast > 0.0 and self.curtail_mode != CURTAIL_MODE_OFF and rate_value_export < 0:
-                pv_color = "#C8A2C8"
+            # Mark PV the plan expects to be held back under curtail_on_negative_export_price in lilac, so curtailed
+            # solar is set apart from solar that is used or exported (issue #3986): only slots where some is actually
+            # held back (see curtailed_pv_slot). With the feature off this never triggers, leaving the plan unchanged.
+            slot_clipped = self.predict_clipped_best.get(minute_relative_slot_end, 0) - self.predict_clipped_best.get(minute_relative_start, 0)
+            if curtailed_pv_slot(self.curtail_mode, raw_pv_forecast, rate_value_export, rate_value_import, charge_window_n >= 0, dp2(slot_clipped)):
+                pv_color = PV_COLOR_CURTAILED
 
             pv_forecast = str(pv_forecast)
             if plan_debug and pv_forecast10 > 0.0:

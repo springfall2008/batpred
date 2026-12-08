@@ -353,7 +353,7 @@ If you set **curtail_on_negative_export_price** in `apps.yaml` instead, `True` m
 When enabled, Predbat caps the modelled export during negative-price slots, so it no longer books a phantom export cost for energy you actually withhold.
 It also excludes those curtailed slots from the PV calibration input (using the recorded history of the export rate sensor), so you can keep **metric_pv_calibration_enable** turned On - the deliberate curtailment is no longer mistaken for panel underperformance.
 This is particularly useful for Forecast.Solar users, who have no auto-dampening to fall back on.
-The curtailed slots are also shown in a distinct colour in the Predbat plan.
+Slots where solar is expected to be held back are shown in Lilac in the PV column of the Predbat plan (see [the plan card](predbat-plan-card.md#understanding-the-predbat-plan)).
 
 See [curtailment on a negative export price](energy-rates.md#curtailment-on-a-negative-export-price) in the energy rates documentation for more background.
 

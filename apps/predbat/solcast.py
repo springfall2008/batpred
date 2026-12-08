@@ -1320,7 +1320,7 @@ class SolarAPI(ComponentBase):
         negative import rate is too (the PV may have been off for a charge window - which windows ran is not recorded, so
         every negative-import minute is left out). An unknown rate (None) is kept, and with the feature off nothing is left out.
         """
-        mode = getattr(self.base, "curtail_mode", CURTAIL_MODE_OFF)
+        mode = self.base.curtail_mode
         if mode == CURTAIL_MODE_OFF:
             return False
         if export_rate is not None and export_rate < 0:
@@ -1387,7 +1387,7 @@ class SolarAPI(ComponentBase):
         # Minutes curtailed under curtail_on_negative_export_price drop out of both the forecast and the actual, so each slot
         # compares the two over the same minutes (issue #3986). The rate history is only read when the feature is on
         curtailed_minutes = set()
-        if getattr(self.base, "curtail_mode", CURTAIL_MODE_OFF) != CURTAIL_MODE_OFF:
+        if self.base.curtail_mode != CURTAIL_MODE_OFF:
             export_rates = self.rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
             import_rates = self.rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.base.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
             for minute in set(pv_forecast) | set(pv_power_hist_calibrate):

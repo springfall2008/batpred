@@ -21,7 +21,7 @@ import aiohttp
 from solcast import SolarAPI, FORECAST_ENTITY_ARGS, SOLCAST_DISCOVERY_COVERAGE
 from solar_model import convert_azimuth
 from storage import StorageLocalFiles
-from const import TIME_FORMAT
+from const import CURTAIL_MODE_OFF, TIME_FORMAT
 from tests.test_infra import run_async, create_aiohttp_mock_response
 
 
@@ -66,6 +66,8 @@ class MockBase:
         self.args = {}
         self.currency_symbols = ["p", "£"]
         self.arg_errors = []
+        # As PredBat.reset() leaves it: curtail_on_negative_export_price off (read by the PV calibration scan)
+        self.curtail_mode = CURTAIL_MODE_OFF
         self.components = MockComponents(StorageLocalFiles(self.config_root, self.log))
 
     def log(self, message):
