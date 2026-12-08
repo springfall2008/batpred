@@ -1870,6 +1870,41 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         my_predbat.manual_select("manual_demand", "off")
         my_predbat.now_utc = saved_now_utc
 
+    # Success is reported only once the selects show the change: a store the clock overtakes (12:25 -> 12:30
+    # between the check and manual_times(), dropping the 12:00 slot) and a clear that leaves the slot behind
+    # are both reported as failures (#6600)
+    original_select = my_predbat.async_manual_select
+
+    async def _select_after_tick(config_item, value):
+        """Move the clock into the next slot before the selection is stored."""
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=30, second=0, microsecond=0)
+        return await original_select(config_item, value)
+
+    async def _select_ignoring_clear(config_item, value):
+        """Store a selection but drop the bracketed form clear uses to remove one."""
+        if not value.startswith("["):
+            await original_select(config_item, value)
+
+    current_slot = "{} 12:00".format(today)
+    try:
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=25, second=0, microsecond=0)
+        my_predbat.async_manual_select = _select_after_tick
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "charge", "time": current_slot}))
+        if result.get("success") or "was not applied" not in str(result.get("error")):
+            print("ERROR: set_plan_override reported a slot the clock overtook as applied: {} value={}".format(result, my_predbat.config_index["manual_charge"].get("value")))
+            failed = True
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=1, second=0, microsecond=0)
+        my_predbat.async_manual_select = _select_ignoring_clear
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "clear", "time": current_slot}))
+        if result.get("success") or "was not applied" not in str(result.get("error")):
+            print("ERROR: set_plan_override reported a clear that left the slot stored as applied: {}".format(result))
+            failed = True
+    finally:
+        my_predbat.__dict__.pop("async_manual_select", None)
+        my_predbat.now_utc = saved_now_utc
+        for name in ("manual_demand", "manual_charge"):
+            my_predbat.manual_select(name, "off")
+
     for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):
         my_predbat.update_pending = False
         my_predbat.plan_valid = True

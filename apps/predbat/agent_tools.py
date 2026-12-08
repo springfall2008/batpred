@@ -884,6 +884,13 @@ class PredbatTools:
         except Exception as e:
             return {"success": False, "error": f"Error retrieving entities data: {str(e)}", "data": None}
 
+    def _manual_slot_stored(self, config_item, override_time):
+        """
+        Whether a manual override select currently holds the slot starting at override_time, decoded by manual_times() itself
+        """
+        midnight_utc, _ = self.base.manual_time_origin()
+        return int((override_time - midnight_utc).total_seconds() / 60) in self.base.manual_times(config_item, update=False)
+
     async def _execute_set_plan_override(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """
         Execute a plan override request
@@ -933,6 +940,15 @@ class PredbatTools:
                     await self.base.async_manual_select("manual_freeze_export", selection_option)
                 else:
                     return {"success": False, "error": "Unknown action {}".format(action), "data": None}
+
+            # The window check can still race the clock moving into the next slot before manual_times() stores the
+            # selection, so report success only once the selects show the slot added (or, for clear, removed)
+            if action == "clear":
+                stored = not any(self._manual_slot_stored(item, override_time) for item in ("manual_demand", "manual_charge", "manual_export", "manual_freeze_charge", "manual_freeze_export"))
+            else:
+                stored = self._manual_slot_stored("manual_" + action, override_time)
+            if not stored:
+                return {"success": False, "error": "Plan override {} at {} was not applied as requested (the slot may have just passed); check the manual override selects before trying again.".format(action, selection_option), "data": None}
 
             return {"success": True, "error": None, "data": {"action": action, "time": override_time.isoformat()}, "timestamp": datetime.now().isoformat(), "description": f"Plan override applied: {action} at {override_time.isoformat()}"}
         except Exception as e:
