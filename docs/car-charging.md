@@ -370,6 +370,9 @@ Multiple cars can be planned with Predbat, in which case you should set **num_ca
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1
 
+- **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
+The exception is a car with Octopus Intelligent charging on and **octopus_ready_time** set: its ready time, and its charge limit, come from Octopus instead (see [Octopus-led charging](#octopus-led-charging)).
+
 #### One charger shared by more than one car
 
 A single charger sensor listed for both cars shows both cars as plugged in (in **car_charging_planned**) or charging (in **car_charging_now**) whenever either one is.
@@ -694,6 +697,45 @@ A Hypervolt 2.0 on older firmware cannot report a car that is plugged in but not
 See [Hypervolt Charger](components.md#hypervolt-charger-hypervolt) for the entities it publishes and how Predbat-led charging behaves.
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
+
+## myenergi Zappi direct integration
+
+Predbat can talk directly to your Zappi through your myenergi account. For the hub serial and API key connection, add to `apps.yaml`:
+
+```yaml
+  myenergi_hub_serial: '12345678'
+  myenergi_api_key: !secret myenergi_api_key
+  # Let Predbat switch the Zappi between Fast and Stopped from its own car charging plan
+  #myenergi_zappi_control: True
+```
+
+Predbat then sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, one entry per online Zappi in serial number order, so your first Zappi is car 0. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+Unlike the other charger integrations it does not change **num_cars**, so set **num_cars** in `apps.yaml` to the number of Zappis - many templates set it to 0, which turns car charging off.
+A Zappi cannot report the car's state of charge. If you have no **car_charging_soc** sensor from your car's own integration, Predbat tracks the car's charge itself from the Zappi's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [myenergi](components.md#myenergi-myenergi) for how to get the API key, the entities it publishes, how an Eddi is handled and the full list of options.
+If you would rather use the Home Assistant myenergi integration, see [Zappi](devices.md#zappi); use one or the other, not both.
+
+## GivEnergy EV charger direct integration
+
+Predbat can read and control a GivEnergy EV charger through GivEnergy Cloud. If Predbat already uses GE Cloud Direct for your inverter, add the EV charger settings to it; if your inverter is controlled some other way, use `ge_cloud_evc_direct` so only the charger is served:
+
+```yaml
+  ge_cloud_evc_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_automatic_evc: true
+  # Let Predbat start and stop the charger from its own car charging plan
+  #ge_cloud_evc_control: true
+```
+
+With **ge_cloud_automatic_evc** set to `true` (it is off by default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, in serial number order so charger N is car N, and raises **num_cars** to the number of chargers. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+**car_charging_battery_size** and **car_charging_limit** still come from your `apps.yaml`. Without a **car_charging_soc** sensor, Predbat tracks the car's charge itself from the charger's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default and needs **ge_cloud_automatic_evc**; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [EV chargers](components.md#ev-chargers-gecloud) and [Charger control](components.md#charger-control-gecloud) for the entities it publishes and how control behaves.
 
 ## GivEnergy Gateway OCPP EV charger
 
