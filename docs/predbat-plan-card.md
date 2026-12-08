@@ -69,7 +69,7 @@ Battery SoC symbols:
 - &rarr; - Current SoC expected to remain level
 - &searr; - Current SoC expected to fall
 - &nearr; - Current SoC expected to rise
-- &#9888; - The slot is inside an active [weather alert](apps-yaml.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
+- &#127785; - The slot is inside an active [weather alert](apps-yaml.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
 - &#9998; - A [manual SoC target](customisation.md#manual-control) (minimum SoC, set with **select.predbat_manual_soc**) applies to the slot
 - &#11015; - A [manual SoC maximum](customisation.md#manual-control) (SoC ceiling, set with **select.predbat_manual_soc_max**) applies to the slot
 

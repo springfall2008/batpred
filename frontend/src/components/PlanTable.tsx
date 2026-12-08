@@ -18,6 +18,7 @@ import {
   faCar,
   faCircleInfo,
   faClock,
+  faCloudBolt,
   faCrosshairs,
   faGaugeSimpleHigh,
   faFlag,
@@ -2108,7 +2109,10 @@ export default function PlanTable({
                       onOverrideSubmitted={onOverrideSubmitted}
                     />
 
-                    <td className="plan-number plan-soc">{row.soc_percent}%</td>
+                    <td className="plan-number plan-soc">
+                      {row.soc_percent}%
+                      {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
+                    </td>
 
                     <td
                       className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}

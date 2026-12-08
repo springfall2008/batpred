@@ -48,6 +48,7 @@ export type PlanRow = {
 
   soc_percent: number
   soc_change: number
+  alert?: boolean
 
   cost_change: number
   total_cost: number

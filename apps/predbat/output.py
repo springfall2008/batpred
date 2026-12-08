@@ -1945,7 +1945,7 @@ class Output:
 
             # Alert
             if in_alert:
-                soc_sym = "&#9888; " + soc_sym
+                soc_sym = "&#127785; " + soc_sym
             if in_manual_soc:
                 soc_sym = "&#9998; " + soc_sym
             if in_manual_soc_max:
@@ -2238,6 +2238,7 @@ class Output:
             json_row["soc_percent"] = soc_percent
             json_row["soc_change"] = dp2(soc_change)
             json_row["soc_sym"] = soc_sym
+            json_row["alert"] = in_alert
             json_row["cost_change"] = dp2(metric_change / 100.0)
             json_row["total_cost"] = dp2(metric_start / 100.0)
             if row_scenarios:
