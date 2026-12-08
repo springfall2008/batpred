@@ -76,6 +76,8 @@ class MockSunsynk(SunsynkAPI):
         # A real (empty) apps.yaml: a MagicMock here answers .get() for every key, so
         # set_arg_auto(overwrite=False) would read every setting as user-configured and bind nothing.
         self.base.args_from_apps_yaml = {}
+        # No discovery coordinator, as on a bare base: a MagicMock here would accept every opt-in and configure nothing
+        self.base.components = None
         # A real clock on the mock base, not a MagicMock attribute: ComponentBase.minutes_now
         # derives from base.now_utc (GH#4804), and MagicMock would answer that arithmetic with a
         # value of its own rather than failing. Tests wanting a particular time of day call

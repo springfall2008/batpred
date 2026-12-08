@@ -132,7 +132,7 @@ already binds are listed first, then each one's extras.
 
 - [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt (#6564); hand-written cloud slots
       named by an account id are taken over (#6561), for a component that opts in with `match_account_ids`.
-- [ ] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk.
+- [x] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk (spec docs/superpowers/specs/2026-12-08-discovery-batch-b-design.md).
 - [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
       `_legacy_bindings()`.
