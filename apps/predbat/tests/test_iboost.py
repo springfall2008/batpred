@@ -8,7 +8,7 @@
 # pylint: disable=line-too-long
 # pylint: disable=attribute-defined-outside-init
 from tests.test_infra import reset_rates2, reset_inverter
-from utils import in_iboost_slot
+from utils import dp2, in_iboost_slot
 
 
 def run_iboost_smart_test(test_name, my_predbat, today=0, max_energy=1, max_power=1, min_length=0, expect_cost=0, expect_kwh=0, expect_time=0):
@@ -190,6 +190,88 @@ def run_iboost_smart_duplicate_slots_test(my_predbat):
     return failed
 
 
+def run_iboost_smart_min_length_5_test(my_predbat):
+    """
+    iboost_smart_min_length can go down to 5 minutes for 5-minute plan slots (5-minute wholesale pricing such as
+    Amber, with a resistive element that can run in short bursts), and is still rounded up to the plan interval
+    """
+    failed = False
+    print("**** Running Test: iboost_min_length_5 ****")
+
+    from config import CONFIG_ITEMS
+
+    item = [entry for entry in CONFIG_ITEMS if entry["name"] == "iboost_smart_min_length"][0]
+    if item["min"] > 5 or 5 % item["step"] != 0 or 30 % item["step"] != 0:
+        print("ERROR: iboost_smart_min_length must allow 5 minutes and multiples of 30, got min {} step {}".format(item["min"], item["step"]))
+        failed = True
+
+    reset_inverter(my_predbat)
+    orig_minutes_now = my_predbat.minutes_now
+    orig_forecast_minutes = my_predbat.forecast_minutes
+    orig_plan_interval = my_predbat.plan_interval_minutes
+
+    import_rate = 10.0
+    export_rate = 5.0
+    reset_rates2(my_predbat, import_rate, export_rate)
+
+    # minutes_now is wall-clock time, so usually off the plan interval grid: 607 is 10:07
+    for plan_interval, expect_min_slot, minutes_now in [(5, 5, 0), (30, 30, 0), (5, 5, 607), (30, 30, 607)]:
+        label = "{} minute slots, minutes_now {}".format(plan_interval, minutes_now)
+        my_predbat.plan_interval_minutes = plan_interval
+        my_predbat.minutes_now = minutes_now
+        my_predbat.forecast_minutes = 12 * 60
+        my_predbat.iboost_smart = True
+        my_predbat.iboost_slots = []
+        my_predbat.iboost_today = 0
+        my_predbat.iboost_max_energy = 1
+        my_predbat.iboost_max_power = 3 / 60
+        my_predbat.iboost_smart_min_length = 5
+
+        slots = sorted(my_predbat.plan_iboost_smart(), key=lambda slot: slot["start"])
+        total_kwh = dp2(sum(slot["kwh"] for slot in slots))
+        booked = [minute for slot in slots for minute in range(slot["start"], slot["end"])]
+        lengths = [slot["end"] - slot["start"] for slot in slots]
+
+        # 1 kWh at 3 kW is 20 minutes: four 5-minute slots, or one 30-minute slot cut to 20 minutes
+        if total_kwh != 1:
+            print("ERROR: iboost min length 5 with {} should plan 1 kWh got {}".format(label, total_kwh))
+            print(slots)
+            failed = True
+        if len(set(booked)) != len(booked):
+            print("ERROR: iboost min length 5 with {} booked a minute twice".format(label))
+            print(slots)
+            failed = True
+        if max(lengths) != min(expect_min_slot, 20):
+            print("ERROR: iboost min length 5 with {} should book slots of up to {} minutes got {}".format(label, min(expect_min_slot, 20), lengths))
+            print(slots)
+            failed = True
+        # The first slot starts now and runs to the next grid point (607-610 is 3 minutes); every later slot starts on
+        # the plan interval grid, and no slot runs past the end of its plan interval
+        if slots and slots[0]["start"] != minutes_now:
+            print("ERROR: iboost min length 5 with {} should start the first slot now got {}".format(label, slots))
+            failed = True
+        for slot in slots:
+            grid_start = slot["start"] - slot["start"] % plan_interval
+            if slot is not slots[0] and slot["start"] != grid_start:
+                print("ERROR: iboost min length 5 with {} booked a slot off the plan interval grid: {}".format(label, slot))
+                failed = True
+            if slot["end"] > grid_start + plan_interval:
+                print("ERROR: iboost min length 5 with {} booked a slot past the end of its plan interval: {}".format(label, slot))
+                failed = True
+
+    my_predbat.iboost_smart = False
+    my_predbat.iboost_slots = []
+    my_predbat.iboost_today = 0
+    my_predbat.iboost_max_energy = my_predbat.get_arg("iboost_max_energy")
+    my_predbat.iboost_max_power = my_predbat.get_arg("iboost_max_power") / (60 * 1000)
+    my_predbat.iboost_smart_min_length = my_predbat.get_arg("iboost_smart_min_length")
+    my_predbat.plan_interval_minutes = orig_plan_interval
+    my_predbat.minutes_now = orig_minutes_now
+    my_predbat.forecast_minutes = orig_forecast_minutes
+
+    return failed
+
+
 def run_iboost_smart_tests(my_predbat):
     """
     Test for Iboost smart
@@ -207,5 +289,6 @@ def run_iboost_smart_tests(my_predbat):
     failed |= run_iboost_smart_test("iboost3", my_predbat, today=4.95, max_energy=5, max_power=1, min_length=0, expect_cost=import_rate * (0.05 + 5), expect_kwh=(0.05 + 5), expect_time=5 + 5 * 60)
     failed |= run_iboost_smart_average_test(my_predbat)
     failed |= run_iboost_smart_duplicate_slots_test(my_predbat)
+    failed |= run_iboost_smart_min_length_5_test(my_predbat)
 
     return failed
