@@ -6571,6 +6571,18 @@ def test_accept_sigenergy_leftover_sig_slot_warns(my_predbat):
     return False
 
 
+def test_accept_sigenergy_scalar_tuning_is_slot_zero_only(my_predbat):
+    """A single apps.yaml inverter_limit_charge is system 0's only (the coordinator's rule for reported tuning): the checker warns for system 1 rather than claiming it was kept."""
+    base, api, harness = _sigenergy_site(systems=2, apps_yaml={"inverter_limit_charge": 3000})
+    lines = _sig_site_lines(api, harness)
+    second = list(api.systems)[1]
+    assert base.args["inverter_limit_charge"] == [3000, "sensor.predbat_sigenergy_{}_battery_charge_rate_max".format(api._system_slug(second))], base.args.get("inverter_limit_charge")
+    assert not [line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[1] keeps your apps.yaml value")], lines
+    assert len([line for line in lines if line.startswith("Warn: SigenergyAPI: discovery set inverter_limit_charge[1]")]) == 1, lines
+    assert len([line for line in lines if line.startswith("Info: SigenergyAPI: inverter_limit_charge[0] keeps your apps.yaml value 3000")]) == 1, lines
+    return False
+
+
 def test_accept_sigenergy_car_energy_still_bound(my_predbat):
     """The integration still binds car_charging_energy to the AC charger once it has opted in."""
     base, api, harness = _sigenergy_site(ev=True)
@@ -8549,6 +8561,7 @@ def run_sigenergy_tests(my_predbat):
         ("accept_manual_slot_kept", test_accept_sigenergy_manual_slot_kept),
         ("accept_leftover_sig_slot_warns", test_accept_sigenergy_leftover_sig_slot_warns),
         ("accept_car_energy_still_bound", test_accept_sigenergy_car_energy_still_bound),
+        ("accept_scalar_tuning_is_slot_zero_only", test_accept_sigenergy_scalar_tuning_is_slot_zero_only),
         ("checker_warns_on_difference", test_sigenergy_checker_warns_on_difference),
         ("checker_never_raises", test_sigenergy_checker_never_raises),
         ("instances_use_their_own_mqtt_factory", test_sigenergy_instances_use_their_own_mqtt_factory),
