@@ -48,12 +48,12 @@ If the switch is off then the charger is outside the clamp and its power was nev
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - turns Predbat's debug mode on and creates a Predbat debug file which contains your entire Predbat Home Assistant configuration;
+- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
 all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
 This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
-- **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode to have already been turned on. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
+- **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
 
 Note that GitHub does not accept .yaml file attachments. The debug file download arrives already named `predbat_debug.yaml.txt`, so it can be attached to an issue as-is, but a downloaded apps.yaml still needs renaming, e.g. to `apps.txt`, before GitHub will take it.
 
@@ -418,6 +418,12 @@ Both interfaces are available together. The classic interface is the default; se
 The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+
+### Read the Dashboard Power Flow diagram
+
+**Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
+
+If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
 
 ### Configure the Overview page
 

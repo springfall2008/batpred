@@ -323,6 +323,7 @@ getframe
 getmembers
 getpid
 getrusage
+gettempdir
 Ginlong
 githubusercontent
 gitnexus
@@ -623,6 +624,7 @@ peterhaban
 pgrid
 photovoltaics
 pipefail
+PIPESTATUS
 pitem
 pkwh
 plenticore
@@ -688,6 +690,7 @@ rarr
 reactivepower
 readback
 readbacks
+realpath
 reasoncodes
 rebooked
 recp
