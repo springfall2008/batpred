@@ -235,6 +235,7 @@ pred_bat:
   #  - True
   # ─── Octopus Energy ───────────────────────────────────────────────────────
   octopus_intelligent_slot: 're:(binary_sensor.octopus_energy([0-9a-z_]+|)_intelligent_dispatching)'
+  octopus_intelligent_smart_control: 're:(switch.octopus_energy([0-9a-z_]+|)_intelligent_smart_charge)'
   octopus_ready_time: 're:((select|time).octopus_energy_([0-9a-z_]+|)_intelligent_target_time)'
   octopus_charge_limit: 're:(number.octopus_energy([0-9a-z_]+|)_intelligent_charge_target)'
   #octopus_intelligent_slot: 'binary_sensor.ohme_slot_active'
@@ -247,6 +248,7 @@ pred_bat:
   # octopus_free_url: 'http://octopus.energy/free-electricity'
   # axle_api_key: "xxxxxxx"
   # ─── Energy rates ─────────────────────────────────────────────────────────
+  # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: with octopus_automatic on (the default) Predbat sets them itself
   metric_octopus_import: 're:(event.octopus_energy_electricity_[0-9a-z_]+(?<!export)_current_day_rates)'
   #metric_octopus_export: 're:(event.octopus_energy_electricity_[0-9a-z_]+_export_current_day_rates)'
   metric_standing_charge: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_standing_charge)'

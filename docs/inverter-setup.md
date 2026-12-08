@@ -268,7 +268,7 @@ See [AlphaESS Cloud API](apps-yaml.md#alphaess-cloud-api) in `apps.yaml` for the
 
 The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#has_service_api).
 
-Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached.
+Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached, except at a 100% charge target, where it keeps charging and leaves the battery to stop accepting charge when full.
 
 Copy the template [anker_x1.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml) over your `apps.yaml`, install the Home Assistant package [anker_x1_package.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1_package.yaml), and follow the steps below.
 
@@ -724,10 +724,10 @@ Before enabling control for a first tester:
 5. Let that charge reach its target inside the window. The log shows `holding the charge slot at 0% power`; confirm the battery then neither charges nor discharges (the house runs from the grid) for the rest of the window. If the battery discharges instead, a 0% slot does not hold on that model: report it
 6. Within 10 minutes `sensor.predbat_growatt_<serial>_dispatch_slots` should show the same table, read back from the device. A `slot table read-back was not understood` warning means the read answer has a shape Predbat does not know yet: report the logged answer
 7. Let the charge slot end and confirm the empty table Predbat then writes actually clears it in the Growatt app and in the read-back sensor
-8. Test a discharge window above the inverter's own minimum SoC. Confirm forced discharge works on that model and stops when Predbat removes the slot at its software floor
+8. Test an export window above the inverter's own minimum SoC. The log shows `export command sent: discharge at N%`; confirm the battery exports at that power, that the command is renewed every few minutes, and that it stops (`export command stopped`) at Predbat's software floor or the window's end
 9. Turn on `switch.predbat_set_read_only` and confirm the log shows `OpenAPI control released` and the inverter returns to the mode set in the Growatt app
 
-The important limitation is that Growatt's public dispatch has no writable SoC target or reserve. Predbat watches telemetry, which Growatt updates about every five minutes: at the charge target it keeps the charge slot at 0% power so the battery holds, and at the greater of the planned export floor and the inverter's reported `dischargeCutOffSOC` it removes the discharge slot. This can react up to one upload (about five minutes) late, and ordinary self-consumption after a slot is removed may still use the battery down to its local inverter minimum. For that reason Predbat's reserve functions are off for this inverter. Treat the first live run as a hardware test, not as confirmation that every Growatt model behaves identically.
+The important limitation is that Growatt's public dispatch has no writable SoC target or reserve. Predbat watches telemetry, which Growatt updates about every five minutes: at the charge target it keeps the charge slot at 0% power so the battery holds, and at the greater of the planned export floor and the inverter's reported `dischargeCutOffSOC` it stops the export command. This can react up to one upload (about five minutes) late, and ordinary self-consumption after a slot is removed may still use the battery down to its local inverter minimum. For that reason Predbat's reserve functions are off for this inverter. Treat the first live run as a hardware test, not as confirmation that every Growatt model behaves identically.
 
 If the customer cannot use the OpenAPI route, the existing Solar Assistant setup below remains available.
 
@@ -746,6 +746,8 @@ Predbat has a built-in Hanchu ESS Cloud integration that talks to the Hanchu clo
 Hanchu publish no API specification, so this integration was built by reading open-source Home Assistant integrations and has so far been tested on only a couple of units. Please report what you see. Every request and response is traced to the log by default, which is what an issue report needs; once everything works you can set `hanchu_api_debug: False` to quieten the log, and turn it back on before reporting a problem.
 
 Copy the template [hanchu.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml) over your `apps.yaml` and set `hanchu_account` and `hanchu_password` (keep them in `secrets.yaml` - see [Storing secrets](apps-yaml.md#storing-secrets)). With `hanchu_automatic: True` Predbat finds your inverter and wires up its sensors and controls for you. Set `hanchu_control_enable: False` to monitor only.
+
+With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
 
 If you set `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
 
@@ -897,7 +899,10 @@ modbus:
       port: 1502                          # Port to Modbus-server
 ```
 
-- Next, create the automation that sends the modbus commands to the Kostal inverter integration, when each input_boolean is activated from Predbat:
+- Next, create the automation that sends the modbus commands to the Kostal inverter integration, when each input_boolean is activated from Predbat.
+Inside a charge slot it chooses between charging and holding from the `run_state` attribute of `predbat.status`, which starts with `Charging` only while Predbat is actually charging the battery.
+Do not use `binary_sensor.predbat_charging` for this: it is on for the whole charge slot, including `Hold charging` and `Freeze charging`, so the automation would keep charging through a planned hold.
+`run_state` needs Predbat v9.4.3 or later:
 
 ```yaml
 alias: Predbat Charge / Discharge Control
@@ -939,9 +944,9 @@ actions:
           - repeat:
               sequence:
                 - if:
-                    - condition: state
-                      entity_id: binary_sensor.predbat_charging
-                      state: "on"
+                    - condition: template
+                      value_template: >-
+                        {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                       enabled: true
                   then:
                     - delay:
@@ -988,9 +993,9 @@ actions:
                           - condition: state
                             entity_id: input_boolean.charge_start_service
                             state: "on"
-                          - condition: state
-                            entity_id: binary_sensor.predbat_charging
-                            state: "on"
+                          - condition: template
+                            value_template: >-
+                              {{ (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                             enabled: true
                       enabled: true
                   else:
@@ -1040,10 +1045,9 @@ actions:
                               {{ states('sensor.scb_battery_soc') | float <=
                               (states('predbat.best_charge_limit') | float +
                               1.0) }}
-                          - condition: state
-                            entity_id: binary_sensor.predbat_charging
-                            state:
-                              - "off"
+                          - condition: template
+                            value_template: >-
+                              {{ not (state_attr('predbat.status', 'run_state') or '').startswith('Charging') }}
                             enabled: true
                       enabled: true
               while:
@@ -1805,7 +1809,7 @@ To integrate your Sigenergy Sigenstor inverter with Predbat, you will need to fo
 - make sure the inverter is already integrated into Home Assistant. The Predbat configuration has been developed with the [SigEnergy local modbus](https://github.com/TypQxQ/Sigenergy-Local-Modbus) integration (the Python version of the Sigenergy HA integration).
 - Copy the template [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) template over your `apps.yaml`, and edit for your system.
 
-- All the Sigenergy entities referenced in `apps.yaml` need to be enabled for Predbat to use them. The following are disabled by default and will need enabling:
+- All the Sigenergy entities referenced in `apps.yaml` and in the automations below need to be enabled for Predbat to use them. The following are disabled by default and will need enabling:
 
     - sensor.sigen_plant_daily_load_consumption
     - number.sigen_plant_ess_backup_state_of_charge
@@ -1814,6 +1818,15 @@ To integrate your Sigenergy Sigenstor inverter with Predbat, you will need to fo
     - number.sigen_plant_ess_max_charging_limit
     - number.sigen_plant_ess_max_discharging_limit
     - sensor.sigen_plant_available_max_active_power
+    - select.sigen_plant_remote_ems_control_mode ("Remote EMS Control Mode")
+    - number.sigen_plant_grid_import_limitation ("Grid Import Limitation")
+
+    Without **select.sigen_plant_remote_ems_control_mode** the mode automation below can't set the plant's mode.
+    With Remote EMS on, the plant is left in a remote mode Predbat never asked for, which can leave the battery charging from solar while the grid supplies the house
+    (see [batpred#6357](https://github.com/springfall2008/batpred/issues/6357)). The select is only available while Remote EMS is on, so it shows as unavailable while Remote EMS is off.
+
+    Enabling an entity doesn't re-run the automations below, so after enabling these, turn Remote EMS off and on again (or restart Home Assistant).
+    Then check that **select.sigen_plant_remote_ems_control_mode** reads "Maximum Self Consumption" while Predbat is in Demand.
 
 - Turn on **switch.sigen_plant_remote_ems_controlled_by_home_assistant** ("Remote EMS (Controlled by Home Assistant)"). While it is off the plant ignores **select.sigen_plant_remote_ems_control_mode** entirely and runs its own logic,
 so none of the mode changes made by the automations below take effect. The cut-off and limit numbers are still obeyed without it, which can make a setup look partly working.
@@ -1885,7 +1898,10 @@ Add the following automations to `automations.yaml` (or configure via the UI):
            and states('sensor.sigen_plant_battery_state_of_charge') | is_number }}
       timeout: "00:05:00"
       continue_on_timeout: true
+    # continue_on_error: if the select can't be written (for example it is unavailable because
+    # Remote EMS is off), still reset the cut-offs and the import limit below.
     - action: select.select_option
+      continue_on_error: true
       metadata: {}
       target:
         entity_id: select.sigen_plant_remote_ems_control_mode
@@ -2215,6 +2231,10 @@ With `automatic: true`, Predbat will wire all sensor and control entities automa
 The first time Predbat starts with the Sigenergy Cloud integration enabled, Sigenergy sends an **onboarding approval email** to the account holder.
 You must click the approval link in that email before Predbat can subscribe to live data from the MQTT broker.
 Once approved, the authorisation persists and no further action is required.
+
+Until the request is approved, `sensor.predbat_sigenergy_<slug>_onboard_status` reads `pending_approval`; it reads `active` once Predbat controls the system.
+If the system is ever offboarded, for example with the offboard switch below or by removing and re-adding the Sigenergy connection, Sigenergy removes Predbat's access.
+Predbat then requests access again on its next start, the sensor reads `pending_approval`, and the account holder must approve the new request before Predbat can read or control the system.
 
 ### Temporarily returning control to the Sigenergy app
 
@@ -2678,6 +2698,7 @@ To run PredBat with Solis hybrid inverters with firmware level prior to FB00 (yo
 5. Ensure that the inverter is set to Control Mode 35 - on the Solax integration this is `Timed Charge/Discharge`.
    If you want to use the `Reserve` functionality within PredBat you will need to select `Backup/Reserve` (code 51) instead but be aware that this is not fully tested.
    In due course, these mode settings will be incorporated into the code.
+   With **energy_control_switch** set in `apps.yaml` Predbat switches the Timed Charge/Discharge mode on and off itself. Without it, Predbat warns, at most once an hour for each warning (as Info in between), when it cannot make sure of grid charging, or cannot set timed discharge for a forced export or an export hold.
 
 6. Your inverter will require a "button press" triggered by Predbat to update the schedules. Some Solis inverter integrations feature a combined charge/discharge update button, in which case a single `apps.yaml` entry of:
 
@@ -2721,7 +2742,7 @@ To run PredBat with Solis hybrid inverters with firmware level FB00 or later (yo
    Grid charging matters too: in any of the `No Grid Charging` modes a charge slot cannot charge from the grid, so Predbat puts the switch back to `Backup/Reserve` if it finds it there (for example after a period controlled by SolisCloud).
    During a freeze or hold Predbat switches to `Backup/Reserve - No Grid Charging`, so the inverter does not import from the grid to reach the raised reserve, and back to `Backup/Reserve` afterwards.
    For **freeze exporting** it switches to `Feed-in priority - No Grid Charging`, so solar goes to the house and then the grid rather than into the battery, while the battery still covers the house load down to the inverter's own minimum SoC.
-   If **energy_control_switch** is missing from your `apps.yaml`, Predbat warns during charge slots and you will need to keep the switch on `Backup/Reserve` yourself.
+   If **energy_control_switch** is missing from your `apps.yaml`, Predbat cannot change the switch, and no single setting covers both charge slots and holds: charge slots need `Backup/Reserve`, while freeze charging and holds need `Backup/Reserve - No Grid Charging`. On `Backup/Reserve`, which allows grid charging, the inverter imports from the grid to reach a reserve Predbat raises for a hold; on a `No Grid Charging` mode a charge slot cannot charge from the grid; and on a mode without the Battery Reserve the battery keeps discharging. Either move the switch by hand between the two settings, or add **energy_control_switch** so Predbat does it. Predbat warns about this during charge slots and during freeze charging and holds, each warning at most once an hour (as Info in between).
    If you use the pre-FB00 setup (`inverter_type: "GS"`) on this firmware, charging can appear to work but exports will not, and Predbat will repeatedly report control interference on the Energy Storage Control Switch.
 
 6. Note: Predbat will read the minimum SoC level set on the inverter via **number.solis_inverter_battery_minimum_soc** configured in `apps.yaml`.
@@ -2790,6 +2811,13 @@ Check the dumped `soc`, `battery_power`, `grid_power`, `load_power` and `pv_powe
 ### Sunsynk Cloud automatic configuration
 
 Set `sunsynk_automatic: true` to have Predbat discover every inverter on your Sunsynk Connect account and wire up all the sensor and schedule control entities automatically - no manual `apps.yaml` sensor configuration is required.
+
+On a site with a grid CT (or limiter) fitted, the published `export_today` is worked out by Predbat from the CT reading (`limiterTotalPower`) at each poll, not taken from the inverter's own export counter (`etodayTo`): the inverter counts at its grid port, so it also counts any house load wired on the grid side of the inverter as export. A site with no CT keeps the inverter's counter. Bear in mind:
+
+- `import_today` still comes from the inverter's import counter (`etodayFrom`).
+- The total is an estimate built from readings taken at the poll interval, so an export shorter than one poll can be missed.
+- It starts from zero, so on the day you upgrade the published export total drops part-way through the day: only exports after the upgrade are counted that day.
+- If the CT reading stops arriving, the total stops increasing and a warning is logged; it does not fall back to the inverter's counter.
 
 ### Sunsynk Cloud inverter control
 
@@ -2875,6 +2903,11 @@ action:
 mode: single
 ```
 
+- This automation switches grid charge from `binary_sensor.predbat_charging`, which stays on for the whole charge slot, including `Hold charging` and `Freeze charging` (see the [Kostal Plenticore](#kostal-plenticore) section).
+  Grid charge therefore stays enabled through a planned hold.
+  That is expected to be harmless here, because the template binds `charge_limit` to `number.sunsynk_set_soc_timezone1`, so the inverter stops grid charging at the target SoC Predbat wrote for the slot.
+  This has not been confirmed on Sunsynk hardware.
+  If your battery keeps charging past the planned level during a hold, switch grid charge from whether the `run_state` attribute of `predbat.status` starts with `Charging` instead (Predbat v9.4.3 or later), as the Kostal automation does.
 - Optional: create the following automation to prevent export when the current export price is negative.
     - On negative price, it sets Sunsynk to `Zero export to CT` and turns off `switch.sunsynk_solar_sell`
     - On positive price, it only turns `switch.sunsynk_solar_sell` back on (it does not restore work mode)
@@ -3010,6 +3043,12 @@ This setup drives the Powerwall through the [Teslemetry](https://www.home-assist
 
 Charging dispatches the battery at minus the charge rate Predbat chose, exporting dispatches it at the discharge rate, and charge or export freeze dispatches 0 W to hold it. Predbat writes a new rate after it sends the dispatch, so the first dispatch of a charge or export window can run at the previous rate (after idle, the maximum) for one cycle. Each dispatch lasts 10 minutes and is re-sent every Predbat cycle, so the Powerwall returns to its normal operation on its own if Predbat stops. Predbat never changes the operation mode, export rule, grid charging or backup reserve with this template.
 
+### How Predbat reads a Powerwall's battery level
+
+Tesla's cloud only updates the battery percentage about every 5 minutes, although the battery power updates every time Predbat polls (every 2 minutes). During a fast export that can leave the reading several percent behind the real battery, so an export would run past its target before Predbat saw it arrive.
+
+So Predbat estimates the level in between. When the percentage changes, Predbat takes it as up to date, then works the level down from it using the battery power it measures, every minute, allowing for your battery discharge and inverter losses (`battery_loss_discharge`, `inverter_loss`). The estimate only ever moves down from the last reading: while charging, Predbat uses the reading as it is, so a hold can never ask the Powerwall for a reserve above its real level (which it would fill from the grid). The `sensor.predbat_teslemetry_soc` sensor shows the estimate, with the reading Tesla last reported in its `raw_percent` attribute and that reading's age in `raw_age_seconds`.
+
 ### How Predbat holds a Powerwall
 
 This applies to both the Teslemetry component and the manual configuration below (`inverter_type: TESLA`).
@@ -3017,6 +3056,10 @@ This applies to both the Teslemetry component and the manual configuration below
 A Powerwall has no way to pause its discharge, so when the plan holds the battery (Freeze charging, Hold charging, Hold for car, Hold for iBoost) Predbat sets the backup reserve to the battery's current charge level, **rounded down** to a whole percent. On most other inverters the reserve is set 1% above the charge level, but a Powerwall charges from the grid to reach a backup reserve above its charge level - even with grid charging turned off - so that would turn every hold into a grid import at whatever the current rate is.
 
 The trade-off is that the battery may drift down by just under 1% before the reserve stops it. If the reserve minimum (`set_reserve_min` / `battery_min_soc`) is above the current charge level, the reserve is still set to that minimum and the Powerwall will charge up to it.
+
+A Powerwall can't hold flat anywhere from 81% to 96%. It honours a reserve of 0-80% or exactly 100%, so a hold in that band runs as a cycle: the battery covers the house, then the grid tops it back up (see the Teslemetry component above). Each top-up loses energy on the way into and out of the battery. When it plans, Predbat counts that loss against a hold in the band, at the import rate during the hold, so it only plans such a hold when the hold is worth more than the loss. Often it will hold at 80% or below, or charge to 97% or above, instead. The predicted cost shown in the plan does not include this loss.
+
+Predbat also never plans an export window shorter than 10 minutes on a Powerwall. The Powerwall takes a couple of minutes to start exporting, so most of a 5 minute export would be lost.
 
 ### Manual configuration via Home Assistant integrations
 
@@ -3859,8 +3902,8 @@ Charging is not stopped at a target SoC; Predbat's next calculation changes the 
 - Create a GitHub ticket for support and add what you know to the ticket
 - Then find out how to control your inverter inside Home Assistant, ideally share any automation you have to control the inverter
 - You can create a new inverter type in `apps.yaml` and change the options as to which controls it has
-- You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat will assume you have a GivEnergy inverter
-  and will apply inverter limits for that inverter (e.g. max charge/discharge of 2600W)
+- You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
+  inverter_type has no default unless a component configures the inverter automatically
 - Configure Predbat with the appropriate Home Assistant services to start charges and discharges, etc.
 - If your inverter doesn't expose a sensor for its power limits, set them as **literal watt values** in `apps.yaml` (e.g. `inverter_limit: 5000` not `inverter_limit: 5`). Predbat's unit auto-conversion only fires for sensor references — literal values are taken as watts regardless. See [Inverter control configurations](apps-yaml.md#inverter-control-configurations) for the full list of affected keys.
 
@@ -4013,13 +4056,15 @@ The default options passed in are:
 
 - device_id - as defined in `apps.yaml` by **device_id**
 - target_soc - The SoC to charge to
-- power - The charge power to use
+- power - The charge power Predbat has set for this cycle, in watts, including a low power charge: read back from **charge_rate_percent** or a **charge_rate** entity. With `output_charge_control: "power"` and neither set (a plain number in **charge_rate** does not count), it is the rate Predbat last set, provided **charge_start_service** or **charge_freeze_service** sends `{power}` (the maximum, after any inverter limit, until Predbat sets one after a restart)
 - charge_start_time - Start time for the charge
 - charge_end_time - End time for the charge
 
 #### charge_freeze_service
 
 If defined will be called for freeze charge, otherwise, charge_start_service is used for freeze charge also.
+
+Predbat also calls it to hold the battery once a charge reaches its target SoC, except at a 100% target. There it keeps calling charge_start_service and leaves the battery to stop accepting charge when full, because the SoC Predbat reads is rounded and would show 100% while the battery is still topping up.
 
 Note that **switch.predbat_set_charge_freeze** must be turned on for Predbat to plan Freeze Charge activity, and as this is an expert mode option, Predbat's [Expert Mode](customisation.md#expert-mode) must be turned on first.
 
@@ -4037,7 +4082,7 @@ The default options passed in are:
 
 - device_id - as defined in `apps.yaml` by **device_id**
 - target_soc - The SoC to discharge to
-- power - The discharge power to use
+- power - The discharge power Predbat has set for this cycle, in watts: read back from **discharge_rate_percent** or a **discharge_rate** entity. With `output_charge_control: "power"` and neither set (a plain number in **discharge_rate** does not count), it is the rate Predbat last set, provided **discharge_start_service** or **discharge_freeze_service** sends `{power}` (the maximum, after any inverter limit, until Predbat sets one after a restart)
 
 #### discharge_freeze_service
 
@@ -4204,5 +4249,9 @@ Sets the number of seconds between polls of inverter settings.
 
 Optional, defaults to 0. Set it when the inverter stores its charge and discharge rates in steps of this percentage of nominal battery capacity (the built-in GivEnergy `GE` type uses 1).
 Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle. A read-back above the rate written still has to be within 5% of the rate ceiling, so this suits an inverter that rounds its rates down.
+
+### min_export_minutes
+
+Optional, defaults to 5. The shortest export window, in minutes, that the inverter can act on. Predbat never plans an export window shorter than this, and with several inverters the largest value applies. The built-in Tesla Powerwall `TESLA` type uses 10, because a Powerwall takes a couple of minutes to start exporting (#6434).
 
 <!-- markdownlint-enable MD046 -->

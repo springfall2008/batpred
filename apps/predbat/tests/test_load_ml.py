@@ -16,7 +16,7 @@ import tempfile
 import os
 from dateutil import parser
 
-from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, relu_derivative, huber_loss
+from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, huber_loss
 
 
 def test_load_ml(my_predbat=None):
@@ -34,7 +34,7 @@ def test_load_ml(my_predbat=None):
 
     # Registry of all sub-tests
     sub_tests = [
-        ("relu_functions", _test_relu_functions, "ReLU activation and derivative"),
+        ("relu_functions", _test_relu_functions, "ReLU activation"),
         ("huber_loss_functions", _test_huber_loss_functions, "Huber loss computation"),
         ("forward_pass", _test_forward_pass, "Forward pass computation"),
         ("backward_pass", _test_backward_pass, "Backward pass gradient computation"),
@@ -67,6 +67,7 @@ def test_load_ml(my_predbat=None):
         ("component_publish_entity", _test_component_publish_entity, "LoadMLComponent _publish_entity method"),
         ("component_stale_midnight_baseline", _test_component_stale_midnight_baseline, "LoadMLComponent baseline handling when publishing crosses midnight"),
         ("car_subtraction_direct", _test_car_subtraction_direct, "Direct car_subtraction method with interpolation and smoothing"),
+        ("component_startup_fetch_days", _test_component_startup_fetch_days, "LoadMLComponent first fetch after loading saved history only covers the days since the save"),
         ("component_run_data_merge", _test_component_run_data_merge, "LoadMLComponent run() data fetch, save and merge across two runs"),
         ("component_retrain_interval", _test_component_retrain_interval, "YAML retraining interval, boundaries, startup and prediction cadence"),
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
@@ -103,17 +104,12 @@ def test_load_ml(my_predbat=None):
 
 
 def _test_relu_functions():
-    """Test ReLU activation and derivative"""
+    """Test ReLU activation"""
     # Test ReLU
     x = np.array([-2, -1, 0, 1, 2])
     expected = np.array([0, 0, 0, 1, 2])
     result = relu(x)
     assert np.allclose(result, expected), f"ReLU output mismatch: {result} vs {expected}"
-
-    # Test ReLU derivative
-    expected_deriv = np.array([0, 0, 0, 1, 1])
-    result_deriv = relu_derivative(x)
-    assert np.allclose(result_deriv, expected_deriv), f"ReLU derivative mismatch: {result_deriv} vs {expected_deriv}"
 
 
 def _test_huber_loss_functions():
@@ -1217,7 +1213,8 @@ def _test_component_retrain_interval():
 
 def _test_component_run_data_merge():
     """Test LoadMLComponent.run() - mocks _fetch_load_data and verifies:
-    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save).
+    1. Run 1 (first=True): data is fetched and stored, but training is deferred (no save) and
+       the run still records a success so the component is not reported as failed.
     2. Run 2 (first=False, last_train_time=None): initial training fires because the model
        has never been trained; old keys are shifted before new data is merged.
     3. Run 3 (first=False, model just trained): only a fetch+predict cycle runs (no retrain),
@@ -1331,8 +1328,12 @@ def _test_component_run_data_merge():
         assert component.initial_training_done is False, "initial_training_done should still be False after first run"
         assert save_call_count[0] == 0, f"save_database_history should NOT be called on first run (deferred), called {save_call_count[0]} times"
         assert training_call_count[0] == 0, f"Training should NOT run on first run, ran {training_call_count[0]} times"
+        # Deferring initial training is a healthy state, not a failure: without a success timestamp
+        # components.is_alive() reads the component as dead and the next plan run reports
+        # "component errors: ML Load Forecaster" until training starts a minute later.
+        assert component.last_updated_time() is not None, "Deferred initial training must still record a success so the component reads as alive"
 
-        print("    PASS: Run 1: data populated, training deferred, no save")
+        print("    PASS: Run 1: data populated, training deferred, no save, success recorded")
 
         # ── Advance time by ELAPSED_MINUTES ─────────────────────────────────────
         mock_base.now_utc = mock_base.now_utc + timedelta(minutes=ELAPSED_MINUTES)
@@ -3087,6 +3088,135 @@ def _test_component_publish_entity():
     print("    PASS: numpy predictions published as plain floats")
 
     print("  All _publish_entity tests passed!")
+
+
+def _test_component_startup_fetch_days():
+    """Test that the first fetch after loading the saved history only asks HA for the days since the save.
+
+    The saved history is merged under the fresh fetch, so re-fetching the whole max-days window at
+    every start repeats the sensor history request the saved file already holds. A saved history
+    shorter than the window must still be topped up with a full fetch.
+    """
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from load_ml_component import LoadMLComponent, PREDICTION_INTERVAL_SECONDS
+
+    def run_async(coro):
+        """Run a coroutine on the current or a fresh event loop."""
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(coro)
+
+    class MockBase:
+        """Minimal PredBat stand-in that records the days asked of the load history."""
+
+        def __init__(self):
+            """Set up the mock at 2026-01-10 12:00."""
+            self.prefix = "predbat"
+            self.config_root = None
+            self.now_utc = datetime(2026, 1, 10, 12, 0, 0, tzinfo=timezone.utc)
+            self.midnight_utc = datetime(2026, 1, 10, 0, 0, 0, tzinfo=timezone.utc)
+            self.minutes_now = 720
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+            self.prediction_started = False
+            self.fetch_days = []
+
+        def log(self, msg):
+            """Record a log message."""
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            """Return canned config values for the keys the component reads."""
+            return {
+                "load_today": ["sensor.load_today"],
+                "load_power": None,
+                "car_charging_energy": None,
+                "load_scaling": 1.0,
+                "car_charging_energy_scale": 1.0,
+            }.get(key, default)
+
+        def car_rate_capped(self, car_n, rate):
+            """Pass-through: no car_charging_max_rate cap in this test."""
+            return rate
+
+        def get_state_wrapper(self, entity_id, default=None, attribute=None, refresh=False, required_unit=None, raw=False):
+            """No temperature sensor."""
+            return default
+
+        def fetch_pv_forecast(self):
+            """No PV forecast."""
+            return {}, {}, {}
+
+        def minute_data_import_export(self, days, now_utc, entity, scale=1.0, increment=False, smoothing=False, required_unit=None, pad=True, required=True):
+            """No rates or other sensors."""
+            return {}
+
+        def minute_data_load(self, now_utc, entity, days, **kwargs):
+            """Record the days asked for and return that many days of cumulative load."""
+            if entity == "load_today":
+                self.fetch_days.append(days)
+            return {minute: (days * 24 * 60 - minute) * 0.02 for minute in range(0, int(days * 24 * 60), 5)}, days
+
+    def fetched_days(saved_age_days, saved_hours_ago):
+        """Run the first cycle with a saved history and return the days fetched from the load sensor and the component."""
+        mock_base = MockBase()
+        component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+
+        async def fake_load_database_history():
+            """Stand in for the saved file: history of the given age, saved some hours ago."""
+            component.database_history_loaded = True
+            component.load_data = {minute: 0.1 for minute in range(0, int(saved_age_days * 24 * 60) + 1, 5)}
+            component.load_data_age_days = saved_age_days
+            component.last_data_fetch = mock_base.now_utc - timedelta(hours=saved_hours_ago)
+            component.data_ready = True
+
+        component.load_database_history = fake_load_database_history
+        run_async(component.run(0, True))
+        return mock_base.fetch_days, component
+
+    # Saved 6 hours ago with the full window: only today and the overlap day are fetched
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=6)
+    assert days == [2], f"Expected a 2 day fetch on top of a full saved history, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # The short fetch is one-shot: the next refresh asks for the full window again
+    component.initial_training_done = True
+    component.last_train_time = component.base.now_utc
+    component.base.now_utc = component.base.now_utc + timedelta(seconds=PREDICTION_INTERVAL_SECONDS)
+    run_async(component.run(PREDICTION_INTERVAL_SECONDS, False))
+    assert component.base.fetch_days == [2, 28], f"Expected the refresh after the first fetch to cover 28 days, got {component.base.fetch_days}"
+
+    # Saved 3 days ago: the gap plus the overlap day
+    days, component = fetched_days(saved_age_days=28, saved_hours_ago=72)
+    assert days == [5], f"Expected a 5 day fetch for a history saved 3 days ago, got {days}"
+    assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # Saved ahead of the clock (it went backwards across the restart): treated as just saved, never a negative or short window
+    for hours_ahead in (1, 72):
+        days, component = fetched_days(saved_age_days=28, saved_hours_ago=-hours_ahead)
+        assert days == [2], f"Expected a 2 day fetch for a history saved {hours_ahead} hours in the future, got {days}"
+        assert component.load_data_age_days >= 28, f"The short fetch must keep the saved depth, got {component.load_data_age_days} days"
+
+    # Saved a long time ago: capped at the normal window
+    days, _ = fetched_days(saved_age_days=28, saved_hours_ago=24 * 60)
+    assert days == [28], f"Expected the fetch capped at 28 days, got {days}"
+
+    # Saved history shorter than the window must still be backfilled by a full fetch
+    days, _ = fetched_days(saved_age_days=5, saved_hours_ago=6)
+    assert days == [28], f"Expected a full 28 day fetch to backfill a short saved history, got {days}"
+
+    # No saved history: full fetch
+    mock_base = MockBase()
+    component = LoadMLComponent(mock_base, load_ml_enable=True, load_ml_max_days_history=28, load_ml_database_days=90)
+    run_async(component.run(0, True))
+    assert mock_base.fetch_days == [28], f"Expected a full 28 day fetch with no saved history, got {mock_base.fetch_days}"
+
+    print("    PASS: First fetch after loading saved history covers only the missing days")
 
 
 def _test_component_stale_midnight_baseline():

@@ -12,6 +12,7 @@
 from axle import AxleAPI
 from unittest.mock import patch
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from const import TIME_FORMAT
 from config import CONFIG_ITEMS
 from tests.test_infra import create_aiohttp_mock_response, create_aiohttp_mock_session, run_async
@@ -96,6 +97,10 @@ class MockAxleAPI(AxleAPI):
 
         return default
 
+    def set_arg(self, arg, value):
+        """Mock set_arg - records the value in config_args (the real one routes through self.base)"""
+        self.config_args[arg] = value
+
     def update_success_timestamp(self):
         """Mock update_success_timestamp"""
         pass
@@ -103,6 +108,35 @@ class MockAxleAPI(AxleAPI):
     def last_updated_time(self):
         """Mock last_updated_time"""
         return datetime.now(timezone.utc)
+
+
+class FakeStorage:
+    """In-memory stand-in for the storage component's load/save API, with optional failure injection."""
+
+    def __init__(self, data=None, load_error=None, save_error=None):
+        """Seed the stored blobs and optionally make load/save raise."""
+        self.data = dict(data) if data else {}
+        self.load_error = load_error
+        self.save_error = save_error
+
+    async def load(self, module, filename):
+        """Return the stored blob for (module, filename), or None; raises load_error when set."""
+        if self.load_error is not None:
+            raise self.load_error
+        return self.data.get((module, filename))
+
+    async def save(self, module, filename, data, format="yaml", expiry=None):
+        """Store a blob for (module, filename); raises save_error when set."""
+        if self.save_error is not None:
+            raise self.save_error
+        self.data[(module, filename)] = data
+        return True
+
+
+def _attach_storage(axle, storage):
+    """ComponentBase.storage is a read-only property routing through base.components;
+    give the mock a minimal base so getattr(api, "storage") finds the fake storage."""
+    axle.base = SimpleNamespace(components=SimpleNamespace(get_component=lambda name: storage))
 
 
 def test_axle(my_predbat=None):
@@ -148,6 +182,8 @@ def test_axle(my_predbat=None):
         ("load_slot_import", _test_axle_load_slot_import, "Load slot import integration"),
         ("byok_export_boosts_import", _test_axle_byok_export_event_boosts_import_rate, "BYOK export event boosts import rate"),
         ("active_function", _test_axle_active_function, "Active status checking"),
+        ("active_from_event_window", _test_axle_active_from_event_window, "Active status follows the event window, not the stale state"),
+        ("read_only_at_event_start", _test_axle_read_only_at_event_start, "Read-only on the plan cycle at the event start and off at the end"),
         ("managed_init", _test_axle_managed_initialization, "Managed mode initialisation"),
         ("managed_price_curve", _test_axle_managed_price_curve_processing, "Managed mode price curve processing"),
         ("managed_dedup", _test_axle_managed_event_dedup, "Managed mode event deduplication"),
@@ -163,6 +199,22 @@ def test_axle(my_predbat=None):
         ("discovery_forces_read_only_effect", _test_axle_discovery_forces_read_only_effect, "forces_read_only only with axle_control"),
         ("discovery_round_trip", _test_axle_discovery_round_trip, "Programme round-trips through the Coordinator"),
         ("discovery_run_files_report", _test_axle_discovery_run_files_report, "run() files the report every cycle"),
+        ("history_sensor_strings", _test_axle_history_sensor_strings, "Sensor fallback history with string timestamps, event_current and updated_at"),
+        ("history_storage_fallback", _test_axle_history_storage_fallback, "Storage fallback history load, including a raising storage"),
+        ("save_event_history", _test_axle_save_event_history, "save_event_history persists to storage and warns on failure"),
+        ("history_cleanup_invalid", _test_axle_history_cleanup_invalid_timestamps, "History cleanup skips events with unparseable timestamps"),
+        ("add_event_validation", _test_axle_add_event_validation, "add_event_to_history rejects missing and unparseable timestamps"),
+        ("server_error_retry", _test_axle_server_error_retry, "5xx responses retry with backoff then give up"),
+        ("partner_token_exception", _test_axle_partner_token_exception, "Partner token auth exception is warned, not raised"),
+        ("byok_no_api_key", _test_axle_byok_fetch_without_api_key, "BYOK fetch without an API key fails gracefully"),
+        ("byok_garbage_timestamps", _test_axle_byok_garbage_timestamps, "BYOK fetch with unparseable event timestamps"),
+        ("managed_no_site_id", _test_axle_managed_no_site_id, "Managed fetch without a site id warns and skips"),
+        ("managed_token_failure", _test_axle_managed_token_failure, "Managed fetch records a failure when partner auth fails"),
+        ("price_curve_bad_slots", _test_axle_price_curve_bad_slots, "Price curve slots with missing or unparseable timestamps are skipped"),
+        ("publish_unparseable_event", _test_axle_publish_unparseable_event, "Publish warns when the event window cannot be parsed"),
+        ("automatic_config", _test_axle_automatic_config, "Automatic configuration binds the axle_session entity"),
+        ("run_garbage_updated_at", _test_axle_run_garbage_updated_at, "run() treats an unparseable updated_at as stale"),
+        ("load_slot_bad_times", _test_axle_load_slot_defaults_and_bad_times, "load_axle_slot defaults rate_replicate and skips undecodable sessions"),
     ]
 
     # Run all sub-tests
@@ -1398,6 +1450,110 @@ def _test_axle_active_function(my_predbat=None):
     return False
 
 
+def _test_axle_active_from_event_window(my_predbat=None):
+    """fetch_axle_active follows the event window at the caller's clock, not the last published on/off state (GH#6522)"""
+    from axle import fetch_axle_active
+
+    failed = False
+    start = datetime(2026, 12, 4, 15, 30, 0, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    axle = MockAxleAPI()
+    axle.config_args["axle_session"] = "binary_sensor.predbat_axle_event"
+    axle.current_event = {"start_time": start.strftime(TIME_FORMAT), "end_time": end.strftime(TIME_FORMAT), "import_export": "export", "pence_per_kwh": 100}
+
+    # The Axle loop last published a minute before the start, so the sensor still reads "off"
+    axle._now_utc = start - timedelta(minutes=1)
+    axle.publish_axle_event()
+    if axle.dashboard_items["binary_sensor.predbat_axle_event"]["state"] != "off":
+        print("ERROR: setup expected the sensor to be published 'off' before the event")
+        failed = True
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be False before the event starts")
+        failed = True
+
+    # The plan cycle at the start reads that stale "off" state but the window says the event is running
+    axle._now_utc = start
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be True at the event start even though the published state is still 'off'")
+        failed = True
+
+    # The Axle loop last published a minute before the end, so the sensor still reads "on"
+    axle._now_utc = end - timedelta(minutes=1)
+    axle.publish_axle_event()
+    if axle.dashboard_items["binary_sensor.predbat_axle_event"]["state"] != "on":
+        print("ERROR: setup expected the sensor to be published 'on' during the event")
+        failed = True
+    axle._now_utc = end
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should be False at the event end even though the published state is still 'on'")
+        failed = True
+
+    # A sensor without the event_current attribute falls back to its on/off state
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "on", "attributes": {}}
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the 'on' state when the sensor has no event_current")
+        failed = True
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "off", "attributes": {}}
+    if fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the 'off' state when the sensor has no event_current")
+        failed = True
+
+    # Unreadable event times also fall back to the state
+    axle._state_store["binary_sensor.predbat_axle_event"] = {"state": "on", "attributes": {"event_current": [{"start_time": "not a time", "end_time": "nor this"}]}}
+    if not fetch_axle_active(axle):
+        print("ERROR: fetch_axle_active should fall back to the state when the event times cannot be parsed")
+        failed = True
+
+    return failed
+
+
+def _test_axle_read_only_at_event_start(my_predbat=None):
+    """fetch_config_options() goes read-only on the plan cycle at the event start, and leaves it on the cycle at the end (GH#6522)"""
+    if my_predbat is None:
+        print("Skipped: needs a PredBat instance")
+        return False
+
+    failed = False
+    entity_id = "binary_sensor.predbat_axle_event"
+    saved_args = dict(my_predbat.args)
+    saved_now_utc = my_predbat.now_utc
+    saved_item = my_predbat.ha_interface.dummy_items.get(entity_id)
+    try:
+        my_predbat.args["axle_control"] = True
+        my_predbat.args["axle_session"] = entity_id
+        my_predbat.load_user_config()
+
+        start = my_predbat.now_utc
+        end = start + timedelta(hours=1)
+        event = {"start_time": start.strftime(TIME_FORMAT), "end_time": end.strftime(TIME_FORMAT), "import_export": "export", "pence_per_kwh": 100}
+
+        # Start of the event: the Axle loop has not yet republished, so the state is still "off"
+        my_predbat.ha_interface.set_state(entity_id, "off", attributes={"event_current": [event], "event_history": []})
+        my_predbat.fetch_config_options()
+        if not (my_predbat.set_read_only and my_predbat.set_read_only_axle):
+            print("ERROR: the plan cycle at the event start should be read-only, got set_read_only {} set_read_only_axle {}".format(my_predbat.set_read_only, my_predbat.set_read_only_axle))
+            failed = True
+
+        # End of the event: the state is still "on" but the window has closed
+        my_predbat.now_utc = end
+        my_predbat.ha_interface.set_state(entity_id, "on", attributes={"event_current": [event], "event_history": [event]})
+        my_predbat.fetch_config_options()
+        if my_predbat.set_read_only or my_predbat.set_read_only_axle:
+            print("ERROR: the plan cycle at the event end should not be read-only, got set_read_only {} set_read_only_axle {}".format(my_predbat.set_read_only, my_predbat.set_read_only_axle))
+            failed = True
+    finally:
+        my_predbat.args.clear()
+        my_predbat.args.update(saved_args)
+        my_predbat.now_utc = saved_now_utc
+        if saved_item is None:
+            my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+        else:
+            my_predbat.ha_interface.dummy_items[entity_id] = saved_item
+        my_predbat.fetch_config_options()
+
+    return failed
+
+
 def _test_axle_managed_initialization(my_predbat=None):
     """Test managed mode initialisation with valid and missing params"""
     print("Test: Managed mode initialisation")
@@ -1902,3 +2058,419 @@ def _test_axle_discovery_run_files_report(my_predbat=None):
     assert run_async(api.run(60, False)) is True
     assert len(filed) == 1 and filed[0]["programmes"][0]["kind"] == "vpp", filed
     return 0
+
+
+def _test_axle_history_sensor_strings(my_predbat=None):
+    """Sensor-fallback history load: string end_times parse via fromisoformat, unparseable
+    ones are skipped, future ones are held back, and the event_current / updated_at
+    attributes are picked up alongside the history."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    now = datetime(2025, 12, 20, 17, 0, 0, tzinfo=timezone.utc)
+    axle._now_utc = now
+
+    past_event = {"start_time": "2025-12-19T14:00:00+0000", "end_time": "2025-12-19T16:00:00+0000", "import_export": "import"}
+    garbage_event = {"start_time": "2025-12-19T14:00:00+0000", "end_time": "not-a-date", "import_export": "import"}
+    future_event = {"start_time": "2025-12-21T14:00:00+0000", "end_time": "2025-12-21T16:00:00+0000", "import_export": "export"}
+    current = [{"start_time": "2025-12-20T16:00:00+0000", "end_time": "2025-12-20T18:00:00+0000", "import_export": "export"}]
+
+    sensor_id = "binary_sensor.predbat_axle_event"
+    axle._state_store[sensor_id] = {
+        "state": "off",
+        "attributes": {
+            "event_history": [past_event, garbage_event, future_event],
+            "event_current": current,
+            "updated_at": "2025-12-20T16:30:00+0000",
+        },
+    }
+
+    run_async(axle.load_event_history())
+
+    assert len(axle.event_history) == 1, f"Only the parseable past event should load, got {axle.event_history}"
+    assert axle.event_history[0] is past_event
+    assert axle.current_event is current[0], "The event_current attribute should become the current event"
+    assert axle.updated_at == "2025-12-20T16:30:00+0000", "updated_at attribute should be restored"
+    assert axle.history_loaded is True
+    assert any("Loaded 1 past events from sensor history" in msg for msg in axle.log_messages), axle.log_messages
+
+    print("  ✓ Sensor-fallback history load handles string timestamps, garbage, future events, event_current and updated_at")
+    return False
+
+
+def _test_axle_history_storage_fallback(my_predbat=None):
+    """Storage fallback: with no sensor state at all, history comes from the storage
+    component; a storage that raises on load is warned about, not fatal."""
+    stored = {
+        ("axle", "event_history"): {
+            "event_history": [{"start_time": "2025-12-19T14:00:00+0000", "end_time": "2025-12-19T16:00:00+0000", "import_export": "import"}],
+            "current_event": {"start_time": "2025-12-20T16:00:00+0000", "end_time": "2025-12-20T18:00:00+0000", "import_export": "export"},
+            "updated_at": "2025-12-20T16:30:00+0000",
+        }
+    }
+
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    _attach_storage(axle, FakeStorage(data=dict(stored)))
+
+    run_async(axle.load_event_history())
+
+    assert len(axle.event_history) == 1, f"History should load from storage, got {axle.event_history}"
+    assert axle.current_event["import_export"] == "export"
+    assert axle.updated_at == "2025-12-20T16:30:00+0000"
+    assert axle.history_loaded is True
+    assert any("Loaded 1 past events from storage" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ History loads from storage when no sensor state exists")
+
+    # A storage that raises on load logs the documented warning; loading is still marked done.
+    axle2 = MockAxleAPI()
+    axle2.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    _attach_storage(axle2, FakeStorage(load_error=RuntimeError("disk on fire")))
+
+    run_async(axle2.load_event_history())
+
+    assert axle2.event_history == [], "A failing storage must not invent history"
+    assert axle2.history_loaded is True
+    assert any("Failed to load event history from storage" in msg for msg in axle2.log_messages), axle2.log_messages
+    print("  ✓ A raising storage is warned about, not fatal")
+
+    return False
+
+
+def _test_axle_save_event_history(my_predbat=None):
+    """save_event_history persists history, current event and updated_at to storage,
+    and warns (rather than raising) when the save fails."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    storage = FakeStorage()
+    _attach_storage(axle, storage)
+
+    axle.event_history = [{"start_time": "2025-12-19T14:00:00+0000", "end_time": "2025-12-19T16:00:00+0000", "import_export": "import"}]
+    axle.current_event = {"start_time": "2025-12-20T16:00:00+0000", "end_time": "2025-12-20T18:00:00+0000", "import_export": "export"}
+    axle.updated_at = "2025-12-20T16:30:00+0000"
+
+    run_async(axle.save_event_history())
+
+    assert storage.data[("axle", "event_history")] == {
+        "event_history": axle.event_history,
+        "current_event": axle.current_event,
+        "updated_at": axle.updated_at,
+    }, storage.data
+    print("  ✓ save_event_history persists to storage")
+
+    # A failing save is warned about, not raised.
+    axle2 = MockAxleAPI()
+    axle2.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    _attach_storage(axle2, FakeStorage(save_error=RuntimeError("disk full")))
+    axle2.event_history = [{"start_time": "s", "end_time": "e"}]
+
+    run_async(axle2.save_event_history())
+
+    assert any("Failed to save event history" in msg for msg in axle2.log_messages), axle2.log_messages
+    print("  ✓ A failing save is warned about, not fatal")
+
+    return False
+
+
+def _test_axle_history_cleanup_invalid_timestamps(my_predbat=None):
+    """cleanup_event_history skips events whose end_time cannot be parsed and keeps
+    the ones inside the retention window."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    now = datetime(2025, 12, 20, 17, 0, 0, tzinfo=timezone.utc)
+    axle._now_utc = now
+
+    axle.event_history = [
+        {"start_time": "garbage", "end_time": "garbage", "import_export": "import"},
+        {"start_time": "2025-12-19T14:00:00+0000", "end_time": "2025-12-19T16:00:00+0000", "import_export": "export"},
+        {"start_time": "2025-12-19T14:00:00+0000", "end_time": None, "import_export": "import"},
+    ]
+
+    axle.cleanup_event_history()
+
+    assert len(axle.event_history) == 1, f"Only the parseable recent event should survive, got {axle.event_history}"
+    assert axle.event_history[0]["import_export"] == "export"
+    print("  ✓ Cleanup skips events with unparseable timestamps")
+    return False
+
+
+def _test_axle_add_event_validation(my_predbat=None):
+    """add_event_to_history rejects events with missing timestamps and warns on
+    unparseable ones, leaving history untouched."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+
+    axle.add_event_to_history({"start_time": None, "end_time": None, "import_export": "import", "pence_per_kwh": 100})
+    axle.add_event_to_history({})
+    assert axle.event_history == [], f"Events without timestamps should be rejected, got {axle.event_history}"
+    print("  ✓ Events without timestamps are rejected")
+
+    axle.add_event_to_history({"start_time": "garbage", "end_time": "2025-12-19T16:00:00+0000", "import_export": "import", "pence_per_kwh": 100})
+    assert axle.event_history == [], f"Events with unparseable start_time should be rejected, got {axle.event_history}"
+    assert any("Unable to parse start_time" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ Events with unparseable start_time are rejected with a warning")
+
+    return False
+
+
+def _test_axle_server_error_retry(my_predbat=None):
+    """A 5xx response retries with exponential backoff and gives up after max_retries,
+    recording the failure once."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+
+    call_count = [0]
+
+    def get_session(*args, **kwargs):
+        call_count[0] += 1
+        return create_aiohttp_mock_session(mock_response=create_aiohttp_mock_response(status=503))
+
+    with patch("aiohttp.ClientSession", side_effect=get_session):
+        with patch("asyncio.sleep") as mock_sleep:
+            run_async(axle.fetch_axle_event())
+
+            assert call_count[0] == 3, f"Should retry 3 times on 5xx, got {call_count[0]}"
+            assert mock_sleep.call_count == 2, "Should sleep between retries"
+            sleep_calls = [call[0][0] for call in mock_sleep.call_args_list]
+            assert sleep_calls == [1, 2], f"Expected [1, 2] second backoff sleeps, got {sleep_calls}"
+
+    assert axle.failures_total == 1, "Failure should be recorded once after exhausting retries"
+    assert any("Server error 503, retrying" in msg for msg in axle.log_messages), axle.log_messages
+    assert any("Server error 503 after 3 attempts" in msg for msg in axle.log_messages), axle.log_messages
+    assert any("No event data in response" in msg for msg in axle.log_messages), axle.log_messages
+
+    print("  ✓ 5xx responses retry with backoff then give up")
+    return False
+
+
+def _test_axle_partner_token_exception(my_predbat=None):
+    """An exception while opening the auth session is warned about and yields no token."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key=None, pence_per_kwh=100, automatic=False, managed_mode=True, site_id="site_123", partner_username="user@test.com", partner_password="secret")
+
+    with patch("aiohttp.ClientSession", side_effect=Exception("session factory down")):
+        token = run_async(axle._get_partner_token())
+
+    assert token is None, "An auth exception should yield no token"
+    assert any("Partner auth exception" in msg for msg in axle.log_messages), axle.log_messages
+
+    print("  ✓ Partner token auth exception is warned, not raised")
+    return False
+
+
+def _test_axle_byok_fetch_without_api_key(my_predbat=None):
+    """BYOK fetch without an API key logs the configuration error and records one failure."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key=None, pence_per_kwh=100, automatic=False)
+
+    run_async(axle.fetch_axle_event())
+
+    assert axle.failures_total == 1, "Failure should be recorded when the API key is missing"
+    assert any("Cannot fetch event" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ BYOK fetch without an API key fails gracefully")
+    return False
+
+
+def _test_axle_byok_garbage_timestamps(my_predbat=None):
+    """Unparseable start/end/updated_at in a 200 response are each warned about and
+    dropped; the event is treated as having no window."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+
+    json_data = {"start_time": "garbage", "end_time": "garbage", "import_export": "import", "updated_at": "garbage"}
+    mock_response = create_aiohttp_mock_response(status=200, json_data=json_data)
+    mock_session = create_aiohttp_mock_session(mock_response=mock_response)
+
+    with patch("aiohttp.ClientSession", return_value=mock_session):
+        run_async(axle.fetch_axle_event())
+
+    assert axle.current_event["start_time"] is None, "Unparseable start_time should be dropped"
+    assert axle.current_event["end_time"] is None, "Unparseable end_time should be dropped"
+    assert axle.updated_at is None, "Unparseable updated_at should be dropped"
+    for needle in ("Failed to parse start_time", "Failed to parse end_time", "Failed to parse updated_at"):
+        assert any(needle in msg for msg in axle.log_messages), f"Missing warning for {needle}: {axle.log_messages}"
+    assert any("No scheduled event" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ Garbage event timestamps are warned about and dropped")
+    return False
+
+
+def _test_axle_managed_no_site_id(my_predbat=None):
+    """Managed fetch without a site id warns and makes no HTTP call at all."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key=None, pence_per_kwh=100, automatic=False, managed_mode=True, site_id="site_123", partner_username="user@test.com", partner_password="secret")
+    axle.site_id = None  # site id lost at runtime (e.g. a config edit between cycles)
+
+    session_calls = [0]
+
+    def get_session(*args, **kwargs):
+        session_calls[0] += 1
+        return create_aiohttp_mock_session(mock_response=create_aiohttp_mock_response(status=200, json_data={}))
+
+    with patch("aiohttp.ClientSession", side_effect=get_session):
+        run_async(axle.fetch_axle_event())
+
+    assert session_calls[0] == 0, "No HTTP call should be made without a site id"
+    assert any("Managed mode requires site_id" in msg for msg in axle.log_messages), axle.log_messages
+    assert axle.failures_total == 0, "A missing site id is a configuration warning, not a fetch failure"
+    print("  ✓ Managed fetch without a site id warns and skips")
+    return False
+
+
+def _test_axle_managed_token_failure(my_predbat=None):
+    """Managed fetch records a failure when partner auth fails, without reaching the price curve."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key=None, pence_per_kwh=100, automatic=False, managed_mode=True, site_id="site_123", partner_username="user@test.com", partner_password="secret")
+
+    fail_response = create_aiohttp_mock_response(status=401)
+    fail_session = create_aiohttp_mock_session(mock_response=fail_response)
+
+    with patch("aiohttp.ClientSession", return_value=fail_session):
+        run_async(axle.fetch_axle_event())
+
+    assert axle.failures_total == 1, "Failure should be recorded when no token can be obtained"
+    assert any("Could not obtain partner token" in msg for msg in axle.log_messages), axle.log_messages
+    assert any("Partner auth failed" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ Managed fetch records a failure when partner auth fails")
+    return False
+
+
+def _test_axle_price_curve_bad_slots(my_predbat=None):
+    """Price curve slots without a start timestamp or with an unparseable one are skipped
+    with a warning; the current-event scan tolerates unparseable history entries."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key=None, pence_per_kwh=100, automatic=False, managed_mode=True, site_id="site_123", partner_username="user@test.com", partner_password="secret")
+
+    axle.event_history = [
+        {"start_time": "garbage", "end_time": "garbage", "import_export": "export"},
+        {"import_export": "export"},  # missing start_time key entirely
+    ]
+
+    data = {
+        "half_hourly_traded_prices": [
+            {"price_gbp_per_mwh": 50.0},  # no start_timestamp
+            {"price_gbp_per_mwh": 60.0, "start_timestamp": "garbage"},  # unparseable
+            {"price_gbp_per_mwh": None, "start_timestamp": "2025-12-20T14:00:00+0000"},  # null price
+        ]
+    }
+
+    axle._process_price_curve(data)
+
+    assert axle.event_history == [
+        {"start_time": "garbage", "end_time": "garbage", "import_export": "export"},
+        {"import_export": "export"},
+    ], f"No sessions should be added for bad slots, got {axle.event_history}"
+    assert any("Failed to parse price curve timestamp" in msg for msg in axle.log_messages), axle.log_messages
+    assert any("Processed 0 price curve slots" in msg for msg in axle.log_messages), axle.log_messages
+    assert axle.current_event == {"start_time": None, "end_time": None, "import_export": None, "pence_per_kwh": None}, axle.current_event
+    assert axle.updated_at is not None, "updated_at should still be stamped"
+    print("  ✓ Bad price curve slots are skipped; the current-event scan tolerates garbage history")
+    return False
+
+
+def _test_axle_publish_unparseable_event(my_predbat=None):
+    """publish_axle_event warns and reports 'off' when the event window cannot be parsed;
+    axle_event_in_window returns None for a non-dict event."""
+    from axle import axle_event_in_window
+
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    axle.current_event = {"start_time": "garbage", "end_time": "garbage", "import_export": "import", "pence_per_kwh": 100}
+
+    axle.publish_axle_event()
+
+    assert any("Unable to parse event times" in msg for msg in axle.log_messages), axle.log_messages
+    published = axle.dashboard_items.get("binary_sensor.predbat_axle_event")
+    assert published is not None and published["state"] == "off", published
+    print("  ✓ Publish warns and reports off for an unparseable event window")
+
+    assert axle_event_in_window("not a dict", axle.now_utc) is None, "A non-dict event has no window"
+    assert axle_event_in_window(None, axle.now_utc) is None, "None has no window"
+    print("  ✓ axle_event_in_window returns None for non-dict events")
+    return False
+
+
+def _test_axle_automatic_config(my_predbat=None):
+    """With automatic on, run() binds the axle_session entity via automatic_config."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=True)
+
+    with patch("aiohttp.ClientSession", return_value=create_aiohttp_mock_session(mock_response=create_aiohttp_mock_response(status=401))):
+        run_async(axle.run(seconds=0, first=True))
+
+    assert axle.config_args.get("axle_session") == "binary_sensor.predbat_axle_event", axle.config_args
+    assert any("Automatic configuration of entities" in msg for msg in axle.log_messages), axle.log_messages
+    print("  ✓ Automatic configuration binds the axle_session entity")
+    return False
+
+
+def _test_axle_run_garbage_updated_at(my_predbat=None):
+    """An unparseable updated_at is treated as stale: run() fetches rather than skipping."""
+    axle = MockAxleAPI()
+    axle.initialize(api_key="test_key", pence_per_kwh=100, automatic=False)
+    axle.updated_at = "garbage"
+
+    fetch_called = []
+
+    async def mock_fetch():
+        fetch_called.append(True)
+
+    axle.fetch_axle_event = mock_fetch
+
+    run_async(axle.run(seconds=0, first=False))
+
+    assert len(fetch_called) == 1, f"A garbage updated_at should force a fetch, fetches: {len(fetch_called)}"
+    print("  ✓ run() treats an unparseable updated_at as stale")
+    return False
+
+
+def _test_axle_load_slot_defaults_and_bad_times(my_predbat=None):
+    """load_axle_slot defaults rate_replicate when omitted and skips sessions whose
+    start/end cannot be decoded, warning once for them."""
+    from axle import load_axle_slot
+
+    class SlotBase:
+        """Minimal base for load_axle_slot: minutes clock, rate dicts and a log."""
+
+        def __init__(self):
+            """Initialise the rate dicts and the minutes clock."""
+            self.midnight_utc = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+            self.now_utc = datetime(2024, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+            self.minutes_now = 10 * 60
+            self.forecast_minutes = 24 * 60
+            self.prefix = "predbat"
+            self.rate_export = {minute: 5.0 for minute in range(self.forecast_minutes)}
+            self.rate_import = {}
+            self.load_scaling_dynamic = {}
+            self.load_scaling_saving = 0.5
+            self.load_scaling_free = 0.0
+            self.log_messages = []
+
+        def log(self, message):
+            """Record log messages."""
+            self.log_messages.append(message)
+
+        def call_notify(self, message):
+            """Record notifications as log messages."""
+            self.log_messages.append("Alert: " + message)
+
+        def time_abs_str(self, minutes):
+            """Format a minute offset as HH:MM."""
+            return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+        def get_arg(self, name, indirect=True):
+            """No configuration for this base."""
+            return None
+
+    base = SlotBase()
+
+    axle_sessions = [
+        {"start_time": "garbage", "end_time": "garbage", "import_export": "export", "pence_per_kwh": 10.0},
+        {"start_time": "2024-01-01T14:00:00+00:00", "end_time": "2024-01-01T16:00:00+00:00", "import_export": "export", "pence_per_kwh": 100.0},
+    ]
+
+    # No rate_replicate passed: the function defaults it and still applies the valid session.
+    load_axle_slot(base, axle_sessions, base.rate_export, export=True)
+
+    assert base.rate_export[14 * 60] == 105.0, f"Valid export session should boost rate_export, got {base.rate_export[14 * 60]}"
+    assert any("Unable to decode Axle VPP session start/end time" in msg for msg in base.log_messages), base.log_messages
+    print("  ✓ load_axle_slot defaults rate_replicate and skips undecodable sessions")
+    return False
