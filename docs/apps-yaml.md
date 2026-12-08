@@ -2125,8 +2125,10 @@ Cloud (see [Automatic configuration](discovery-catalogue.md#automatic-configurat
   not joined by the second inverter's own counter, so there is no need to pad the list with `0`. An inverter added later is not
   counted in a total you named until you add it yourself. A total you leave out of `apps.yaml` is set for you: `load_today`,
   `import_today` and `export_today` from the first inverter only, because inverters on one site share the grid CT and each
-  would report the same figures, and `pv_today` from every inverter. If each inverter has its own CT (three phase, one
-  inverter per phase), list your load, import and export sensors yourself.
+  would report the same figures, and `pv_today` from every inverter. The first inverter is the first `givtcp_rest` endpoint
+  that reports the totals, so list the inverter on the grid CT first. If each inverter has its own CT (three phase, one
+  inverter per phase), list your load, import and export sensors yourself: Predbat's own `sensor.predbat_givtcp_N_load_today`
+  (and `_import_today`, `_export_today`) work for this, with N counting from 0 in `givtcp_rest` order.
 - A setting GivTCP does not configure for an inverter, such as `battery_min_soc`, `battery_size_power`, or a pause control your
   inverter does not have, keeps the value you set in `apps.yaml` for that inverter.
 - If you also use GivEnergy Cloud (`ge_cloud_automatic`) for the same inverter, Predbat configures it once, from GivTCP, and leaves
