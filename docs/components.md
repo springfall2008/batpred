@@ -2061,9 +2061,10 @@ For a read-only check from the command line, `python3 growatt.py --config apps.y
 
 #### What it does (gateway)
 
-Connects to a Predbat Gateway (also called the Predbat Hub), a device that reads and controls your inverter locally, through the MQTT broker (TLS) that the Gateway reports to. It publishes the inverters' battery, solar, grid and load readings as `predbat_gateway_*` entities, sends Predbat's charge and export plan back to the Gateway, and can show prices, costs and the plan on the Gateway's display.
+Connects to a Predbat Gateway (called the Hub in some pages; its entities are named `predbat_gateway_*`), a device that reads and controls your inverter locally, through the MQTT broker (TLS) that the Gateway reports to. It publishes the inverters' battery, solar, grid and load readings as `predbat_gateway_*` entities, sends Predbat's charge and export plan back to the Gateway, and can show prices, costs and the plan on the Gateway's display.
 Predbat's [automatic configuration](discovery-catalogue.md#automatic-configuration) sets up each inverter the Gateway reports (or those listed in `gateway_inverter_serial`) as inverter type `GWMQTT`, unless `gateway_display_only` is on.
 Per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`, which automatic configuration always sets.
+It also always clears `givtcp_rest` and turns off `ge_cloud_data` and `ge_cloud_direct`, so the same energy is not counted twice through GivTCP or GivEnergy Cloud.
 
 #### When to enable (gateway)
 
@@ -2081,11 +2082,11 @@ Per-inverter and site settings you give in `apps.yaml` are kept, except `inverte
 | `gateway_shared_ct` | Boolean | No | true | `gateway_shared_ct` | Several inverters share one grid CT clamp; see **gateway_shared_ct** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
 | `gateway_integrate_power` | Boolean | No | false | `gateway_integrate_power` | Work out today's import, export and load from power readings; see **gateway_integrate_power** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
 | `gateway_display_only` | Boolean | No | false | `gateway_display_only` | Only send prices, costs and the plan to the display while another integration controls the battery; turns off automatic configuration; see **gateway_display_only** in [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct) |
-| `gateway_display_enabled` | Boolean | No | true | `gateway_display_enabled` | Send display data to the Gateway; `false` turns the Gateway's screen off |
+| `gateway_display_enabled` | Boolean | No | true | `gateway_display_enabled` | In display-only mode, whether to send display data to the Gateway; `false` turns the screen off and stops the live display |
 | `gateway_live_display` | Boolean | No | false | `gateway_live_display` | Live power display; only takes effect with `gateway_display_only` and a display binding issued by Predbat.com |
 | `gateway_display_visibility` | - | No | - | `gateway_display_visibility` | Set by Predbat.com; leave unset |
 | `gateway_live_display_binding` | - | No | - | `gateway_live_display_binding` | Set by Predbat.com; leave unset |
-| `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car; see [the Gateway's OCPP EV charger](car-charging.md#givenergy-gateway-ocpp-ev-charger) |
+| `gateway_evc_automatic` | Boolean | No | false | `gateway_evc_automatic` | Add an EV charger connected to the Predbat Gateway as a car; see [the Gateway's OCPP EV charger, titled "GivEnergy Gateway OCPP EV charger"](car-charging.md#givenergy-gateway-ocpp-ev-charger) |
 | `gateway_evc_control` | Boolean | No | false | `gateway_evc_control` | Let Predbat start and stop that charger (needs `gateway_evc_automatic`) |
 
 ---
