@@ -964,12 +964,13 @@ The log shows `car 0 is in a dispatch but not charging, cancelling its slots` al
 
 A dispatch is only cheap while the car really charges in it, and the car could be unplugged at any time, so the half hour it is charging in now is the one certain part of the dispatch.
 
-While your car is in a dispatch that has not been cancelled (the same check that marks cancelled slots with a **?**), and topping up the battery in the dispatch would cost the same as waiting for your fixed off-peak window, Predbat now prefers the dispatch, earliest half hours first. With **switch.predbat_octopus_intelligent_trust_slots** Off this only starts once the car has been seen charging. For example, with a dispatch from 19:00 and off-peak from 23:30, the battery charges at 19:00 rather than waiting, so the house is covered if the car is unplugged at 20:00.
+While your car is in a dispatch that has not been cancelled (the same check that marks cancelled slots with a **?**), Predbat can charge the battery in the half hour the car is charging in now, and then wait for your fixed off-peak window for the rest. With **switch.predbat_octopus_intelligent_trust_slots** Off this only starts once the car has been seen charging. For example, with a dispatch from 19:00 and off-peak from 23:30, the battery charges from 19:00, and each half hour that the car keeps charging, Predbat can extend the charge into the next one. If the car is unplugged at 20:00, the battery already holds what it charged.
 
-- This only breaks ties: it never changes the predicted cost, and a cheaper slot later on still wins.
+- The plan's charge windows are split at the end of the current half hour and at the end of the dispatch, so "charge now, then wait for off-peak" can be planned even when the dispatch and off-peak are at the same rate.
+- The pessimistic PV10% scenario assumes any part of the dispatch more than 30 minutes ahead may go away, as it does for any dispatch. The car then stops holding the battery, and the house runs on what the battery stored until the off-peak window. So when the battery could run short before then, charging in the half hour in hand wins outright.
+- Otherwise it is a tie, and a small score-only credit settles it in favour of the half hour in hand. It never changes the predicted cost, and a cheaper slot later on still wins.
 - It does not apply to a dispatch inside your fixed off-peak window, which carries no such risk.
-- While the car charges, the pessimistic PV10% scenario charges only 5 minutes of each later half hour of the dispatch at the peak rate, instead of assuming it all goes away. Where the battery would otherwise power the house through the dispatch and refill after 23:30, Predbat may instead keep it full and let the house use the dispatch rate, which saves the battery's charge and discharge losses. When the fixed off-peak window can fill the battery anyway, waiting for it still costs slightly less, so Predbat still waits.
-- The log shows `Octopus Intelligent: car charging in its dispatch, preferring battery charge in the run to ...`, and Predbat replans straight away when this starts.
+- The log shows `Octopus Intelligent: car charging in its dispatch, preferring battery charge in the run to ...`. Predbat replans straight away when this starts, and again at the start of each half hour of the dispatch.
 
 #### Reading the dispatch timeline in the logs
 
