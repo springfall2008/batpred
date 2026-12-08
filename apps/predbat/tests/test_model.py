@@ -9,6 +9,45 @@
 # pylint: disable=attribute-defined-outside-init
 
 from tests.test_infra import reset_rates, reset_inverter, simple_scenario, reset_rates2
+from const import CURTAIL_MODE_OFF, CURTAIL_MODE_EXCESS, CURTAIL_MODE_SOLAR_OFF, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, CURTAIL_MODE_NAMES
+from config import CONFIG_ITEMS
+from utils import curtail_mode_of
+
+
+def run_curtail_mode_of_tests():
+    """
+    curtail_on_negative_export_price can come from the select or from apps.yaml, where YAML reads a bare off as False
+    and on as True (issue #3986). Every spelling of off must be off, so off never turns curtailment on.
+    """
+    failed = False
+    cases = [
+        (None, CURTAIL_MODE_OFF, True),
+        (False, CURTAIL_MODE_OFF, True),
+        ("off", CURTAIL_MODE_OFF, True),
+        ("Off", CURTAIL_MODE_OFF, True),
+        ("false", CURTAIL_MODE_OFF, True),
+        ("False", CURTAIL_MODE_OFF, True),
+        (0, CURTAIL_MODE_OFF, True),
+        (True, CURTAIL_MODE_EXCESS, True),
+        ("on", CURTAIL_MODE_EXCESS, True),
+        ("True", CURTAIL_MODE_EXCESS, True),
+        (1, CURTAIL_MODE_EXCESS, True),
+        ("curtail_excess", CURTAIL_MODE_EXCESS, True),
+        ("solar_production_off", CURTAIL_MODE_SOLAR_OFF, True),
+        ("curtail_excess_and_negative_buy", CURTAIL_MODE_EXCESS_NEGATIVE_BUY, True),
+        (" Curtail_Excess ", CURTAIL_MODE_EXCESS, True),
+        ("curtail", CURTAIL_MODE_OFF, False),
+        (2, CURTAIL_MODE_EXCESS, False),
+    ]
+    for value, expect_mode, expect_recognised in cases:
+        mode, recognised = curtail_mode_of(value)
+        if mode != expect_mode or recognised != expect_recognised:
+            print("ERROR: curtail_mode_of({!r}) should be ({}, {}) got ({}, {})".format(value, expect_mode, expect_recognised, mode, recognised))
+            failed = True
+    if [name for name in CURTAIL_MODE_NAMES] != [item for item in CONFIG_ITEMS if item["name"] == "curtail_on_negative_export_price"][0]["options"]:
+        print("ERROR: the curtail_on_negative_export_price select options must be CURTAIL_MODE_NAMES in order")
+        failed = True
+    return failed
 
 
 def run_model_tests(my_predbat, prediction_kernel=False):
@@ -934,6 +973,7 @@ def run_model_tests(my_predbat, prediction_kernel=False):
     failed |= simple_scenario("pv_only_bat_ac_clips3", my_predbat, 0, 3, assert_final_metric=-export_rate * 48, assert_final_soc=24, with_battery=True)
     failed |= simple_scenario("pv_only_bat_ac_export_limit", my_predbat, 0, 3, assert_final_metric=-export_rate * 24 * 0.5, assert_final_soc=24, with_battery=True, export_limit=0.5, assert_clipped=24 * 1.5)
     # Curtailment on negative export price (issue #3986). Switch the export rate negative so curtailment triggers.
+    failed |= run_curtail_mode_of_tests()
     reset_rates(my_predbat, import_rate, -export_rate)
     # curtail_excess: grid export is modelled as blocked, so the surplus PV that can no longer be exported is all
     # clipped (no export, and no negative-price cost), while the battery still charges from PV (soc 24).
@@ -962,6 +1002,104 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         export_limit=10.0,
         curtail_on_negative_export_price="solar_production_off",
         assert_clipped=0,
+    )
+    # Off, given as apps.yaml would after YAML read a bare off as False: export at the negative price is modelled, so
+    # 2 kW is exported all day at a cost (as pv_only_bat_ac_clips3, with the rate's sign flipped)
+    failed |= simple_scenario("curtail_false_negative", my_predbat, 0, 3, assert_final_metric=export_rate * 48, assert_final_soc=24, with_battery=True, curtail_on_negative_export_price=False)
+    # True in apps.yaml is curtail_excess
+    failed |= simple_scenario("curtail_true_negative", my_predbat, 0, 3, assert_final_metric=0, assert_final_soc=24, with_battery=True, curtail_on_negative_export_price=True, assert_clipped=24 * 2)
+    # curtail_excess with a house load and a battery that fills after 10 hours: PV keeps covering the house, so nothing
+    # is imported and nothing exported - curtailing never turns into importing at a positive rate
+    failed |= simple_scenario("curtail_excess_full_battery_load", my_predbat, 1, 3, assert_final_metric=0, assert_final_soc=10, with_battery=True, battery_size=10, curtail_on_negative_export_price="curtail_excess", assert_clipped=24 * 2 - 10)
+    # Hybrid inverter with PV above its AC limit: PV over the 1 kW inverter limit still charges the battery on the DC side
+    # (2 kW), and only the AC part that would have been exported is curtailed
+    failed |= simple_scenario(
+        "curtail_excess_hybrid_dc",
+        my_predbat,
+        0,
+        3,
+        assert_final_metric=0,
+        assert_final_soc=48,
+        with_battery=True,
+        hybrid=True,
+        battery_rate_max_charge=2.0,
+        battery_rate_max_charge_dc=2.0,
+        curtail_on_negative_export_price="curtail_excess",
+        assert_clipped=24,
+    )
+    # Freeze Export on an inverter with a real Feed-in First mode: with export curtailed the surplus the export limit
+    # can no longer take charges the battery instead of being exported at the negative price
+    failed |= simple_scenario(
+        "curtail_excess_freeze_feedin_first",
+        my_predbat,
+        0,
+        1,
+        assert_final_metric=0,
+        assert_final_soc=24,
+        with_battery=True,
+        discharge=99,
+        inverter_support_feedin_first=True,
+        curtail_on_negative_export_price="curtail_excess",
+    )
+    # curtail_excess_and_negative_buy with a positive import rate behaves as curtail_excess
+    failed |= simple_scenario("curtail_negative_buy_positive_import", my_predbat, 0, 3, assert_final_metric=0, assert_final_soc=24, with_battery=True, curtail_on_negative_export_price="curtail_excess_and_negative_buy", assert_clipped=24 * 2)
+
+    # Both rates negative (Amber at midday): import pays
+    negative_import_rate = -10.0
+    reset_rates(my_predbat, negative_import_rate, -export_rate)
+    # curtail_excess while grid charging: the charge is covered by PV, so nothing is imported
+    failed |= simple_scenario("curtail_excess_negative_buy_charging", my_predbat, 0, 3, assert_final_metric=0, assert_final_soc=24, with_battery=True, charge=100, curtail_on_negative_export_price="curtail_excess", assert_clipped=24 * 2)
+    # curtail_excess_and_negative_buy while grid charging: PV is off, so the 1 kW charge is imported at the negative rate
+    failed |= simple_scenario(
+        "curtail_negative_buy_charging",
+        my_predbat,
+        0,
+        3,
+        assert_final_metric=negative_import_rate * 24,
+        assert_final_soc=24,
+        with_battery=True,
+        charge=100,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+        assert_clipped=0,
+    )
+    # ...and the house load as well
+    failed |= simple_scenario(
+        "curtail_negative_buy_charging_load",
+        my_predbat,
+        1,
+        3,
+        assert_final_metric=negative_import_rate * 48,
+        assert_final_soc=24,
+        with_battery=True,
+        charge=100,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+        assert_clipped=0,
+    )
+    # curtail_excess_and_negative_buy with no charge window: the battery is not grid charging, so PV keeps filling it
+    failed |= simple_scenario(
+        "curtail_negative_buy_not_charging",
+        my_predbat,
+        0,
+        3,
+        assert_final_metric=0,
+        assert_final_soc=24,
+        with_battery=True,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+        assert_clipped=24 * 2,
+    )
+    # ...and once the battery reaches the charge limit the window holds it there: PV stays off, so the house load
+    # is imported at the negative rate too (10 kWh charge + 24 kWh load) and the battery is not topped up from PV
+    failed |= simple_scenario(
+        "curtail_negative_buy_charge_limit_reached",
+        my_predbat,
+        1,
+        3,
+        assert_final_metric=negative_import_rate * (10 + 24),
+        assert_final_soc=10,
+        assert_clipped=0,
+        with_battery=True,
+        charge=10,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
     )
     reset_rates(my_predbat, import_rate, export_rate)
     # Positive export price: even with the feature enabled, curtailment does NOT trigger and export proceeds as

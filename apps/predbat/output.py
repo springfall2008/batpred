@@ -22,6 +22,7 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    CURTAIL_MODE_OFF,
     FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
@@ -1742,7 +1743,7 @@ class Output:
             # Mark PV modelled as curtailed on a negative export price with a distinct colour, so curtailed solar
             # is visually separated from normally-exported solar (issue #3986). With the feature off this never
             # triggers, leaving the plan unchanged for existing users.
-            if raw_pv_forecast > 0.0 and self.curtail_on_negative_export_price != "off" and rate_value_export < 0:
+            if raw_pv_forecast > 0.0 and self.curtail_mode != CURTAIL_MODE_OFF and rate_value_export < 0:
                 pv_color = "#C8A2C8"
 
             pv_forecast = str(pv_forecast)

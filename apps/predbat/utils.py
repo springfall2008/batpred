@@ -44,6 +44,9 @@ from const import (
     EXPORT_MODE_FREEZE,
     EXPORT_MODE_IDLE,
     FULL_EXPORT_POWER,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_EXCESS,
+    CURTAIL_MODE_NAMES,
     POWER_SERVICES,
     OCTOPUS_API_URL,
     OCTOPUS_LEGACY_API_HOST,
@@ -3999,3 +4002,29 @@ def givenergy_model_is_hybrid(model):
     if re.search(r"(?:^|[^a-z])\d*hy(?:[^a-z]|$)", model):
         return True
     return None
+
+
+def curtail_mode_of(value):
+    """
+    The curtailment mode (CURTAIL_MODE_*) for a curtail_on_negative_export_price setting, and whether the value was
+    recognised (issue #3986).
+
+    The setting is a select, but apps.yaml can give it too, where YAML reads a bare off as the boolean False and on as
+    True. So False, None, 0 and "off"/"false"/"no" are all off, True and "on"/"true"/"yes" mean curtail_excess, and
+    otherwise the value is one of the option names. Anything else is off, returned with recognised False so the caller
+    can warn.
+    """
+    if value is None or value is False:
+        return CURTAIL_MODE_OFF, True
+    if value is True:
+        return CURTAIL_MODE_EXCESS, True
+    if isinstance(value, (int, float)):
+        return (CURTAIL_MODE_EXCESS if value else CURTAIL_MODE_OFF), value in (0, 1)
+    name = str(value).strip().lower()
+    if name in ("", "off", "false", "no", "0", "none"):
+        return CURTAIL_MODE_OFF, True
+    if name in ("on", "true", "yes", "1"):
+        return CURTAIL_MODE_EXCESS, True
+    if name in CURTAIL_MODE_NAMES:
+        return CURTAIL_MODE_NAMES.index(name), True
+    return CURTAIL_MODE_OFF, False

@@ -345,6 +345,10 @@ Predbat does not perform the curtailment itself, it only models it - the actual 
     - **off** (the default) - no curtailment is modelled.
     - **curtail_excess** - grid export is modelled as blocked whenever the export price is negative, while PV still charges the battery and supplies the house. Use this if your inverter or automation limits the export to zero.
     - **solar_production_off** - the PV is modelled as fully off whenever the export price is negative (no generation, so the battery is not charged from PV and the house is not supplied from PV). Use this if your inverter can only disable generation rather than limit export.
+    - **curtail_excess_and_negative_buy** - as **curtail_excess**, and in addition the PV is modelled as off in any slot where the import price is negative and the plan has a charge window (charging the battery from the grid, or holding it once it reaches its charge target), so the house and the battery are paid to import instead of using free solar.
+      In a negative-import slot without a charge window the PV stays on and keeps charging the battery as normal. Use this if your automation turns the PV off when the import price is negative.
+
+If you set **curtail_on_negative_export_price** in `apps.yaml` instead, `True` means **curtail_excess** and `False` (or `off`) means off.
 
 When enabled, Predbat caps the modelled export during negative-price slots, so it no longer books a phantom export cost for energy you actually withhold.
 It also excludes those curtailed slots from the PV calibration input (using the recorded history of the export rate sensor), so you can keep **metric_pv_calibration_enable** turned On - the deliberate curtailment is no longer mistaken for panel underperformance.

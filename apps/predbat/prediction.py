@@ -18,7 +18,23 @@ plans and select the one with the lowest cost metric.
 """
 
 from datetime import timedelta
-from const import KEEP_TARGET_MIN_RATE, PREDICT_STEP, PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10, PV_SCENARIO_PV90, RUN_EVERY, TIME_FORMAT, EXPORT_LIMIT_FREEZE, EXPORT_LIMIT_IDLE, EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_MODE_IDLE
+from const import (
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
+    KEEP_TARGET_MIN_RATE,
+    PREDICT_STEP,
+    PV_SCENARIO_NOMINAL,
+    PV_SCENARIO_PV10,
+    PV_SCENARIO_PV90,
+    RUN_EVERY,
+    TIME_FORMAT,
+    EXPORT_LIMIT_FREEZE,
+    EXPORT_LIMIT_IDLE,
+    EXPORT_MODE_TARGET,
+    EXPORT_MODE_FREEZE,
+    EXPORT_MODE_IDLE,
+)
 
 from utils import (
     remove_intersecting_windows,
@@ -184,7 +200,7 @@ class Prediction(PredictionBatch):
             self.inverter_hybrid = base.inverter_hybrid
             self.inverter_limit = base.inverter_limit
             self.export_limit = base.export_limit
-            self.curtail_on_negative_export_price = base.curtail_on_negative_export_price
+            self.curtail_mode = base.curtail_mode
             self.pv_ac_limit = base.pv_ac_limit
             self.battery_rate_min = base.battery_rate_min
             self.battery_rate_max_charge = base.battery_rate_max_charge
@@ -766,7 +782,7 @@ class Prediction(PredictionBatch):
         car_energy_reported_load = self.car_energy_reported_load
         inverter_limit = self.inverter_limit * step
         export_limit = self.export_limit * step
-        curtail_on_negative_export_price = self.curtail_on_negative_export_price
+        curtail_mode = self.curtail_mode
         pv_ac_limit = self.pv_ac_limit * step
         set_charge_low_power = self.set_charge_window and self.set_charge_low_power and (save in ["best", "best10", "best90", "test"])
         carbon_enable = self.carbon_enable
@@ -871,8 +887,9 @@ class Prediction(PredictionBatch):
             # Model curtailment of export when the export price is negative (issue #3986). In curtail_excess
             # mode the export is modelled as curtailed to net-zero while PV still charges the battery and serves
             # the house; in solar_production_off mode the PV is modelled as fully off (see where pv_now is read).
+            # The curtailed limit applies everywhere the export limit does, including Freeze Export.
             # Predbat does not drive the curtailment, it only models it.
-            export_curtailed = curtail_on_negative_export_price != "off" and export_rate < 0
+            export_curtailed = curtail_mode != CURTAIL_MODE_OFF and export_rate < 0
             effective_export_limit = 0 if export_curtailed else export_limit
 
             # Alert?
@@ -983,7 +1000,12 @@ class Prediction(PredictionBatch):
             # Get load and pv forecast, total up for all values in the step
             pv_now = pv_forecast_minute_step_flat[minute]
             # Model PV as fully off during curtailed slots for inverters that can only disable generation (issue #3986)
-            if export_curtailed and curtail_on_negative_export_price == "solar_production_off":
+            if export_curtailed and curtail_mode == CURTAIL_MODE_SOLAR_OFF:
+                pv_now = 0
+            # On a negative import rate during a charge window (charging from the grid, or holding/freezing the battery
+            # once it reaches its limit), PV off means the house and battery import more at a rate that pays.
+            # Outside a charge window the PV stays on and keeps filling the battery.
+            elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate < 0 and charge_window_active:
                 pv_now = 0
             load_yesterday = load_minutes_step_flat[minute]
 
@@ -1366,8 +1388,8 @@ class Prediction(PredictionBatch):
                     # charged (not the full charge rate), so freeze still holds SoC flat whenever the
                     # export limit alone can absorb all the surplus - matching the equivalent
                     # recapture logic in the force export branch above.
-                    if diff < 0 and abs(diff) > export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
-                        over_limit = abs(diff) - export_limit
+                    if diff < 0 and abs(diff) > effective_export_limit and self.inverter_can_charge_during_export and self.inverter_support_feedin_first:
+                        over_limit = abs(diff) - effective_export_limit
                         if inverter_hybrid:
                             charge_rate_now_curve_dc = charge_rate_lookup(soc, battery_rate_max_charge_dc, soc_max, battery_rate_max_charge_dc, battery_rate_min) * battery_rate_max_scaling
                             charge_rate_now_curve_dc_step = charge_rate_now_curve_dc * step
@@ -1388,8 +1410,8 @@ class Prediction(PredictionBatch):
                     if inverter_freeze_export_discharge_rate > 0 and battery_draw >= 0:
                         freeze_draw = min(inverter_freeze_export_discharge_rate * step * battery_loss_discharge, battery_to_min)
                         freeze_diff = get_diff(freeze_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)
-                        if freeze_diff < 0 and abs(freeze_diff) > export_limit:
-                            freeze_draw = max(freeze_draw - (abs(freeze_diff) - export_limit) * inverter_loss_recp, 0)
+                        if freeze_diff < 0 and abs(freeze_diff) > effective_export_limit:
+                            freeze_draw = max(freeze_draw - (abs(freeze_diff) - effective_export_limit) * inverter_loss_recp, 0)
                         battery_draw = freeze_draw
 
                     if battery_draw < 0:

@@ -518,6 +518,7 @@ Predbat has no way of knowing this curtailment happens. With a static **export_l
 - Because the measured generation drops while the inverter is throttled back, PV calibration reads it as panel underperformance and pulls the forecast down (see [PV calibration](customisation.md#solar-pv-adjustment-options)).
 
 Predbat can model this curtailment instead, via **select.predbat_curtail_on_negative_export_price**. Set it to **curtail_excess** to model grid export as blocked whenever the export price is negative (PV still charges the battery and supplies the house), or to **solar_production_off** if your inverter can only disable generation entirely (the PV is then modelled as fully off during those slots). The default **off** disables the feature.
+On tariffs where the import price can also go negative, **curtail_excess_and_negative_buy** behaves like **curtail_excess** and also models the PV as off during a charge window (charging or holding) at a negative import price, so the battery and the house run on paid import rather than on solar.
 For negative-price slots Predbat then models the export as curtailed instead of using the normal **export_limit**, and excludes the slot from PV calibration so the curtailment is not mistaken for panel underperformance.
 
 Predbat does not drive the curtailment, it only models it - the actual curtailment stays with your inverter or automation.
