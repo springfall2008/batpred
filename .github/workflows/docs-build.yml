@@ -1,0 +1,25 @@
+name: docs-build
+# Builds the documentation site the way publish-docs.yml does, with --strict, so a link to a missing
+# page or a heading anchor that does not exist fails the PR instead of reaching the published site.
+# MkDocs is the check for anchors because it is what builds the site: its anchors differ from
+# markdownlint's (" - " becomes "-", non-ASCII letters are dropped), so markdownlint's MD051 is off.
+on:
+  pull_request:
+    paths:
+    - "docs/**"
+    - "mkdocs.yml"
+    - ".github/workflows/docs-build.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mkdocs-strict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.14"
+    - run: pip install mkdocs
+    - run: mkdocs build --strict
