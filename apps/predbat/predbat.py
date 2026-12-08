@@ -579,6 +579,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Bird-in-hand credit for a confirmed dispatch run and whether one is in force (io_confirmed_credit_update)
         self.io_confirmed_credit = {}
         self.io_confirmed_active = False
+        # The half hour (minute since midnight) a boosted run was last in, so each new one re-arms the tie-break
+        self.io_confirmed_period = None
         # One replan may take a same-cost plan once a run becomes boosted (should_replace_plan)
         self.io_confirmed_tiebreak = False
         # The next replan takes the new plan over the incumbent, set when a dispatch is cancelled (dynamic_load_car_check)

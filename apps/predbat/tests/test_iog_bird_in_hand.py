@@ -39,6 +39,7 @@ STATE_FIELDS = (
     "dynamic_load_car_effective",
     "io_confirmed_credit",
     "io_confirmed_active",
+    "io_confirmed_period",
     "io_confirmed_tiebreak",
     "plan_valid",
     "pv_metric10_weight",
@@ -121,17 +122,19 @@ def run_credit_map_tests(my_predbat):
     failed |= _check("b1 the incumbent plan is kept for should_replace_plan() to judge", my_predbat.plan_valid is True)
     failed |= _check("b1 newly boosted arms the one-off tie-break", my_predbat.io_confirmed_tiebreak is True)
 
-    # Later cycles of the same dispatch, including across half-hour boundaries: still boosted, but no fresh replan
-    # and the tie-break is not re-armed once a replan has spent it, so the plan is not up for replacement every cycle
-    for minute in [1150, 1170, 1171, 1175, 1200, 1201]:
+    # Later cycles of the same dispatch: still boosted. Within a half hour there is no fresh replan and the
+    # tie-break is not re-armed once a replan has spent it, so the plan is not up for replacement every cycle.
+    # The first cycle of each new half hour asks for a replan and re-arms it once: the charge windows split
+    # there and the full credit moves to it, so the plan can extend its charge into the new half hour (#6158)
+    for minute, new_half_hour in [(1150, False), (1170, True), (1171, False), (1175, False), (1200, True), (1201, False)]:
         _at(my_predbat, minute)
         _dispatch(my_predbat, 1140, run_end)
         my_predbat.plan_valid = True
         my_predbat.io_confirmed_tiebreak = False
         changed = my_predbat.io_confirmed_credit_update()
         failed |= _check(
-            "b2 at {} still boosted, no replan or tie-break".format(my_predbat.time_abs_str(minute)),
-            my_predbat.io_confirmed_credit == _expected_credit(my_predbat, run_end) and changed is False and my_predbat.plan_valid is True and my_predbat.io_confirmed_tiebreak is False,
+            "b2 at {} still boosted, replan and tie-break {}".format(my_predbat.time_abs_str(minute), new_half_hour),
+            my_predbat.io_confirmed_credit == _expected_credit(my_predbat, run_end) and changed is new_half_hour and my_predbat.plan_valid is True and my_predbat.io_confirmed_tiebreak is new_half_hour,
             "entries {} returned {} plan_valid {} tiebreak {}".format(len(my_predbat.io_confirmed_credit), changed, my_predbat.plan_valid, my_predbat.io_confirmed_tiebreak),
         )
     _at(my_predbat, now)
@@ -180,11 +183,14 @@ def run_credit_map_tests(my_predbat):
     return failed
 
 
-def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm_rate=LOW_RATE, model_car=False, load_kw=LOAD_KW):
+def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm_rate=LOW_RATE, model_car=False, load_kw=LOAD_KW, split_windows=False):
     """
     The motivating case: the dispatch runs from now (19:00) to 23:30, the fixed off-peak window from 23:30 to
     05:30, the house draws about 1 kW in between and nothing else is cheap. With boosted the car is in its
     dispatch and it is not cancelled; without, no car dispatch is known. Returns the optimised charge limits.
+
+    The charge windows are one per half hour, or with split_windows the three find_charge_window() builds for a
+    confirmed run at one rate (#6158): the current half hour, the rest of the run, and the off-peak window.
 
     The car's dispatch decides the credit, but the prediction models the house alone unless model_car is set:
     a modelled car adds its own load and holds the battery while it charges, which is a different evening.
@@ -198,6 +204,12 @@ def _scenario(my_predbat, name, battery_soc, losses=LOSSLESS, boosted=True, firm
         start = now + 30 * n
         windows.append({"start": start, "end": start + 30, "average": LOW_RATE if n < IOG_SLOTS else firm_rate})
     run_end = now + 30 * IOG_SLOTS
+    if split_windows:
+        windows = [
+            {"start": now, "end": now + 30, "average": LOW_RATE},
+            {"start": now + 30, "end": run_end, "average": LOW_RATE},
+            {"start": run_end, "end": run_end + 30 * FIRM_SLOTS, "average": firm_rate},
+        ]
 
     def prepare():
         """Set up the car's dispatch (or none) once the harness has stamped io_adjusted, before the Prediction is built."""
@@ -277,6 +289,13 @@ def run_planner_tests(my_predbat):
     # With the car modelled too (its own load, and the battery held while it charges) the slot in hand is still used
     limits = _scenario(my_predbat, "boosted car modelled soc=5.0", 5.0, model_car=True)
     failed |= _check("p6 with the car modelled charges in the current slot", limits[0] > 5.0, "limit {}".format(limits[0]))
+
+    # The windows find_charge_window() builds for a confirmed run (#6158): the plan charges in the half hour in
+    # hand, then waits for the off-peak window rather than charging in the rest of the run, which could still vanish
+    limits = _scenario(my_predbat, "boosted split windows soc=5.0", 5.0, split_windows=True)
+    failed |= _check("p7 split windows charge in the current half hour", limits[0] > 5.0, "limits {}".format(limits))
+    failed |= _check("p7 split windows do not charge in the rest of the run", limits[1] <= limits[0], "limits {}".format(limits))
+    failed |= _check("p7 split windows fill in the off-peak window", limits[2] >= 10.0, "limits {}".format(limits))
     return failed
 
 

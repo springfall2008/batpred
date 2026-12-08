@@ -717,13 +717,16 @@ class Plan:
         minute in it is not assumed gone, as a dispatch that goes away is seen within a cycle, and the house and
         battery pay RUN_EVERY minutes of each half hour at the worst-case rate instead.
 
-        Returns True when a run has just become boosted, so the fetch asks for a replan: with
-        octopus_intelligent_trust_slots On nothing else does, as a trusted dispatch starting changes no rates.
-        The incumbent plan was optimised without the credit, which is far smaller than
-        metric_min_improvement_plan, so io_confirmed_tiebreak lets should_replace_plan() take a plan that costs
-        no more on that one replan. Later replans compare two plans both scored with the credit, so the usual
-        hysteresis applies and the plan is not replaced every cycle of the run. With save False (compare.py)
-        the credit is built but the state is not advanced.
+        Returns True when a run has just become boosted, or a boosted run has moved into a new half hour, so the
+        fetch asks for a replan: with octopus_intelligent_trust_slots On nothing else does, as a trusted dispatch
+        starting changes no rates. The incumbent plan was optimised without the credit, which is far smaller
+        than metric_min_improvement_plan, so io_confirmed_tiebreak lets should_replace_plan() take a plan that
+        costs no more on that one replan. The same holds at each new half hour of the run: the charge windows
+        split there (split_confirmed_dispatch_windows()), the full credit moves to the new half hour, and the incumbent was
+        scored with it on the last one, so without the tie-break the plan would charge in the first half hour of
+        the run and never extend into the next (#6158). Other replans compare two plans both scored with the
+        same credit, so the usual hysteresis applies and the plan is not replaced every cycle of the run. With
+        save False (compare.py) the credit is built but the state is not advanced.
         """
         minute = self.dynamic_load_car_minute(self.now_utc_real)
         boosted = any(self.dynamic_load_car_is_octopus(car_n) and not self.dynamic_load_car_effective.get(car_n, False) and self.dynamic_load_car_dispatch(car_n, minute) is not None for car_n in range(self.num_cars))
@@ -740,7 +743,9 @@ class Plan:
         active = bool(credit)
         if not save:
             return False
-        newly = active and not self.io_confirmed_active
+        period = (self.minutes_now // 30) * 30 if active else None
+        newly = active and (not self.io_confirmed_active or period != self.io_confirmed_period)
+        self.io_confirmed_period = period
         if active != self.io_confirmed_active:
             if active:
                 self.log("Octopus Intelligent: car charging in its dispatch, preferring battery charge in the run to {}".format(self.time_abs_str(max(credit) + 1)))
@@ -2329,11 +2334,12 @@ class Plan:
         and strictly less fragmented, so a cleaner single export block can replace a locked-in split schedule
         without churning the plan for tiny cost changes. Lower metric is better, so improvement is prev - new.
 
-        On the first replan after a dispatch run becomes boosted (io_confirmed_tiebreak, see
-        io_confirmed_credit_update()) a near-tie is also won by a plan that scores better and costs no more
-        (cost_prev/cost_new, to a hundredth of a penny): the incumbent was optimised before the score-only
-        credit existed, and the credit is far smaller than the band, so it would otherwise never take effect.
-        Only that once - later in the run both plans carry the credit, and the band keeps the plan steady.
+        On the first replan after a dispatch run becomes boosted, and the first in each new half hour of the run
+        (io_confirmed_tiebreak, see io_confirmed_credit_update()), a near-tie is also won by a plan that scores
+        better and costs no more (cost_prev/cost_new, to a hundredth of a penny): the incumbent was optimised
+        before the score-only credit existed or moved to the new half hour, and the credit is far smaller than
+        the band, so it would otherwise never take effect. Only that once per half hour - other replans in the
+        run compare plans scored with the same credit, and the band keeps the plan steady.
 
         When dynamic_load_car_check() has just cancelled a dispatch (plan_replace_forced) the incumbent was
         optimised at the dispatch's cheap rate, which has now been withdrawn, so its metric is not comparable:
@@ -2942,7 +2948,7 @@ class Plan:
             self.plan_preclip = preclip_new
             # Either way the plan in force was made, or kept, by the version running now
             self.plan_made_by_version = self.running_version
-            # The plan now in force has been weighed with the bird-in-hand credit, so its one-off tie-break is spent
+            # The plan now in force has been weighed with this half hour's bird-in-hand credit, so the tie-break is spent
             self.io_confirmed_tiebreak = False
             # ...and a cancelled dispatch has had its one replan
             self.plan_replace_forced = False

@@ -3947,10 +3947,46 @@ class Fetch:
                 self.low_rates = pre_event + after_event
                 self.log("Low Import rate: {} windows offered for charging ahead of the event at {}".format(len(pre_event), self.time_abs_str(event_start)))
 
+        self.low_rates = self.split_confirmed_dispatch_windows(self.low_rates)
+
         # Update threshold automatically, from the tariff's own windows so the published threshold does not
         # take in the pre-event day rate (GH#5050)
         if self.rate_low_threshold == 0 and highest >= self.rate_min:
             self.rate_import_cost_threshold = highest
+
+    def split_confirmed_dispatch_windows(self, windows):
+        """
+        Split the plan's charge windows at the end of the current half hour and at the end of the dispatch run
+        while a car is charging in its Intelligent dispatch (io_confirmed_credit, see io_confirmed_credit_update()),
+        and return the new list; windows is returned unchanged when there is no confirmed run (#6158).
+
+        The current half hour is the one part of the run that cannot go away, so charging there carries no risk;
+        later dispatch minutes can (the PV10 hedge assumes they do), and a fixed off-peak period after the run
+        carries none. Merged into one window at one rate, the plan could only charge from now to its target or
+        not at all, so "charge now, then wait for the off-peak period" could not be planned.
+
+        Only the plan's windows (low_rates) are split: the low rate sensors, the car plan and yesterday's
+        savings baseline keep the tariff's own cheap periods. Each part is priced at the average of its own
+        5 minute import rates.
+        """
+        if not self.io_confirmed_credit:
+            return windows
+        splits = sorted({(self.minutes_now // 30) * 30 + 30, max(self.io_confirmed_credit) + 1})
+        result = []
+        for window in windows:
+            start = window["start"]
+            for split in splits + [window["end"]]:
+                if start < split <= window["end"]:
+                    part = dict(window)
+                    part["start"] = start
+                    part["end"] = split
+                    if split != window["end"] or start != window["start"]:
+                        rates = [self.rate_import[minute] for minute in range(start, split, 5) if minute in self.rate_import]
+                        if rates:
+                            part["average"] = dp2(sum(rates) / len(rates))
+                    result.append(part)
+                    start = split
+        return result
 
     def find_event_pre_charge(self, tariff_import_max):
         """
