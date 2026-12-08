@@ -1247,6 +1247,24 @@ def test_minute_data_held_counter(my_predbat):
             failed = True
             break
 
+    # A counter that steps in 0.1 kWh units: each step's energy came in over the readings held before it
+    values = [1.0] * 4 + [1.1] * 4 + [1.2]
+    held = _counter_history(start, values)
+    now = start + timedelta(minutes=len(values) - 1)
+    held_data = run(held, now)
+    for minute in range(len(values)):
+        expected = 0.025 * (len(values) - 1 - minute)
+        if abs(held_data[minute] - expected) > 0.0001:
+            print("ERROR: A 0.1 kWh-step counter should ramp evenly, at minute {} expected {} got {}".format(minute, expected, held_data[minute]))
+            failed = True
+            break
+
+    # spread_held=False treats each repeat as a measurement that nothing was added, so the step stays in its last minute
+    data, _ = minute_data(held, 1, now, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, max_increment=1.2, spread_held=False)
+    if abs(data[0] - 0.2) > 0.0001 or abs(data[1] - 0.1) > 0.0001 or abs(data[3] - 0.1) > 0.0001 or abs(data[5] - 0.0) > 0.0001:
+        print("ERROR: spread_held=False should keep each step in the minute before it, got {}".format([data[m] for m in range(len(values))]))
+        failed = True
+
     # A rise too big even over the whole held run is still a spike
     values = [100.0] * 10 + [130.0] * 5
     held = _counter_history(start, values)
