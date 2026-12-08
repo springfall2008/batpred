@@ -407,6 +407,14 @@ function inferSlotDuration(rows: PlanRow[]) {
   return differences[Math.floor(differences.length / 2)]
 }
 
+function buildSocPoints(plan: Plan, timelineEnd: number): SocPoint[] {
+  // Each row carries the SOC at its start; totals carry the final boundary.
+  const points = plan.rows.map((row) => ({ time: Date.parse(row.time), soc: row.soc_percent }))
+  const last = points.at(-1)
+  if (last) points.push({ time: timelineEnd, soc: plan.totals?.soc_percent ?? last.soc })
+  return points
+}
+
 function formatReason(template: string, params: Record<string, unknown>) {
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
     const value = params[key]
@@ -431,8 +439,7 @@ function parseTargetSoc(value: string | number | null | undefined): number | nul
  */
 function buildTimelineEvents(
   plan: Plan,
-  slotDuration: number,
-  initialSoc: number
+  slotDuration: number
 ): TimelineEvent[] {
   const rows = plan.rows
   const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
@@ -471,9 +478,6 @@ function buildTimelineEvents(
       endIndex < rows.length - 1
         ? new Date(rows[endIndex + 1].time)
         : new Date(new Date(last.time).getTime() + slotDuration)
-
-    // Row SOC is the end-of-slot forecast; an event starts at the previous boundary.
-    const startSoc = startIndex === 0 ? initialSoc : rows[startIndex - 1].soc_percent
 
     const targets = eventRows
       .map((row) => parseTarget(row.state_target))
@@ -551,9 +555,9 @@ function buildTimelineEvents(
 
       end,
 
-      startSoc,
+      startSoc: first.soc_percent,
 
-      endSoc: last.soc_percent,
+      endSoc: rows[endIndex + 1]?.soc_percent ?? plan.totals?.soc_percent ?? last.soc_percent,
 
       targetSocStart,
       targetSocEnd,
@@ -918,14 +922,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const timelineDuration = Math.max(1, timelineEnd - timelineStart)
 
-  /*
-   * Use actual current battery SOC as the first point
-   * where possible rather than the end-of-first-slot SOC.
-   */
-  const initialSoc =
-    plan.soc_max > 0 ? clamp((plan.soc / plan.soc_max) * 100, 0, 100) : rows[0].soc_percent
-
-  const events = buildTimelineEvents(plan, slotDuration, initialSoc)
+  const events = buildTimelineEvents(plan, slotDuration)
 
   const durationHours = timelineDuration / (60 * 60 * 1000)
 
@@ -980,29 +977,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const ticks = buildTimeTicks(timelineStart, timelineEnd)
 
-  /*
-   * SOC data is plotted at the END of each plan slot.
-   *
-   * The first point is the battery's current SOC at the
-   * beginning of the timeline.
-   */
-  const socPoints: SocPoint[] = [
-    {
-      time: timelineStart,
-
-      soc: initialSoc
-    },
-
-    ...rows.map((row, index) => {
-      const time = index < rows.length - 1 ? new Date(rows[index + 1].time).getTime() : timelineEnd
-
-      return {
-        time,
-
-        soc: row.soc_percent
-      }
-    })
-  ]
+  const socPoints = buildSocPoints(plan, timelineEnd)
 
   const SOC_HEIGHT = 132
 
@@ -1040,7 +1015,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     {
       time: timelineStart,
 
-      soc: initialSoc
+      soc: rows[0].soc_percent
     },
 
     ...events.map((event) => ({
