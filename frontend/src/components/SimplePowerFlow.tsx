@@ -44,7 +44,7 @@ function FlowNode({ x, y, label, value, tone, icon, soc, socTone, direction }: {
     <text y="23" className={`simple-node-power ${value === 'Idle' ? 'is-muted' : ''}`}>
       {direction && <tspan aria-hidden="true">{direction === 'Importing' || direction === 'Charging' ? '↓ ' : '↑ '}</tspan>}{value}
     </text>
-    {label !== 'Home' && <text y={label === 'Solar' || label === 'ASHP' ? -53 : 63} className="simple-node-label">{label}</text>}
+    {label !== 'Home' && <text y={label === 'Grid' ? -60 : label === 'Solar' || label === 'ASHP' ? -53 : 63} className="simple-node-label">{label}</text>}
   </g>
 }
 
@@ -55,26 +55,26 @@ function SimplePowerFlow({ data, socBoundaries }: { data: PowerFlowData; socBoun
   const gridTone = data.grid_importing ? 'flow-grid' : 'flow-export'
   const batteryTone = data.battery_charging ? 'flow-charge' : 'flow-battery'
   const socTone = data.soc_percent <= socBoundaries.low ? 'soc-low' : data.soc_percent <= socBoundaries.medium ? 'soc-medium' : 'soc-high'
-  const hasDevices = data.car.configured || data.ashp !== null
+  const carX = data.car.inside_clamp ? 490 : 110
   return <div className="simple-power-flow">
     <svg viewBox="20 -10 560 414" className="simple-power-flow-diagram" role="group" aria-label="Live energy flow">
       <FlowLine path="M 312 92 C 325 176 350 174 447 174" power={flow.solarHome} tone="flow-solar" />
       <FlowLine path="M 300 97 L 300 283" power={flow.solarBattery} tone="flow-charge" />
       <FlowLine path="M 288 92 C 275 174 250 174 153 174" power={flow.solarGrid} tone="flow-export" />
       <FlowLine path="M 153 190 L 447 190" power={flow.gridHome} tone="flow-grid" />
-      <FlowLine path="M 288 287 C 275 206 250 206 153 206" power={flow.gridBattery + flow.batteryGrid} tone={gridTone} reverse={data.grid_importing} />
+      <FlowLine path="M 288 287 C 275 206 250 206 153 206" power={flow.gridBattery + flow.batteryGrid} tone={flow.gridBattery > 0 ? 'flow-grid' : 'flow-export'} reverse={flow.gridBattery > 0} />
       <FlowLine path="M 312 287 C 325 206 350 206 447 206" power={flow.batteryHome} tone="flow-battery" />
       {data.ashp && <FlowLine path="M 490 147 L 490 97" power={flow.heatPump} tone="flow-heat-pump" threshold={100} />}
-      {data.car.configured && <FlowLine path="M 490 233 L 490 283" power={flow.car} tone="flow-car" threshold={100} />}
+      {data.car.configured && <FlowLine path={`M ${carX} 233 L ${carX} 283`} power={data.car.inside_clamp ? flow.car : flow.gridCar} tone="flow-car" threshold={100} />}
       <FlowNode x={110} y={190} label="Grid" value={formatPower(data.grid_power)} tone={gridTone} icon={<GridIcon />} direction={Math.abs(data.grid_power) >= 10 ? data.grid_importing ? 'Importing' : 'Exporting' : undefined} />
       <FlowNode x={300} y={54} label="Solar" value={formatPower(data.pv_power)} tone="flow-solar" icon={faSolarPanel} />
       <FlowNode x={300} y={326} label="Battery" value={formatPower(data.battery_power)} tone={batteryTone} icon={getBatteryIcon(data.soc_percent)} soc={data.soc_percent} socTone={socTone} direction={Math.abs(data.battery_power) >= 10 ? data.battery_charging ? 'Charging' : data.battery_discharging ? 'Discharging' : undefined : undefined} />
       <FlowNode x={490} y={190} label="Home" value={formatPower(flow.home)} tone="flow-home" icon={faHouse} />
       {data.ashp && <FlowNode x={490} y={54} label="ASHP" value={data.ashp.power === null ? '—' : flow.heatPump < 100 ? 'Idle' : formatPower(flow.heatPump)} tone="flow-heat-pump" icon={faFan} />}
-      {data.car.configured && <FlowNode x={490} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
+      {data.car.configured && <FlowNode x={carX} y={326} label="Car" value={flow.car < 100 ? 'Idle' : formatPower(flow.car)} tone="flow-car" icon={faCar} />}
     </svg>
-    {hasDevices && <label className="simple-flow-subtract">
-      Subtract devices
+    {data.ashp && <label className="simple-flow-subtract">
+      Subtract heat pump
       <span className="toggle-switch">
         <input type="checkbox" role="switch" checked={subtract === 'on'} onChange={(event) => setSubtract(event.target.checked ? 'on' : 'off')} />
         <span className="toggle-slider" aria-hidden="true" />
