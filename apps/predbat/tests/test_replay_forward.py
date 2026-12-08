@@ -771,12 +771,13 @@ def test_replay_runs_reads_outcome_by_real_time():
     On the day the clocks go back, from a 00:30 BST yaml, runs at 11:00 and 12:00 GMT. The series has PV only at keys
     720-779: real 12:00-13:00 BST, which is 11:00-12:00 GMT, so the second gap. Read by wall-clock minutes (660 and
     720 for the two runs) the first gap would take that hour instead. The plan and the battery model are stubbed out,
-    so only replay_runs' own stepping is under test.
+    so only replay_runs' own stepping is under test. It also checks the clock the Intelligent credit is rebuilt on
+    (#6158): the first run has no logged exact clock, so its update time less the skew; the second logs one, kept as is.
     """
     zone = pytz.timezone("Europe/London")
     yaml_now = zone.localize(datetime(2026, 10, 25, 0, 30))
     today = (0.0, 0.0, 0.0, 0.0)
-    logged_clock = zone.localize(datetime(2026, 10, 25, 12, 3, 17)).astimezone(timezone.utc)
+    logged_clock = datetime(2026, 10, 25, 12, 3, 17, tzinfo=timezone.utc)
     runs = [
         {"time": "2026-10-25 11:00:00+00:00", "minute": 11 * 60, "minutes_now": 11 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None},
         {"time": "2026-10-25 12:00:00+00:00", "minute": 12 * 60, "minutes_now": 12 * 60, "today": today, "soc": ("5.0", "50", "0"), "filtered": None, "in_force": None, "state": {"now_real": logged_clock.timestamp()}},
@@ -800,8 +801,9 @@ def test_replay_runs_reads_outcome_by_real_time():
         return soc
 
     def fake_apply_run(my_predbat, prev, run):
-        """Move the clock to the run's own wall-clock minute and set the real clock, as apply_run does."""
+        """Move the clocks to the run's own update time and minute, then apply its logged clock, as apply_run does."""
         my_predbat.minutes_now = run["minutes_now"]
+        my_predbat.now_utc = datetime.fromisoformat(run["time"])
         my_predbat.now_utc_real = my_predbat.now_utc
         apply_logged_state(my_predbat, run.get("state"))
 
@@ -822,7 +824,7 @@ def test_replay_runs_reads_outcome_by_real_time():
         print("ERROR: replay_runs should rebuild the Intelligent dispatch credit once per run after apply_run, got {}".format(credit_rebuilds))
         return 1
     # Without a logged exact clock the "update at" time stands in, less the skew it already carries; with one it is kept
-    if [clock for _, clock in credit_rebuilds] != [yaml_now - timedelta(minutes=30), logged_clock]:
+    if [clock for _, clock in credit_rebuilds] != [datetime(2026, 10, 25, 10, 30, tzinfo=timezone.utc), logged_clock]:
         print("ERROR: the credit should be judged on the real clock, without the skew, got {}".format([clock for _, clock in credit_rebuilds]))
         return 1
     # A run that starts with no re-plan live is drift: live held no tie-break, so the replay must not keep one either
@@ -1465,6 +1467,18 @@ def test_logged_clock():
     apply_logged_state(bat, parse_state("soc_kw None now_real None"))
     if bat.now_utc_real != real:
         print("ERROR: a state line without the clock should leave now_utc_real alone, got {}".format(bat.now_utc_real))
+        return 1
+    # Through apply_run: the run's logged clock wins over its "update at" time, and does not outlive its own run
+    bat = SimpleNamespace(minutes_now=1200, now_utc=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc), load_minutes={}, import_today={}, export_today={}, pv_today={}, inverters=[], rate_export={}, soc_max=18.08)
+    prev = {"today": None, "force": None, "time": "2026-12-07 20:00:00+00:00"}
+    run = {"time": "2026-12-07 20:05:00+00:00", "minutes_now": 1205, "soc": ("10.0", "55", "0"), "state": parse_state("soc_kw None now_real {!r}".format(real.timestamp()))}
+    apply_run(bat, prev, run)
+    if bat.now_utc_real != real:
+        print("ERROR: apply_run should take the run's logged exact clock, got {}".format(bat.now_utc_real))
+        return 1
+    apply_run(bat, run, {"time": "2026-12-07 20:10:00+00:00", "minutes_now": 1210, "soc": ("10.0", "55", "0")})
+    if bat.now_utc_real != datetime(2026, 12, 7, 20, 10, tzinfo=timezone.utc):
+        print("ERROR: a run without a logged clock should fall back to its own update time, not keep the last logged one, got {}".format(bat.now_utc_real))
         return 1
     return 0
 
