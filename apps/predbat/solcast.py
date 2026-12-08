@@ -1331,10 +1331,13 @@ class SolarAPI(ComponentBase):
         """
         A Predbat rate entity's recorded state (the rate at each point in time) as minute data by minutes ago, for the
         last `days` days, or {} when there is no history.
+
+        Every recorded change is kept. prune_today() thins a history to one point per 15 minutes for the charts, which
+        on five-minute rates loses most of the minutes each interval spends at its published price.
         """
         reader_kwargs = {} if tracked else {"tracked": False}
         history = self.get_history_wrapper(entity_id, days, required=False, **reader_kwargs)
-        rates, _ = history_attribute_to_minute_data(self.now_utc_exact, prune_today(history_attribute(history), self.now_utc_exact, self.midnight_utc, prune=False, intermediate=True))
+        rates, _ = history_attribute_to_minute_data(self.now_utc_exact, history_attribute(history))
         return rates or {}
 
     def pv_calibration_scan(self, days, tracked=True):

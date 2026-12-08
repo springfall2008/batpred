@@ -672,6 +672,43 @@ def test_minute_curtailed():
     return failed
 
 
+def test_rate_history_keeps_five_minute_changes():
+    """
+    Five-minute export rates that open positive and turn negative 96 s into each interval, as they do when a tariff
+    publishes the price after the interval starts: every change is kept, so about 4 minutes in 5 read negative. Thinned to one
+    point per 15 minutes, the history lost most of those minutes and calibration kept them.
+    """
+    test_api = create_test_solar_api()
+    failed = False
+    try:
+        solar = test_api.solar
+        base = test_api.mock_base
+        window_start_ago, intervals = 6 * 60, 36
+        entries = []
+        for interval in range(intervals):
+            opens = base.now_utc_exact - timedelta(minutes=window_start_ago - interval * 5)
+            for offset_seconds, state in ((4, 10.0), (96, -5.0)):
+                stamp = opens + timedelta(seconds=offset_seconds)
+                entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": str(state), "attributes": {}})
+        stamp = base.now_utc_exact - timedelta(minutes=window_start_ago - intervals * 5) + timedelta(seconds=4)
+        entries.append({"last_updated": stamp.strftime("%Y-%m-%dT%H:%M:%S+0000"), "state": "10.0", "attributes": {}})
+
+        def mock_get_history(entity_id, days, required=False, **kwargs):
+            """The rate history, for the export rate entity only."""
+            return [entries] if entity_id == base.prefix + ".rates_export" else []
+
+        solar.get_history_wrapper = mock_get_history
+        with test_api.patch_now_utc_exact():
+            rates = solar.rate_history(base.prefix + ".rates_export", 1)
+        window = range(window_start_ago - intervals * 5 + 1, window_start_ago + 1)
+        negative = sum(1 for minute in window if rates.get(minute, 0) < 0)
+        expected = intervals * 4
+        failed |= check("negative minutes of {}".format(len(window)), abs(negative - expected) <= 2, (negative, expected))
+    finally:
+        test_api.cleanup()
+    return failed
+
+
 def run_pv_calibration_scan_tests(my_predbat=None):
     """Run the PV calibration history scan and settings tests."""
     failed = False
@@ -702,6 +739,7 @@ def run_pv_calibration_scan_tests(my_predbat=None):
         test_scan_curtailed_minutes_left_out,
         test_scan_negative_import_left_out_only_for_negative_buy,
         test_minute_curtailed,
+        test_rate_history_keeps_five_minute_changes,
         test_scan_no_forecast_history_skips_generation_read,
         test_scan_slots_in_local_time_across_clock_change,
     ):
