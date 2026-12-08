@@ -255,7 +255,7 @@ If that matches your experience, you can reduce or remove the session's influenc
 
 To work out the real reward, Predbat keeps its own record of your half-hourly net import (import minus export), worked out from your **import_today** and **export_today**
 history, for the last 60 days (about 30 KB). It works the same whether you use the Octopus Energy integration or Predbat's direct Octopus connection.
-From this it calculates each upcoming session's baseline the way Octopus does (NESO's P376 method):
+From this it calculates each upcoming session's baseline following NESO's published rules for the Demand Flexibility Service (the P376 method), which Octopus's Power Down sessions are part of:
 
 - **Weekday sessions:** the average of the same half hour on the 10 most recent eligible weekdays (or all of them if only 5-9 are available).
 - **Weekend and bank holiday sessions:** the 4 most recent eligible weekend or bank holiday days, averaging the middle two.
@@ -274,6 +274,12 @@ several weeks to collect 5 eligible weekdays. Until then sessions are planned as
 unknown.
 
 The baseline is built from your own import and export sensors (as configured for Predbat), not Octopus's meter readings, so it is only as accurate as those sensors.
+
+Treat the baseline, and the reward worked out from it, as an estimate. Octopus does not publish exactly which days it uses for each session. In testing, comparing
+Predbat's figures with the points Octopus actually awarded, some sessions matched to within a few percent, but others came out well above or well below
+Predbat's estimate, by up to a factor of two either way, for reasons that could not be explained from the meter data - even the days Octopus's FAQ listed for a
+session did not reproduce its award. Over a run of sessions Predbat's estimate was on the cautious side (somewhat below what Octopus paid in total), but expect
+any single session's reward to differ from the estimate.
 
 Once a plan has been made, each session in `sessions` also shows how the plan would do against its baseline: the plan's net import per half hour
 (`predicted_net_kwh`), whether each half hour beats the baseline (`beats_baseline`), the `expected_reward_pence` and `expected_octopoints`, what Predbat's plan
