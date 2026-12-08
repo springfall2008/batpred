@@ -38,6 +38,8 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
+import pytz
+
 from const import PREDICT_STEP, EXPORT_MODE_TARGET
 from utils import MinuteArray, pack_export_limit, calc_percent_limit
 from prediction import Prediction
@@ -800,10 +802,30 @@ def rebuild_io_confirmed_credit(my_predbat):
     its credit is only as good as that. Run every run, re-plan or not, so the state it keeps between runs (whether a
     run is in force, and the one-off tie-break when one starts) advances as it did live.
 
+    The dispatch is judged on live's midnight, derived from the run's clock as update_time() does. The replay's own
+    midnight is the yaml's moved on by whole days at the yaml's UTC offset (roll_over_midnight), so after a clocks change
+    it is an hour from live's, and the car slots, which hold wall-clock minutes, would be tested an hour out.
+
     Returns True when a dispatch run has just become boosted: live re-plans that cycle, so a run the log shows no
     re-plan for means the replay and live disagree about the dispatch.
     """
-    return my_predbat.io_confirmed_credit_update()
+    replay_midnight = my_predbat.midnight_utc
+    my_predbat.midnight_utc = live_midnight(my_predbat)
+    try:
+        return my_predbat.io_confirmed_credit_update()
+    finally:
+        my_predbat.midnight_utc = replay_midnight
+
+
+def live_midnight(my_predbat):
+    """The midnight live had at this run: local midnight of the skewed clock, carrying that clock's UTC offset, as update_time() derives it.
+
+    The zone comes from the yaml's timezone setting, as update_time() takes it; the instance's local_tz is not restored
+    from the yaml and a replay never runs update_time(), so it is still create_predbat()'s default.
+    """
+    local_tz = pytz.timezone(my_predbat.args.get("timezone", "Europe/London"))
+    now = my_predbat.now_utc_real.astimezone(local_tz) + timedelta(minutes=my_predbat.args.get("clock_skew", 0))
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def model_car_charging_now(my_predbat):
@@ -869,8 +891,9 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
     my_predbat.replay_inverter_logged = any(run.get("inverter") for run in runs)
     # A log with rates lines has the dispatch-adjusted rates already; an older one has them rebuilt from its dispatch list
     my_predbat.replay_rates_logged = any(run.get("rates") for run in runs)
-    if not quiet and any(run.get("cars") for run in runs) and not any("dynamic_load_car_effective" in (run.get("cars") or {}) for run in runs):
-        print("Replay note: this log does not record the Intelligent dispatch check's decision, so the bird-in-hand credit is rebuilt from the yaml's decision for every run")
+    decision_note = dispatch_decision_note(my_predbat, runs)
+    if not quiet and decision_note:
+        print(decision_note)
     if not quiet:
         last_minute = min(until_minutes, runs[-1]["minute"]) if until_minutes is not None else runs[-1]["minute"]
         for note in pv_outcome_notes(my_predbat, pv_outcome, pv_series, last_minute):
@@ -884,6 +907,23 @@ def replay_forward(my_predbat, debug_file, log_file, until=None, quiet=False, si
         my_predbat.__dict__.pop("replay_inverter_logged", None)
         my_predbat.__dict__.pop("replay_rates_logged", None)
     return rows
+
+
+def dispatch_decision_note(my_predbat, runs):
+    """The note for a log written before the dispatch check's decision was logged, or None.
+
+    Without the decision the bird-in-hand credit is rebuilt from the yaml's for every run. Only an Octopus Intelligent
+    car can have the credit, so a Predbat-led car, or one on another tariff, gets no note: there is nothing to rebuild.
+
+    The cars line is written only when the car state changes, so a log without one may still be new. The state line,
+    written every run, gained the exact clock in the same change as the decision, so it tells the two apart. A log with
+    no state lines at all gets the general note about missing replay inputs instead.
+    """
+    intelligent = my_predbat.get_arg("octopus_intelligent_slot", indirect=False) or any(my_predbat.dynamic_load_car_is_octopus(car_n) for car_n in range(my_predbat.num_cars))
+    states = [run["state"] for run in runs if run.get("state")]
+    if intelligent and states and not any(state.get("now_real") is not None for state in states):
+        return "Replay note: this log does not record the Intelligent dispatch check's decision, so the bird-in-hand credit is rebuilt from the yaml's decision for every run"
+    return None
 
 
 def install_logged_load_divergence(my_predbat):
@@ -999,6 +1039,9 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
         if run.get("octopus_slots") is not None and not my_predbat.replay_rates_logged:
             my_predbat.octopus_slots = run["octopus_slots"]
             rebuild_io_rates(my_predbat)
+        if (run.get("state") or {}).get("now_real") is None:
+            # apply_run's clock is the "update at" time, which already carries the skew live adds to its real clock
+            my_predbat.now_utc_real = my_predbat.now_utc - timedelta(minutes=my_predbat.args.get("clock_skew", 0))
         credit_started = rebuild_io_confirmed_credit(my_predbat)
         model_car_charging_now(my_predbat)
         # Live rebuilds the load forecast every run, re-plan or not, so the instance holds what live held at each run
@@ -1034,6 +1077,9 @@ def replay_runs(my_predbat, runs, until_minutes, plan_day, yaml_today, simulate,
             "replayed_candidate": None,
             "after_version_change": change_index is not None and index >= change_index,
         }
+        if credit_started and not row["replanned"]:
+            # Live saw no run start here, so it had no tie-break to spend; one kept would go to a later re-plan
+            my_predbat.io_confirmed_tiebreak = False
         if credit_started and not row["replanned"] and not quiet:
             print("Replay note: at {} the replay finds a car newly charging in its Intelligent dispatch, but live did not re-plan here as it would have; the dispatch decision differs from live's from this run".format(row["time"]))
         # Marks the replay's own log the way the live log marks each run, so the two can be read side by side

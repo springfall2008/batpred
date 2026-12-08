@@ -862,9 +862,14 @@ cd coverage
 ./run_all --debug_file <predbat_debug.yaml> --replay_log <predbat.log> [--replay_until HH:MM]
 ```
 
-For each Predbat run in the log it sets the clock, SoC, the load/PV/import/export history and the inverter's programmed export window from the log, then re-plans on the runs where the log shows a re-plan. It prints the first export window the log recorded next to the one it computed, and a summary of how many re-plans matched. The PV forecast is the one in the yaml, because the log records only its total.
+For each Predbat run in the log it sets the clock (the exact one, where the log has it), SoC, the load/PV/import/export history and the inverter's programmed export window from the log, then re-plans on the runs where the log shows a re-plan. It prints the first export window the log recorded next to the one it computed, and a summary of how many re-plans matched. The PV forecast is the one in the yaml, because the log records only its total.
 
-Newer Predbat versions also log `Replay input:` lines, and the replay uses them wherever a run has them. They carry the load and PV forecasts, the values each plan starts from (SoC, in-day adjustment, cost so far, the day counters, the charge and discharge rates in force and the battery temperature) at full precision, the exact load divergence, and, whenever they change, the rates, the car state and the inverter's programmed state. Without them, the replay drifts from the live plans as the day goes on.
+Newer Predbat versions also log `Replay input:` lines, and the replay uses them wherever a run has them. They carry the load and PV forecasts, the values each plan starts from (SoC, in-day adjustment, cost so far, the day counters, the charge and discharge rates in force and the battery temperature) at full precision, the exact load divergence, the exact clock (live's time before it is rounded to the 5-minute step), and, whenever they change, the rates, the car state (including the Octopus Intelligent dispatch check's decision) and the inverter's programmed state. Without them, the replay drifts from the live plans as the day goes on.
+
+On every run, re-plan or not, the replay rebuilds the Octopus Intelligent "bird in hand" credit from the logged dispatch decision and the exact clock, as live does each cycle. Two notes can appear in its output:
+
+- a log written before the dispatch decision was logged: the credit is rebuilt from the yaml's decision on every run, so a plan that depends on it may not match;
+- a run where the replay finds a car's dispatch newly boosted but the log shows no re-plan: live always re-plans then, so the replay's and live's dispatch decisions have drifted apart from that run.
 
 There are two modes:
 
