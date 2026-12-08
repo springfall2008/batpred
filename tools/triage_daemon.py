@@ -115,8 +115,10 @@ sync_repo() resets and cleans the checkout before every flow and would otherwise
 it. Once a day, if anything is queued, the daemon runs `/journal-update` under
 ALLOWED_TOOLS_JOURNAL: the only flow that can both edit a file and push, and correspondingly
 the narrowest edit scope of any (the debug journal and the cspell dictionary, named by exact
-path, nothing else). It opens a PR against main and cannot merge it - a human merge is the
-review gate, because every other flow reads that journal and trusts it.
+path, nothing else). Its branch is stacked on the newest journal PR still open, so the daily
+PRs never conflict with each other and each is opened against the one before it (or main);
+it cannot merge them - a human merge is the review gate, because every other flow reads that
+journal and trusts it.
 
 The allowlist deliberately includes general-purpose tools (python3,
 curl, ./run_all), which together amount to arbitrary code execution
@@ -129,6 +131,7 @@ against the obvious mistakes, not a sandbox boundary.
 """
 
 import argparse
+import datetime
 import functools
 import json
 import os
@@ -385,9 +388,15 @@ _DISALLOWED_TOOLS_BASE = [
     "Bash(gh secret*)",
     "Bash(gh api*)",
     # Shared memory is add-and-amend only for the bot. Soft deletes are recoverable by an admin,
-    # but a prompt-injected run could still blank out what maintainers rely on.
+    # but a prompt-injected run could still blank out what maintainers rely on. Removing a link is
+    # the same kind of loss, so both kinds are denied too (unrelate_memories between memories,
+    # unlink_memory between a memory and a thread); claiming and releasing a claim stay allowed (the
+    # bot claims a ticket while it works and releases it when done), and forcing someone else's
+    # claim is ruled out by CLAUDE.md, since an argument cannot be denied here.
     f"mcp__{MEMORY_SERVER}__delete",
     f"mcp__{MEMORY_SERVER}__prune",
+    f"mcp__{MEMORY_SERVER}__unrelate_memories",
+    f"mcp__{MEMORY_SERVER}__unlink_memory",
 ]
 DISALLOWED_TOOLS = ",".join(_DISALLOWED_TOOLS_BASE)
 # The PR flow needs to push its branch and open the PR - carve those three back out of
@@ -573,6 +582,12 @@ JOURNAL_CAPTURE_PROMPT = (
     "normal outcome, and an empty queue is much better than one full of restatements of what the journal already says."
 )
 
+# The disclosure lines that open everything a flow posts. A review-thread reply uses the reply
+# marker: resolve_addressed_threads() only resolves a thread whose newest comment is a reply the
+# bot posted, and it recognises the bot by these lines, so the prompt below names both.
+BOT_COMMENT_MARKER = "_Automated comment from the triage bot._"
+BOT_REPLY_MARKER = "_Automated reply from the triage bot._"
+
 GH_API_ENDPOINT_FIRST_PROMPT = (
     "The `mcp__github_inline_comment__create_inline_comment` tool is never available in this session, so post every PR comment "
     "with `gh api` - that is the required path, not one option among several. Printing the findings instead of posting them is "
@@ -590,8 +605,8 @@ GH_API_ENDPOINT_FIRST_PROMPT = (
     "If a call is denied regardless, state that plainly in your final message and name the command; do not quietly fall back "
     "to printing the comments you would have posted. "
     "Every comment or reply you post in this session - an inline review comment, a review-thread reply - must open with a "
-    "short line disclosing it is automated, e.g. '_Automated comment from the triage bot._', so a maintainer can tell "
-    "bot-authored feedback apart from a human reviewer's, without needing to check the author field."
+    f"short line disclosing it is automated - '{BOT_COMMENT_MARKER}' for a comment or review, and '{BOT_REPLY_MARKER}' for a "
+    "review-thread reply - so a maintainer can tell bot-authored feedback apart from a human reviewer's, without needing to check the author field."
 )
 
 
@@ -986,6 +1001,80 @@ def mark_triage_failed(issue_number, attempts, exc=None):
     )
 
 
+# Shared-memory claims. /issue-pr claims the issue's memory and /pr-cleanup the PR's before
+# working; when another member already holds the claim, the skill writes this file to the
+# scratch directory and stops without changing anything, and the daemon reports the claim
+# and swaps the trigger label for a *_CLAIMED one so the run isn't retried every poll.
+# BOT_FORCE is a maintainer-applied label: it makes the next run take the claim over (the
+# skill passes force), and the daemon removes it after that run so it forces only once.
+# Issue text cannot add a label, which is why forcing hangs off one and not off anything a
+# run reads.
+FORCE_LABEL = "BOT_FORCE"
+CLAIM_BLOCKED_FILENAME = "claim-blocked.json"
+
+
+def has_force_label(labels):
+    """Return True if a gh --json labels list carries BOT_FORCE."""
+    return any(label["name"] == FORCE_LABEL for label in labels or [])
+
+
+def remove_force_label(kind, number):
+    """Remove BOT_FORCE from an issue or PR ("issue" or "pr") once a run has used it.
+
+    Best effort: the run has already happened, so a failure here must not mark it failed.
+    """
+    subprocess.run(["gh", kind, "edit", str(number), "--repo", REPO, "--remove-label", FORCE_LABEL], check=False)
+
+
+def read_claim_blocked():
+    """Return the stop file a skill wrote when another member holds the claim, or None.
+
+    A file that cannot be parsed still means the skill decided to stop, so it is reported
+    as a claim by an unknown member rather than treated as a PR attempt or a failure.
+    """
+    path = SCRATCH_DIR / CLAIM_BLOCKED_FILENAME
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return {"holder": "another member", "until": None, "description": ""}
+    return data
+
+
+def claim_blocked_note(blocked, retry_label):
+    """The public comment explaining that the run did not start because the work is claimed."""
+    holder = " ".join(str(blocked.get("holder") or "another member").split())[:100]
+    until = blocked.get("until")
+    when = f"until {until}" if until else "indefinitely"
+    reason = " ".join(str(blocked.get("description") or "").split())[:200]
+    note = f"Automated run not started: **{holder}** has claimed this work in the shared team memory {when}."
+    if reason:
+        note += f" Reason: {reason}."
+    note += f" To take over, a maintainer can add `{FORCE_LABEL}` and re-add `{retry_label}`."
+    return note
+
+
+def mark_pr_claimed(issue_number, blocked):
+    """Explain the claim on the issue and swap BOT_PR for BOT_PR_CLAIMED."""
+    subprocess.run(["gh", "issue", "comment", str(issue_number), "--repo", REPO, "--body", claim_blocked_note(blocked, "BOT_PR")], check=True)
+    subprocess.run(
+        ["gh", "issue", "edit", str(issue_number), "--repo", REPO, "--remove-label", "BOT_PR", "--add-label", "BOT_PR_CLAIMED"],
+        check=True,
+    )
+
+
+def mark_pr_cleanup_claimed(pr_number, blocked):
+    """Explain the claim on the PR and swap BOT_CLEANUP for BOT_CLEANUP_CLAIMED."""
+    subprocess.run(["gh", "pr", "comment", str(pr_number), "--repo", REPO, "--body", claim_blocked_note(blocked, "BOT_CLEANUP")], check=True)
+    subprocess.run(
+        ["gh", "pr", "edit", str(pr_number), "--repo", REPO, "--remove-label", "BOT_CLEANUP", "--add-label", "BOT_CLEANUP_CLAIMED"],
+        check=True,
+    )
+
+
 def mark_pr_failed(issue_number):
     """Swap BOT_PR for BOT_PR_FAILED so a failed run isn't retried every poll cycle."""
     subprocess.run(
@@ -1359,7 +1448,91 @@ def journal_pr_body():
     return body
 
 
-def open_journal_pr(today):
+def journal_stack_base(today):
+    """Return the branch today's journal update should build on: the newest open journal PR's, else main.
+
+    Every flush used to branch from main, so the daily PRs all rewrote the same entries
+    from the same starting point, and once the oldest merged every later one conflicted
+    with it (2026-12-05: four PRs pending, each needing a hand merge). Building on the
+    newest pending PR instead makes each one a fast-forward of the last, and it means
+    the flush reads a journal that already holds the pending findings, so it no longer
+    folds in a second copy of one waiting for review. The repository deletes a head
+    branch on merge, which retargets the PR stacked on it to main.
+
+    Today's own branch is never its own base - a restart can re-run the flush on a day
+    whose branch is already open. A PR from a fork is skipped even if its branch name
+    matches, and so is anything unreadable: an unreachable API falls back to main, which
+    costs at worst the old conflict, never a branch built on something unexpected.
+    """
+    today_branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    result = subprocess.run(
+        ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--limit", "500", "--json", "headRefName,isCrossRepository"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        print(f"[triage] journal: could not list open PRs ({result.stderr.strip()}) - building on main", flush=True)
+        return "main"
+    try:
+        prs = json.loads(result.stdout or "[]")
+    except ValueError:
+        return "main"
+    candidates = [pr.get("headRefName", "") for pr in prs if isinstance(pr, dict) and not pr.get("isCrossRepository") and str(pr.get("headRefName", "")).startswith(JOURNAL_BRANCH_PREFIX) and pr.get("headRefName") < today_branch]
+    # The branch names end in an ISO date, so the largest name is the newest PR.
+    return max(candidates) if candidates else "main"
+
+
+def prepare_journal_branch(today):
+    """Check out today's journal branch in the clone, stacked on any pending journal PR, and return its base.
+
+    Runs after sync_repo(), so the clone is on a clean main. When today's branch is already
+    on the remote (the flush ran earlier today and the daemon restarted), it continues from
+    that branch, so the push stays a fast-forward - force pushes are denied to this flow.
+
+    Each fetch names its destination ref explicitly rather than relying on the clone's
+    configured fetch mapping, so origin/<branch> exists however the clone was made. If the base
+    branch cannot be fetched (its PR merged in the last few seconds and the branch was
+    deleted), the update builds on main, which by then holds that PR's work.
+    """
+    branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    base = journal_stack_base(today)
+    start = "origin/main"
+    own = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], capture_output=True, text=True, check=False)
+    if own.returncode == 0:
+        start = f"origin/{branch}"
+    elif base != "main":
+        fetched = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], capture_output=True, text=True, check=False)
+        if fetched.returncode == 0:
+            start = f"origin/{base}"
+        else:
+            print(f"[triage] journal: could not fetch {base} - building on main", flush=True)
+            base = "main"
+    subprocess.run(["git", "-C", str(CLONE_DIR), "checkout", "-B", branch, start], check=True)
+    print(f"[triage] journal: {branch} starts from {start}, PR base {base}", flush=True)
+    return base
+
+
+def journal_stack_note(base):
+    """Return the line that tells a reviewer this PR is stacked, or "" when it targets main.
+
+    It also warns that the diff grows once the base merges. Journal PRs are squash-merged, so
+    the base's own commits never become ancestors of main. When GitHub retargets this PR, it
+    diffs from the original fork point, and the base's edits show again as additions although
+    main already holds them (PR #6534 review). The squash merge is still a no-op for those lines.
+    """
+    if base == "main":
+        return ""
+    return (
+        f"Stacked on `{base}`: this branch contains that pending journal PR's commits, so merge that one first. "
+        "GitHub retargets this PR to main when its branch is deleted on merge. "
+        "After that, the diff also shows that PR's journal edits again: it was squash-merged, so its commits are not in main's history, "
+        "but its content is, and merging this one changes nothing on those lines - review only the entries this PR's body lists. "
+        "If that PR is closed without merging, close this one too - its commits are in here.\n\n"
+    )
+
+
+def open_journal_pr(today, base="main"):
     """Open the draft PR for a journal branch the flush pushed, if it did not already exist.
 
     Done here rather than inside the flush because the body is written to a pre-created file: the flush
@@ -1369,6 +1542,10 @@ def open_journal_pr(today):
     longer needs a `gh pr create` grant at all.
 
     A flush that deliberately landed nothing pushes no branch, so there is nothing to open.
+
+    `base` is what prepare_journal_branch() built on. A stacked PR names that branch as its
+    base, so its diff is only today's work. If the base branch has gone by now (its PR merged
+    during the flush), the PR targets main instead, which already holds that work.
     """
     branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
     exists = subprocess.run(
@@ -1382,6 +1559,16 @@ def open_journal_pr(today):
         return
     if journal_pr_opened(today):
         return
+    if base != "main":
+        base_exists = subprocess.run(
+            ["git", "-C", str(CLONE_DIR), "ls-remote", "--exit-code", "--heads", "origin", base],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if base_exists.returncode != 0:
+            print(f"[triage] journal: {base} is gone (merged during the flush?) - opening against main", flush=True)
+            base = "main"
     # The local branch, not origin/<branch>: both are present after either granted push form
     # (checked), but the local ref is the one the flush definitely created, so reading it needs
     # no assumption about what a push does to remote-tracking refs.
@@ -1397,6 +1584,12 @@ def open_journal_pr(today):
     # rather than merely failing to open the PR.
     body_path = JOURNAL_BODY_FILE
     body = journal_pr_body()
+    # The stack note goes straight after the body's first line, which the skill keeps for the
+    # automated-update disclosure, so a reviewer sees the merge order before the details.
+    note = journal_stack_note(base)
+    if note:
+        first, _, rest = body.partition("\n")
+        body = f"{first}\n\n{note}{rest.lstrip(chr(10))}".rstrip()
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     body_path.write_text(f"{body}\n")
     result = subprocess.run(
@@ -1408,7 +1601,7 @@ def open_journal_pr(today):
             REPO,
             "--draft",
             "--base",
-            "main",
+            base,
             "--head",
             branch,
             "--title",
@@ -1426,19 +1619,22 @@ def open_journal_pr(today):
         print(f"[triage] journal: could not open the PR for {branch}: {result.stderr.strip()}", flush=True)
 
 
-def flush_journal(today):
+def flush_journal(today, base="main"):
     """Fold the queued findings into the debug journal and open a PR for a human to merge.
 
     Deliberately not a straight append. The skill re-checks each candidate against current
     main before folding it in, and re-checks the entries already in the journal against
     what has merged since - a journal that only ever grows becomes wrong, and a wrong entry
     is worse than a missing one because every later triage run trusts it.
+
+    `base` is the branch prepare_journal_branch() stacked today's branch on, already checked
+    out in the clone; the skill commits on it and the PR is opened against it.
     """
     cmd = (
         [
             "claude",
             "-p",
-            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH}",
+            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH} branch={JOURNAL_BRANCH_PREFIX}{today} base={base}",
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
@@ -1490,7 +1686,7 @@ def flush_journal(today):
     # skipped the one step that would have made it reviewable, and the branch sat there
     # unnoticed for five days. open_journal_pr() already no-ops when no branch was pushed
     # and when a PR exists, so the pushed branch is the honest test of what to open.
-    open_journal_pr(today)
+    open_journal_pr(today, base)
     # Archive only once the findings are on a branch a maintainer can review. Exit 0 from a
     # blocked run would otherwise sweep verified candidates into processed/ having landed
     # nothing, and journal_queue_entries()'s non-recursive glob means they are never
@@ -1607,7 +1803,7 @@ def triage_followup(issue_number):
     print(f"[review] issue #{issue_number}: follow-up exited {result.returncode}", flush=True)
 
 
-def create_pr(issue_number):
+def create_pr(issue_number, force=False):
     """Run the /issue-pr skill for one issue under the push/PR-create-capable permission set.
 
     Whether it succeeded is judged by the caller re-checking has_existing_pr()
@@ -1619,7 +1815,7 @@ def create_pr(issue_number):
         [
             "claude",
             "-p",
-            f"/issue-pr {issue_number} scratch={SCRATCH_DIR}",
+            f"/issue-pr {issue_number} scratch={SCRATCH_DIR}" + (" force=true" if force else ""),
         ]
         + append_system_prompt(JOURNAL_CAPTURE_PROMPT)
         + [
@@ -1670,7 +1866,17 @@ def process_bot_pr_issue(issue):
         print(f"[pr] issue #{issue_number}: not actionable (closed, or not classified bug/enhancement), skipping", flush=True)
         mark_pr_not_actionable(issue_number)
         return
-    create_pr(issue_number)
+    force = has_force_label(labels)
+    if force:
+        create_pr(issue_number, force=True)
+        remove_force_label("issue", issue_number)
+    else:
+        create_pr(issue_number)
+    blocked = read_claim_blocked()
+    if blocked:
+        print(f"[pr] issue #{issue_number}: claimed by {blocked.get('holder')}, not started", flush=True)
+        mark_pr_claimed(issue_number, blocked)
+        return
     if has_existing_pr(issue_number):
         mark_pr_opened(issue_number, cleanup=True, opened_by_bot=True)
     else:
@@ -2191,7 +2397,7 @@ def process_bot_review_pr(pr):
     remove_pr_review_label(pr_number)
 
 
-def cleanup_pr(pr_number):
+def cleanup_pr(pr_number, force=False):
     """Run the /pr-cleanup skill against a PR: address review feedback and CI
     failures, then commit and push - under the write-capable cleanup permission set.
 
@@ -2204,7 +2410,7 @@ def cleanup_pr(pr_number):
         [
             "claude",
             "-p",
-            f"/pr-cleanup {pr_number} scratch={SCRATCH_DIR}",
+            f"/pr-cleanup {pr_number} scratch={SCRATCH_DIR}" + (" force=true" if force else ""),
         ]
         + append_system_prompt(GH_API_ENDPOINT_FIRST_PROMPT, JOURNAL_CAPTURE_PROMPT)
         + [
@@ -2259,6 +2465,142 @@ def unfinished_cleanup_reason():
     return ""
 
 
+# A PR cannot merge while a review thread is unresolved, so /pr-cleanup has to resolve the threads
+# it has addressed - those a bot raised; a thread a person opened is left for them to resolve. GitHub only resolves a thread through GraphQL, and granting the cleanup flow
+# "gh api graphql" would grant every mutation with it - merging or closing the PR included - because
+# a permission rule cannot pin the query a command carries. Instead the skill lists the threads it
+# addressed in this scratch file, and the daemon resolves them itself once the push is confirmed,
+# the same hand-off as CLAIM_BLOCKED_FILENAME.
+RESOLVED_THREADS_FILENAME = "resolved-threads.json"
+REVIEW_THREADS_QUERY = (
+    "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {"
+    " repository(owner: $owner, name: $name) { pullRequest(number: $pr) {"
+    " reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }"
+    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId body author { __typename } } } last: comments(last: 1) { totalCount nodes { body createdAt } } } } } } }"
+)
+RESOLVE_THREAD_MUTATION = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
+
+
+def read_resolved_threads():
+    """Return the set of review comment ids /pr-cleanup listed as addressed, or an empty set.
+
+    The file holds {"comment_ids": [...]}, each the id of a thread's first comment - the id the
+    skill replied to. Anything malformed resolves nothing, since leaving a thread open is safe.
+    """
+    path = SCRATCH_DIR / RESOLVED_THREADS_FILENAME
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return set()
+    ids = data.get("comment_ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list):
+        return set()
+    return {value for value in ids if isinstance(value, int) and not isinstance(value, bool)}
+
+
+def parse_github_time(value):
+    """Return a GitHub ISO 8601 timestamp such as "2026-11-28T15:43:06Z" as epoch seconds, or None if it is missing or malformed."""
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def is_raised_by_bot(thread):
+    """Return True if a review thread's first comment came from a bot, so the bot may close it once fixed.
+
+    The triage bot posts with a user account's credential, so its own findings are known by their
+    disclosure line; a review app such as Copilot carries no such line but GitHub reports it as a
+    Bot. A thread a person opened is theirs to resolve: they may not agree the fix is done.
+    """
+    if thread["first_author_type"] == "Bot":
+        return True
+    return thread["first_body"].lstrip().startswith((BOT_COMMENT_MARKER, BOT_REPLY_MARKER))
+
+
+def is_bot_reply_since(thread, since):
+    """Return True if a thread's newest comment is a reply the bot posted at or after `since` (epoch seconds).
+
+    A reply, so a thread holding only the bot's own review comment does not count. Posted during this
+    run, so a thread resolved earlier and then reopened by a reviewer without commenting is not
+    resolved again on the strength of an old reply. Either disclosure line is accepted, because the
+    appended prompt and the skill name both.
+    """
+    if thread["comment_count"] < 2 or thread["last_created"] is None or thread["last_created"] < since:
+        return False
+    return thread["last_body"].lstrip().startswith((BOT_REPLY_MARKER, BOT_COMMENT_MARKER))
+
+
+def fetch_review_threads(pr_number):
+    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "first_body", "first_author_type", "comment_count", "last_body", "last_created"} dicts.
+
+    last_created is the newest comment's creation time in epoch seconds, or None if GitHub gave none.
+    """
+    owner, name = REPO.split("/")
+    threads, cursor = [], None
+    while True:
+        cmd = ["gh", "api", "graphql", "-f", f"query={REVIEW_THREADS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr_number}"]
+        if cursor:
+            cmd += ["-f", f"cursor={cursor}"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        connection = json.loads(result.stdout)["data"]["repository"]["pullRequest"]["reviewThreads"]
+        for node in connection["nodes"]:
+            first, last = node["first"]["nodes"], node["last"]["nodes"]
+            threads.append(
+                {
+                    "id": node["id"],
+                    "resolved": node["isResolved"],
+                    "first_comment_id": first[0]["databaseId"] if first else None,
+                    "first_body": (first[0].get("body") or "") if first else "",
+                    "first_author_type": ((first[0].get("author") or {}).get("__typename") or "") if first else "",
+                    "comment_count": node["last"].get("totalCount") or 0,
+                    "last_body": (last[0]["body"] or "") if last else "",
+                    "last_created": parse_github_time(last[0].get("createdAt")) if last else None,
+                }
+            )
+        if not connection["pageInfo"]["hasNextPage"]:
+            return threads
+        cursor = connection["pageInfo"]["endCursor"]
+
+
+def resolve_addressed_threads(pr_number, since):
+    """Resolve the review threads /pr-cleanup reported as addressed, and return how many it resolved.
+
+    Called only after the run's push is confirmed, with `since` the run's start in epoch seconds. A
+    listed thread stays open if it is already resolved, if a person raised it (is_raised_by_bot()):
+    theirs to close once they agree, or if its newest comment is not a bot reply from this run
+    (is_bot_reply_since()): a reviewer who has answered since may not agree the fix is done. Best effort: the fixes have landed, so a GitHub error here is logged rather than marking
+    the run failed.
+    """
+    wanted = read_resolved_threads()
+    if not wanted:
+        return 0
+    try:
+        threads = fetch_review_threads(pr_number)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
+        print(f"[cleanup-pr] PR #{pr_number}: could not list review threads to resolve: {exc}", flush=True)
+        return 0
+    resolved = 0
+    for thread in threads:
+        if thread["resolved"] or thread["first_comment_id"] not in wanted:
+            continue
+        if not is_raised_by_bot(thread):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} was raised by a person, leaving it for them to resolve", flush=True)
+            continue
+        if not is_bot_reply_since(thread, since):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has no bot reply from this run as its newest comment, leaving it open", flush=True)
+            continue
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={RESOLVE_THREAD_MUTATION}", "-f", f"id={thread['id']}"], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            resolved += 1
+        else:
+            print(f"[cleanup-pr] PR #{pr_number}: could not resolve thread on comment {thread['first_comment_id']}: {result.stderr.strip()}", flush=True)
+    print(f"[cleanup-pr] PR #{pr_number}: resolved {resolved} of {len(wanted)} addressed review thread(s)", flush=True)
+    return resolved
+
+
 def process_new_issue(issue, state):
     """Triage one new issue. Returns False when the caller should stop for this poll cycle.
 
@@ -2305,7 +2647,9 @@ def process_bot_cleanup_pr(pr):
     """Run the BOT_CLEANUP flow for one PR: address review feedback and CI failures,
     then remove the trigger label. A failed run swaps to BOT_FAILED instead, with an
     explanatory comment - and so does one that exits 0 having left its work uncommitted
-    or unpushed (see unfinished_cleanup_reason()).
+    or unpushed (see unfinished_cleanup_reason()). A finished run then has its addressed
+    review threads resolved (see resolve_addressed_threads()), since an unresolved thread
+    blocks the merge.
 
     A PR still carrying BOT_REVIEW is left alone, label and all: the cleanup acts on the
     review's findings, so the review goes first and a later poll picks this PR up again.
@@ -2321,17 +2665,31 @@ def process_bot_cleanup_pr(pr):
         return
     sync_repo()
     reset_scratch()
+    force = has_force_label(pr.get("labels"))
+    started = time.time()
     try:
-        cleanup_pr(pr_number)
+        if force:
+            cleanup_pr(pr_number, force=True)
+        else:
+            cleanup_pr(pr_number)
     except subprocess.CalledProcessError as exc:
         print(f"[cleanup-pr] PR #{pr_number}: cleanup failed: {exc}", flush=True)
         mark_pr_cleanup_failed(pr_number, exc=exc)
+        return
+    finally:
+        if force:
+            remove_force_label("pr", pr_number)
+    blocked = read_claim_blocked()
+    if blocked:
+        print(f"[cleanup-pr] PR #{pr_number}: claimed by {blocked.get('holder')}, not started", flush=True)
+        mark_pr_cleanup_claimed(pr_number, blocked)
         return
     reason = unfinished_cleanup_reason()
     if reason:
         print(f"[cleanup-pr] PR #{pr_number}: exited cleanly but did not finish - {reason}", flush=True)
         mark_pr_cleanup_failed(pr_number, reason)
         return
+    resolve_addressed_threads(pr_number, started)
     remove_pr_cleanup_label(pr_number)
 
 
@@ -2408,7 +2766,7 @@ def main():
                 state["last_journal_flush"] = today
                 save_state(state)
                 sync_repo()
-                flush_journal(today)
+                flush_journal(today, prepare_journal_branch(today))
         except subprocess.CalledProcessError as exc:
             print(f"[triage] error: {exc}", flush=True)
         time.sleep(POLL_SECONDS)

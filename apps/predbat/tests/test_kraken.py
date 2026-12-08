@@ -1,4 +1,5 @@
 # src/batpred/apps/predbat/tests/test_kraken.py
+import aiohttp
 import asyncio
 import json
 import time
@@ -3623,3 +3624,471 @@ def test_graphql_query_rate_limit_doubles_then_clears():
     assert api.graphql_backoff.until is None
     logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
     assert "rate limit cleared" in logged, logged
+
+
+# ---------------------------------------------------------------------------
+# Coverage campaign 2026-12: failure branches, discovery strategies, pagination caps
+# ---------------------------------------------------------------------------
+
+
+def test_kraken_initialize_unknown_provider_warns_and_falls_back():
+    """An unknown provider falls back to the EDF base URL, with a warning naming it."""
+    api = make_kraken_api(provider="sparky")
+    assert api.base_url == "https://api.edfgb-kraken.energy"
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "Unknown provider 'sparky'" in logged, logged
+
+
+def test_kraken_health_message_oauth_asks_for_reconnect():
+    """health_message() for an OAuth login points at reconnecting the account."""
+    api = make_kraken_api(auth_method="oauth")
+    api.oauth_failed = True
+    message = api.health_message()
+    assert "authorisation failed" in message and "reconnect" in message, message
+
+
+def test_kraken_graphql_rate_limit_reminder_logs_when_due():
+    """A query held by a running backoff repeats the reason once the reminder interval has passed."""
+    from utils import BACKOFF_LOG_INTERVAL_SECONDS
+
+    api = make_rate_limit_api()
+    api.graphql_backoff.until = datetime.now(timezone.utc) + timedelta(minutes=5)
+    api.graphql_backoff.logged_at = datetime.now(timezone.utc) - timedelta(seconds=BACKOFF_LOG_INTERVAL_SECONDS + 1)
+    api.graphql_backoff.count = 1
+    api.graphql_backoff.reason = "rate limited"
+    result = asyncio.run(api.async_graphql_query("query { a }", "q"))
+    assert result is None
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "still rate limited" in logged, logged
+
+
+def test_kraken_graphql_query_without_token_counts_failure():
+    """A query with no access token is not sent: it is logged and counted as a failure."""
+    api = make_kraken_api()
+    api.check_and_refresh_oauth_token = AsyncMock(return_value=True)
+    api.access_token = None
+    result = asyncio.run(api.async_graphql_query("query { a }", "ctx"))
+    assert result is None
+    assert api.failures_total == 1
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "No access token for ctx" in logged, logged
+
+
+def test_kraken_graphql_http_error_with_unreadable_body():
+    """A non-200 whose body cannot be read is reported as unreadable, not raised."""
+    api = make_rate_limit_api()
+    resp = AsyncMock()
+    resp.status = 500
+    resp.text = AsyncMock(side_effect=aiohttp.ClientError("unreadable"))
+    resp.headers = {}
+    ctx = AsyncMock()
+    ctx.__aenter__ = AsyncMock(return_value=resp)
+    ctx.__aexit__ = AsyncMock(return_value=None)
+    session = AsyncMock()
+    session.post = MagicMock(return_value=ctx)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    with patch("aiohttp.ClientSession", return_value=session):
+        assert asyncio.run(api.async_graphql_query("query { a }", "q")) is None
+    assert api.failures_total == 1
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "GraphQL HTTP 500" in logged and "<unreadable>" in logged, logged
+
+
+def test_kraken_graphql_auth_error_with_failed_refresh():
+    """An auth error whose token refresh fails is reported once, not retried."""
+    api = make_rate_limit_api()
+    api.handle_oauth_401 = AsyncMock(return_value=False)
+    session = make_graphql_session((200, {"errors": [{"extensions": {"errorCode": "KT-CT-1139"}, "message": "Invalid token"}]}, "", {}))
+    with patch("aiohttp.ClientSession", return_value=session):
+        assert asyncio.run(api.async_graphql_query("query { a }", "q")) is None
+    api.handle_oauth_401.assert_called_once()
+    assert api.failures_total == 1
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "Token refresh failed for q" in logged, logged
+
+
+def test_kraken_graphql_empty_body_and_network_error():
+    """A 200 with an empty object answers None without counting a failure; a network error is logged and counted."""
+    api = make_rate_limit_api()
+    session = make_graphql_session((200, {}, "", {}))
+    with patch("aiohttp.ClientSession", return_value=session):
+        assert asyncio.run(api.async_graphql_query("query { a }", "q")) is None
+    assert api.failures_total == 0, "an empty body is not an error"
+
+    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("down")):
+        assert asyncio.run(api.async_graphql_query("query { a }", "q")) is None
+    assert api.failures_total == 1
+    assert api.requests_total == 2, "both attempts counted as requests; only the failure counts as one"
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "Network error for q" in logged, logged
+
+
+def test_kraken_graphql_rates_pagination_cap_is_reported():
+    """A connection that never stops paginating is capped, with a warning."""
+    from kraken import KRAKEN_RATES_MAX_PAGES
+
+    api = make_kraken_api()
+    connection = {
+        "pageInfo": {"hasNextPage": True, "endCursor": "cursor-N"},
+        "edges": [{"node": {"value": "20.5", "validFrom": "2026-01-01T00:00:00Z", "validTo": None}}],
+    }
+    api.async_graphql_query = AsyncMock(return_value={"applicableRates": connection})
+    rates = asyncio.run(api.async_fetch_rates_graphql("1900000000001"))
+    assert rates is not None and len(rates) == KRAKEN_RATES_MAX_PAGES
+    assert api.async_graphql_query.call_count == KRAKEN_RATES_MAX_PAGES
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "pagination capped at {} pages".format(KRAKEN_RATES_MAX_PAGES) in logged, logged
+
+
+def test_kraken_finalise_graphql_rates_skips_valueless_rows():
+    """Rows without a value are dropped; when none survive, None is returned."""
+    api = make_kraken_api()
+    rows = [{"value": None, "validFrom": "2026-01-01T00:00:00Z"}, {"value": "20.5", "validFrom": "2026-01-01T00:00:00Z", "validTo": None}]
+    rates = api._finalize_graphql_rates(rows, "1900000000001")
+    assert len(rates) == 1
+    assert rates[0]["value_exc_vat"] == 20.5
+    assert api._finalize_graphql_rates([{"value": None}], "1900000000001") is None
+
+
+def test_kraken_rest_rates_pagination_cap_is_reported():
+    """REST rates pagination is capped at three pages, with a warning."""
+    api = make_kraken_api()
+
+    def next_page_get(*args, **kwargs):
+        """Every page points at the next one."""
+        resp = AsyncMock()
+        resp.status = 200
+        resp.json = AsyncMock(return_value={"results": [{"value_inc_vat": 20.5}], "next": "https://api.example/next"})
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=resp)
+        ctx.__aexit__ = AsyncMock(return_value=None)
+        return ctx
+
+    session = AsyncMock()
+    session.get = MagicMock(side_effect=next_page_get)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    with patch("aiohttp.ClientSession", return_value=session):
+        results, error = asyncio.run(api._fetch_rates_rest("https://api.example/first"))
+    assert error is None and len(results) == 3
+    assert session.get.call_count == 3
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "Rate pagination capped at 3 pages" in logged, logged
+
+
+def test_kraken_build_rest_auth_without_credentials():
+    """With no API key and no token, REST auth is empty rather than raising."""
+    api = make_kraken_api(auth_method="email", key=None, email="me@example.com", password="pw")
+    api.check_and_refresh_oauth_token = AsyncMock(return_value=False)
+    api.access_token = None
+    auth, headers = asyncio.run(api._build_rest_auth())
+    assert auth is None and headers == {}
+
+
+def test_kraken_standing_charge_without_tariff_is_none():
+    """With no tariff discovered, the standing-charge fetch is a no-op."""
+    api = make_kraken_api()
+    assert asyncio.run(api.async_fetch_standing_charges()) is None
+
+
+def test_kraken_standing_charge_graphql_valueless_row_is_none():
+    """A covering standing charge without a value is None, not a crash."""
+    api = make_kraken_api()
+    charges = {"applicableStandingCharges": {"edges": [{"node": {"validFrom": "2026-01-01T00:00:00Z", "validTo": None, "value": None}}]}}
+    api.async_graphql_query = AsyncMock(return_value=charges)
+    assert asyncio.run(api.async_fetch_standing_charges_graphql("1900000000001")) is None
+
+
+def test_kraken_standing_charge_rest_empty_results_is_none():
+    """A 200 with no standing-charge rows is None."""
+    api = make_kraken_api()
+    api.current_tariff = {"tariff_code": "E-1R-VAR-01", "product_code": "VAR-01"}
+    resp = AsyncMock()
+    resp.status = 200
+    resp.json = AsyncMock(return_value={"results": []})
+    ctx = AsyncMock()
+    ctx.__aenter__ = AsyncMock(return_value=resp)
+    ctx.__aexit__ = AsyncMock(return_value=None)
+    session = AsyncMock()
+    session.get = MagicMock(return_value=ctx)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    with patch("aiohttp.ClientSession", return_value=session):
+        assert asyncio.run(api.async_fetch_standing_charges()) is None
+
+
+def test_kraken_parse_dispatch_dt_tolerates_junk():
+    """_parse_dispatch_dt returns None for empty, non-string and unparseable values."""
+    from kraken import KrakenAPI
+
+    assert KrakenAPI._parse_dispatch_dt("") is None
+    assert KrakenAPI._parse_dispatch_dt(None) is None
+    assert KrakenAPI._parse_dispatch_dt(123) is None
+    assert KrakenAPI._parse_dispatch_dt("not-a-date") is None
+    parsed = KrakenAPI._parse_dispatch_dt("2026-01-01T00:00:00Z")
+    assert parsed is not None and parsed.tzinfo is not None
+
+
+def test_kraken_discover_smart_devices_failure_keeps_cache():
+    """A failed devices query keeps the cached devices; a device without an id is skipped; a device no longer live is dropped."""
+    api = make_kraken_api()
+    api.intelligent_devices = {"dev-gone": {"device_id": "dev-gone", "planned_dispatches": [], "completed_dispatches": []}}
+    api.async_graphql_query = AsyncMock(return_value=None)
+    asyncio.run(api.async_discover_smart_devices())
+    assert set(api.intelligent_devices) == {"dev-gone"}, "a failed query must keep the cache"
+
+    api.async_graphql_query = AsyncMock(
+        return_value={
+            "devices": [
+                {"id": None, "status": {"current": "LIVE"}, "deviceType": "ELECTRIC_VEHICLES"},
+                {"status": {"current": "LIVE"}, "deviceType": "ELECTRIC_VEHICLES"},
+                {"id": "dev-live", "status": {"current": "LIVE"}, "deviceType": "ELECTRIC_VEHICLES", "make": "Acme", "model": "Zap", "__typename": "SmartFlexChargePoint"},
+                {"id": "dev-not-ev", "status": {"current": "LIVE"}, "deviceType": "HEAT_PUMP"},
+            ]
+        }
+    )
+    asyncio.run(api.async_discover_smart_devices())
+    assert set(api.intelligent_devices) == {"dev-live"}
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "SmartFlex devices no longer live: ['dev-gone']" in logged, logged
+    assert "SmartFlex devices discovered: ['dev-live']" in logged, logged
+
+
+def test_kraken_normalise_dispatches_unparseable_delta_is_none():
+    """A dispatch whose energy figure cannot be parsed keeps the slot with a None charge."""
+    api = make_kraken_api()
+    rows = [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T02:00:00Z", "energyAddedKwh": "not-a-number", "type": "SMART"}]
+    normalised = api._normalize_dispatches(rows, completed=False)
+    assert normalised == [{"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T02:00:00Z", "charge_in_kwh": None, "source": "SMART", "location": None}]
+
+
+def test_kraken_publish_dispatch_sensors_without_devices_is_noop():
+    """No SmartFlex devices means nothing is published or wired."""
+    api = make_kraken_api()
+    api.dashboard_item = MagicMock()
+    api._publish_dispatch_sensors()
+    api.dashboard_item.assert_not_called()
+
+
+def test_kraken_flextras_merge_drops_malformed_sessions():
+    """_merge_flextras_sessions drops held sessions it cannot read and keeps the started ones."""
+    from const import TIME_FORMAT
+
+    api = make_kraken_api()
+    now = datetime.now(timezone.utc)
+    started = {"start": (now - timedelta(hours=2)).strftime(TIME_FORMAT), "end": (now + timedelta(hours=1)).strftime(TIME_FORMAT)}
+    api.flextras_sessions = [{"end": "2026-11-02T14:00:00+0000"}, {"start": "garbage", "end": "garbage"}, started]
+    merged = api._merge_flextras_sessions([])
+    assert merged == [started]
+
+
+def test_kraken_flextras_screen_failure_paths():
+    """The Flextras screen reports (None, None) when no property is known, when auth fails, and on a network error."""
+    api = make_kraken_api(provider="edf")
+    api.async_find_property_id = AsyncMock(return_value=None)
+    assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+
+    api.flextras_property_id = "P-1"
+    api.check_and_refresh_oauth_token = AsyncMock(return_value=False)
+    assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+
+    api.check_and_refresh_oauth_token = AsyncMock(return_value=True)
+    api.access_token = None
+    assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+
+    api.access_token = "jwt-token"
+    with patch("aiohttp.ClientSession", side_effect=aiohttp.ClientError("down")):
+        assert asyncio.run(api._async_get_flextras_screen()) == (None, None)
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "Flextras hours request failed" in logged, logged
+
+
+def test_kraken_flextras_fetch_status_paths():
+    """async_fetch_flextras_hours returns None for an unreachable screen and for an unrecognised one."""
+    api = make_kraken_api(provider="edf")
+    del api.async_fetch_flextras_hours  # the harness mocks it; this test drives the real method
+    api._async_get_flextras_screen = AsyncMock(return_value=(None, None))
+    assert asyncio.run(api.async_fetch_flextras_hours()) is None
+
+    api._async_get_flextras_screen = AsyncMock(return_value=(200, {"error": "nope"}))
+    assert asyncio.run(api.async_fetch_flextras_hours()) is None
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "screen not recognised" in logged, logged
+
+
+def test_kraken_free_electricity_sensor_active_and_malformed():
+    """The free electricity sensor is on while a booked hour is running; an unreadable hour is skipped."""
+    from const import TIME_FORMAT
+
+    api = make_kraken_api(provider="edf")
+    now = datetime.now(timezone.utc)
+    active = {"start": (now - timedelta(minutes=30)).strftime(TIME_FORMAT), "end": (now + timedelta(minutes=30)).strftime(TIME_FORMAT)}
+    api.flextras_sessions = [active, {"start": "garbage", "end": "garbage"}]
+    api.dashboard_item = MagicMock()
+    api.set_arg = MagicMock()
+    api._publish_free_electricity_sensor()
+    assert api.flextras_bound is True
+    assert api.dashboard_item.call_args.args[1] == "on", api.dashboard_item.call_args
+    assert api.set_arg.call_args.args[0] == "octopus_free_electricity"
+
+
+def test_run_stamps_dispatches_when_refreshed():
+    """A successful dispatch fetch stamps dispatch_fetched_at."""
+    api = make_kraken_api()
+    api.intelligent_devices = {"dev-1": {"device_id": "dev-1", "planned_dispatches": [], "completed_dispatches": []}}
+    api.async_discover_smart_devices = AsyncMock()
+    api.async_fetch_dispatches = AsyncMock(return_value=True)
+    api.async_find_tariffs = AsyncMock(return_value=None)
+    api.dashboard_item = MagicMock()
+    api.set_arg = MagicMock()
+    api.update_success_timestamp = MagicMock()
+
+    assert asyncio.run(api.run(0, False)) is True
+    assert isinstance(api.dispatch_fetched_at, datetime), "the dispatch fetch was not stamped"
+
+
+def test_billing_read_and_final_stop():
+    """async_update_billing reads when due on a non-first run, and final() cancels any background read."""
+    api = make_kraken_api()
+    api.current_tariff = {"tariff_code": "E-1R-VAR-01", "product_code": "VAR-01"}
+    api.import_mpan = "1900000000001"
+    api.async_graphql_query = AsyncMock(return_value=None)
+    api.dashboard_item = MagicMock()
+
+    asyncio.run(api.async_update_billing(False))
+    assert api.billing.mpans == {"import": "1900000000001", "export": None}
+    asyncio.run(api.final())
+
+
+def test_kraken_cli_config_email_password_sets_email_method():
+    """Command line email+password implies the email auth method when none is given."""
+    from kraken import merge_kraken_cli_settings
+
+    config = {"kraken_account_id": "A-FROMFILE", "kraken_auth_method": "oauth", "kraken_key": "stale"}
+    merged, used = merge_kraken_cli_settings(_cli_settings(email="me@example.com", password="pw"), config)
+
+    assert merged["auth_method"] == "email"
+    assert (merged["email"], merged["password"]) == ("me@example.com", "pw")
+    assert merged["api_key"] is None, "a stray OAuth key is not an email-method credential"
+    assert used == ["kraken_account_id"], used
+
+
+def test_kraken_find_active_tariff_validity_windows_and_codes():
+    """_find_active_tariff skips future, expired and codeless agreements, and keeps the active one."""
+    api = make_kraken_api()
+    meter_points = [
+        {
+            "mpan": "1900000000001",
+            "direction": "IMPORT",
+            "agreements": [
+                {"validFrom": "2099-01-01T00:00:00Z", "validTo": None, "tariff": {"tariffCode": "FUTURE-01", "productCode": "FUTURE"}},
+                {"validFrom": None, "validTo": "2020-01-01T00:00:00Z", "tariff": {"tariffCode": "EXPIRED-01", "productCode": "EXPIRED"}},
+                {"validFrom": "garbage", "validTo": "also-garbage", "tariff": {}},
+                {"validFrom": None, "validTo": None, "tariff": {"tariffCode": "GOOD-01", "productCode": "GOOD"}},
+            ],
+        }
+    ]
+    result = api._find_active_tariff(meter_points, preferred_mpan="1900000000001", is_export=False)
+    assert result["tariff_code"] == "GOOD-01"
+    assert result["product_code"] == "GOOD"
+    assert result["mpan"] == "1900000000001"
+
+
+def test_kraken_discover_export_tariff_configured_export_account():
+    """Strategy 1 uses the configured export account: it discovers, clears a stale tariff, or stops on a network failure."""
+    export_mp = {"mpan": "2000000000123", "direction": "EXPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "SEG-EXPORT-01", "productCode": "SEG-EXPORT"}}]}
+    import_mp = {"mpan": "1900000000001", "direction": "IMPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "IMPORT-01", "productCode": "IMPORT"}}]}
+
+    # Discovery: the configured export account carries an active export tariff
+    api = make_kraken_api(export_account_id="A-EXPORT", export_mpan="2000000000123")
+    api.async_graphql_query = AsyncMock(return_value={"account": {"number": "A-EXPORT", "properties": [{"electricityMeterPoints": [export_mp]}]}})
+    asyncio.run(api._discover_export_tariff([import_mp], "1 test street, london"))
+    assert api.export_tariff == {"tariff_code": "SEG-EXPORT-01", "product_code": "SEG-EXPORT"}
+    assert api.export_mpan == "2000000000123"
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "discovered on account A-EXPORT" in logged, logged
+
+    # Stale clear: the query succeeds but no export agreement is active any more
+    api = make_kraken_api(export_account_id="A-EXPORT", export_mpan="2000000000123")
+    api.export_tariff = {"tariff_code": "OLD-01", "product_code": "OLD"}
+    api.async_graphql_query = AsyncMock(return_value={"account": {"number": "A-EXPORT", "properties": [{"electricityMeterPoints": [import_mp]}]}})
+    asyncio.run(api._discover_export_tariff([import_mp], "1 test street, london"))
+    assert api.export_tariff is None
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "no longer active on account A-EXPORT" in logged, logged
+
+    # Network failure on the configured export account: no fall-through to strategy 2, even though
+    # the import meter points would have matched an export tariff there
+    api = make_kraken_api(export_account_id="A-EXPORT", export_mpan="2000000000123")
+    api.async_graphql_query = AsyncMock(return_value=None)
+    asyncio.run(api._discover_export_tariff([export_mp], "1 test street, london"))
+    assert api.export_tariff is None
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "same account" not in logged, logged
+
+
+def test_kraken_discover_export_tariff_same_account():
+    """Strategy 2 finds an export tariff on the import account's own meter points."""
+    import_mp = {"mpan": "1900000000001", "direction": "IMPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "IMPORT-01", "productCode": "IMPORT"}}]}
+    export_mp = {"mpan": "2000000000123", "direction": "EXPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "SEG-EXPORT-01", "productCode": "SEG-EXPORT"}}]}
+
+    api = make_kraken_api()
+    asyncio.run(api._discover_export_tariff([import_mp, export_mp], "1 test street, london"))
+    assert api.export_tariff == {"tariff_code": "SEG-EXPORT-01", "product_code": "SEG-EXPORT"}
+    assert api.export_mpan == "2000000000123"
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "discovered on same account" in logged, logged
+
+
+def test_kraken_discover_export_tariff_address_match_across_accounts():
+    """Strategy 3 matches an export tariff by address across the user's other accounts."""
+    import_mp = {"mpan": "1900000000001", "direction": "IMPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "IMPORT-01", "productCode": "IMPORT"}}]}
+    export_mp = {"mpan": "2000000000123", "direction": "EXPORT", "agreements": [{"validFrom": None, "validTo": None, "tariff": {"tariffCode": "SEG-EXPORT-01", "productCode": "SEG-EXPORT"}}]}
+    viewer_accounts = [{"number": "A-IMPORT"}, {"number": "A-EXPORT"}, {"number": "A-BROKEN"}, {"number": "A-EMPTY"}, {"number": "A-ODD-ADDRESS"}, {}]
+    account_responses = {
+        "A-IMPORT": {"account": {"number": "A-IMPORT", "properties": [{"address": "1 Test Street, London", "electricityMeterPoints": [import_mp]}]}},
+        "A-EXPORT": {"account": {"number": "A-EXPORT", "properties": [{"address": "1 test street, london", "electricityMeterPoints": [export_mp]}]}},
+        "A-BROKEN": None,
+        "A-EMPTY": {"account": {"number": "A-EMPTY", "properties": [{"address": "elsewhere", "electricityMeterPoints": []}]}},
+        "A-ODD-ADDRESS": {"account": {"number": "A-ODD-ADDRESS", "properties": [{"address": 12345, "electricityMeterPoints": [import_mp]}]}},
+    }
+
+    async def route(query, purpose):
+        """Route GraphQL queries by account number; the viewer query lists every account."""
+        if "viewer" in query:
+            return {"viewer": {"accounts": viewer_accounts}}
+        for account_number, response in account_responses.items():
+            if account_number in query:
+                return response
+        return None
+
+    api = make_kraken_api(account_id="A-IMPORT")
+    api.async_graphql_query = AsyncMock(side_effect=route)
+    asyncio.run(api._discover_export_tariff([import_mp], "1 test street, london"))
+    assert api.export_tariff == {"tariff_code": "SEG-EXPORT-01", "product_code": "SEG-EXPORT"}
+    assert api.export_account_id == "A-EXPORT"
+    assert api.export_mpan == "2000000000123"
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "(address match)" in logged, logged
+
+
+def test_kraken_discover_all_accounts_failure_paths():
+    """async_discover_all_accounts returns [] when the viewer query fails or lists no accounts."""
+    api = make_kraken_api()
+    api.async_graphql_query = AsyncMock(return_value=None)
+    assert asyncio.run(api.async_discover_all_accounts()) == []
+
+    api.async_graphql_query = AsyncMock(return_value={"viewer": {"accounts": []}})
+    assert asyncio.run(api.async_discover_all_accounts()) == []
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "No accounts found for this user" in logged, logged
+
+
+def test_kraken_find_tariffs_without_meter_points_is_none():
+    """async_find_tariffs warns and returns None when the account has no electricity meter points."""
+    api = make_kraken_api()
+    api.async_graphql_query = AsyncMock(return_value={"account": {"number": "A-TEST123", "properties": [{"address": "1 test street, london", "electricityMeterPoints": []}]}})
+    assert asyncio.run(api.async_find_tariffs()) is None
+    logged = " ".join(str(c.args[0]) for c in api.log.call_args_list)
+    assert "No electricity meter points found" in logged, logged
