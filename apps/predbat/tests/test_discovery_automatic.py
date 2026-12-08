@@ -2109,11 +2109,20 @@ def test_accept_givtcp_whole_house_totals():
     assert base.args["charge_rate"] == ["number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_1_charge_rate"], base.args.get("charge_rate")
     assert not _checker_warnings(lines), _checker_warnings(lines)
     # No total named: the grid-CT totals come from the first inverter only, PV from each inverter
-    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
+    base, component, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
     for key in ("load_today", "import_today", "export_today"):
         assert base.args[key] == ["sensor.predbat_givtcp_0_{}".format(key)], (key, base.args.get(key))
     assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
     assert not _checker_warnings(lines), _checker_warnings(lines)
+    # The checker still compares a grid-CT total, against the first inverter's counter: the wrong one is a warning
+    base.args["load_today"] = ["sensor.predbat_givtcp_1_load_today"]
+    warnings = component.check_automatic_config([])
+    assert any("load_today" in line for line in warnings), warnings
+    # The first inverter reports no energy totals: the next one that does supplies them, rather than none
+    base, _, lines = _givtcp_site([_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={"num_inverters": 2})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_1_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
     # A hand-configured inverter at slot 0 and GivTCP's at slot 1: the user's total is kept and the checker says so at Info, not Warn
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.my_inverter_charge_rate"], "load_today": ["sensor.house_load_today"]}
     base, _, lines = _givtcp_site([_energy_blob("AB123456")], apps_yaml=apps_yaml)

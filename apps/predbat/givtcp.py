@@ -292,7 +292,9 @@ GIVTCP_ENERGY_TODAY_FIELDS = {
 # inverter's own reading only fills the key in when apps.yaml is silent. automatic_config() notes
 # when the two disagree so a stale value can be spotted.
 #
-# Applied per key, so naming one of these by hand does not opt the others out.
+# Applied per key, so naming one of these by hand does not opt the others out. Under discovery the four energy
+# totals go further: one apps.yaml names is skipped as the user's whole list (givtcp_user_total_keys(), #6562), so
+# keeping them here matters only to apply_givtcp_legacy_bindings().
 GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export_limit",)
 
 # The energy totals a GivTCP site measures once, at the grid CT its inverters share: every inverter on one site reports the
@@ -365,9 +367,6 @@ GIVTCP_KNOWN_DIFFERENCES = {
     "charge_limit_enable": GIVTCP_FLEET_GATED,
     "battery_voltage": GIVTCP_FLEET_GATED,
     "discharge_target_soc": GIVTCP_FLEET_GATED,
-    "load_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
-    "import_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
-    "export_today": "a site total, bound from the first inverter only as inverters on one site share the grid CT (#6562)",
 }
 
 
@@ -1205,7 +1204,8 @@ class GivTCPComponent(ComponentBase):
         n is found by its device_id in discovery_slot_map() (slots, the coordinator's per-record list, is accepted for the
         interface and not needed). An endpoint with no slot that is on the coordinator's standby list or is a Gateway that
         cannot be driven is skipped (the coordinator and build_discovery() already say why); any other is one Warn line.
-        Legacy entry n is compared with args at that slot; SUMMED_SETTINGS as an ordered subsequence; scalars and
+        Legacy entry n is compared with args at that slot; SUMMED_SETTINGS as an ordered subsequence, a grid-CT total
+        (GIVTCP_SITE_TOTAL_KEYS) only for its _site_total_source() endpoint; scalars and
         SITE_SETTINGS directly; num_inverters not at all; a skipped setting never. A difference on a
         GIVTCP_KNOWN_DIFFERENCES key, or on a user-wins key where apps.yaml gives the slot a value, is an Info line with
         its reason; any other is a Warn line, returned. Each distinct line is logged once per process.
@@ -1287,7 +1287,9 @@ class GivTCPComponent(ComponentBase):
                 if live != value:
                     differs(setting, setting, live, value)
             elif setting in SUMMED_SETTINGS:
-                expected = [slot_value(value, n) for n in sorted(slots) if slot_value(value, n) is not None]
+                # A grid-CT total comes from one inverter now, where the previous configuration summed every inverter's (#6562)
+                counted = [self._site_total_source(setting)] if setting in GIVTCP_SITE_TOTAL_KEYS else sorted(slots)
+                expected = [slot_value(value, n) for n in counted if n in slots and slot_value(value, n) is not None]
                 entries = iter(live if isinstance(live, (list, tuple)) else ([] if live is None else [live]))
                 # A subsequence: each legacy entry for a configured endpoint is found, in order, in what is left of the live list
                 if not all(any(entry == candidate for candidate in entries) for entry in expected):
@@ -1393,8 +1395,9 @@ class GivTCPComponent(ComponentBase):
         binds it, and inverter_time carries the format its value is published in. The site-wide
         battery_temperature_history goes on the lowest discovered inverter's record only, whenever
         that inverter published battery_temperature - the same per-device rule as every other key.
-        The grid-CT totals (GIVTCP_SITE_TOTAL_KEYS) go on the lowest driven inverter's record only, so
-        they are not summed across inverters that share one CT (#6562).
+        The grid-CT totals (GIVTCP_SITE_TOTAL_KEYS) go on one record only, the lowest driven inverter
+        that published them (_site_total_source()), so they are not summed across inverters that share
+        one CT (#6562).
 
         The record describes this device alone (spec D10 and D11). automatic_config()'s fleet-wide
         gates - a key claimed only when every discovered inverter published it or runs GivTCP v3 -
@@ -1418,12 +1421,16 @@ class GivTCPComponent(ComponentBase):
         # Site-wide, so only the first device's record carries it (spec D15), bound as automatic_config() binds it
         if self.discovered and n == min(self.discovered) and "battery_temperature" in entities:
             entities["battery_temperature_history"] = dict(entities["battery_temperature"])
-        # A grid-CT total is the site's, so only the first inverter Predbat drives binds it (#6562)
-        driven = [m for m in self.discovered if not self._gateway_not_driven(m)]
-        if driven and n != min(driven):
-            for key in GIVTCP_SITE_TOTAL_KEYS:
+        # A grid-CT total is the site's, so only one inverter's record binds it (#6562)
+        for key in GIVTCP_SITE_TOTAL_KEYS:
+            if self._site_total_source(key) != n:
                 entities.pop(key, None)
         return entities
+
+    def _site_total_source(self, key):
+        """The endpoint whose counter binds grid-CT total key (GIVTCP_SITE_TOTAL_KEYS): the lowest driven one that published it, or None."""
+        sources = [m for m in self.discovered if not self._gateway_not_driven(m) and key in self.published_discovery.get(m, set())]
+        return min(sources) if sources else None
 
     def build_discovery(self):
         """
