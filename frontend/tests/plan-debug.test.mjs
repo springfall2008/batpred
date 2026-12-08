@@ -71,7 +71,7 @@ function loadPlanTable() {
     }
   })
 
-  return module.exports.default
+  return module.exports
 }
 
 const row = {
@@ -133,7 +133,7 @@ const overrides = {
 }
 
 function renderPlanTable(debugEnabled, selectedPlan = plan) {
-  const PlanTable = loadPlanTable()
+  const PlanTable = loadPlanTable().default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
@@ -431,4 +431,20 @@ test('plan rows show local slot times and mark only weather alerts', () => {
   assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
   assert.match(html, /class="plan-number plan-soc">[^<]*<svg[^>]*data-icon="cloud-bolt"/)
   assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
+})
+
+test('override forms submit the selected slot in Predbat local time across midnight', () => {
+  const { buildOverrideForm } = loadPlanTable()
+  const time = '2026-12-07T23:30:00+0000'
+  for (const action of ['Set Import', 'Set Load', 'Set SOC', 'Manual Charge']) {
+    const form = buildOverrideForm(time, 'Europe/London', action)
+    assert.equal(form.get('time'), 'Mon 23:30')
+    assert.equal(form.get('action'), action)
+  }
+  assert.equal(buildOverrideForm(time, 'Europe/Madrid', 'Manual Charge').get('time'), 'Tue 00:30')
+  for (const zone of [undefined, 'Invalid/Zone']) {
+    for (const offset of ['+0000', '+0530', '-04:00']) {
+      assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')
+    }
+  }
 })

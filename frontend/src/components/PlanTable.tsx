@@ -39,7 +39,7 @@ import NordPoolIcon from './NordPoolIcon'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
-import { formatPlanTime, planDateKey } from '../utils/planTime'
+import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
 import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
 
 import './PlanTable.css'
@@ -183,7 +183,19 @@ function getManualOverride(slotMinute: number, overrides: PlanOverrides): Overri
 }
 
 function formatOverrideTime(value: string, timezone?: string) {
+  // Predbat parses overrides as local wall time. Preserve the row's clock when Intl cannot resolve its zone.
+  if (!resolvePlanTimeZone(timezone)) {
+    value = value.replace(/[+-]\d{2}:?\d{2}$/, 'Z')
+    timezone = 'UTC'
+  }
   return `${formatPlanTime(value, timezone, { weekday: 'short' })} ${formatTime(value, timezone)}`
+}
+
+export function buildOverrideForm(time: string, timezone: string | undefined, action: string) {
+  const formData = new FormData()
+  formData.append('time', formatOverrideTime(time, timezone))
+  formData.append('action', action)
+  return formData
 }
 
 type RateType = 'import' | 'export'
@@ -299,11 +311,7 @@ function RateCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time, timezone))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
 
     formData.append('rate', String(overrideRate))
 
@@ -561,9 +569,7 @@ function LoadCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-    formData.append('time', formatOverrideTime(row.time, timezone))
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
     formData.append('rate', String(adjustment))
 
     try {
@@ -741,11 +747,7 @@ function TargetCell({
     setSaving(true)
     setError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time, timezone))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, timezone, action)
 
     /*
      * Predbat calls this field "rate" even for
@@ -1470,11 +1472,7 @@ export default function PlanTable({
 
     setOverrideError(null)
 
-    const formData = new FormData()
-
-    formData.append('time', formatOverrideTime(row.time, plan.timezone))
-
-    formData.append('action', action)
+    const formData = buildOverrideForm(row.time, plan.timezone, action)
 
     try {
       const response = await fetch('../plan_override', {

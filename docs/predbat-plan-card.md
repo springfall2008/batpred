@@ -152,7 +152,7 @@ If the solar diverter is planned to be on in that slot then the kWh will be colo
 together with an arrow pointing up, to the right or downwards to indicate whether the battery SoC is increasing, remaining constant or decreasing during the time slot.<BR>
 The 'SoC %' can be read in conjunction with the 'Limit %'; the SoC column gives the estimated SoC at the beginning of the slot,
 the Limit column the estimated SoC at the end of the slot.<BR>
-A warning triangle (&#9888;) before the arrow means the slot is inside an active [weather alert](apps-yaml.md#weather-alert-system),
+A cloud with lightning (&#127785;) before the arrow means the slot is inside an active [weather alert](apps-yaml.md#weather-alert-system),
 a pencil (&#9998;) means a manual SoC target applies to the slot, and a down arrow (&#11015;) means a manual SoC maximum applies to it.<BR>
 If the SoC is 50% or greater it will be coloured Green, 20% or greater, Yellow, and if less than 20%, Orangey-Red.
 
