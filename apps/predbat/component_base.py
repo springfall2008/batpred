@@ -510,7 +510,11 @@ class ComponentBase(ABC):
 
     @property
     def config_root_p(self):
-        """Get the printable configuration root directory (the path the user sees, which can differ from the real one when sandboxed)"""
+        """
+        Get the printable configuration root directory (the path the user sees, which can differ from the real one when sandboxed).
+
+        getattr() is used because the duck-typed MockBase classes in the tests define config_root but not config_root_p.
+        """
         return getattr(self.base, "config_root_p", None) or self.config_root
 
     @property

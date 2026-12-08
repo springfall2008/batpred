@@ -10,11 +10,13 @@
 # fmt: on
 
 from utils import dp4
+import asyncio
 import numpy as np
 from datetime import datetime, timezone, timedelta
 import tempfile
 import os
 from dateutil import parser
+from unittest.mock import patch
 
 from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, huber_loss
 
@@ -3650,6 +3652,35 @@ def _test_printable_model_path_in_logs():
         assert component.model_valid, "Model should have loaded from the real path"
         assert any("Model loaded from {}".format(printable_path) in line for line in base.log_messages), "Load should log the printable path, got {}".format(base.log_messages)
         assert not any(model_path in line for line in base.log_messages), "Load should not log the real path"
+
+        # Saving the history database writes to the real path but logs the printable one
+        history_path = os.path.join(tmpdir, "predbat_ml_history.npz")
+        printable_history_path = os.path.join(printable_root, "predbat_ml_history.npz")
+        base.log_messages.clear()
+        component.load_ml_database_days = 7
+        component.load_data = load_data
+        component.load_data_age_days = 7
+        asyncio.run(component.save_database_history())
+        assert os.path.exists(history_path), "History should be written to the real path"
+        assert any("of history to {}".format(printable_history_path) in line for line in base.log_messages), "History save should log the printable path, got {}".format(base.log_messages)
+        assert not any(history_path in line for line in base.log_messages), "History save should not log the real path"
+
+        # A history file that cannot be read logs the printable path in the error text
+        base.log_messages.clear()
+        with patch("numpy.load", side_effect=PermissionError(13, "Permission denied", history_path)):
+            asyncio.run(component.load_database_history())
+        assert any(printable_history_path in line for line in base.log_messages), "History load error should log the printable path, got {}".format(base.log_messages)
+        assert not any(history_path in line for line in base.log_messages), "History load error should not log the real path"
+
+        # Model save and load errors also embed the path in the exception text
+        logged.clear()
+        with patch("numpy.savez", side_effect=OSError(28, "No space left on device", model_path)):
+            assert not predictor.save(model_path, printable_path), "Save should fail"
+        with patch("numpy.load", side_effect=PermissionError(13, "Permission denied", model_path)):
+            assert not predictor.load(model_path, printable_path), "Load should fail"
+        for prefix in ("Failed to save model", "Failed to load model"):
+            assert any(prefix in line and printable_path in line for line in logged), "{} should log the printable path, got {}".format(prefix, logged)
+        assert not any(model_path in line for line in logged), "Errors should not log the real path"
 
 
 def _test_nan_inf_robustness():

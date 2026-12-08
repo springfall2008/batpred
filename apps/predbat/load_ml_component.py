@@ -24,7 +24,7 @@ import os
 from datetime import datetime, timezone, timedelta
 from component_base import ComponentBase
 from utils import get_now_from_cumulative, dp2, dp4, minute_data
-from load_predictor import LoadPredictor, MODEL_VERSION
+from load_predictor import LoadPredictor, MODEL_VERSION, printable_text
 from const import TIME_FORMAT, PREDICT_STEP
 import json
 import traceback
@@ -858,7 +858,7 @@ class LoadMLComponent(ComponentBase):
                         await self.save_database_history()
 
             except Exception:
-                self.log("Error: ML Component: Failed during ML work: {}".format(traceback.format_exc()))
+                self.log("Error: ML Component: Failed during ML work: {}".format(printable_text(traceback.format_exc(), self.database_filepath, self.database_filepath_p)))
             finally:
                 self.load_ml_calculating = False
         else:
@@ -1000,7 +1000,7 @@ class LoadMLComponent(ComponentBase):
                 self.log("ML Component: Loaded database history: {} load points, {:.1f}h elapsed since save, age {:.1f} days (shift will be applied on next fetch)".format(len(self.load_data), elapsed_minutes / 60.0, self.load_data_age_days))
 
         except Exception as e:
-            self.log("Warn: ML Component: Failed to load database history: {} - {}".format(e, traceback.format_exc()))
+            self.log("Warn: ML Component: Failed to load database history: {}".format(printable_text("{} - {}".format(e, traceback.format_exc()), self.database_filepath, self.database_filepath_p)))
             # Reset any partial state
             self.load_data = None
             self.pv_data = None

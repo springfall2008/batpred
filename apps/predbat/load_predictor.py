@@ -100,6 +100,14 @@ def release_adam_pool():
         _ADAM_POOL = None
 
 
+def printable_text(text, filepath, filepath_p):
+    """Replace the real filepath with the printable one in text (e.g. an exception message) before it is logged."""
+    text = str(text)
+    if filepath and filepath_p:
+        text = text.replace(filepath, filepath_p)
+    return text
+
+
 def zero_non_finite(array):
     """Set NaN and +/-inf in a float array to 0 in place, returning it: np.nan_to_num(copy=False, nan=0, posinf=0, neginf=0).
 
@@ -425,7 +433,7 @@ class LoadPredictor:
                     self.training_state_released = False
                     return
         except Exception as e:
-            self.log("Warn: ML Predictor: Could not reload the training state from {}: {}".format(self.state_filepath_p, e))
+            self.log("Warn: ML Predictor: Could not reload the training state from {}: {}".format(self.state_filepath_p, printable_text(e, self.state_filepath, self.state_filepath_p)))
         self.log("Warn: ML Predictor: Model file {} has changed or gone since it was saved, continuing training from the float16 prediction weights".format(self.state_filepath_p))
         dtypes = self.released_dtypes
         self.weights = [w.astype(dtype) for w, dtype in zip(self.weights, dtypes[:layer_count])]
@@ -2235,7 +2243,7 @@ class LoadPredictor:
             return True
 
         except Exception as e:
-            self.log("Error: ML Predictor: Failed to save model: {}".format(e))
+            self.log("Error: ML Predictor: Failed to save model: {}".format(printable_text(e, filepath, filepath_p)))
             return False
 
     def load(self, filepath, filepath_p=None):
@@ -2344,7 +2352,7 @@ class LoadPredictor:
             return True
 
         except Exception as e:
-            self.log("Error: ML Predictor: Failed to load model: {}".format(e))
+            self.log("Error: ML Predictor: Failed to load model: {}".format(printable_text(e, filepath, filepath_p)))
             return False
 
     def get_model_age_hours(self):
