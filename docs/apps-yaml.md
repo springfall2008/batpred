@@ -1134,6 +1134,8 @@ Keep `deye_app_id`, `deye_app_secret`, `deye_username` and `deye_password` in `s
 - `deye_inverter_sn` - Optional, restrict Predbat to specific inverter serial number(s) - a single string or a list. Default is all battery inverters found on the account
 - `deye_automatic` - Set to `true` to automatically configure Predbat entities (recommended, default: `false`)
 - `deye_automatic_ignore_pv` - Optional, defaults to `false`. When `automatic` is enabled, set to `true` to prevent DEYE Cloud from overwriting the `pv_power` config
+- `deye_battery_nominal_voltage` - Optional, your battery's nominal voltage in volts (for example `51.2` for a typical 16-cell LiFePO4 pack). Predbat multiplies the Ah and amp figures DEYE Cloud reports by this voltage to work out the battery size and maximum charge rate.
+  Normally Predbat works out the voltage from the charge voltage the battery reports, assuming LiFePO4 cells; set it if your battery uses a different chemistry, or if the log warns that kWh cannot be derived and asks you to set `deye_battery_nominal_voltage` (or set `soc_max` instead).
 
 `deye_auth_method` defaults to `'app_credentials'` so the self-hosted add-on manages its own DeyeCloud token from the credentials above. On Predbat.com the token is injected and refreshed by the platform instead (`deye_auth_method: 'oauth'`) - self-hosted users should leave this at the default.
 
@@ -2158,7 +2160,7 @@ Example service is below:
     entity_id: "switch.sunsynk_inverter_use_timer"
 ```
 
-See [Service API](inverter-setup.md#has_service_api) for details.
+See [Service API](inverter-setup.md#service-api) for details.
 
 Note that **device_id** will be passed to the service automatically, or it can be set in `apps.yaml`.
 
