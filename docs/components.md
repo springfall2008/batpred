@@ -321,8 +321,8 @@ Every other tool above reads *Predbat's own* entities and configuration. `search
 `get_entity_state` and `get_entity_history` are different: they can read **any** entity in your
 Home Assistant install - presence sensors, device names, anything else in the state machine -
 not just the ones Predbat publishes itself. That is a materially larger disclosure to whichever
-third-party model is asking than everything else on this page, so all three are gated behind
-`switch.predbat_ai_ha_state_enable`, which is on by default. With the switch off, each tool still
+third-party model is asking than everything else on this page, so all three can be turned off with
+`switch.predbat_ai_ha_state_enable`. The switch is **on** by default, so these tools can read every entity unless you turn it off. With the switch off, each tool still
 appears in the tool list but returns a clean failure naming the switch, rather than vanishing -
 so an assistant can tell you which switch to turn on instead of just failing silently. The
 switch is prefixed `ai_`, not `chat_`: it controls this for MCP as well as the Chat tab, since an

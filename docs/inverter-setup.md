@@ -175,7 +175,8 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 There are two ways to control a GivEnergy inverter through the GE Cloud. Both need a [GivEnergy API key](apps-yaml.md#givenergy-cloud-data).
 
 - **Predbat's built-in GivEnergy Cloud Direct** - no extra Home Assistant integration is needed.
-  Put the API key in `secrets.yaml` and set the following in `apps.yaml` (see [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct)):
+  Copy the template `givenergy_cloud.yaml` from templates over the top of your `apps.yaml` as a starting point for the other settings (rates, solar forecast and so on),
+  put the API key in `secrets.yaml` and set the following in `apps.yaml` (see [GivEnergy Cloud Direct](apps-yaml.md#givenergy-cloud-direct)):
 
     ```yaml
       ge_cloud_direct: true
@@ -183,7 +184,7 @@ There are two ways to control a GivEnergy inverter through the GE Cloud. Both ne
       ge_cloud_key: !secret ge_cloud_key
     ```
 
-    With **ge_cloud_automatic** set to `true` Predbat configures itself to use the appropriate GE Cloud controls and ignores any inverter and battery controls set in `apps.yaml`.
+    With **ge_cloud_automatic** set to `true` Predbat configures itself to use its own GE Cloud sensors and controls in place of the template's inverter and battery entities, so you do not need to set geserial.
 - **The [ge_cloud](https://github.com/springfall2008/ge_cloud) Home Assistant integration** - enter the API key into the integration,
   then copy the template `givenergy_cloud.yaml` from templates over the top of your `apps.yaml` and edit
     - Set geserial to your inverter serial number
@@ -349,7 +350,7 @@ The EP Cube has no local Modbus; the only published control interface is the ven
 
 - Install from the [Marketplace](install.md#hacs-and-the-marketplace) (or HACS on Home Assistant 2026.10 or older) - search "Canadian Solar EP Cube", Install (Download in HACS), then restart Home Assistant. Configure the integration with your EP Cube cloud account email + password (captcha is handled automatically).
 - Copy the template [ep_cube_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml) over your `apps.yaml`. No additional helpers or template sensors are needed - entity IDs are stable (no per-account devId substitution).
-- The integration exposes services for the six Predbat service hooks (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`) and translates each rate + window into a TOU-schedule rewrite on the cube.
+- Predbat calls six of the integration's services (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`), and the integration translates each rate + window into a TOU-schedule rewrite on the cube. The template also lists an `idle_service`, which Predbat does not use.
 - Writes are idempotent (no cloud call if the requested state is already active) and budgeted to a low number of writes per day. The integration snapshots your normal mode + TOU schedule on the first override and auto-reverts at the slot end.
 - Restart Predbat after saving `apps.yaml` and check its log to confirm it sees the `sensor.ep_cube_*` entities and successfully calls the `ep_cube.*` services.
 

@@ -1327,6 +1327,7 @@ The pre-programmed types are:
 - `GEE` - GivEnergy EMC
 - `GrowattCloud` - Growatt public OpenAPI integration (EXPERIMENTAL)
 - `GS` - Ginlong Solis
+- `GS_fb00` - Ginlong Solis (FB00)
 - `GWMQTT` - Predbat Gateway (ESP32 Gateway over MQTT)
 - `HanchuCloud` - Hanchu ESS Cloud integration
 - `HU` - Huawei Solar

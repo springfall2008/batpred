@@ -168,7 +168,7 @@ Training directly on months of mixed data can make it hard for the network to sp
 This lets the model slowly track long-term shifts in feature distributions (e.g. seasonal load changes, new tariff rates) without sudden jumps that could destabilise existing weights.
 - Every normalised input is held within 5 standard deviations of its training mean, in training and in prediction. A price far outside anything the model has seen, such as a saving session or an Axle VPP event on an otherwise flat tariff, therefore reaches the network as an unusually high price rather than a value tens of standard deviations out, which could turn the forecast into a flat line.
 
-**Why Full Dataset for Fine-tuning?**
+**Why does fine-tuning end with the full dataset?**
 
 Although fine-tuning uses up to 30 epochs per pass (vs 100 for initial training), its final pass still uses the full dataset with time-weighted sampling. This approach:
 

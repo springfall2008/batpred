@@ -419,7 +419,7 @@ After midnight when insufficient data is available, this blends yesterday's fina
 
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
-    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, then decreasing steadily to 0% at midnight)
+    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
 
 ## Clipping exposure data
 

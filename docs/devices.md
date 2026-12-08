@@ -65,7 +65,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 **For Octopus Saving Sessions**
 
 ```yaml
-  octopus_saving_session: 're:(event.octopus_energy([0-9a-z_]+|)_saving_session_event(s|))'
+  octopus_saving_session: 're:(event.octopus_energy([0-9a-z_]+|)_(saving_session_events?|power_down_events))'
   octopus_saving_session_octopoints_per_penny: 8
 ```
 

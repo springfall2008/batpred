@@ -205,7 +205,7 @@ conversation you are reading. Click the title to drop down the list of your save
 newest first, each showing when it was last updated and its running cost; click one to switch to
 it, or the &#10005; beside it to delete it. The pencil next to the title renames the conversation
 you are in. Deleting hides a conversation immediately, but its stored copy is not removed - it
-remains on disk until it ages out after `chat_expiry_days` of inactivity, the same as any
+remains on disk until it ages out after the chat component's `expiry_days` of inactivity, the same as any
 conversation you have not touched.
 
 Only one reply runs at a time across the whole installation - not just per conversation - so the
