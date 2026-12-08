@@ -903,8 +903,11 @@ class PredbatTools:
             if not override_time:
                 return {"success": False, "error": "Invalid time format. Use 'Day HH:MM' format e.g. Sat 14:30", "data": None}
 
-            minutes_from_now = (override_time - now_utc).total_seconds() / 60
-            if minutes_from_now >= MANUAL_TIME_MAX_MINUTES:
+            # Measure from the start of the current plan slot, as manual_times() does, so the edge slot it would drop is refused here instead of reported as applied
+            midnight_utc = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            minutes_now_slot = int((now_utc - midnight_utc).total_seconds() / 60 / self.plan_interval_minutes) * self.plan_interval_minutes
+            minutes_from_slot = (override_time - midnight_utc).total_seconds() / 60 - minutes_now_slot
+            if minutes_from_slot >= MANUAL_TIME_MAX_MINUTES:
                 return {"success": False, "error": "Override time must be within {} hours from now.".format(MANUAL_TIME_MAX_MINUTES // 60), "data": None}
 
             # Same "Ddd HH:MM" form as the select options and the web plan override, which manual_times() can parse (#6600)

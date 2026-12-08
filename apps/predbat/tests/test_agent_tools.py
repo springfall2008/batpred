@@ -1812,7 +1812,7 @@ def test_agent_tools_get_entities_paths(my_predbat):
 
 def test_agent_tools_set_plan_override_paths(my_predbat):
     """set_plan_override validates its arguments before touching any state: missing parameters, an
-    unparseable time and a time beyond the 17-hour horizon are each refused with their own message,
+    unparseable time and a time beyond the 48-hour horizon are each refused with their own message,
     while every action name routes to its manual_select entity, and a raising time parser surfaces as
     the generic error."""
     failed = False
@@ -1844,6 +1844,26 @@ def test_agent_tools_set_plan_override_paths(my_predbat):
         print("ERROR: set_plan_override refused a slot 26 hours ahead, inside the 48-hour horizon: {}".format(result))
         failed = True
     my_predbat.manual_select("manual_demand", "off")
+
+    # The horizon is measured from the start of the current plan slot, as manual_times() does: with the
+    # clock off the slot grid (12:05) the slot exactly 48 hours after 12:00 must be refused rather than
+    # reported as applied and then dropped, while the slot before it is accepted and stored (#6600)
+    two_days = day_names[(now_utc.weekday() + 2) % 7]
+    saved_now_utc = my_predbat.now_utc
+    try:
+        my_predbat.now_utc = now_utc.replace(hour=12, minute=5, second=0, microsecond=0)
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": "{} 12:00".format(two_days)}))
+        if result.get("success") or "48 hours" not in str(result.get("error")):
+            print("ERROR: set_plan_override accepted the slot 48 hours after the current slot start: {}".format(result))
+            failed = True
+        last_slot = "{} 11:30".format(two_days)
+        result = asyncio.run(tools.execute("set_plan_override", {"action": "demand", "time": last_slot}))
+        if not result.get("success") or last_slot not in (my_predbat.config_index["manual_demand"].get("value") or ""):
+            print("ERROR: set_plan_override did not store the last slot inside the 48-hour horizon: {} value={}".format(result, my_predbat.config_index["manual_demand"].get("value")))
+            failed = True
+        my_predbat.manual_select("manual_demand", "off")
+    finally:
+        my_predbat.now_utc = saved_now_utc
 
     for action in ("demand", "charge", "export", "freeze_charge", "freeze_export", "clear"):
         my_predbat.update_pending = False
