@@ -1359,6 +1359,7 @@ def test_web_override_handlers(my_predbat):
     """The rate and plan override POST routes accept every action the UI offers and reject bad input."""
     print("**** test_web_override_handlers ****")
     web_iface = WebInterface(my_predbat, web_port=5094)
+    override_time = (web_iface.now_utc + timedelta(hours=1)).strftime("%a %H:%M")
     failed = False
     saved_pending = my_predbat.update_pending
     saved_valid = my_predbat.plan_valid
@@ -1375,14 +1376,14 @@ def test_web_override_handlers(my_predbat):
     try:
         rate_actions = ["Set Import", "Clear Import", "Set Export", "Clear Export", "Set Load", "Clear Load", "Set SOC", "Clear SOC", "Set SOC Max", "Clear SOC Max"]
         for action in rate_actions:
-            response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": "Mon 03:00", "action": action, "rate": "12.5"})))
+            response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": override_time, "action": action, "rate": "12.5"})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: rate override {action!r} should succeed, got {response.status}")
                 failed = True
 
         # A non-numeric rate falls back to zero, and a missing rate too
         for rate in ("abc", None):
-            form = {"time": "Mon 03:00", "action": "Set Import"}
+            form = {"time": override_time, "action": "Set Import"}
             if rate is not None:
                 form["rate"] = rate
             response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form=form)))
@@ -1391,7 +1392,7 @@ def test_web_override_handlers(my_predbat):
                 failed = True
 
         # Unknown action, missing parameters, and an unparseable time string
-        response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": "Mon 03:00", "action": "Bogus", "rate": "1"})))
+        response = asyncio.run(web_iface.html_rate_override(_FakeRequest(form={"time": override_time, "action": "Bogus", "rate": "1"})))
         if response.status != 400:
             print("  ERROR: an unknown rate override action should 400")
             failed = True
@@ -1406,11 +1407,11 @@ def test_web_override_handlers(my_predbat):
 
         plan_actions = ["Clear", "Manual Demand", "Manual Charge", "Manual Export", "Manual Freeze Charge", "Manual Freeze Export"]
         for action in plan_actions:
-            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": action})))
+            response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": override_time, "action": action})))
             if response.status != 200 or json.loads(response.text).get("success") is not True:
                 print(f"  ERROR: plan override {action!r} should succeed, got {response.status}")
                 failed = True
-        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": "Mon 03:00", "action": "Bogus"})))
+        response = asyncio.run(web_iface.html_plan_override(_FakeRequest(form={"time": override_time, "action": "Bogus"})))
         if response.status != 400:
             print("  ERROR: an unknown plan override action should 400")
             failed = True
