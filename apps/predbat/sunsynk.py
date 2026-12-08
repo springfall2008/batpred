@@ -2223,8 +2223,9 @@ class SunsynkAPI(ComponentBase, OAuthMixin, TouScheduleMixin):
             for index, slot in sorted(slots.items()):
                 expected = slot_value(value, index)
                 actual = slot_value(live, slot)
-                if setting in ("soc_max_fallback", "battery_size_power") and single is not None and not isinstance(single, (list, tuple)):
-                    # Bound with overwrite=False, the previous configuration kept a single apps.yaml value whole, for every inverter
+                if setting == "soc_max_fallback" and single is not None and not isinstance(single, (list, tuple)):
+                    # Reported tuning bound with overwrite=False: the previous configuration kept a single apps.yaml value whole,
+                    # for every inverter, where the coordinator gives it to inverter 0 only (a kept setting's single value is every slot's)
                     expected = single
                 if setting in user_wins:
                     user = self._user_value(setting, slot)

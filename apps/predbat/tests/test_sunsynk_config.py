@@ -1422,8 +1422,8 @@ def _sk_warnings(lines):
     return [line for line in lines if line.startswith("Warn: Sunsynk: discovery")]
 
 
-def _assert_sk_matches_legacy(base, s, offset=0, skip=()):
-    """Every key the previous automatic configuration bound has the same value in args, Sunsynk's slots from offset (skip: settings the user's value replaced)."""
+def _assert_sk_matches_legacy(base, s, offset=0):
+    """Every key the previous automatic configuration bound has the same value in args, Sunsynk's slots from offset (after the slots configured by hand)."""
     from bindings import INVERT_SETTINGS, SUMMED_SETTINGS, slot_value
     from tests.test_discovery_automatic import _summed_ids
 
@@ -1431,8 +1431,6 @@ def _assert_sk_matches_legacy(base, s, offset=0, skip=()):
     assert legacy, "the previous automatic configuration bound nothing"
     count = legacy["num_inverters"]
     for setting, value in legacy.items():
-        if setting in skip:
-            continue
         live = base.args.get(setting)
         if setting in SUMMED_SETTINGS:
             assert _summed_ids(live) == _summed_ids(value), (setting, live, value)
@@ -1714,6 +1712,19 @@ def test_accept_sunsynk_scalar_tuning_is_slot_zero_only():
     return False
 
 
+def test_accept_sunsynk_manual_slot_kept():
+    """A hand-written GivTCP slot stays slot 0 and the two Sunsynk inverters take slots 1 and 2, matching the previous configuration there with no Warn."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "charge_rate": ["number.givtcp_charge_rate"]}
+    base, s, harness = _sunsynk_site(apps_yaml=apps_yaml)
+    lines = _sk_lines(s, harness)
+    assert base.args["inverter_type"] == ["GE", "SunsynkCloud", "SunsynkCloud"] and base.args["num_inverters"] == 3, (base.args.get("inverter_type"), base.args.get("num_inverters"))
+    assert base.args["charge_rate"][0] == "number.givtcp_charge_rate", base.args.get("charge_rate")
+    _assert_sk_matches_legacy(base, s, offset=1)
+    assert not _sk_warnings(lines), _sk_warnings(lines)
+    assert not [line for line in lines if "configured by hand" in line], lines
+    return False
+
+
 def test_accept_sunsynk_leftover_sk_slot_warns():
     """A slot left over from the Sunsynk HA template (inverter_type SK) is kept, with one Warn naming it."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["SK"], "charge_rate": ["number.sunsynk_charge_rate"]}
@@ -1805,6 +1816,7 @@ def run_sunsynk_config_tests(my_predbat):
         ("accept_user_size_power_wins", test_accept_sunsynk_user_size_power_wins),
         ("accept_counter_arrives_later", test_accept_sunsynk_counter_arrives_later),
         ("accept_ignore_pv", test_accept_sunsynk_ignore_pv),
+        ("accept_manual_slot_kept", test_accept_sunsynk_manual_slot_kept),
         ("accept_leftover_sk_slot_warns", test_accept_sunsynk_leftover_sk_slot_warns),
         ("accept_scalar_tuning_is_slot_zero_only", test_accept_sunsynk_scalar_tuning_is_slot_zero_only),
         ("checker_warns_on_difference", test_sunsynk_checker_warns_on_difference),
