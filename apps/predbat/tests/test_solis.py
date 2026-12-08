@@ -6887,6 +6887,9 @@ async def test_switch_event_mode_switch_services():
     expected = default_mode | (1 << SOLIS_BIT_BACKUP_MODE)  # 1 | 16 = 17
     assert call["cid"] == SOLIS_CID_STORAGE_MODE, f"Expected CID {SOLIS_CID_STORAGE_MODE}, got {call['cid']}"
     assert call["value"] == str(expected), f"Expected value {expected}, got {call['value']}"
+    # One api instance serves all four arms below: clear the log before each unknown-service call so
+    # each any() check pins only that arm's warning
+    api.log_messages.clear()
     await api.switch_event_handler(entity_id, "unknown_service")
     assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
     assert len(api.read_and_write_cid_calls) == 1, "Unknown service must not write"
@@ -6901,6 +6904,7 @@ async def test_switch_event_mode_switch_services():
     assert api.read_and_write_cid_calls[-1]["value"] == str(mode_off), f"Expected value {mode_off}, got {api.read_and_write_cid_calls[-1]['value']}"
     await api.switch_event_handler(entity_id, "toggle")
     assert api.read_and_write_cid_calls[-1]["value"] == str(mode_on), f"Toggle from {mode_off} should give {mode_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
     await api.switch_event_handler(entity_id, "unknown_service")
     assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
     assert len(api.read_and_write_cid_calls) == 4, "Unknown service must not write"
@@ -6915,12 +6919,14 @@ async def test_switch_event_mode_switch_services():
     assert api.read_and_write_cid_calls[-1]["value"] == str(tou_off), f"Expected value {tou_off}, got {api.read_and_write_cid_calls[-1]['value']}"
     await api.switch_event_handler(entity_id, "toggle")
     assert api.read_and_write_cid_calls[-1]["value"] == str(tou_on), f"Toggle from {tou_off} should give {tou_on}, got {api.read_and_write_cid_calls[-1]['value']}"
+    api.log_messages.clear()
     await api.switch_event_handler(entity_id, "unknown_service")
     assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
     assert len(api.read_and_write_cid_calls) == 7, "Unknown service must not write"
 
     # allow_export: the unknown-service arm; the empty-cache guard still creates the cache entry
     entity_id = f"switch.predbat_solis_{export_sn}_allow_export"
+    api.log_messages.clear()
     await api.switch_event_handler(entity_id, "unknown_service")
     assert any("Unknown service 'unknown_service'" in msg for msg in api.log_messages), "Should warn about the unknown service"
     assert api.cached_values.get(export_sn) == {}, "The unknown-service call should still have created the cache entry"
