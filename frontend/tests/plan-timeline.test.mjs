@@ -81,6 +81,14 @@ test('timeline places three-hour ticks correctly across the UK clock change', ()
   assert.equal(ticks[1].time, Date.parse('2026-03-29T02:00:00Z'))
 })
 
+test('timeline stays on the hour across a 30-minute clock change', () => {
+  const start = Date.parse('2026-10-03T14:00:00Z')
+  const ticks = module.exports.buildTimeTicks(start, start + 6 * 60 * 60 * 1000, 'Australia/Lord_Howe')
+  assert.equal(ticks[0].label, '00:30')
+  assert.equal(ticks[1].label, '03:00')
+  assert.equal(ticks[1].time, Date.parse('2026-10-03T16:00:00Z'))
+})
+
 test('SOC hover interpolates the plotted value at the pointer time', () => {
   const points = [{ time: 0, soc: 20 }, { time: 30, soc: 50 }, { time: 60, soc: 40 }]
 

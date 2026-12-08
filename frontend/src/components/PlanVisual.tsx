@@ -788,6 +788,11 @@ export function buildTimeTicks(startMs: number, endMs: number, timezone?: string
 
   while (cursorMs < endMs) {
     const cursor = new Date(cursorMs)
+    const cursorMinute = Number(formatPlanTime(cursor, timezone, { minute: '2-digit' }))
+    if (cursorMinute !== 0) {
+      cursorMs += (60 - cursorMinute) * 60_000
+      continue
+    }
     const hour = planHour(cursor, timezone)
     if (hour % 3 !== 0) {
       cursorMs += 60 * 60 * 1000
