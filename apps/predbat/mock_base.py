@@ -73,6 +73,7 @@ class MockBase:
         self.car_charging_guest = {}
         # As reset() leaves it: curtail_on_negative_export_price off, so no curtailment is modelled (read by solcast.py)
         self.curtail_mode = CURTAIL_MODE_OFF
+        self.curtail_mode_known = True
         # As reset() leaves it: no Axle VPP event is forcing read only
         self.set_read_only_axle = False
         # As PredBat.__init__ leaves it: no cloud source has recorded a load reading time (see note_load_reading() in gecloud.py)

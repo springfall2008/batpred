@@ -1561,7 +1561,15 @@ class SolarAPI(ComponentBase):
         # A next scan more than a day ahead means the host clock moved back since it was set (NTP on a container with no RTC,
         # a VM restore - not daylight saving, which moves neither now_utc nor the schedule): don't wait for it
         clock_moved_back = self.pv_calibration_next_scan is not None and self.pv_calibration_next_scan - self.now_utc > timedelta(minutes=PV_CALIBRATION_SCAN_MINUTES)
-        if self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back:
+        due = self.pv_calibration_next_scan is None or self.now_utc >= self.pv_calibration_next_scan or new_day or clock_moved_back
+        # The scan leaves out curtailed minutes by curtail_mode, which Predbat reads with the rest of its settings after the
+        # Solar component has started. Scanned before then (the first cycle after a restart) it would store the recent days
+        # with their curtailed minutes in, so it waits for the settings; the stored evidence is used meanwhile (issue #3986)
+        if due and not getattr(self.base, "curtail_mode_known", True):
+            due = False
+            self.pv_calibration_scan_status = "waiting for Predbat's settings"
+            self.log("SolarAPI: PV Calibration: history scan waits until Predbat has read its settings (curtailment mode)")
+        if due:
             self.pv_calibration_last_scan = self.now_utc
             days = pv_calibration_scan_length(self.pv_calibration_last_success, self.now_utc, history_days, settings["scan_days"])
             try:

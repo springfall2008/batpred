@@ -5395,6 +5395,7 @@ class Fetch:
         if not curtail_recognised:
             self.log("Warn: curtail_on_negative_export_price has an unknown value {} - curtailment is not modelled, use one of {} (or True/False in apps.yaml)".format(curtail_setting, ", ".join(CURTAIL_MODE_NAMES)))
         self.curtail_on_negative_export_price = CURTAIL_MODE_NAMES[self.curtail_mode]
+        self.curtail_mode_known = True
         self.iboost_charging = self.get_arg("iboost_charging")
         self.iboost_gas_scale = self.get_arg("iboost_gas_scale")
         self.iboost_max_energy = self.get_arg("iboost_max_energy")
