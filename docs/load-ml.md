@@ -606,5 +606,5 @@ The following internal parameters are set in `load_ml_component.py` and are not 
 
 - [Components Documentation](components.md) - Overview of all Predbat components
 - [Configuration Guide](configuration-guide.md) - General configuration guidance
-- [Temperature Component](components.md#temperature-api-temperature) - Setup guide for temperature forecasts
+- [Temperature Component](components-energy.md#temperature-api-temperature) - Setup guide for temperature forecasts
 - [Customisation Guide](customisation.md) - Advanced customisation options

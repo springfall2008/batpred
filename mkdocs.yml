@@ -22,7 +22,12 @@ nav:
       - 'Charging from solar surplus': car-charging-solar.md
       - 'Car charging examples': car-charging-examples.md
     - 'Other devices and integrations': devices.md
-    - 'Components': components.md
+    - 'Components':
+      - 'Components overview': components.md
+      - 'AI components': components-ai.md
+      - 'Inverter cloud components': components-inverters.md
+      - 'EV charger components': components-chargers.md
+      - 'Energy supplier and data components': components-energy.md
     - 'Discovery catalogue': discovery-catalogue.md
     - 'ML load prediction': load-ml.md
     - 'Customisation': customisation.md

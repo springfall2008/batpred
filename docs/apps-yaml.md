@@ -789,7 +789,7 @@ Everything else about your car - **car_charging_battery_size**, **car_charging_l
 `apps.yaml` as usual.
 This is a separate setting from **ge_cloud_automatic** because it registers a car and changes **num_cars**, so turning on inverter
 auto-configuration does not silently change your car setup. The charger's own entities are published either way.
-See [Components - GivEnergy Cloud Direct](components.md#ev-chargers-gecloud) for the entities this publishes.
+See [Components - GivEnergy Cloud Direct](components-inverters.md#ev-chargers-gecloud) for the entities this publishes.
 
 - **ge_cloud_evc_control** - Optional, defaults to false. When set to `true`, Predbat starts and stops your GivEnergy EV charger from its
 car charging plan, in the same way it can drive a myenergi Zappi or an Ohme charger. Charger N follows car N. Needs **ge_cloud_automatic_evc**,
@@ -797,7 +797,7 @@ since it is that setting which maps each charger to a car.
 A `switch.predbat_gecloud_evc_control` entity appears when control is on, on by default, so you can hand the charger back without editing
 `apps.yaml`; releasing sends a start command if Predbat had stopped the charger, so a car is never left unable to charge.
 Read only mode releases the chargers in the same way.
-See [Components - Charger control](components.md#charger-control-gecloud) for the details.
+See [Components - Charger control](components-inverters.md#charger-control-gecloud) for the details.
 
 - **ge_cloud_inverter_control** - Optional, defaults to true. Set it to `false` to monitor your inverter through GE Cloud without
 letting Predbat control it. Predbat still reads the inverters on your account and publishes their entities, but **ge_cloud_automatic**
@@ -816,7 +816,7 @@ to `true` to read every register every 10 minutes instead, as older versions did
 - **ge_cloud_status_poll_minutes** - Optional, defaults to 5. How often, in minutes, Predbat reads the inverter's live status
 (SoC, battery, grid, load and solar power), its meter and the EV charger: one of 5, 10, 15 or 30, so that a reading is taken one
 minute before every half-hour slot starts. GivEnergy gives each account a daily API allowance (see
-[GivEnergy API allowance](components.md#givenergy-api-allowance-gecloud)) for personal API keys. **With a personal API key, set
+[GivEnergy API allowance](components-inverters.md#givenergy-api-allowance-gecloud)) for personal API keys. **With a personal API key, set
 this**: the default of 5 minutes (about 700 calls a day for one inverter) is about twice the paid allowance. Use 15 for a single
 inverter (about 260-300 calls a day), or 30 (about 160-200) with **ge_cloud_data** (about 50 calls a day more), a GivEnergy EV
 charger (three calls a poll, about 290 a day at 15 minutes), an EMS, more than one inverter, or other tools calling the
@@ -825,7 +825,7 @@ GivEnergy API with your key. A partner connection set up by Predbat.com does not
 - **ge_cloud_evc_direct** - Optional, defaults to false. Set it to `true`, in place of **ge_cloud_direct**, when your inverter is
 controlled by something else, such as GivTCP or the GivEnergy app, and you only want GE Cloud for your EV charger.
 The inverters on your account are then never read, written to or reported; **ge_cloud_automatic_evc** and **ge_cloud_evc_control**
-work as above. See [Components - Monitoring and control](components.md#monitoring-and-control-gecloud).
+work as above. See [Components - Monitoring and control](components-inverters.md#monitoring-and-control-gecloud).
 
 ### SolaX Cloud Direct
 
@@ -1137,7 +1137,7 @@ Keep `deye_app_id`, `deye_app_secret`, `deye_username` and `deye_password` in `s
 
 When **deye_automatic** is set to `true`, Predbat will discover every battery inverter registered against your DeyeCloud account and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
-See [Components - DEYE Cloud API](components.md#deye-cloud-api-deye) for full details.
+See [Components - DEYE Cloud API](components-inverters.md#deye-cloud-api-deye) for full details.
 
 ### Sunsynk Cloud API
 
@@ -1177,7 +1177,7 @@ Settings changes reach the inverter via the dongle's next poll, typically one to
 
 When **sunsynk_automatic** is set to `true`, Predbat will discover every inverter registered against your Sunsynk Connect account and automatically create and configure all required sensors and schedule control entities for each one - no manual entity configuration is required.
 
-See [Components - Sunsynk Cloud API](components.md#sunsynk-cloud-api-sunsynk) for full details, and [Sunsynk Cloud setup](inverter-setup.md#sunsynk-cloud) for the diagnostics CLI walkthrough.
+See [Components - Sunsynk Cloud API](components-inverters.md#sunsynk-cloud-api-sunsynk) for full details, and [Sunsynk Cloud setup](inverter-setup.md#sunsynk-cloud) for the diagnostics CLI walkthrough.
 
 ### AlphaESS Cloud API
 
@@ -1294,13 +1294,13 @@ Predbat reads the inverter's OpenAPI export limit (`readDeviceDispatch` `export_
 
 The inverter's own SoC floors from the device information are published as `sensor.predbat_growatt_<serial>_discharge_cutoff_soc` (`dischargeCutOffSOC`) and `sensor.predbat_growatt_<serial>_backup_cutoff_soc` (`backupCutOffSOC`, the off-grid minimum). The discharge cut-off acts as the floor for forced export, not as a reserve. Predbat's export commands stop at it, so at 100% Predbat's exports do nothing. Neither value is used as Predbat's minimum reserve, and the OpenAPI cannot change either, so set them in the Growatt app.
 
-See [Components - Growatt OpenAPI](components.md#growatt-openapi-growatt) and [Growatt Cloud setup](inverter-setup.md#growatt-cloud-openapi).
+See [Components - Growatt OpenAPI](components-inverters.md#growatt-openapi-growatt) and [Growatt Cloud setup](inverter-setup.md#growatt-cloud-openapi).
 
 ### Fox Cloud API
 
 Predbat can talk to Fox ESS inverters directly through the Fox Cloud API, configured with `fox_key` and the other `fox_` settings in `apps.yaml`.
 These include `fox_poll_seconds`, which sets how often the live data such as battery SoC is fetched (default `300`).
-See [Components - Fox ESS API](components.md#fox-ess-api-fox) for the full list of settings and what each one does.
+See [Components - Fox ESS API](components-inverters.md#fox-ess-api-fox) for the full list of settings and what each one does.
 
 ### num_inverters
 
@@ -2622,7 +2622,7 @@ no hub, use the serial of the device acting as one, which is the Zappi or Eddi t
 
 The component only starts when at least one of `myenergi_api_key`, `myenergi_key` or `myenergi_token_hash` is set. That test is a plain any-of and does not look at `myenergi_auth_method`, so a credential belonging to the transport you did not select still starts the component — it then logs which setting is missing rather than failing silently.
 
-See [Components - myenergi](components.md#myenergi-myenergi) for the full list of published entities, the boost controls, and a known limitation around very short charging or diversion sessions.
+See [Components - myenergi](components-chargers.md#myenergi-myenergi) for the full list of published entities, the boost controls, and a known limitation around very short charging or diversion sessions.
 
 ## AI Chat Agent
 
@@ -2766,7 +2766,7 @@ The Settings dialog never shows a saved key, and keeps it when you edit an entry
 
 There is no separate enable switch: configuring an endpoint is what enables the feature, and the model is chosen in the Chat tab rather than here.
 
-Before enabling this, read the [chat component's security note](components.md#security-note-chat): the web interface has no login unless you set [web_username and web_password](#web-interface), tool results (including log lines and configuration) are sent to whichever provider you have configured and on to whoever serves the model you choose, and a deleted conversation's stored copy is not removed immediately - it stays on disk until it expires.
+Before enabling this, read the [chat component's security note](components-ai.md#security-note-chat): the web interface has no login unless you set [web_username and web_password](#web-interface), tool results (including log lines and configuration) are sent to whichever provider you have configured and on to whoever serves the model you choose, and a deleted conversation's stored copy is not removed immediately - it stays on disk until it expires.
 
 **Configuration options:**
 
@@ -2785,7 +2785,7 @@ All of these live inside the **chat** block:
 
 Three switches also control the chat agent's behaviour once it is running. **switch.predbat_chat_confirm_writes** (on) holds every configuration change or plan override the agent proposes for your approval before it runs. **switch.predbat_ai_ha_state_enable** (on) lets it read any Home Assistant entity and its history, not just Predbat's own - turn this off if you would rather the model saw only Predbat's own data. **switch.predbat_chat_web_search** (off) lets the model search the wider web through OpenRouter's plugin, which costs roughly $0.001-0.015 per request on top of the model's own cost; it is the only one of the three that costs money, which is why it is the only one off by default. Searching Predbat's own documentation does not use it and works regardless.
 
-See [Components - AI Chat Agent](components.md#ai-chat-agent-chat) for the full tool list and [the Chat tab](web-interface.md#chat-view) for how to use it.
+See [Components - AI Chat Agent](components-ai.md#ai-chat-agent-chat) for the full tool list and [the Chat tab](web-interface.md#chat-view) for how to use it.
 
 ## Watch List - automatically start Predbat execution
 

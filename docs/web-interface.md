@@ -196,7 +196,7 @@ A banner across the top of the page is a standing reminder that tool results - i
 lines and configuration - are sent to whichever provider you have configured, and on to whoever
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
-[chat component's security note](components.md#security-note-chat) before enabling the feature -
+[chat component's security note](components-ai.md#security-note-chat) before enabling the feature -
 in particular, unless you set `web_username` and `web_password` (see
 [Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
 anyone who can reach it can use the chat and read every saved conversation.
@@ -272,7 +272,7 @@ and **HA state access**. They are the same switches as `switch.predbat_chat_conf
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
 for HA state access includes the MCP server, and applies the moment you make it rather than
 waiting for the Save button. See the
-[chat component's switch table](components.md#ai-chat-agent-chat) for what each one allows.
+[chat component's switch table](components-ai.md#ai-chat-agent-chat) for what each one allows.
 
 #### Choosing a provider and a model
 
@@ -397,7 +397,7 @@ These are intended for debugging and developer activities, in normal use you can
 
 #### Kraken API Key
 
-The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
+The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components-energy.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
 In the modern interface, open **System → Kraken API Key**.
 
