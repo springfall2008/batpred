@@ -139,7 +139,7 @@ def test_docs_time_window(my_predbat):
             failed = True
 
     print("Test: apps-yaml.md Schedule section warns about the 00:00:00 charge and discharge disable")
-    schedule = _section(_read_doc("apps-yaml.md"), "#### Schedule") or ""
+    schedule = _section(_read_doc("apps-yaml-inverter.md"), "#### Schedule") or ""
     for needed in ["has_discharge_enable_time", "has_charge_enable_time", "00:00:00", "charge_time_format", "set_discharge_window"]:
         if needed not in schedule:
             print("ERROR: apps-yaml.md Schedule section does not mention '{}'".format(needed))
