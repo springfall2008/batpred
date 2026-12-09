@@ -56,6 +56,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [SigEnergy](#sigenergy-sigenstor) | [SigEnergy](https://github.com/TypQxQ/Sigenergy-Local-Modbus) | [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) |
    | [SigEnergy Cloud](#sigenergy-cloud) | Predbat built-in | [sigenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_cloud.yaml) |
    | [Sofar inverters](#sofar-inverters) | [Sofar MQTT integration](https://github.com/cmcgerty/Sofar2mqtt) | [sofar.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar.yaml) |
+   | [Sofar HYD with Solarman Modbus](#sofar-hyd-with-solarman-modbus) | [Solarman](https://github.com/davidrapan/ha-solarman) | [sofar_modbus.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml) |
    | [SolarEdge inverters](#solaredge-inverters) | [Solaredge Modbus Multi](https://github.com/WillCodeForCats/solaredge-modbus-multi) | [solaredge.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solaredge.yaml) |
    | [Solax Cloud](#solax-cloud) | Predbat | [solax_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solax_cloud.yaml) |
    | [Solax Gen4 inverters](#solax-gen4-inverters) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus)<BR>in Modbus Power Control Mode | [solax_sx4.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solax_sx4.yaml) |
@@ -268,7 +269,7 @@ See [AlphaESS Cloud API](apps-yaml.md#alphaess-cloud-api) in `apps.yaml` for the
 
 ## Anker SOLIX X1
 
-The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#has_service_api).
+The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#service-api).
 
 Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached, except at a 100% charge target, where it keeps charging and leaves the battery to stop accepting charge when full.
 
@@ -2283,6 +2284,17 @@ Predbat will not attempt to re-onboard or re-enter VPP mode while this switch re
 
 Please see this ticket in Github for ongoing discussions: <https://github.com/springfall2008/batpred/issues/395>
 
+### Sofar HYD with Solarman Modbus
+
+A Sofar HYD inverter can also be read and controlled locally over Modbus with the [Solarman integration](https://github.com/davidrapan/ha-solarman), using inverter type `SFMB`.
+
+- Predbat configuration - [sofar_modbus.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml) template for Predbat (in templates directory).
+  Copy it over the top of your `apps.yaml` and change the sensor names to match your installation
+- Predbat starts and stops charges and discharges by triggering three Home Assistant automations that switch the inverter's passive mode:
+  `automation.sofar_passive_force_charge`, `automation.sofar_passive_force_discharge` and `automation.sofar_passive_self_use` (used to stop both).
+  You need to create these automations yourself; the Solarman integration's Sofar HYD definition file, linked from the template, has examples
+- As with the MQTT route, Predbat cannot set a target or reserve SoC on the inverter, so it turns charging and discharging on and off itself, and `charge_limit` and `reserve` are fixed values in the template
+
 ## SolarEdge Inverters
 
 - Please copy the template <https://github.com/springfall2008/batpred/blob/main/templates/solaredge.yaml> over the top of your `apps.yaml` and modify it for your system
@@ -3903,7 +3915,8 @@ Charging is not stopped at a target SoC; Predbat's next calculation changes the 
 - First copy one of the template configurations that is close to your system and try to configure it to match the sensors you have
 - Create a GitHub ticket for support and add what you know to the ticket
 - Then find out how to control your inverter inside Home Assistant, ideally share any automation you have to control the inverter
-- You can create a new inverter type in `apps.yaml` and change the options as to which controls it has
+- You can create a new inverter type in `apps.yaml` and change the options as to which controls it has.
+  A new type starts as a copy of the GivEnergy (`GE`) definition, so most options you leave out take the GivEnergy value (**rate_step_percent_of_capacity** is the exception: it defaults to 0) - set every option in the template below rather than only the ones you want to change
 - You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
   inverter_type has no default unless a component configures the inverter automatically
 - Configure Predbat with the appropriate Home Assistant services to start charges and discharges, etc.
@@ -3915,9 +3928,7 @@ The following template can be used as a starting point:
   inverter_type: MINE
   inverter:
     name: "MINE"
-    has_rest_api: False
     has_mqtt_api: False
-    has_service_api: True
     output_charge_control: "power"
     charge_control_immediate: False
     current_dp: 1
@@ -3959,11 +3970,7 @@ The following template can be used as a starting point:
 
 ## Inverter control options
 
-The following options are supported per inverter:
-
-### has_rest_api
-
-When True the REST API will be used to fetch data/control the inverter. This is currently only for GivEnergy inverters with GivTCP and **givtcp_rest** must be set in `apps.yaml`
+The following options are supported per inverter. A custom inverter type starts as a copy of the GivEnergy (`GE`) definition, so an option you do not set takes the GivEnergy value, except **rate_step_percent_of_capacity**, which defaults to 0.
 
 ### has_mqtt_api
 
@@ -3986,9 +3993,9 @@ These three messages change between battery charge/discharge and auto (demand) m
 - **topic**/set/discharge - payload=discharge_rate
 - **topic**/set/auto - payload=true
 
-### has_service_api
+### Service API
 
-When True a Home Assistant service will be used to issue control messages for the inverter.
+Predbat calls a Home Assistant service to control the inverter whenever that service is defined in `apps.yaml`; there is no option to turn this on. Some templates still set `has_service_api` and `has_rest_api`; Predbat ignores both.
 
 For each service you wish to use it must be defined in `apps.yaml`.
 
@@ -4182,6 +4189,10 @@ to `false` disables it regardless.
 
 When True, the inverter supports the GivEnergy inverter modes (ECO, Timed Export etc).
 
+### has_ge_eco_toggle
+
+Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco on/off switch instead of a mode selector: **inverter_mode** in `apps.yaml` must be a switch (or an input_boolean), which Predbat turns off to export and on otherwise.
+
 ### has_idle_time
 
 When True, the inverter has an idle time register which must be set to the start and end times for Eco mode (GivEnergy EMS).  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls.
@@ -4215,6 +4226,9 @@ These entities are used to set the start and end hours and minutes of charges an
 
 When set to "H:M-H:M", Predbat will control the inverter charge/discharge start and end times by setting the entities defined by **charge_time** and **discharge_time** in `apps.yaml`.
 The entities take a single time range value in the format "*start hour*:*start minute*-*end hour*:*end minute*"
+
+Any other value (the built-in service-controlled types use "S") means the inverter has no charge or discharge time entities of its own.
+With any format other than "HH:MM:SS", Predbat creates its own **charge_start_time**, **charge_end_time**, **discharge_start_time** and **discharge_end_time** entities to keep track of its windows if they are not set in `apps.yaml`; on a service-controlled inverter, leave them unset (see the warning above).
 
 ### charge_time_entity_is_option
 
@@ -4251,6 +4265,20 @@ Sets the number of seconds between polls of inverter settings.
 
 Optional, defaults to 0. Set it when the inverter stores its charge and discharge rates in steps of this percentage of nominal battery capacity (the built-in GivEnergy `GE` type uses 1).
 Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle. A read-back above the rate written still has to be within 5% of the rate ceiling, so this suits an inverter that rounds its rates down.
+
+### reserve_above_soc_charges_from_grid
+
+Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed).
+Predbat then holds the battery with a reserve no higher than the current SoC, rather than one percent above the target, so a hold does not turn into a grid import.
+
+### reserve_full_only_above_80
+
+Optional, defaults to False, and only has an effect together with **reserve_above_soc_charges_from_grid**. Set it True when the inverter honours no reserve between 80% and 100% (a Tesla Powerwall). Above 80%, a hold that must not discharge at all (for example while a car is charging) then asks for a 100% reserve, accepting a top-up from the grid.
+
+### reserve_via_discharge_rate
+
+Optional, defaults to False. For an inverter with no reserve setting (**has_reserve_soc** False) on which a discharge rate of zero stops the battery discharging but still lets solar charge it (Sigenergy).
+When True, Predbat holds the battery at the reserve by setting the discharge rate to zero as the SoC nears it, instead of letting the inverter discharge down to its own cut-off.
 
 ### min_export_minutes
 

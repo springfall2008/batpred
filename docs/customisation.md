@@ -411,6 +411,9 @@ By default with this option On the latest export slots of the same value will be
 
 This alternative plan is only kept if it does not increase the overall plan metric by more than **input_number.predbat_export_more_solar_threshold** (_expert mode_, default 1p), otherwise the original plan is restored. This lets you favour exporting solar over storing it when doing so is roughly cost-neutral. The feature relies on **switch.predbat_set_export_freeze** being enabled (and your inverter supporting export/discharge freeze); it is an optimiser-only setting and uses the existing Freeze Export execution behaviour. If you turn this on when it cannot have any effect - **switch.predbat_set_export_freeze** is off, your inverter does not support freeze export, or **select.predbat_mode** is not _Control charge & discharge_ - Predbat will log a warning saying so.
 
+**switch.predbat_plan_daily_cost** (Reset plan cost at midnight) When turned On, the **Total** column of the plan table in the modern web interface shows the estimated cost since midnight of each day,
+starting again from zero at each midnight, instead of one running total from midnight today. It only changes how the cost is displayed; the plan itself is unchanged. Off by default.
+
 ## Battery margins and metrics options
 
 The money thresholds below are in your minor currency unit, with defaults and ranges chosen in pence.
@@ -477,6 +480,10 @@ The value is in pence per slot of export time.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
+
+**input_number.predbat_metric_min_improvement_plan** (_expert mode_) Predbat recalculates the plan every few minutes, and this sets how much better (in pence, on the plan metric) a newly calculated plan has to be before it replaces the plan already in place.
+The default is 2p, which stops the plan flipping back and forth between options that are almost equally good. A new plan whose metric is no worse and that has fewer separate charge and export blocks is still taken even if it is less than this much better.
+Lower it (for example to 0p) if you want Predbat to always switch to the best plan it finds; raise it if your plan changes more often than you would like. The range is -50p to 250p.
 
 **input_number.predbat_rate_low_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future import rates in the plan
 and determine the import rate threshold below which a slot will be considered to be a potential charging slot.<BR>
@@ -579,6 +586,9 @@ window with solar forecast above the threshold above charges at the full rate ra
 exported and bought back later. Turn it Off if you want low-power charging to apply during daylight anyway - worthwhile when the import in that window is free or
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
+
+**switch.predbat_set_export_low_power** Enables low-power exporting. When it is On, Predbat can plan a forced export at 70%, 50% or 30% of the battery's maximum
+discharge rate as well as at full rate, and uses the lower rate where it still reaches the planned export target, spreading the same export over a longer time. Off by default.
 
 **switch.predbat_set_reserve_enable** (_expert_mode_) When turned On (the default) the battery reserve setting is used to hold the battery charge level
 once it has been reached or to protect against discharging beyond the set limit.
