@@ -203,6 +203,22 @@ async def test_octopus_refresh_token(my_predbat):
     else:
         print("PASS: API failure handled gracefully, returns None")
 
+    # Concurrent callers must stop after the first definitive API-key rejection.
+    api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account", automatic=False)
+    mock_session.reset_mock()
+    api.api.async_create_client_session = AsyncMock(return_value=mock_session)
+    api.async_read_response_retry = AsyncMock(return_value={"errors": [{"extensions": {"errorCode": "KT-CT-1134"}}]})
+    assert await asyncio.gather(*(api.async_refresh_token() for _ in range(3))) == [None, None, None]
+    assert mock_session.post.call_count == 1
+    assert await api.async_refresh_token() is None
+    assert mock_session.post.call_count == 1
+
+    api.api_key = "replacement-test-key"
+    api.async_read_response_retry.return_value = {"data": {"obtainKrakenToken": {"token": new_token}}}
+    api.save_octopus_cache = AsyncMock()
+    assert await api.async_refresh_token() == new_token
+    assert mock_session.post.call_count == 2
+
     # Test 6: Token refresh handles timeout gracefully
     print("\n*** Test 6: Token refresh handles timeout gracefully ***")
     api = OctopusAPI(my_predbat, key="test-api-key-6", account_id="test-account-6", automatic=False)
