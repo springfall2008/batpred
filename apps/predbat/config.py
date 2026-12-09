@@ -2969,6 +2969,7 @@ APPS_SCHEMA = {
     "currency_scale": {"type": "float", "description": "Roughly how many of your minor currency units make one penny. Predbat scales the minimum and maximum of every setting measured in the minor unit by it."},
     "db_enable": {"type": "boolean", "description": "Enables Predbat's local history database for longer-term statistics and charts."},
     "db_days": {"type": "integer", "description": "Number of days of Predbat history retained in the local database before older records are removed."},
+    "db_days_daily": {"type": "integer", "description": "Number of days of daily-summary rows retained in the local database. These rows are exempt from db_days and are pruned during nightly maintenance (default 365)."},
     "db_mirror_ha": {"type": "boolean", "description": "Copies relevant Home Assistant history into Predbat's local database so charts can use one consistent data source."},
     "db_primary": {"type": "boolean", "description": "Uses Predbat's local database as the primary history source instead of Home Assistant where matching data is available."},
     "threads": {
