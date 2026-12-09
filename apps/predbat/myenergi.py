@@ -926,7 +926,7 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         reset (utils.py:740), so a session ending below roughly 1 kWh is under-counted.
         An intervening zero reading does not rescue it, because the dip is smoothed away
         first. That loss is in the shared cumulative series, so it affects
-        car_charging_energy and iboost_today alike. Documented in docs/components.md.
+        car_charging_energy and iboost_today alike. Documented in docs/components-chargers.md.
 
         The Zappi live power sensors go to car_charging_power, which is display-only: it feeds
         the web power flow diagram and the predbat.car_charging_power sensor, never the plan.
