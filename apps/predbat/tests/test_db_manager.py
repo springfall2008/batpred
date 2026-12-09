@@ -366,6 +366,18 @@ def _test_db_manager_set_get_state(my_predbat=None):
             assert parsed_ts.day == expected_gmt0_time.day, f"Timezone conversion failed: expected day {expected_gmt0_time.day}, got {parsed_ts.day}"
             print(f"✓ Timezone conversion verified: GMT+2 10:00 -> GMT+0 {parsed_ts.strftime('%H:%M:%S')}")
 
+            # Negative and half-hour offsets: utcoffset().seconds reads UTC-8 as +16h and drops the half hour
+            # of +5:30, so both of these were stored at the wrong time before set_state_db used astimezone
+            for zone_name, local_hour, expected in [("Etc/GMT+8", 10, datetime(2025, 12, 25, 18, 0, 0)), ("Asia/Kolkata", 10, datetime(2025, 12, 25, 4, 30, 0))]:
+                zone_entity = "sensor.tz_" + zone_name.replace("/", "_").replace("+", "plus").lower()
+                zone_timestamp = pytz.timezone(zone_name).localize(datetime(2025, 12, 25, local_hour, 0, 0))
+                await loop.run_in_executor(None, db_mgr.set_state_db, zone_entity, "1", {}, zone_timestamp)
+                zone_state = await loop.run_in_executor(None, db_mgr.get_state_db, zone_entity)
+                zone_field = "last_changed" if "last_changed" in zone_state else "last_updated"
+                zone_stored = datetime.strptime(zone_state[zone_field].rstrip("Z"), TIME_FORMAT_DB)
+                assert zone_stored == expected, f"{zone_name} {local_hour}:00 should be stored as UTC {expected}, got {zone_stored}"
+                print(f"✓ Timezone conversion verified: {zone_name} {local_hour}:00 -> GMT+0 {zone_stored.strftime('%H:%M')}")
+
             # Test 4: Update existing entity with new state
             state3 = "50.0"
             await loop.run_in_executor(None, db_mgr.set_state_db, entity_id, state3, attributes)
@@ -531,9 +543,9 @@ def _test_db_manager_entities_and_history(my_predbat=None):
             assert inc_states == ["6", "7", "8", "9"], f"from_time refresh should return only the rows from 06:00, got {inc_states}"
             print("✓ from_time limits the window to the changes since then")
 
-            # Test 8: with no change since from_time, the refresh reports the state at from_time - not a record a
-            # whole day back, which HAHistory appended as a new "oldest" record on every refresh and so cut
-            # Predheat's history to a day once the real record was pruned
+            # Test 8: with no change since from_time, the read reports the state in effect at from_time, stamped
+            # there. The cached refresh drops it (HAHistory.update_entity() discards records at or before
+            # window_start); it matters for the un-cached read, where a quiet entity used to come back empty
             quiet_entity = "input_number.quiet_slider"
             await loop.run_in_executor(None, db_mgr.set_state_db, quiet_entity, "18.0", {}, utc_base - timedelta(days=60))
             quiet_from = inc_now - timedelta(minutes=2)
