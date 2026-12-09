@@ -18,7 +18,7 @@ from tests.test_infra import reset_rates
 
 def pin_test_clock(my_predbat):
     """
-    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now).
+    Pin the clock to noon UTC today, returning the previous (now_utc, midnight_utc, minutes_now, now_utc_real).
 
     midnight_utc has to be pinned alongside now_utc: update_time() derives it from
     datetime.now(Europe/London), so between 23:00 and 00:00 UTC under BST it lands on the
@@ -802,6 +802,7 @@ def run_iog_model_limit_fetch_test(testname, my_predbat):
         "now_utc",
         "midnight_utc",
         "minutes_now",
+        "now_utc_real",
     ]
     saved = {attr: copy.deepcopy(getattr(my_predbat, attr)) for attr in snapshot_attrs if hasattr(my_predbat, attr)}
     arg_keys = ["car_charging_loss", "car_charging_soc", "car_charging_limit", "octopus_intelligent_slot"]
