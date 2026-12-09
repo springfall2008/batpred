@@ -445,7 +445,10 @@ class SolarAPI(ComponentBase):
             # Optional list (or comma-separated string) of Open-Meteo models; several are averaged hour by hour
             models = config.get("models", None)
             if isinstance(models, (list, tuple)):
-                models = ",".join(str(model).strip() for model in models if str(model).strip())
+                models = ",".join(str(model) for model in models)
+            if isinstance(models, str):
+                # Trim around commas so "a, b" (common YAML spacing) and blank strings don't break the request
+                models = ",".join(part.strip() for part in models.split(",") if part.strip())
 
             if shading_factors and len(shading_factors) == 12:
                 self.log("SolarAPI: Open-Meteo: Using per-month shading factors for lat {} lon {}".format(lat, lon))
