@@ -15,16 +15,20 @@ IPC queue for database operations. Ensures thread-safe access to SQLite
 from multiple async contexts.
 """
 
-from datetime import timedelta, datetime, timezone
+from datetime import datetime, timezone
 import asyncio
 import inspect
+import sqlite3
 import time
 import traceback
 import threading
-from db_engine import DatabaseEngine, TIME_FORMAT_DB
+from db_engine import DatabaseEngine, TIME_FORMAT_DB, db_utc
 from component_base import ComponentBase
 
 IPC_TIMEOUT = 60.0  # Seconds to wait for IPC response
+MAINTENANCE_HOUR = 3  # Local hour at which nightly database maintenance runs
+IDLE_WAIT = 30.0  # Seconds to wait for new work before re-checking housekeeping
+DB_ERROR_RECOVER_AFTER = 5  # Consecutive corruption errors before rebuilding the connection
 
 
 class DatabaseManager(ComponentBase):
@@ -35,8 +39,11 @@ class DatabaseManager(ComponentBase):
     get_all_entities, and get_state commands from the queue.
     """
 
-    def initialize(self, db_enable, db_days):
+    def initialize(self, db_enable, db_days, db_days_daily=365):
         self.db_days = db_days
+        self.db_days_daily = db_days_daily
+        self.engine_failed = False
+        self.last_maintenance_date = None
         self.db_queue = []
         self.queue_id = 0
         self.queue_results = {}
@@ -46,6 +53,7 @@ class DatabaseManager(ComponentBase):
         self.api_started = False
         self.last_success_timestamp = None
         self.last_commit_time = datetime.now(timezone.utc)
+        self.db_error_count = 0
 
     def bridge_event(self, loop):
         """
@@ -71,12 +79,43 @@ class DatabaseManager(ComponentBase):
         except RuntimeError:
             pass
 
+    def start_engine(self):
+        """
+        Construct the database engine, reporting failure rather than raising.
+
+        An exception here would escape the component task and leave the database
+        thread gone for the life of the process, while every caller kept paying the
+        full IPC_TIMEOUT for a reply that would never come.
+        """
+        try:
+            self.db_engine = DatabaseEngine(self.base, self.db_days, db_days_daily=self.db_days_daily)
+            return True
+        except Exception as e:
+            self.engine_failed = True
+            self.log("Error: db_manager: Failed to start database engine: {}".format(e))
+            self.log("Error: " + traceback.format_exc())
+            return False
+
+    async def wait_for_work(self):
+        """
+        Wait for the next queued command, giving up after IDLE_WAIT.
+
+        The bounded wait is what lets nightly housekeeping get a look in on a quiet
+        queue, rather than blocking until the next database operation arrives.
+        """
+        try:
+            await asyncio.wait_for(self.async_event.wait(), timeout=IDLE_WAIT)
+        except asyncio.TimeoutError:
+            pass
+        self.async_event.clear()
+
     async def start(self):
         """
         Initialise the database and clean up old data
         """
 
-        self.db_engine = DatabaseEngine(self.base, self.db_days)
+        if not self.start_engine():
+            return
 
         loop = asyncio.get_running_loop()
 
@@ -88,8 +127,8 @@ class DatabaseManager(ComponentBase):
 
         while not self.api_stop:
             if not self.db_queue:
-                await self.async_event.wait()
-                self.async_event.clear()
+                await self.wait_for_work()
+                self.run_maintenance()
                 continue
             else:
                 item = self.db_queue.pop(0)
@@ -125,10 +164,12 @@ class DatabaseManager(ComponentBase):
                             self.db_engine._commit_db()
                             self.last_commit_time = now
                 self.last_success_timestamp = datetime.now(timezone.utc)
+                self.db_error_count = 0
 
             except Exception as e:
                 self.log(f"Error in database thread: {e}")
                 self.log("Error: " + traceback.format_exc())
+                self.recover_from_error(e)
 
         if hasattr(self.db_engine, "_commit_db"):
             self.db_engine._commit_db()
@@ -136,10 +177,64 @@ class DatabaseManager(ComponentBase):
         self.log("db_manager: Stopped cleanly")
         self.api_started = False
 
+    def recover_from_error(self, error):
+        """
+        Rebuild the connection after repeated corruption errors.
+
+        The queue loop otherwise has no recovery of its own - DatabaseEngine only retries
+        and quarantines at startup - so a single bad page leaves Predbat running with
+        db_primary set and every history write failing silently for the life of the process.
+        That is exactly what happened on 2026-08-02, and it only cleared by luck.
+
+        A lock or a busy file is not corruption: another reader will let go on its own and
+        reconnecting mid-contention would just make it worse, so those are left alone.
+        """
+        if not isinstance(error, sqlite3.DatabaseError) or isinstance(error, sqlite3.OperationalError):
+            return
+
+        self.db_error_count += 1
+        if self.db_error_count < DB_ERROR_RECOVER_AFTER:
+            return
+
+        self.log("Warn: db_manager: {} database errors in a row, rebuilding the connection".format(self.db_error_count))
+        self.db_error_count = 0
+        try:
+            # _cleanup_db_retry reconnects, re-checks, and quarantines the file if it really
+            # is damaged, so this recovers or starts a fresh database rather than looping
+            self.db_engine._connect()
+            self.db_engine._cleanup_db_retry()
+            self.log("Info: db_manager: Database connection rebuilt")
+        except Exception as e:
+            self.log("Error: db_manager: Unable to recover the database: {}".format(e))
+            self.log("Error: " + traceback.format_exc())
+
+    def run_maintenance(self):
+        """
+        Run the nightly prune and vacuum once per day, in the small hours.
+
+        Called from the queue loop so it can never run alongside another database
+        operation on the same connection.
+        """
+        now = datetime.now(self.local_tz)
+        if now.hour != MAINTENANCE_HOUR or self.last_maintenance_date == now.date():
+            return
+        self.last_maintenance_date = now.date()
+        try:
+            self.db_engine._maintenance_db()
+        except Exception as e:
+            self.log("Error: db_manager: Nightly maintenance failed: {}".format(e))
+            self.log("Error: " + traceback.format_exc())
+
     def send_via_ipc(self, command, info, expect_response=False):
         """
         Send a command to the database manager thread via IPC
         """
+        if self.engine_failed:
+            # Nothing is serving the queue, so waiting the full timeout would only
+            # stall the caller. This is what turned a dead database thread into
+            # 20-minute Predbat run cycles.
+            return None
+
         queue_id = self.queue_id
         self.queue_id += 1
         self.db_queue.append((queue_id, command, info))
@@ -202,8 +297,10 @@ class DatabaseManager(ComponentBase):
         else:
             now_utc = self.now_utc_exact
 
-        # Convert time to GMT+0
-        now_utc = now_utc.replace(tzinfo=None) - timedelta(hours=now_utc.utcoffset().seconds // 3600)
+        # Convert time to GMT+0. utcoffset().seconds is always positive (UTC-8 reads as
+        # -1 day + 16h), so the old hours arithmetic shifted negative offsets the wrong way
+        # and dropped half-hour offsets; astimezone handles both.
+        now_utc = db_utc(now_utc)
         self.send_via_ipc("set_state", {"entity_id": entity_id, "state": state, "attributes": attributes, "timestamp": now_utc})
 
         item = {"last_changed": now_utc.strftime(TIME_FORMAT_DB), "state": state, "attributes": attributes}
@@ -213,8 +310,7 @@ class DatabaseManager(ComponentBase):
         """
         Get history but run it from the DB thread
 
-        from_time, when given, is the window start and overrides days (HAHistory's refresh asks
-        only for what is newer than its last sample).
+        from_time, when given, starts the window there instead of days before now.
         """
         # Queue the request using IPC and wait for the result
         result = self.send_via_ipc("get_history", {"sensor": sensor, "now": now, "days": days, "from_time": from_time}, expect_response=True)

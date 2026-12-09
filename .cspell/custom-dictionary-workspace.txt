@@ -300,6 +300,7 @@ foxcloud
 foxess
 foxesscloud
 frameon
+freelist
 freephase
 frombuffer
 fromisoformat
@@ -574,6 +575,7 @@ noreferrer
 nosc
 nosuchrun
 NOSYSTEM
+NOTADB
 notgithub
 notsn
 nrgheat
