@@ -6851,9 +6851,11 @@ location.replace(modern ? './ui/' : DESTINATION);
                 else:
                     return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
-            # Refresh plan
-            # self.base.update_pending = True
-            # self.base.plan_valid = False
+            # Refresh plan - unlike a rate override, a plan override only updates the manual selector
+            # (async_manual_select), which does not request a new plan itself, so without this the
+            # override is ignored until the next scheduled plan (calculate_plan_every)
+            self.base.update_pending = True
+            self.base.plan_valid = False
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)
