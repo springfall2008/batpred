@@ -448,6 +448,7 @@ ladybugdb
 Lanmate
 larr
 lastrowid
+lgladdy
 libbi
 libc
 libfaketime
