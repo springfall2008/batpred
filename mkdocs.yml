@@ -32,6 +32,7 @@ nav:
     - developing.md
     - random-scenarios.md
     - rest_api.md
+    - 'Writing a discovery reporter': discovery-reporters.md
     - plugins.md
     - hub-live-display.md
   - 'Predheat':
