@@ -16,7 +16,11 @@ nav:
     - 'apps.yaml settings': apps-yaml.md
     - 'Energy rates': energy-rates.md
     - 'Configuration guide': configuration-guide.md
-    - 'Car charging': car-charging.md
+    - 'Car charging':
+      - 'Car charging settings': car-charging.md
+      - 'EV chargers': ev-chargers.md
+      - 'Charging from solar surplus': car-charging-solar.md
+      - 'Car charging examples': car-charging-examples.md
     - 'Other devices and integrations': devices.md
     - 'Components': components.md
     - 'Discovery catalogue': discovery-catalogue.md
