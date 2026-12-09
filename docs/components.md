@@ -556,6 +556,7 @@ Connects directly to the GivEnergy Cloud to control your GivEnergy inverter and 
 | `evc_control` | Boolean | No | false | `ge_cloud_evc_control` | Set to `true` to let Predbat start and stop your EV charger from its car charging plan — see [Charger control](#charger-control-gecloud). Needs `ge_cloud_automatic_evc` |
 | `inverter_control` | Boolean | No | true | `ge_cloud_inverter_control` | Set to `false` to monitor the inverter without Predbat controlling it — see [Monitoring and control](#monitoring-and-control-gecloud). Predbat writes no default settings and `ge_cloud_automatic` is ignored; changes you make to the `_gecloud_` entities are still sent |
 | `poll_settings` | Boolean | No | false | `ge_cloud_poll_settings` | Set to `true` to read every inverter register every 10 minutes. Off, the registers Predbat controls are read at startup and every 12 hours (and again on leaving read only mode, or after a control failure at most every 4 hours and once more 30 minutes later if a slot is still failing), and the rest only when there is no stored copy from the last 7 days — see [Register reads](#register-reads-gecloud) |
+| `status_poll_minutes` | Integer | No | 5 | `ge_cloud_status_poll_minutes` | How often the inverter status, meter and EV charger data are read: 5, 10, 15 or 30 minutes, one minute before each interval boundary — see [GivEnergy API allowance](#givenergy-api-allowance-gecloud) |
 | `load_today_ignore` | Boolean | No | false | `ge_cloud_load_today_ignore` | Set to `true` to ignore GE Cloud load_today data and use the `load_today` sensor from `apps.yaml` instead |
 | `automatic_shared_ct` | Boolean | No | false | `ge_cloud_automatic_shared_ct` | Set to `true` to force shared CT clamp mode — only the first inverter's grid and load readings are used, preventing double-counting on multi-inverter systems with a single shared CT |
 | `automatic_split_ct` | Boolean | No | false | `ge_cloud_automatic_split_ct` | Set to `true` to force split CT clamp mode — each inverter's readings are summed independently. Takes priority over `ge_cloud_automatic_shared_ct` if both are set |
@@ -573,7 +574,7 @@ that names the same serial (with a warning). The options above still apply - `ge
 own `inverter_mode` and `export_limit` are kept, and `ge_cloud_automatic_split_pv` adds the PV-only inverters - and GE Cloud logs whether
 the result matches what its previous automatic configuration would have written. A value you set in `apps.yaml` for a setting GE Cloud
 does not configure, such as `battery_size_power`, `battery_voltage`, `soc_kw` or `battery_min_soc`, is kept. A control your inverter
-does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud and the PredBat Hub have been converted so far. See
+does not have (pause, say) is cleared, so an entity left over from the GivTCP template is not used. GE Cloud, GivTCP, Fox Cloud, Solis Cloud, the PredBat Hub, SolaX Cloud, Enphase and Growatt have been converted so far. See
 [Automatic configuration](discovery-catalogue.md#automatic-configuration).
 
 GE Cloud no longer sets `inverter_hybrid`, `ge_cloud_serial` or `ge_cloud_data` itself. With `ge_cloud_automatic` on, discovery sets
@@ -603,9 +604,60 @@ with the old counter and stays high until it ages out of `days_previous`; the ne
 For the first few days the load forecast therefore still leans on the old, inflated figures. This corrects itself, and
 needs no action.
 
+#### GivEnergy API allowance (gecloud)
+
+Since 1 December 2026 GivEnergy gives the personal API keys on an account a daily allowance of calls, which resets at
+midnight UK time:
+
+- **Premium you pay for:** 10,000 calls a month, applied as about 333 a day.
+- **Premium you get free** through a partner (such as Axle Energy): 1,440 a month, applied as 48 a day.
+
+The allowance is shared by everything using the account's personal keys, including your own scripts or dashboards. A
+GivEnergy partner connection set up by Predbat.com (`ge_cloud_auth_method: oauth`) does not use a personal key.
+
+Measured for one inverter with no EMS, Predbat uses:
+
+| `ge_cloud_status_poll_minutes` | One inverter | One inverter and a GivEnergy EV charger |
+| ------------------------------ | ------------ | --------------------------------------- |
+| 5 (the default) | about 700 - **over the paid allowance** | about 1,560 |
+| 15 | about 260-300 | about 550-590 - **over the paid allowance** |
+| 30 | about 160-200 | about 300-350 - at the limit |
+
+**With a personal API key, set `ge_cloud_status_poll_minutes`.** The default of 5 minutes, which matches how often the plan
+runs, uses about twice the paid allowance, so the allowance runs out during the afternoon and Predbat loses control of the
+inverter until midnight. Use 15 minutes for a single inverter. A GivEnergy EV charger costs three calls a poll (about 290 a day
+at 15 minutes), each extra inverter or an EMS adds its own status and meter reads, and `ge_cloud_data` adds about 50 a day for
+the history download. With any of these, use 30 minutes, and with an EV charger as well consider whether you need Predbat to
+read it through GE Cloud at all.
+
+The [control failure](output-data.md#control-failure-data) check waits 5 minutes after a charge or export starts before judging
+it, or one minute longer than `ge_cloud_status_poll_minutes` when that is longer than 5 minutes, so a reading from before the
+change is not taken as a failure. A charge or export that ends before that wait is over is not checked at all: at 30 minutes
+that is every one that lasts a single 30-minute slot, and at 15 minutes one that starts more than 14 minutes into its slot.
+
+Predbat's GE Cloud control does not fit in the 48 calls a day of free Premium: even without any status reads its writes, register reads and
+device checks need more. If your inverter allows local access, [GivTCP](inverter-setup.md) uses no GivEnergy API calls at all.
+
+When the allowance is used up GivEnergy refuses calls with HTTP 429 until midnight UK time. Predbat then stops calling
+the API until just after midnight, logs GivEnergy's message, and shows it in Predbat's status; the `ge_cloud_data` history
+download stops too. While it waits it cannot read or control the inverter, and a setting it would have written is logged
+and not sent. Any other HTTP 429, or one in the first hour after midnight, is treated as a short-term limit: Predbat pauses
+its calls for a minute, doubling each time it is refused again up to an hour.
+
+Predbat reads the inverter's status one minute before each `ge_cloud_status_poll_minutes` boundary, so a fresh reading is
+in hand as each half-hour slot starts. EV charger control is still checked every 5 minutes.
+
+On Intelligent Octopus Go, when Predbat judges whether the car is charging from the house load (the car is inside the
+inverter's CT clamp and has no `car_charging_now` sensor) and `ge_cloud_status_poll_minutes` is longer than 5 minutes, it
+waits for a GE Cloud reading taken after each 5-minute load window began before treating low load as "not charging". Otherwise the reading from before a dispatch started would look
+like a car that is not charging, and Predbat would cancel the dispatch's cheap rate for a car that is charging. So a car
+that really is not charging has its dispatch cancelled at the second poll that sees it idle, about 30 minutes into the
+dispatch at a 15-minute poll. While GE Cloud is not delivering readings at all (an allowance hold, say), low
+load is not taken as evidence either way. It costs no extra API calls. A `car_charging_now` sensor avoids the wait.
+
 #### Register reads (gecloud)
 
-GivEnergy limits how many API calls an account can make each month, and the GE Cloud API reads an inverter's settings one
+GivEnergy limits how many API calls an account can make each day, and the GE Cloud API reads an inverter's settings one
 register at a time, so reading them all every 10 minutes used to be most of Predbat's calls. Predbat now reads them by what
 they are for, for every device including an EMS or Gateway:
 
@@ -613,7 +665,8 @@ they are for, for every device including an EMS or Gateway:
   charge gate it turns back on while force charging and, under an EMS, the battery inverters' slot 1 windows it watches.
   These are read at startup and every 12 hours.
 - **All other registers** — read only when there is no full read in storage from the last 7 days, and straight away for
-  a device the hourly device check has just found.
+  a device the 6-hourly device check has just found. When Predbat restarts with an older stored copy it starts from that
+  copy, so the inverter is configured and controlled straight away, and reads the rest within 10 minutes of starting.
 - **Straight away** — the control registers are read again when Predbat leaves read only mode, and when a
   [control failure](output-data.md#control-failure-data) shows the inverter is not doing what Predbat asked (at most once every 4 hours).
   30 minutes after a control failure they are read once more if a slot is still failing, whatever the 4 hours, as a
@@ -635,6 +688,14 @@ Other inverters still have eco turned off for an export.
 The live data is budgeted the same way: the inverter status (power flows, SoC), meter totals and EV charger data are polled
 every 5 minutes, in step with Predbat's 5 minute plan, and the device info (battery size, charge rate, model and battery
 health) at startup, whenever the hardware changes, and otherwise once a day.
+
+The inverter's own status as GivEnergy reports it is published as `sensor.predbat_gecloud_<serial>_status`, e.g. `Normal`.
+An inverter in `Error` can stop charging and discharging altogether, so if it stays at `Error` for 30 minutes the component
+is reported unhealthy: `predbat.status` names the inverter and when Predbat first saw the error, rather than showing a plan
+the inverter may not be carrying out, `binary_sensor.predbat_components_healthy` turns off and Predbat's `/api/ping` health
+check fails. Check the inverter's display or the GivEnergy app for the fault. A status poll that reads `Unknown` (Gateway
+systems answer some polls with no data) leaves the report as it is, when the error was first seen is kept across restarts,
+and the report clears on the next status poll after the inverter returns to normal.
 
 #### Site export limits (gecloud)
 
@@ -766,6 +827,11 @@ in the log and leaves control off rather than guessing. On Octopus Intelligent, 
 
 - A command is only sent when the wanted state actually changes, so a charger already
   charging inside a window is left alone rather than commanded every minute
+- A charger whose car has paused its session (`SuspendedEV`: the car is full, or its own
+  timer or charge limit is holding it) is left alone too, since GE Cloud rejects a start while
+  the session is open. It is still stopped at the end of the window, and started if the
+  session ends and the charger goes back to `Preparing`. `SuspendedEVSE`, a session paused at
+  the charger end, is still sent `start-charge`
 - A charger with no car plugged in is never commanded — Predbat waits for
   `_evc_car_connected` to go `on`
 - Nothing is commanded until Predbat has published a car plan, so a restart cannot stop a
@@ -849,6 +915,7 @@ Connects to your Octopus Energy account to automatically download your tariff ra
 - Works with all Octopus tariffs including Agile and Intelligent Octopus
 - Automatically manages Intelligent Octopus smart charging slots
 - Updates rates automatically, no manual intervention needed
+- With `octopus_automatic` on (the default), the component sets `metric_octopus_import` and `metric_standing_charge` in Predbat, and also `metric_octopus_export` and `metric_octopus_gas` when it finds an export or gas tariff on your account. It replaces any `apps.yaml` lines for those settings (such as the Octopus Energy integration's `re:` patterns from a template), so you can delete them. Remove any `rates_import_octopus_url` / `rates_export_octopus_url` lines too, as they take precedence. With `octopus_automatic` off, set them yourself
 
 #### Configuration Options (octopus)
 
@@ -907,10 +974,13 @@ Select control my battery for 'Events Only'.
 
 | Option | Type | Required | Default | Config Key | Description |
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
-| `api_key` | String | Yes | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
+| `api_key` | String | Yes, unless in managed mode | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
 | `pence_per_kwh` | Integer | No | 100 | `axle_pence_per_kwh` | Payment rate in pence per kWh for VPP events |
 | `automatic` | Bool | No | true | `axle_automatic` | When enabled use the default Axle event entity name (**binary_sensor.predbat_axle_event**) |
 | `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events |
+| `managed_mode` | Bool | No | false | `axle_managed_mode` | Managed mode, for sites that Axle manages through a partner such as Predbat.com: events are read from the site's price curve using partner credentials instead of your own API key. Self-hosted users with an API key should leave this off |
+| `site_id`, `partner_username`, `partner_password` | String | Managed mode only | - | `axle_site_id`, `axle_partner_username`, `axle_partner_password` | The Axle site and partner login used in managed mode. These are supplied by the partner, not something you get from the Axle VPP portal. Sensitive: keep them in `secrets.yaml` |
+| `api_base_url` | String | No | `https://api.axle.energy` | `axle_api_base_url` | Address of the Axle API. Leave at the default |
 
 #### How to get your API credentials (axle)
 
@@ -957,6 +1027,7 @@ It publishes comprehensive sensors for battery status, energy totals, and provid
 
 - Requires valid SolaX Cloud API credentials (client ID and client secret)
 - Supports multiple plants/inverters with automatic discovery when `solax_automatic: true`
+- With `solax_automatic: true` SolaX hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)): each plant with an inverter and a battery takes an inverter slot after any you configured by hand, and a plant that appears later is configured without a restart. If no plant has both, SolaX logs a warning and reports an error until one does, retrying with a growing wait (up to about two hours). A `SolaxCloud` slot you configured by hand with entities named by the plant id is taken over by discovery, with a warning. Any other inverter slot you configured by hand as `SX4` or `SOLAX` (left over from the SolaX Modbus template), or as `SolaxCloud`, is now kept rather than overwritten, and SolaX warns about it: if it is the same inverter, remove it from `apps.yaml`, or it is counted and driven twice
 - With `solax_automatic: true` the inverter's residential model code now sets Predbat's `inverter_hybrid`: off for an AC-coupled model (X1-AC, A1-AC-G2), on for a Hybrid model, and left alone for any other model or a commercial unit (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 - Region-specific API endpoints: EU, US, or CN
 - Authentication tokens are automatically managed (30-day expiry with auto-refresh)
@@ -1587,7 +1658,7 @@ Connects Predbat to the Enphase Enlighten cloud for monitoring and battery contr
 
 - **EXPERIMENTAL**: this uses the unofficial Enlighten web-app API - there is no official Enphase API with battery control, and Enphase may change it without notice
 - Accounts with multi-factor authentication (MFA) enabled are **not supported** - disable MFA on the Enphase account before use
-- Predbat controls the battery by writing Enphase schedules: charge windows become charge-from-grid (CFG) schedules with a target SOC, export windows become discharge-to-grid (DTG) schedules, freeze-export windows use restrict-battery-discharge (RBD) schedules, and the reserve is set through the battery profile. `automatic_config` requires both CFG and DTG support and fails configuration if either is missing
+- Predbat controls the battery by writing Enphase schedules: charge windows become charge-from-grid (CFG) schedules with a target SOC, export windows become discharge-to-grid (DTG) schedules, freeze-export windows use restrict-battery-discharge (RBD) schedules, and the reserve is set through the battery profile. Automatic configuration requires a battery and both CFG and DTG support: until the site has them, Enphase logs why and reports an error, retrying with a growing wait (up to about two hours)
 - On a successful write, Predbat optimistically updates its local cache and moves on rather than waiting to re-read the cloud - the periodic schedule/profile re-read (every 30 minutes) corrects the cache later if a write didn't actually land
 - The PV, grid, battery and load power sensors come from the Enlighten livestream: once per cycle Predbat connects to Enphase's AWS IoT broker over MQTT, takes one measured reading and disconnects. These are separately metered channels, so they are instantaneous and the house load is a real measurement rather than a calculation
 - A livestream reading stays in use for up to 15 minutes, so a single failed connection does not disturb the sensors. Past that they fall back rather than keep presenting an old measurement as current, and readings are never carried across a restart
@@ -1595,7 +1666,8 @@ Connects Predbat to the Enphase Enlighten cloud for monitoring and battery contr
 - In that fallback, load power is the energy-balance residual (PV + grid + battery), which is how the Enphase cloud derives its own consumption figure. Because it is a small difference between much larger numbers, it becomes unreliable while the battery is charging or discharging hard - it is clamped at zero so it can never show a negative house load, but treat it as indicative only during battery activity. The energy (`*_today`) sensors are unaffected either way and remain accurate
 - **Predbat owns the battery schedules**: it drives exactly one window per direction, so unless it is in read-only mode it deletes any other CFG/DTG/RBD schedule it finds on the site, including ones you created in the Enlighten app. Do not add your own battery schedules while Predbat is in write mode - the Enphase cloud rejects any overlapping schedule with an HTTP 409 conflict, which would stop Predbat from controlling the battery. Set Predbat to read-only mode if you want to manage schedules yourself
 - A window that is no longer needed is deleted rather than disabled, because the Enphase cloud ignores a request to disable a schedule (it reports success but keeps enforcing the window)
-- Repeated login failures back off automatically to protect the Enphase account from lockout: a 5 minute cooldown after each rejection, rising to a 24 hour suspension after 3 consecutive rejections
+- Repeated login failures back off automatically to protect the Enphase account from lockout: a 5 minute cooldown after each rejection, rising to a 24 hour suspension after 3 consecutive rejections. If the login fails while Predbat is starting, the component reports an error and retries with a growing wait (up to about two hours) until a login succeeds, even when it has sites cached from an earlier run
+- With `enphase_automatic: true` Enphase hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)), once the site has a battery and both CFG and DTG scheduling. The site takes an inverter slot after any you configured by hand, `enphase_automatic_ignore_pv` still leaves `pv_today` and `pv_power` to you, and `export_limit` is never set. An `EnphaseCloud` slot you configured by hand with entities named by the site id (such as the old automatic configuration saved into `apps.yaml`) is taken over by discovery, with a warning. Any other inverter slot you configured by hand as `EnphaseCloud` is now kept rather than overwritten, and Enphase warns about it: if it is the same system, remove it from `apps.yaml`, or it is counted and driven twice
 - With `enphase_automatic: true` a site that reports AC batteries (IQ Battery) now turns Predbat's `inverter_hybrid` off (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)); otherwise the switch is left alone. A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
 #### Configuration Options (enphase)
@@ -1855,7 +1927,7 @@ Integrates with Sunsynk (DEYE-family) hybrid inverters via the Sunsynk Connect c
 - Using the Sunsynk phone app while Predbat is running can overwrite Predbat's settings, and vice versa - there is one whole-object write endpoint, so the last writer wins
 - A write reaching the cloud does not mean the inverter has applied it: the dongle collects new settings on its next poll, typically one to five minutes later. Predbat tolerates a few cycles of divergence before warning
 - **Battery size is measured, not taken from the inverter.** Sunsynk reports capacity as the inverter's *Batt Capacity* setting (Ah), which is typed in at commissioning and is often wrong - for example a ~280Ah bank left set to 150Ah. Predbat therefore does not bind it to `soc_max`. It is bound to `soc_max_fallback` instead (as `sensor.predbat_sunsynk_<serial>_battery_capacity`), which Predbat plans with only until it has estimated the real size from charge history (see [battery_scaling_auto](apps-yaml.md#battery-size-scaling)), usually after the first night's charge. The estimate is made from the battery management system's own power (`sensor.predbat_sunsynk_<serial>_battery_power_bms`, bound as `battery_size_power`) rather than the inverter's battery power, whose current reads several percent high. To use a known size straight away, set `soc_max` in `apps.yaml` - it always wins. The estimate is published as `sensor.predbat_soc_max_calculated`; if it is far from the `battery_capacity` sensor, the Batt Capacity setting on your inverter is likely wrong
-- **Parallel inverters (master + slaves on one shared battery)** are detected from the Sunsynk inverter list and modelled as **one** Predbat inverter, driven through the master. Predbat writes only to the master (it passes its settings on to the slaves), takes the battery SoC, capacity and limits from the master once, reads battery power for the whole bank from the master's battery-management link, and adds up the grid, PV and load power and daily energy of every unit in the group. Configuring just the master's serial in `sunsynk_inverter_sn` is enough - its slaves are polled automatically. Each slave's own readings are still published as `sensor.predbat_sunsynk_<serial>_*` for diagnosis, but nothing is bound to them. A slave that reports its own battery-management link is treated as a separate inverter with its own battery
+- **Parallel inverters (master + slaves on one shared battery)** are detected from the Sunsynk inverter list and modelled as **one** Predbat inverter, driven through the master. Predbat writes only to the master (it passes its settings on to the slaves), takes the battery SoC, capacity and limits from the master once, reads battery power for the whole bank from the master's battery-management link, and adds up the grid, PV and load power and daily energy of every unit in the group. The exception is daily export on a site with a grid CT: the CT already measures the whole site, so it is integrated once for the group (see [Sunsynk Cloud automatic configuration](inverter-setup.md#sunsynk-cloud-automatic-configuration)) rather than summing each unit's counter. Configuring just the master's serial in `sunsynk_inverter_sn` is enough - its slaves are polled automatically. Each slave's own readings are still published as `sensor.predbat_sunsynk_<serial>_*` for diagnosis, but nothing is bound to them. A slave that reports its own battery-management link is treated as a separate inverter with its own battery
 
 #### Configuration Options (sunsynk)
 
@@ -1961,6 +2033,7 @@ Connects to Growatt's public OAuth OpenAPI, discovers the inverter authorised du
 - Device dispatch is limited to one request per five seconds per device. Predbat changes only a differing slot table and keeps six seconds between requests
 - `getDeviceData`'s endpoint page says one request per minute, while the rate-limit appendix says one per ten seconds. Predbat polls every two minutes, since a live SPH's datalogger uploads a new sample only about every five minutes
 - The API reports the inverter and battery ratings, but not the site's grid export cap. Set `export_limit` manually when the DNO limit is below the inverter rating
+- With `growatt_automatic: true` Growatt hands its inverter configuration to Predbat's discovery rather than writing it itself (see [Automatic configuration](discovery-catalogue.md#automatic-configuration)): each inverter takes a slot after any you configured by hand, and one found later is configured without a restart. An energy total (`load_today`, `import_today`, `export_today`, `pv_today`) is set only when every inverter reports it, so Predbat never adds up a partial total; until then it is left as you set it in `apps.yaml`, and a total already set is kept through a poll where one inverter leaves it out. The battery size and power limits are set for each inverter that reports them; one that does not keeps your `apps.yaml` value for that inverter, and without one Predbat estimates the battery size from charge history. An `export_limit` you set in `apps.yaml` still wins, and `growatt_automatic_ignore_pv` still leaves `pv_today` and `pv_power` to you. A slot you configured by hand whose entities name the inverter's serial is taken over; any other `GrowattCloud` slot you configured by hand is kept and warned about
 - With `growatt_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: on for an SPH, off for an SPA, and left alone for any other model (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
 #### Configuration Options (growatt)
@@ -1973,7 +2046,7 @@ Connects to Growatt's public OAuth OpenAPI, discovers the inverter authorised du
 | `token_hash` | String | No | - | `growatt_token_hash` | OAuth refresh dedup handle injected by Predbat.com |
 | `inverter_sn` | String/List | No | All authorised | `growatt_inverter_sn` | Restrict discovery to the inverter selected during setup |
 | `automatic` | Boolean | No | false | `growatt_automatic` | Automatically configure Predbat's monitoring and control entities |
-| `automatic_ignore_pv` | Boolean | No | false | `growatt_automatic_ignore_pv` | Keep an existing `pv_power` configuration when automatic setup is enabled |
+| `automatic_ignore_pv` | Boolean | No | false | `growatt_automatic_ignore_pv` | Keep an existing `pv_power` and `pv_today` configuration when automatic setup is enabled |
 | `control_enable` | Boolean | No | true | `growatt_control_enable` | Permit time-slot dispatch. Set false for monitoring only |
 | `base_url` | String | No | `https://opencloud.growatt.com/prod-api` | `growatt_base_url` | OpenAPI base URL for the Growatt application registration. Must include the `/prod-api` path, not just the host; a trailing slash is ignored |
 | `battery_rate_max` | Float | No | Reported rating | `growatt_battery_rate_max` | Optional battery charge/discharge rating override in W |

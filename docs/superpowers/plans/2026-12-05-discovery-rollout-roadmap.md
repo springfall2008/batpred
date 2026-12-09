@@ -37,6 +37,9 @@ component's own exceptions.
 5. Writes that are not bindings (`num_cars`, feature switches) stay in the component, unless the coordinator
    already owns them (`inverter_type`, `num_inverters`, `inverter_hybrid`).
 6. Docs: the component's section in `components.md`, and the catalogue's list of converted components.
+   If the component's inverter records carry `account_ids`, each value takes over a hand-written slot whose entities name
+   it as a whole word (`bindings.slot_account_ids()`). Check that the ids are long enough not to be found by chance in
+   another device's entity names, and drop `account_ids` from the inverter record if they never name its entities.
 7. predbat.com: roll out on the alpha ring and compare each site's configuration before and after.
 
 ## 1. Gateway (PredBat Hub, `gateway.py`), next
@@ -126,7 +129,8 @@ already binds are listed first, then each one's extras.
 | Teslemetry | 23 | `battery_export_permitted` (in `WRITTEN_TUNING`); `battery_min_soc`/`soc_max` written with `overwrite` |
 | `dummy_inverter` | - | test fixture; convert last or leave |
 
-- [ ] Batch A, closest in shape to Fox and Solis: SolaX, Enphase, Growatt.
+- [x] Batch A, closest in shape to Fox and Solis: SolaX (#6558), Enphase (#6560), Growatt; hand-written cloud slots named
+      by an account id are taken over (#6561).
 - [ ] Batch B, with tuning: Sigenergy, Teslemetry, Sunsynk.
 - [ ] Batch C, after 6(a): Deye, AlphaESS, Hanchu (decide where `inverter_reserve_max` belongs).
 - [ ] For each one: the recipe above, and a drift test deriving `reset_settings` (if any) from
@@ -170,6 +174,11 @@ args), and each descriptor carries more than an arg does (`access`, `unit`, `for
 
 TODOs:
 
+- [x] Decided (maintainer, 6 Dec 2026): `apps.yaml` becomes a discovery source of its own. A built-in "manual"
+      source files a record for each hand-configured inverter, so `inverter.py` has one route to every inverter's
+      configuration, and cars and chargers follow the same pattern. Not a reader that falls back to args: that
+      would keep two routes for good. Building the manual record takes over what `get_arg` does for hand
+      configuration (entity indirection, templates, `re:` patterns, UI and API overrides).
 - [ ] Spec: the reader interface. A proposal to settle in the spec: `base.binding(setting, inverter_id)`
       returns a descriptor, plus `read_binding(descriptor)` that resolves it to a value. Also decide where
       the per-inverter options that are not bindings live: as manual-only binding settings, or a separate

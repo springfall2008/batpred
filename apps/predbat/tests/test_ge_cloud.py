@@ -11,10 +11,12 @@
 
 from gecloud import GECloudDirect, GECloudData, regname_to_ha
 from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
-from gecloud import EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
-from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_SECONDS, find_ems_slot_overrides, normalise_register_time
-from gecloud import ems_load_balance, ems_today_counters
+from gecloud import EVC_COMMAND_START, EVC_COMMAND_STOP, EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
+from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
+from gecloud import ems_load_balance, ems_today_counters, GE_API_INVERTER_METER
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
+from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
+from gecloud import STATUS_TIME_CARRY_MARGIN_SECONDS, allowance_hold_until, last_clock_mark, next_allowance_reset, status_poll_seconds_from
 from gecloud import GE_CLOUD_CONFIGURATION_SETTINGS, GE_CLOUD_KEEP_USER_SETTINGS, GE_CLOUD_RESET_SETTINGS, apply_legacy_bindings, discovery_review_lines
 from utils import dp4, givenergy_model_is_hybrid
 from control_monitor import CONFIRM_READINGS, GRACE_S, MODE_EXPORTING, ControlMonitor
@@ -86,6 +88,26 @@ class MockGECloudDirect(GECloudDirect):
         self.polling_mode = False
         # ge_cloud_poll_settings off, the components.py default; register read state as initialize() leaves it
         self.poll_settings = False
+        # ge_cloud_status_poll_minutes unset, and no HTTP 429 hold running, as initialize() leaves them
+        self.status_poll_seconds = STATUS_POLL_SECONDS
+        self.last_status_poll = None
+        self.last_charger_tick = None
+        self.device_refresh_pending = False
+        self.device_refresh_retry_at = None
+        self.failed_reads = 0
+        self.rate_limit_allowance = False
+        self.rate_limit_refusals = 0
+        self.status_time_seen = {}
+        self.status_time_carried_published = {}
+        self.status_time_held = {}
+        self.load_read_at = {}
+        self.meter_new = {}
+        self.evc_status_polled_at = {}
+        self.evc_command_at = {}
+        self.rate_limit_until = None
+        self.rate_limit_seconds = 0
+        self.rate_limit_since = None
+        self.rate_limit_reported = False
         self.settings_read_stamps = {}
         self.info_stamp = {}
         self.settings_read_reason = ""
@@ -103,6 +125,8 @@ class MockGECloudDirect(GECloudDirect):
         self.ems_slot_warned = set()
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
+        self.inverter_error_since = {}
+        self.inverter_error_restored = False
         self._discovery_report = None
         self._now_utc_exact = datetime.now(timezone.utc)
         self.device_hold = {}
@@ -145,6 +169,8 @@ class MockGECloudDirect(GECloudDirect):
                 # whether auto-discovery may replace a setting
                 self.args_from_apps_yaml = {}
                 self.apps_yaml_override_warned = set()
+                # As PredBat.reset() leaves it: no cloud load reading recorded yet
+                self.load_reading_at = {}
                 # As PredBat before its registry is built: no discovery coordinator
                 self.components = None
 
@@ -227,6 +253,9 @@ class MockGECloudData(GECloudData):
         self.ge_url_cache = {}
         self.ge_cloud_data = True
         self.mdata = []
+        # As GECloudData.initialize() leaves them: no HTTP 429 hold on the history download
+        self.rate_limit_until = None
+        self.rate_limited = False
         self.ems_skip_logged = False
         self.serial_missing_logged = False
         self.requests_total = 0
@@ -304,7 +333,28 @@ def test_ge_cloud(my_predbat=None):
         ("rejection_logs_name_device", _test_rejection_logs_name_device_and_setting, "Rejected setting reads log the serial and setting id, not the URL template"),
         ("auth_status_transition_only", _test_run_auth_status_reported_on_transition_only, "Auth-denied status reported once per episode"),
         ("auth_status_mode_aware", _test_run_auth_denied_status_mode_aware, "Auth-denied status tells a partner connection to reconnect, API key mode keeps its wording"),
+        ("inverter_error_reported", _test_run_reports_inverter_error, "An inverter left at Error status makes the component unhealthy with a message naming it"),
+        ("inverter_error_unknown_restart", _test_inverter_error_survives_unknown_and_restart, "An inverter Error report survives Unknown status polls and restarts, and names its start day"),
+        ("inverter_error_dropped_with_device", _test_inverter_error_dropped_with_device, "A device leaving the account drops its Error start, so a re-add starts the clock again"),
         ("api_rate_limit", _test_async_get_inverter_data_rate_limit, "API rate limit handling"),
+        ("api_rate_limit_one_request", _test_rate_limit_retry_makes_one_request, "A 429 is not retried"),
+        ("api_rate_limit_backoff", _test_rate_limit_backoff_and_status, "429 hold doubles, honours Retry-After, reported once"),
+        ("api_rate_limit_allowance", _test_rate_limit_allowance_used, "Allowance-used 429 holds until midnight UK time"),
+        ("api_rate_limit_after_reset", _test_rate_limit_allowance_just_after_reset, "Allowance 429 just after midnight backs off instead"),
+        ("api_rate_limit_write_logged", _test_rate_limit_write_logged, "Held-off write is logged, no request"),
+        ("status_time_carried", _test_status_time_carried_and_charger_tick, "Clock carried between polls; charger ticks every 5 minutes"),
+        ("download_rate_limited", _test_download_rate_limited, "History download stops and holds on 429"),
+        ("evc_status_after_command", _test_evc_status_after_command, "Charger status older than the last command is not drift"),
+        ("evc_stop_no_status_read", _test_evc_stop_no_status_read, "A stop does not re-read an out-of-date charger status; a start does"),
+        ("refused_read_short_hold", _test_refused_read_short_hold, "A read refused under a hold already over does not mark the register unconfirmed"),
+        ("api_rate_limit_concurrent", _test_rate_limit_concurrent, "In-flight 429s don't double the hold"),
+        ("status_poll_due_drift", _test_status_poll_due_drift, "Clock-mark polls survive drift; none during a hold"),
+        ("status_poll_due_midnight", _test_status_poll_due_drift_tail, "Clock mark across midnight"),
+        ("device_refresh_failed_read_retried", _test_device_refresh_failed_read_retried, "Failed device refresh retried an hour later"),
+        ("note_load_reading", _test_note_load_reading, "New status readings date the house load for the IOG load test"),
+        ("meter_has_load_reading", _test_meter_has_load_reading, "A meter response is a new load reading only with what load_today reads"),
+        ("poll_after_hold", _test_poll_after_hold, "Refused poll not counted; first run after a hold polls"),
+        ("status_poll_minutes", _test_status_poll_minutes, "ge_cloud_status_poll_minutes parsing"),
         ("api_timeout", _test_async_get_inverter_data_timeout, "API timeout handling"),
         ("api_json_error", _test_async_get_inverter_data_json_error, "API JSON error handling"),
         ("api_retry", _test_async_get_inverter_data_retry, "API retry logic"),
@@ -794,7 +844,11 @@ def _test_async_get_inverter_data_non_auth_clears_flag(my_predbat):
                 with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
                     mock_session_class.return_value = mock_session
 
-                    await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                    try:
+                        await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                    except GECloudRateLimited:
+                        # A 429 raises and holds off later calls; end the hold so the next status is sent
+                        ge_cloud.end_rate_limit_hold()
 
                     if ge_cloud.api_auth_failed:
                         print("ERROR: a {} response should clear api_auth_failed (not an auth failure)".format(status))
@@ -890,9 +944,12 @@ def _test_run_auth_status_reported_on_transition_only(my_predbat):
 
         # Recover, then deny again -> reported again (new episode).
         ge_cloud.async_get_inverter_status = status_ok
+        # Polls are made by the clock, which this mock holds still, so let this run poll as a later minute would
+        ge_cloud.last_status_poll = None
         await ge_cloud.run(seconds=900, first=False)
         ge_cloud.async_get_inverter_status = status_auth_fail
         status_messages.clear()
+        ge_cloud.last_status_poll = None
         await ge_cloud.run(seconds=1200, first=False)
         if not any(denied in m for m in status_messages):
             print("ERROR: a new denial episode after recovery should report again")
@@ -900,6 +957,17 @@ def _test_run_auth_status_reported_on_transition_only(my_predbat):
         return 0
 
     return run_async(test())
+
+
+def _rate_limit_session(responses):
+    """A patched aiohttp session answering with responses in turn (each a status, or a (status, headers) pair)."""
+    built = []
+    for item in responses:
+        status, headers = item if isinstance(item, tuple) else (item, {})
+        response = create_aiohttp_mock_response(status=status, json_data={"data": {"ok": True}} if status == 200 else {"error": "Too many requests"})
+        response.headers = headers
+        built.append(response)
+    return create_aiohttp_mock_session(built)
 
 
 def _test_run_auth_denied_status_mode_aware(my_predbat):
@@ -953,30 +1021,1084 @@ def _test_run_auth_denied_status_mode_aware(my_predbat):
     return run_async(test())
 
 
-def _test_async_get_inverter_data_rate_limit(my_predbat):
-    """Test rate limiting (429)"""
+def _test_run_reports_inverter_error(my_predbat):
+    """An inverter whose GivEnergy status stays at Error makes the component unhealthy, so the run status names it.
+
+    The status comes from system-data/latest on each poll cycle. A battery that has stopped charging and
+    discharging otherwise leaves Predbat planning as normal with a clean status. A short Error is not
+    reported, a device no longer polled is not reported, and recovery clears it.
+    """
 
     async def test():
         ge_cloud = MockGECloudDirect()
+        ge_cloud.automatic = False
+        ge_cloud.api_started = True
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.evc_device_list = []
+        ge_cloud.pending_writes = {"inv001": [], "inv002": []}
 
-        mock_response = create_aiohttp_mock_response(status=429, json_data={"error": "Too many requests"})
-        mock_session = create_aiohttp_mock_session(mock_response)
+        async def benign(*args, **kwargs):
+            return {}
+
+        current = {"status": "Error"}
+
+        async def status(device, previous):
+            return dict(current)
+
+        ge_cloud.async_get_inverter_status = status
+        ge_cloud.publish_status = benign
+        ge_cloud.async_get_inverter_meter = benign
+        ge_cloud.publish_meter = benign
+        ge_cloud.async_get_device_info = benign
+        ge_cloud.publish_info = benign
+        ge_cloud.async_get_account = benign
+        ge_cloud.async_get_inverter_settings = benign
+
+        start = ge_cloud._now_utc_exact
+        await ge_cloud.run(seconds=300, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: an Error status just seen should not yet be reported, got alive={} message={}".format(ge_cloud.is_alive(), ge_cloud.health_message()))
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=29)
+        await ge_cloud.run(seconds=600, first=False)
+        if not ge_cloud.is_alive():
+            print("ERROR: an Error status under 30 minutes old should not be reported")
+            return 1
+
+        ge_cloud._now_utc_exact = start + timedelta(minutes=31)
+        await ge_cloud.run(seconds=900, first=False)
+        message = ge_cloud.health_message() or ""
+        if ge_cloud.is_alive():
+            print("ERROR: an inverter reporting Error for over 30 minutes should make the component unhealthy")
+            return 1
+        if "INV001" not in message or "Error" not in message or start.astimezone(ge_cloud.local_tz).strftime("%H:%M") not in message:
+            print("ERROR: the health message should name the inverter, the Error status and when it started, got {}".format(message))
+            return 1
+
+        # A device that is no longer polled is not reported, even though its last status was Error
+        ge_cloud.device_list = ["inv002"]
+        current = {"status": "Normal"}
+        await ge_cloud.run(seconds=1200, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a device no longer polled should not be reported, got {}".format(ge_cloud.health_message()))
+            return 1
+
+        # Compared without case, and recovery clears it
+        ge_cloud.device_list = ["inv001"]
+        current = {"status": "ERROR"}
+        await ge_cloud.run(seconds=1500, first=False)
+        ge_cloud._now_utc_exact = start + timedelta(minutes=70)
+        await ge_cloud.run(seconds=1800, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an ERROR status should be reported like Error")
+            return 1
+        current = {"status": "Normal"}
+        # Status polls follow the clock (#6471), so move it on to the next poll mark
+        ge_cloud._now_utc_exact = start + timedelta(minutes=75)
+        await ge_cloud.run(seconds=2100, first=False)
+        if not ge_cloud.is_alive() or ge_cloud.health_message() is not None:
+            print("ERROR: a Normal status should clear the report, got {}".format(ge_cloud.health_message()))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _inverter_error_ge_cloud(statuses, storage=None):
+    """A MockGECloudDirect polling inv001 whose status reads are taken from statuses[0]["status"], with everything else stubbed."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.automatic = False
+    ge_cloud.api_started = True
+    ge_cloud.device_list = ["inv001"]
+    ge_cloud.evc_device_list = []
+    ge_cloud.pending_writes = {"inv001": []}
+    ge_cloud._mock_storage = storage
+
+    async def benign(*args, **kwargs):
+        return {}
+
+    async def status(device, previous):
+        return {"status": statuses[0]}
+
+    ge_cloud.async_get_inverter_status = status
+    ge_cloud.publish_status = benign
+    ge_cloud.async_get_inverter_meter = benign
+    ge_cloud.publish_meter = benign
+    ge_cloud.async_get_device_info = benign
+    ge_cloud.publish_info = benign
+    ge_cloud.async_get_account = benign
+    ge_cloud.async_get_inverter_settings = benign
+    return ge_cloud
+
+
+def _test_inverter_error_survives_unknown_and_restart(my_predbat):
+    """An Error report is not reset by a poll with no status, nor by a restart, and names the day it started.
+
+    Gateway systems intermittently answer with every value null and status "Unknown", which says nothing
+    about the fault. A restart (Predbat itself unhealthy can be restarted by a liveness check) must keep
+    when the error was first seen, or every restart would hide the fault for another 30 minutes.
+    """
+
+    async def test():
+        statuses = ["Error"]
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+
+        # "Unknown" and an empty status leave the error clock running
+        ge_cloud = _inverter_error_ge_cloud(statuses)
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.run(seconds=300, first=False)
+        for minutes, status in ((10, "Unknown"), (20, ""), (35, "Error")):
+            statuses[0] = status
+            ge_cloud._now_utc_exact = start + timedelta(minutes=minutes)
+            await ge_cloud.run(seconds=300 * (minutes // 5 + 2), first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: Unknown or empty status polls must not restart the 30 minute error clock")
+            return 1
+        statuses[0] = "Unknown"
+        ge_cloud._now_utc_exact = start + timedelta(minutes=40)
+        await ge_cloud.run(seconds=3000, first=False)
+        if ge_cloud.is_alive():
+            print("ERROR: an Unknown status poll must not clear a reported error")
+            return 1
+        message = ge_cloud.health_message() or ""
+        if "3 Dec 09:26" not in message:
+            print("ERROR: the message should give the day and local time the error was first seen, got {}".format(message))
+            return 1
+
+        # A restart keeps when the error was first seen, so it is reported on the first poll rather than 30 minutes later
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = StorageLocalFiles(tmpdir, print)
+            statuses[0] = "Error"
+            first = _inverter_error_ge_cloud(statuses, storage)
+            first._now_utc_exact = start
+            await first.run(seconds=300, first=False)
+
+            restarted = _inverter_error_ge_cloud(statuses, storage)
+            restarted._now_utc_exact = start + timedelta(days=2)
+            await restarted.run(seconds=300, first=False)
+            if restarted.is_alive() or "3 Dec 09:26" not in (restarted.health_message() or ""):
+                print("ERROR: after a restart the error should be reported at once with its original start, got {}".format(restarted.health_message()))
+                return 1
+
+            # Recovery is kept in storage too, so the next restart does not bring the old error back
+            statuses[0] = "Normal"
+            # Status polls follow the clock (#6471), so move it on to the next poll mark
+            restarted._now_utc_exact = start + timedelta(days=2, minutes=5)
+            await restarted.run(seconds=600, first=False)
+            statuses[0] = "Error"
+            again = _inverter_error_ge_cloud(statuses, storage)
+            again._now_utc_exact = start + timedelta(days=3)
+            await again.run(seconds=300, first=False)
+            if not again.is_alive():
+                print("ERROR: a cleared error must not come back from storage after a restart")
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_inverter_error_dropped_with_device(my_predbat):
+    """A device that leaves the account loses its Error start, so if it comes back the 30 minute clock starts again rather than reporting at once."""
+
+    async def test():
+        start = datetime(2026, 12, 3, 9, 26, tzinfo=timezone.utc)
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+
+        ge_cloud.apply_devices(_gec_devices(battery=["inv002"]), [])
+        if "inv001" in ge_cloud.inverter_error_since or "inv002" not in ge_cloud.inverter_error_since:
+            print("ERROR: only the departed device's Error start should be dropped, got {}".format(ge_cloud.inverter_error_since))
+            return 1
+
+        # Back in the account and still at Error: a new episode, not reported until it has lasted 30 minutes
+        ge_cloud.apply_devices(_gec_devices(battery=["inv001", "inv002"]), [])
+        ge_cloud._now_utc_exact = start + timedelta(hours=2)
+        await ge_cloud.track_inverter_error("inv001", {"status": "Error"})
+        await ge_cloud.track_inverter_error("inv002", {"status": "Error"})
+        errors = ge_cloud.inverter_errors()
+        if "inv001" in errors or "inv002" not in errors:
+            print("ERROR: a re-added device should start a fresh Error clock while the device that stayed keeps its own, got {}".format(errors))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_async_get_inverter_data_rate_limit(my_predbat):
+    """An HTTP 429 raises GECloudRateLimited at once (no 30-second sleep), holds off every later call
+    without a request, and says in the log what GivEnergy's daily allowance is (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        mock_session = _rate_limit_session([429, 200])
 
         with patch("aiohttp.ClientSession") as mock_session_class:
-            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
                 mock_session_class.return_value = mock_session
 
-                result = await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
-
-                if result is not None:
-                    print("ERROR: Expected None for 429, got {}".format(result))
+                try:
+                    await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                    print("ERROR: Expected GECloudRateLimited for a 429")
                     return 1
-                if ge_cloud.failures_total != 1:
-                    print("ERROR: Expected failures_total=1, got {}".format(ge_cloud.failures_total))
+                except GECloudRateLimited as e:
+                    if not e.quiet:
+                        print("ERROR: the 429 is logged where it is received, so the exception should be quiet")
+                        return 1
+                if mock_sleep.await_count:
+                    print("ERROR: a 429 should not sleep, got {} sleeps".format(mock_sleep.await_count))
+                    return 1
+                if ge_cloud.failures_total != 1 or ge_cloud.requests_total != 1:
+                    print("ERROR: Expected one request and one failure, got {} and {}".format(ge_cloud.requests_total, ge_cloud.failures_total))
+                    return 1
+                if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS:
+                    print("ERROR: Expected a {}s hold, got {}".format(RATE_LIMIT_INITIAL_SECONDS, ge_cloud.rate_limit_seconds))
+                    return 1
+                if not any("HTTP 429" in m and "daily allowance" in m for m in ge_cloud.log_messages):
+                    print("ERROR: Expected a warning naming the 429 and the daily allowance, got {}".format(ge_cloud.log_messages))
+                    return 1
+
+                # While the hold runs no request is made, and nothing more is logged
+                logged = len(ge_cloud.log_messages)
+                result = await ge_cloud.async_get_inverter_data_retry(GE_API_DEVICES)
+                if result is not None:
+                    print("ERROR: Expected None from a held-off retry call, got {}".format(result))
+                    return 1
+                if ge_cloud.requests_total != 1 or mock_session.get.call_count != 1:
+                    print("ERROR: a held-off call made a request ({} requests)".format(ge_cloud.requests_total))
+                    return 1
+                if len(ge_cloud.log_messages) != logged:
+                    print("ERROR: a held-off call should log nothing, got {}".format(ge_cloud.log_messages[logged:]))
+                    return 1
+
+                # Once the hold has run out the next call goes out, and an answer ends the hold
+                ge_cloud._now_utc_exact = ge_cloud.rate_limit_until + timedelta(seconds=1)
+                result = await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                if result != {"ok": True}:
+                    print("ERROR: Expected the call after the hold to succeed, got {}".format(result))
+                    return 1
+                if ge_cloud.rate_limit_until is not None or ge_cloud.rate_limit_since is not None:
+                    print("ERROR: a successful answer should end the hold")
+                    return 1
+                if not any("answering API calls again" in m for m in ge_cloud.log_messages):
+                    print("ERROR: Expected the end of the hold to be logged")
                     return 1
         return 0
 
     return run_async(test())
+
+
+def _test_rate_limit_retry_makes_one_request(my_predbat):
+    """The retry wrapper gives up after a 429 instead of making ten refused requests (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        mock_session = _rate_limit_session([429] * RETRIES)
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                mock_session_class.return_value = mock_session
+                result = await ge_cloud.async_get_inverter_data_retry(GE_API_INVERTER_STATUS, "inv001")
+        if result is not None:
+            print("ERROR: Expected None after a 429, got {}".format(result))
+            return 1
+        if mock_session.get.call_count != 1:
+            print("ERROR: Expected 1 request after a 429, got {}".format(mock_session.get.call_count))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_backoff_and_status(my_predbat):
+    """A refused probe doubles the hold up to RATE_LIMIT_MAX_SECONDS, Retry-After overrides it, and
+    refusals lasting RATE_LIMIT_REPORT_SECONDS are put in Predbat's status once (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        statuses = []
+        ge_cloud.base.record_status = lambda message, had_errors=False, **kwargs: statuses.append(message)
+        start = ge_cloud._now_utc_exact
+        expected = []
+        seconds = RATE_LIMIT_INITIAL_SECONDS
+        for _ in range(9):
+            expected.append(seconds)
+            seconds = min(seconds * 2, RATE_LIMIT_MAX_SECONDS)
+
+        mock_session = _rate_limit_session([429] * len(expected) + [(429, {"Retry-After": "300"})])
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+                mock_session_class.return_value = mock_session
+                got = []
+                for _ in range(len(expected) + 1):
+                    try:
+                        await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+                    except GECloudRateLimited:
+                        pass
+                    got.append(ge_cloud.rate_limit_seconds)
+                    ge_cloud._now_utc_exact = ge_cloud.rate_limit_until
+        if got[:-1] != expected:
+            print("ERROR: Expected holds {}, got {}".format(expected, got[:-1]))
+            return 1
+        if got[-1] != 300:
+            print("ERROR: Expected Retry-After to set a 300s hold, got {}".format(got[-1]))
+            return 1
+        if len(statuses) != 1 or "daily API allowance" not in statuses[0]:
+            print("ERROR: Expected one status report, got {}".format(statuses))
+            return 1
+        if ge_cloud.rate_limit_since != start:
+            print("ERROR: the episode should date from the first 429")
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_allowance_used(my_predbat):
+    """GivEnergy's "fair usage allowance" 429 holds every call until just after midnight UK time, quoting its
+    message in the log and, straight away, in Predbat's status (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        statuses = []
+        ge_cloud.base.record_status = lambda message, had_errors=False, **kwargs: statuses.append(message)
+        # 09:15 GMT on 1 December, as in the report on #6471
+        ge_cloud._now_utc_exact = datetime(2026, 12, 1, 9, 15, tzinfo=timezone.utc)
+        message = "You\u2019ve used today\u2019s fair usage allowance of 333 calls on your personal API keys. It resets at midnight UK time. See https://api.givenergy.cloud/givenergy-faq?q=fair-usage."
+        response = create_aiohttp_mock_response(status=429, json_data={"message": message})
+        response.headers = {}
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            mock_session_class.return_value = create_aiohttp_mock_session(response)
+            try:
+                await ge_cloud.async_get_inverter_data(GE_API_INVERTER_STATUS, "inv001")
+                print("ERROR: Expected GECloudRateLimited")
+                return 1
+            except GECloudRateLimited:
+                pass
+        midnight = datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc)
+        if not (midnight + timedelta(seconds=60) <= ge_cloud.rate_limit_until <= midnight + timedelta(seconds=RATE_LIMIT_RESET_SPREAD_SECONDS)):
+            print("ERROR: Expected the hold to end just after midnight UK time, got {}".format(ge_cloud.rate_limit_until))
+            return 1
+        if len(statuses) != 1 or "333 calls" not in statuses[0]:
+            print("ERROR: Expected one status quoting GivEnergy's message, got {}".format(statuses))
+            return 1
+        if not any("fair usage allowance" in m and "Holding off" in m for m in ge_cloud.log_messages):
+            print("ERROR: Expected the log to quote GivEnergy's message, got {}".format(ge_cloud.log_messages))
+            return 1
+        # British Summer Time: the reset is 23:00 UTC
+        summer = next_allowance_reset(datetime(2026, 7, 1, 22, 30, tzinfo=timezone.utc))
+        if summer != datetime(2026, 7, 1, 23, 0, tzinfo=timezone.utc):
+            print("ERROR: in summer the reset should be 23:00 UTC, got {}".format(summer))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_allowance_just_after_reset(my_predbat):
+    """An allowance 429 in the first hour after the midnight reset is backed off and probed, not held for a whole day (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        # 00:20 GMT: a clock a little out, or GivEnergy resetting late
+        ge_cloud._now_utc_exact = datetime(2026, 12, 2, 0, 20, tzinfo=timezone.utc)
+        response = create_aiohttp_mock_response(status=429, json_data={"message": "You have used today's fair usage allowance of 333 calls on your personal API keys."})
+        response.headers = {}
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            mock_session_class.return_value = create_aiohttp_mock_session(response)
+            try:
+                await ge_cloud.async_get_inverter_data(GE_API_DEVICES)
+            except GECloudRateLimited:
+                pass
+        if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS:
+            print("ERROR: Expected a {}s backoff just after the reset, got {}s".format(RATE_LIMIT_INITIAL_SECONDS, ge_cloud.rate_limit_seconds))
+            return 1
+        # After an allowance hold, a refusal just after the reset starts the backoff afresh rather than doubling the day's hold
+        ge_cloud.end_rate_limit_hold()
+        ge_cloud.rate_limit_since = datetime(2026, 12, 1, 9, 15, tzinfo=timezone.utc)
+        ge_cloud.rate_limit_seconds = 2700
+        ge_cloud.rate_limit_allowance = True
+        ge_cloud.rate_limit_until = ge_cloud._now_utc_exact - timedelta(seconds=1)
+        ge_cloud.start_rate_limit_hold("x", None, "You have used today's fair usage allowance of 333 calls")
+        if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS:
+            print("ERROR: Expected a fresh {}s backoff after the allowance hold, got {}s".format(RATE_LIMIT_INITIAL_SECONDS, ge_cloud.rate_limit_seconds))
+            return 1
+        # The clock-change days: 00:30 UK is within the first hour after the reset on the 23 and 25-hour days too
+        for when in (datetime(2026, 3, 29, 0, 30, tzinfo=timezone.utc), datetime(2026, 10, 24, 23, 30, tzinfo=timezone.utc)):
+            if allowance_hold_until(when, "fair usage allowance") is not None:
+                print("ERROR: at {} (00:30 UK) an allowance refusal should back off, not hold to the next midnight".format(when))
+                return 1
+        if next_allowance_reset(datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc)) != datetime(2026, 3, 29, 23, 0, tzinfo=timezone.utc):
+            print("ERROR: the reset after midday on the spring-forward day is 23:00 UTC")
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_write_logged(my_predbat):
+    """A write stopped by a running 429 hold makes no request but says in the log what was not written (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.rate_limit_since = ge_cloud._now_utc_exact
+        ge_cloud.rate_limit_until = ge_cloud._now_utc_exact + timedelta(hours=1)
+        with patch("aiohttp.ClientSession") as mock_session_class:
+            result = await ge_cloud.async_write_inverter_setting("inv001", 64, "00:30")
+            if mock_session_class.called:
+                print("ERROR: a held-off write made a request")
+                return 1
+        if result is not None:
+            print("ERROR: Expected None from a held-off write, got {}".format(result))
+            return 1
+        if not any("not writing setting id 64" in m and "held off" in m for m in ge_cloud.log_messages):
+            print("ERROR: Expected the lost write to be logged, got {}".format(ge_cloud.log_messages))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_status_time_carried_and_charger_tick(my_predbat):
+    """Between status polls the inverter clock is carried forward (so the poll's age is not read as clock skew),
+    and charger control is ticked every CHARGER_TICK_MINUTES by the clock, not only with the status poll (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        # Polled less often than the plan runs, where the clock is carried (the 5-minute default is checked at the end)
+        ge_cloud.status_poll_seconds = 15 * 60
+        ticks = []
+
+        async def tick(now):
+            ticks.append(now.strftime("%H:%M"))
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        ge_cloud.charger_control_tick = tick
+        ge_cloud.async_get_account = nothing
+        ge_cloud.update_site = nothing
+        ge_cloud.async_get_inverter_settings = nothing
+        ge_cloud.check_control_reread_triggers = lambda first: None
+        hour = datetime(2026, 12, 1, 10, 0, 5, tzinfo=timezone.utc)
+        # Last polled at 10:14, the inverter clock then reading 10:13:40
+        ge_cloud.last_status_poll = hour + timedelta(minutes=14)
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14)
+        ge_cloud.status_time_seen["inv001"] = ("2026-12-01T10:13:40Z", ge_cloud._now_utc_exact)
+
+        for minute in (20, 21):
+            ge_cloud._now_utc_exact = hour + timedelta(minutes=minute)
+            await ge_cloud.run(seconds=minute * 60, first=False)
+        time_entity = "sensor.predbat_gecloud_inv001_time"
+        state = ge_cloud.dashboard_items.get(time_entity, {}).get("state")
+        if state != "2026-12-01T10:20:40Z":
+            print("ERROR: at 10:21 the clock read at 10:14 as 10:13:40 should be published as 10:20:40, got {}".format(state))
+            return 1
+        if ticks != ["10:20"]:
+            print("ERROR: charger control should tick at 10:20 (a 5-minute mark) and not 10:21, got {}".format(ticks))
+            return 1
+        # The 10:25 tick missed (a run overran it): made at the next run, 10:26
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=26)
+        await ge_cloud.run(seconds=26 * 60, first=False)
+        if ticks != ["10:20", "10:26"]:
+            print("ERROR: a missed 10:25 charger tick should be made at 10:26, got {}".format(ticks))
+            return 1
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=21)
+
+        # One missed poll is absorbed: carried in full 21 minutes on
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14 + 21)
+        ge_cloud.publish_status_time_carried()
+        state = ge_cloud.dashboard_items[time_entity]["state"]
+        if state != "2026-12-01T10:34:40Z":
+            print("ERROR: a reading one missed poll old should be carried in full, got {}".format(state))
+            return 1
+        # An inverter that stops reporting: carried by at most two poll intervals (30 minutes here), so its age beyond
+        # that shows as clock skew
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14 + 31)
+        ge_cloud.publish_status_time_carried()
+        state = ge_cloud.dashboard_items[time_entity]["state"]
+        if state != "2026-12-01T10:43:40Z":
+            print("ERROR: a reading older than two poll intervals should be carried by that much only, got {}".format(state))
+            return 1
+        # ... unless GivEnergy is refusing calls, when the refusal is reported and the reading is carried for the hold
+        ge_cloud.rate_limit_since = hour
+        ge_cloud.rate_limit_until = ge_cloud._now_utc_exact + timedelta(hours=1)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] == "2026-12-01T10:13:40Z":
+            print("ERROR: during a 429 hold the reading should be carried forward")
+            return 1
+        # A held poll hands back the same status: publish_status carries it too rather than putting the old time back
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T10:13:40Z"})
+        if ge_cloud.dashboard_items[time_entity]["state"] == "2026-12-01T10:13:40Z":
+            print("ERROR: publish_status should carry an unchanged reading forward during a hold")
+            return 1
+        # At the 5-minute default nothing is carried, as before #6471, and an unchanged reading is not written again
+        ge_cloud.rate_limit_since = None
+        ge_cloud.rate_limit_until = None
+        ge_cloud.status_poll_seconds = 5 * 60
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=17)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:13:40Z":
+            print("ERROR: at a 5-minute poll the reading should not be carried, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
+            return 1
+        ge_cloud.dashboard_items[time_entity]["state"] = "written elsewhere"
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=18)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "written elsewhere":
+            print("ERROR: an unchanged clock reading should not be republished every minute")
+            return 1
+        # A hold from 10:20 to 11:00, after the reading seen at 10:14 (as 10:13:40), ended by a call answered at 11:01
+        # (a 5xx, or another call that succeeds) while the status poll fails: the hold stays carried rather than being
+        # read as skew, from one 5-minute poll before its first refusal (10:15), not from when the reading was seen
+        ge_cloud.rate_limit_since = hour + timedelta(minutes=20)
+        ge_cloud.rate_limit_until = hour + timedelta(hours=1)
+        ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=1)
+        ge_cloud.end_rate_limit_hold()
+        if ge_cloud.rate_limit_until is not None:
+            print("ERROR: an answered call should end the hold")
+            return 1
+        ge_cloud._now_utc_exact = hour + timedelta(hours=1, minutes=3)
+        ge_cloud.publish_status_time_carried()
+        if ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T10:58:40Z":
+            print("ERROR: after a hold the reading should stay carried by the hold's length, got {}".format(ge_cloud.dashboard_items[time_entity]["state"]))
+            return 1
+        # A new reading drops the banked hold
+        await ge_cloud.publish_status("inv001", {"time": "2026-12-01T11:03:10Z"})
+        if "inv001" in ge_cloud.status_time_held or ge_cloud.dashboard_items[time_entity]["state"] != "2026-12-01T11:03:10Z":
+            print("ERROR: a new reading should be published as read and drop the banked hold, got {} {}".format(ge_cloud.status_time_held, ge_cloud.dashboard_items[time_entity]["state"]))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_note_load_reading(my_predbat):
+    """Each complete status poll tells Predbat when the house load was last read, for the Octopus Intelligent low-load
+    test (#6471): dated by the inverter's own clock within limits, only for a new status with a fresh meter, the oldest
+    device still reporting, and not when the house load is taken from elsewhere or status is polled as often as the
+    plan runs."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        # Polled less often than the plan runs, where the guard applies (the 5-minute default is checked at the end)
+        ge_cloud.status_poll_seconds = 15 * 60
+        ge_cloud.device_list = ["inv001", "inv002"]
+        ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
+        hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        times = {"inv001": "2026-12-01T10:13:40Z", "inv002": "2026-12-01T10:13:50Z"}
+        # {device: how its meter call answers}: a reading by default; "timeout" (no answer), "empty" (a 200 with no data
+        # or a 4xx, both {}), "nulls" (a Gateway's new time with every reading null) and "no_total" (today's counters
+        # but a null total, which consumption_total - load_today here - is published from) bring no new load reading
+        meter_mode = {}
+
+        async def get_status(device, previous):
+            return {"time": times[device]}
+
+        async def get_data(endpoint, serial="", *args, **kwargs):
+            if endpoint != GE_API_INVERTER_METER:
+                return None
+            mode = meter_mode.get(serial)
+            if mode == "timeout":
+                return None
+            if mode == "empty":
+                return {}
+            today = {"consumption": 12.5, "grid": {"import": 3.0, "export": 1.0}}
+            if mode == "nulls":
+                return {"time": times[serial], "today": {"consumption": None, "grid": {"import": None, "export": None}}, "total": {"consumption": None}}
+            if mode == "no_total":
+                return {"time": times[serial], "today": today, "total": None}
+            return {"time": times[serial], "today": today, "total": {"consumption": 21566.6}}
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        ge_cloud.async_get_inverter_status = get_status
+        ge_cloud.async_get_inverter_data_retry = get_data
+        for name in ("publish_meter", "publish_info", "publish_site_export_limit", "async_get_device_info", "async_get_account", "update_site", "async_get_inverter_settings", "charger_control_tick"):
+            setattr(ge_cloud, name, nothing)
+        ge_cloud.device_info_due = lambda device: False
+        ge_cloud.check_control_reread_triggers = lambda first: None
+
+        async def no_settings(device, previous=None, **kwargs):
+            return {}
+
+        ge_cloud.async_get_inverter_settings = no_settings
+
+        async def poll(minute):
+            ge_cloud._now_utc_exact = hour + timedelta(minutes=minute)
+            ge_cloud.last_status_poll = None
+            await ge_cloud.run(seconds=minute * 60, first=False)
+            return ge_cloud.base.load_reading_at.get("gecloud")
+
+        max_age = 2 * ge_cloud.status_poll_seconds + STATUS_TIME_CARRY_MARGIN_SECONDS
+        # Dated by the inverter's clock, the older of the two devices
+        got = await poll(14)
+        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+            print("ERROR: the poll should be dated by the oldest device's reading, got {}".format(got))
+            return 1
+        # The same readings handed back (GivEnergy not yet updated, or a 429 hold) do not move the time
+        got = await poll(29)
+        if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+            print("ERROR: unchanged readings should not move the time, got {}".format(got))
+            return 1
+        # A new status whose meter call brought no new house load reading is not a complete reading
+        times.update(inv002="2026-12-01T10:43:50Z")
+        for second, mode in ((40, "timeout"), (41, "empty"), (42, "nulls"), (43, "no_total")):
+            times["inv001"] = "2026-12-01T10:43:{}Z".format(second)
+            meter_mode["inv001"] = mode
+            got = await poll(44)
+            if got != (hour + timedelta(minutes=13, seconds=40), max_age):
+                print("ERROR: a new status with a meter call answered '{}' should not count, got {}".format(mode, got))
+                return 1
+        # Once inv001 has stopped reporting for longer than max_age it no longer holds the time back
+        got = await poll(14 + max_age // 60 + 1)
+        if got != (hour + timedelta(minutes=43, seconds=50), max_age):
+            print("ERROR: a device that has stopped reporting should be left out, got {}".format(got))
+            return 1
+        # A slow inverter clock is trusted only STATUS_TIME_CARRY_MARGIN_SECONDS back; a fast one not past arrival
+        meter_mode.clear()
+        times.update(inv001="2026-12-01T09:00:00Z", inv002="2026-12-01T12:00:00Z")
+        when = hour + timedelta(minutes=75)
+        got = await poll(75)
+        if got != (when - timedelta(seconds=STATUS_TIME_CARRY_MARGIN_SECONDS), max_age) or ge_cloud.load_read_at["inv002"] != when:
+            print("ERROR: inverter clocks should be clamped, got {} and {}".format(got, ge_cloud.load_read_at))
+            return 1
+        # The house load from elsewhere: nothing recorded, and an old entry is dropped
+        ge_cloud.config_args["load_today"] = "sensor.house_load_total"
+        times.update(inv001="2026-12-01T11:29:40Z", inv002="2026-12-01T11:29:50Z")
+        got = await poll(90)
+        if got is not None:
+            print("ERROR: nothing should be recorded when load_today is not from GE Cloud, got {}".format(got))
+            return 1
+        # Polled every 5 minutes, as the plan runs: each plan has a reading from its own window, so nothing is recorded
+        # and an old entry is dropped
+        ge_cloud.config_args["load_today"] = ["sensor.predbat_gecloud_inv001_consumption_total"]
+        times.update(inv001="2026-12-01T11:44:40Z", inv002="2026-12-01T11:44:50Z")
+        got = await poll(105)
+        if got is None:
+            print("ERROR: at 15 minutes a reading should be recorded again before the 5-minute check")
+            return 1
+        ge_cloud.status_poll_seconds = 5 * 60
+        times.update(inv001="2026-12-01T11:49:40Z", inv002="2026-12-01T11:49:50Z")
+        got = await poll(110)
+        if got is not None:
+            print("ERROR: nothing should be recorded when status is polled every 5 minutes, got {}".format(got))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_meter_has_load_reading(my_predbat):
+    """A meter response is a new house load reading only if it carries what load_today reads from that device: total
+    consumption for an inverter, the daily balance counters for an EMS (#6471)."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.ems_device = "ems001"
+    today = {"solar": 1.7, "grid": {"import": 36.9, "export": 0.8}, "battery": {"charge": 10.2, "discharge": 5.4}, "consumption": 32.4}
+    seen = {"today": today}
+    no_pv_or_battery = {"today": {"solar": None, "grid": {"import": 1.0, "export": 0.0}, "battery": {"charge": None, "discharge": None}}}
+    cases = [
+        ("inverter reading", "inv001", {"today": today, "total": {"consumption": 21566.6}}, True),
+        ("inverter, today null but total good", "inv001", {"today": None, "total": {"consumption": 21566.6}}, True),
+        ("inverter, total null", "inv001", {"today": today, "total": None}, False),
+        ("inverter, total consumption null", "inv001", {"today": today, "total": {"consumption": None, "solar": 6539.5}}, False),
+        ("inverter, empty", "inv001", {}, False),
+        ("inverter, not a dict", "inv001", None, False),
+        ("EMS reading", "ems001", {"today": today, "total": None}, True),
+        ("EMS without battery or solar", "ems001", {"today": {"grid": {"import": 1.0, "export": 0.0}}}, True),
+        ("EMS, grid import null", "ems001", {"today": dict(today, grid={"import": None, "export": 0.8})}, False),
+        ("EMS, solar null after a value", "ems001", {"today": dict(today, solar=None)}, False),
+        ("EMS, battery charge null after a value", "ems001", {"today": dict(today, battery={"charge": None, "discharge": 5.4})}, False),
+        ("EMS, battery section null after a value", "ems001", {"today": dict(today, battery=None)}, False),
+        ("EMS, only total", "ems001", {"total": {"consumption": 21566.6}}, False),
+        ("EMS, no panels or battery: always null", "ems001", no_pv_or_battery, True),
+        ("EMS, battery section always null", "ems001", {"today": dict(no_pv_or_battery["today"], battery=None)}, True),
+    ]
+    failed = 0
+    for name, serial, meter, expected in cases:
+        # The previous meter held every counter, except at a site whose solar and battery have never had a value
+        previous = no_pv_or_battery if "always null" in name else seen
+        got = ge_cloud.meter_has_load_reading(serial, meter, previous)
+        if got != expected:
+            print("ERROR: {}: expected {}, got {}".format(name, expected, got))
+            failed = 1
+    return failed
+
+
+def _test_download_rate_limited(my_predbat):
+    """The ge_cloud_data history download stops at a 429 and is held off until after the midnight reset (#6471)."""
+
+    async def test():
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ge_data = MockGECloudData(config_root=tmpdir)
+            ge_data.max_days_previous = 5
+            complete = [{"last_updated": "2026-11-30T23:55:00Z", "consumption": 1.0, "import": 0.5, "export": 0.0, "pv": 0.0}]
+            ge_data.mdata = list(complete)
+            response = create_aiohttp_mock_response(status=429, json_data={"message": "You have used today's fair usage allowance of 333 calls on your personal API keys."})
+            session = create_aiohttp_mock_session(response)
+            with patch("aiohttp.ClientSession") as mock_session_class:
+                mock_session_class.return_value = session
+                now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+                await ge_data.download_ge_data(now)
+            if session.get.call_count != 1:
+                print("ERROR: the download should stop at the first 429, made {} requests".format(session.get.call_count))
+                return 1
+            if ge_data.rate_limit_until is None or ge_data.rate_limit_until <= datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc):
+                print("ERROR: the download should be held until after midnight UK time, got {}".format(ge_data.rate_limit_until))
+                return 1
+            if ge_data.mdata != complete:
+                print("ERROR: a refused download should keep the last complete data, got {}".format(ge_data.mdata))
+                return 1
+            # Refused part way through a cold start (no earlier data): nothing is kept rather than the oldest days alone
+            ge_data.rate_limit_until = None
+            ge_data.mdata = []
+            ge_data.ge_url_cache = {}
+            first_day = create_aiohttp_mock_response(status=200, json_data={"data": [{"time": "2026-11-26T10:00:00Z", "total": {"consumption": 1.0, "grid": {"import": 0.5, "export": 0.0}, "solar": 1.5}}]})
+            refused = create_aiohttp_mock_response(status=429, json_data={"message": "Too Many Attempts."})
+            with patch("aiohttp.ClientSession") as mock_session_class:
+                mock_session_class.return_value = create_aiohttp_mock_session([first_day, refused])
+                await ge_data.download_ge_data(now)
+            if ge_data.mdata != []:
+                print("ERROR: a cold-start download refused part way should keep nothing, got {}".format(ge_data.mdata))
+                return 1
+            # A 429 without the allowance message is a burst limit: no hold, the next cycle tries again
+            ge_data.rate_limit_until = None
+            response = create_aiohttp_mock_response(status=429, json_data={"message": "Too Many Attempts."})
+            with patch("aiohttp.ClientSession") as mock_session_class:
+                mock_session_class.return_value = create_aiohttp_mock_session(response)
+                await ge_data.download_ge_data(now)
+            if ge_data.rate_limit_until is not None:
+                print("ERROR: a burst-limit 429 should not hold the download, got {}".format(ge_data.rate_limit_until))
+                return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_evc_status_after_command(my_predbat):
+    """A charger status polled before Predbat's last command says nothing about whether it took, so it is not
+    read as drift (which would resend stop-charge every tick until the next poll) (#6471)."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.evc_device["evc-1"] = {"serial_number": "EVC1", "status": "Charging"}
+    t0 = ge_cloud._now_utc_exact
+    ge_cloud.evc_status_polled_at["evc-1"] = t0
+    if not ge_cloud.charger_control_drifted("evc-1", False):
+        print("ERROR: a charger charging while held stopped, with no command since the poll, has drifted")
+        return 1
+    ge_cloud.evc_command_at["evc-1"] = t0 + timedelta(minutes=1)
+    if ge_cloud.charger_control_drifted("evc-1", False):
+        print("ERROR: a status polled before the stop command should not count as drift")
+        return 1
+    ge_cloud.evc_status_polled_at["evc-1"] = t0 + timedelta(minutes=15)
+    if not ge_cloud.charger_control_drifted("evc-1", False):
+        print("ERROR: a status polled after the stop command, still charging, has drifted")
+        return 1
+    return 0
+
+
+def _test_evc_stop_no_status_read(my_predbat):
+    """An out-of-date charger status is re-read only before a start, which depends on it: a stop is sent without the extra
+    GivEnergy call (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.evc_device["evc-1"] = {"serial_number": "EVC1", "status": "Available"}
+        t0 = ge_cloud._now_utc_exact
+        ge_cloud.evc_status_polled_at["evc-1"] = t0
+        ge_cloud.evc_command_at["evc-1"] = t0 + timedelta(minutes=1)
+        reads = []
+        sent = []
+
+        async def get_evc_device(uuid, previous=None):
+            reads.append(uuid)
+            return {"serial_number": "EVC1", "status": "Available"}
+
+        async def send(uuid, command, params):
+            sent.append(command)
+            return {}
+
+        ge_cloud.async_get_evc_device = get_evc_device
+        ge_cloud.async_send_evc_command = send
+        await ge_cloud.charger_control_send("evc-1", False, 0)
+        if reads or sent != [EVC_COMMAND_STOP]:
+            print("ERROR: a stop should be sent without re-reading the status, got reads {} sent {}".format(reads, sent))
+            return 1
+        await ge_cloud.charger_control_send("evc-1", True, 0)
+        if reads != ["evc-1"] or sent != [EVC_COMMAND_STOP, EVC_COMMAND_START]:
+            print("ERROR: a start should re-read the out-of-date status first, got reads {} sent {}".format(reads, sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_refused_read_short_hold(my_predbat):
+    """A register read GivEnergy refused (HTTP 429) says nothing about the register, even when the hold it started is so
+    short (Retry-After: 1) that it is over by the time the results are stored (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        register_list, settings = _stale_read_registers()
+        ge_cloud.register_list = {"inv1": register_list}
+        ge_cloud.settings = {"inv1": settings}
+        ge_cloud.pending_writes = {"inv1": []}
+
+        async def refused(endpoint, serial="", setting_id="", post=False, datain=None, **kwargs):
+            if setting_id == 71:
+                # A refusal whose hold has already ended
+                ge_cloud.rate_limit_refusals += 1
+                return None
+            return {"value": False if setting_id == 24 else 5}
+
+        ge_cloud.async_get_inverter_data = refused
+        with patch("gecloud.asyncio.sleep", new_callable=AsyncMock):
+            await ge_cloud.read_inverter_settings("inv1", previous=ge_cloud.settings["inv1"], keys={24, 71})
+        if ge_cloud.rate_limit_active() or ge_cloud.unconfirmed_settings.get("inv1"):
+            print("ERROR: a refused read should not mark the register unconfirmed, got {}".format(ge_cloud.unconfirmed_settings))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rate_limit_concurrent(my_predbat):
+    """Requests already in flight when a hold starts don't double it or log again (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.start_rate_limit_hold("a", None)
+        logged = len(ge_cloud.log_messages)
+        ge_cloud.start_rate_limit_hold("b", None)
+        if ge_cloud.rate_limit_seconds != RATE_LIMIT_INITIAL_SECONDS or len(ge_cloud.log_messages) != logged:
+            print("ERROR: a second 429 inside the hold changed it to {}s or logged again".format(ge_cloud.rate_limit_seconds))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_status_poll_due_drift(my_predbat):
+    """Polls follow the clock marks even when run() drifts within the minute, and a skipped mark is made at the next run;
+    the end of a 429 hold makes the next run poll at once (#6471)."""
+    ge_cloud = MockGECloudDirect()
+    ge_cloud.status_poll_seconds = 15 * 60
+    hour = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    ge_cloud.last_status_poll = hour - timedelta(seconds=0.5)  # the :59 poll, made at 09:59:59.5
+    for when, due in ((hour + timedelta(minutes=13, seconds=59.9), False), (hour + timedelta(minutes=15, seconds=0.3), True)):
+        ge_cloud._now_utc_exact = when
+        if ge_cloud.status_poll_due() != due:
+            print("ERROR: at {} with :14 skipped, status_poll_due should be {}".format(when, due))
+            return 1
+    ge_cloud.last_status_poll = hour + timedelta(minutes=15, seconds=0.3)
+    ge_cloud._now_utc_exact = hour + timedelta(minutes=16)
+    if ge_cloud.status_poll_due():
+        print("ERROR: the catch-up poll should not repeat")
+        return 1
+    # While a 429 hold runs no poll is due, even at a mark
+    ge_cloud.rate_limit_since = hour
+    ge_cloud.rate_limit_until = hour + timedelta(hours=14)
+    ge_cloud._now_utc_exact = hour + timedelta(minutes=29)
+    if ge_cloud.status_poll_due():
+        print("ERROR: no poll is due while the hold runs")
+        return 1
+    # ... even when the start-up poll was refused and nothing has been polled yet
+    ge_cloud.last_status_poll = None
+    if ge_cloud.status_poll_due():
+        print("ERROR: no poll is due while the hold runs, even with no poll made yet")
+        return 1
+    return 0
+
+
+def _test_poll_after_hold(my_predbat):
+    """A poll GivEnergy refused does not count as made, so the first run after the hold polls - even when another call
+    (here the deferred device refresh) ends the hold first in that run - and the inverter clock is fresh (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        calls = []
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        refuse = [False]
+
+        async def status(device, previous=None):
+            calls.append("status")
+            if refuse[0]:
+                # GivEnergy refuses this call: the hold starts here
+                refuse[0] = False
+                ge_cloud.rate_limit_refusals += 1
+                ge_cloud.rate_limit_since = ge_cloud._now_utc_exact
+                ge_cloud.rate_limit_until = ge_cloud._now_utc_exact + timedelta(hours=15)
+                return previous
+            return {"time": ge_cloud._now_utc_exact.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+        async def empty(*args, **kwargs):
+            return {}
+
+        async def refresh():
+            calls.append("refresh")
+            ge_cloud.end_rate_limit_hold()
+            return None
+
+        ge_cloud.async_get_account = nothing
+        ge_cloud.update_site = nothing
+        ge_cloud.async_get_inverter_settings = nothing
+        ge_cloud.async_get_inverter_status = status
+        ge_cloud.async_get_inverter_meter = empty
+        ge_cloud.async_get_device_info = empty
+        ge_cloud.refresh_devices = refresh
+        ge_cloud.charger_control_tick = nothing
+        ge_cloud.check_control_reread_triggers = lambda first: None
+        ge_cloud.device_list = ["inv001"]
+        hour = datetime(2026, 12, 1, 9, 0, 5, tzinfo=timezone.utc)
+        ge_cloud.last_status_poll = hour
+        ge_cloud.status_time_seen["inv001"] = ("2026-12-01T09:00:00Z", hour)
+        # The 09:14 poll is refused (the hold starts) - the poll does not count
+        refuse[0] = True
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14)
+        await ge_cloud.run(seconds=14 * 60, first=False)
+        if calls != ["status"] or ge_cloud.last_status_poll != hour:
+            print("ERROR: a refused poll should not count as made, last poll {}".format(ge_cloud.last_status_poll))
+            return 1
+        # A long hold, with a device refresh falling due inside it
+        calls.clear()
+        ge_cloud._now_utc_exact = hour + timedelta(hours=9)
+        await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS, first=False)
+        if not ge_cloud.device_refresh_pending or calls:
+            print("ERROR: a device refresh due during the hold should be deferred, pending {} calls {}".format(ge_cloud.device_refresh_pending, calls))
+            return 1
+        # The first run after the hold: the refresh ends it, and the status is still polled in the same run
+        calls.clear()
+        ge_cloud._now_utc_exact = hour + timedelta(hours=15, minutes=15)
+        await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS + 60, first=False)
+        if calls != ["refresh", "status"]:
+            print("ERROR: expected the deferred refresh then a status poll in the first run after the hold, got {}".format(calls))
+            return 1
+        state = ge_cloud.dashboard_items.get("sensor.predbat_gecloud_inv001_time", {}).get("state")
+        if state != ge_cloud._now_utc_exact.strftime("%Y-%m-%dT%H:%M:%SZ"):
+            print("ERROR: the inverter clock should be the fresh reading after the hold, got {}".format(state))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_device_refresh_failed_read_retried(my_predbat):
+    """A device refresh whose read failed for a reason other than HTTP 429 (a timeout, a 5xx) stays pending and is tried
+    again DEVICE_REFRESH_RETRY_SECONDS later, rather than at the next 6-hour mark; a successful one is not repeated (#6471)."""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        reads = []
+        fail = [True]
+
+        async def nothing(*args, **kwargs):
+            return None
+
+        async def empty(*args, **kwargs):
+            return {}
+
+        async def get_data(endpoint, *args, **kwargs):
+            if endpoint in (GE_API_DEVICES, GE_API_EVC_DEVICES):
+                reads.append(endpoint)
+                # A failed read hands back None, as async_get_inverter_data() does for a timeout or a 5xx
+                return None if fail[0] else []
+            return {}
+
+        ge_cloud.async_get_account = nothing
+        ge_cloud.update_site = nothing
+        ge_cloud.async_get_inverter_settings = empty
+        ge_cloud.async_get_inverter_status = empty
+        ge_cloud.async_get_inverter_meter = empty
+        ge_cloud.async_get_device_info = empty
+        ge_cloud.charger_control_tick = nothing
+        ge_cloud.check_control_reread_triggers = lambda first: None
+        ge_cloud.async_get_inverter_data = get_data
+        ge_cloud.device_list = ["inv001"]
+        ge_cloud.devices_dict = {"gateway": None, "ems": None, "battery": ["inv001"], "battery_meters": {}, "pv": [], "site_ids": {}}
+        mark = datetime(2026, 12, 1, 6, 0, 5, tzinfo=timezone.utc)
+
+        async def run_at(minutes):
+            ge_cloud._now_utc_exact = mark + timedelta(minutes=minutes)
+            with patch("gecloud.asyncio.sleep", new=AsyncMock()):
+                await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS + minutes * 60, first=False)
+
+        # The 6-hour refresh: every read fails after its retries
+        await run_at(0)
+        if not reads or not ge_cloud.device_refresh_pending:
+            print("ERROR: a refresh whose read failed should stay pending, reads {} pending {}".format(reads, ge_cloud.device_refresh_pending))
+            return 1
+        # Not tried again on every run (once a minute) - that would spend the daily allowance during an outage
+        reads.clear()
+        await run_at(30)
+        if reads:
+            print("ERROR: a failed refresh should not be retried before DEVICE_REFRESH_RETRY_SECONDS, got reads {}".format(reads))
+            return 1
+        # An hour on it is tried again, and once it succeeds it is no longer pending
+        fail[0] = False
+        await run_at(DEVICE_REFRESH_RETRY_SECONDS // 60)
+        if not reads or ge_cloud.device_refresh_pending:
+            print("ERROR: the failed refresh should be retried after an hour and then clear, reads {} pending {}".format(reads, ge_cloud.device_refresh_pending))
+            return 1
+        reads.clear()
+        await run_at(DEVICE_REFRESH_RETRY_SECONDS // 60 + 60)
+        if reads:
+            print("ERROR: a successful refresh should not be repeated before the next 6-hour mark, got reads {}".format(reads))
+            return 1
+        # An endpoint that keeps failing is retried once per 6-hour mark, not every hour, so it cannot spend the allowance
+        fail[0] = True
+        await run_at(6 * 60)
+        await run_at(7 * 60)
+        if ge_cloud.device_refresh_retry_at is not None or ge_cloud.device_refresh_pending:
+            print("ERROR: a retry that also failed should wait for the next 6-hour mark, pending {} retry at {}".format(ge_cloud.device_refresh_pending, ge_cloud.device_refresh_retry_at))
+            return 1
+        reads.clear()
+        await run_at(8 * 60)
+        if reads:
+            print("ERROR: a failed retry should not be retried again before the next mark, got reads {}".format(reads))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_status_poll_due_drift_tail(my_predbat):
+    """Clock mark arithmetic across midnight."""
+    if last_clock_mark(datetime(2026, 12, 1, 0, 5, tzinfo=timezone.utc), 30, 29) != datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc):
+        print("ERROR: the 30-minute poll mark at 00:05 is 23:59 the day before")
+        return 1
+    return 0
+
+
+def _test_status_poll_minutes(my_predbat):
+    """ge_cloud_status_poll_minutes sets the status poll interval (default 5) to one that divides a 30-minute slot; another number logs and takes the next allowed interval up (30 at most), anything else the default."""
+    logs = []
+    cases = [
+        (None, 300, False),
+        (5, 300, False),
+        (15, 900, False),
+        ("10", 600, False),
+        (30, 1800, False),
+        (20, 1800, True),
+        (60, 1800, True),
+        (5.5, 600, True),
+        (float("inf"), 1800, True),
+        (float("nan"), STATUS_POLL_SECONDS, True),
+        (0, STATUS_POLL_SECONDS, True),
+        (2.5, STATUS_POLL_SECONDS, True),
+        ("x", STATUS_POLL_SECONDS, True),
+    ]
+    for minutes, expected, warned in cases:
+        logs.clear()
+        got = status_poll_seconds_from(minutes, logs.append)
+        if got != expected or bool(logs) != warned:
+            print("ERROR: ge_cloud_status_poll_minutes {!r}: expected {}s (warning {}), got {}s, logs {}".format(minutes, expected, warned, got, logs))
+            return 1
+    return 0
 
 
 def _test_async_get_inverter_data_timeout(my_predbat):
@@ -3117,6 +4239,8 @@ def _test_run_method(my_predbat):
             return 1
         ge_cloud.evc_data_fresh["evc-001"] = ge_cloud.now_utc_exact
         stale_flags = []
+        # Polls are made by the clock, which this mock holds still, so let this run poll as a later minute would
+        ge_cloud.last_status_poll = None
         await ge_cloud.run(seconds=300, first=False)
         if stale_flags != [("evc-serial-001", False)]:
             print("ERROR: publish_evc_data should be told the data is fresh after a fresh data point, got {}".format(stale_flags))
@@ -3139,8 +4263,11 @@ def _test_run_method(my_predbat):
             return 1
         ge_cloud.automatic_evc = False
 
-        # Test subsequent run at seconds=300 (not first, on the 5 minute poll); device info is daily, so not read again
+        # Test a subsequent run at :14, one minute before a 15-minute boundary, so due a status poll (not first);
+        # device info is daily, so not read again
         call_order = []
+        hour = ge_cloud._now_utc_exact.replace(minute=0, second=5, microsecond=0) + timedelta(hours=1)
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=14)
         result = await ge_cloud.run(seconds=300, first=False)
 
         if not result:
@@ -3167,8 +4294,9 @@ def _test_run_method(my_predbat):
             print("Got:      {}".format(call_order))
             return 1
 
-        # Test run at seconds=600 (10 minutes): the registers were read in full at start-up, so none is read again
+        # Test the next poll, at :29: the registers were read in full at start-up, so none is read again
         call_order = []
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=29)
         result = await ge_cloud.run(seconds=600, first=False)
 
         expected_order_600 = [
@@ -3190,12 +4318,28 @@ def _test_run_method(my_predbat):
             print("Got:      {}".format(call_order))
             return 1
 
-        # Test run at seconds=30 (not divisible by 60, should do nothing)
+        # Test run at seconds=30 (not divisible by 60) and at :30, which is not a poll minute: should do nothing
         call_order = []
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=30)
         result = await ge_cloud.run(seconds=30, first=False)
 
         if call_order != []:
             print("ERROR: At seconds=30, no functions should be called, got {}".format(call_order))
+            return 1
+
+        # A poll whose minute was missed (run() drifting past :44) is made at the next run, :45
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=45)
+        call_order = []
+        await ge_cloud.run(seconds=1800, first=False)
+        if "async_get_inverter_status:inv001" not in call_order:
+            print("ERROR: a missed :44 poll should be made at the next run, :45, got {}".format(call_order))
+            return 1
+        # ... and not again at :46
+        call_order = []
+        ge_cloud._now_utc_exact = hour + timedelta(minutes=46)
+        await ge_cloud.run(seconds=1860, first=False)
+        if "async_get_inverter_status:inv001" in call_order:
+            print("ERROR: the :45 catch-up poll should not repeat at :46, got {}".format(call_order))
             return 1
 
         return 0
@@ -3643,6 +4787,8 @@ def _test_run_rediscovery_unchanged_or_failed(my_predbat):
         api["devices"] = _gec_devices()
         api["evc"] = None
         _reset_rediscovery_calls(calls)
+        # Polls are made by the clock, which this mock holds still, so let this run poll as a later minute would
+        ge_cloud.last_status_poll = None
         await ge_cloud.run(seconds=DEVICE_REFRESH_SECONDS * 2, first=False)
         if ge_cloud.device_list != ["inv001"] or ge_cloud.evc_device_list != ["evc-1"]:
             print("ERROR: a failed device read should keep the current devices, got {} / {}".format(ge_cloud.device_list, ge_cloud.evc_device_list))
@@ -9427,6 +10573,44 @@ def _test_evc_control(my_predbat):
         await ge.charger_control_apply(inside)
         assert commands == [("evc-001", "start-charge")], "A charge that ended before the window should be started, got {}".format(commands)
 
+        # Test 17: a window that opens on SuspendedEV (the car has paused the session - full, or its own
+        # timer) sends no start-charge, which GE Cloud rejects every cycle, but is held as charging so the
+        # stop at the end of the window is still sent
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        await ge.charger_control_apply(inside)
+        assert commands == [], "A car that has paused the session needs no start-charge, got {}".format(commands)
+        assert ge.charger_control_state == {"evc-001": True}, "It should be held as charging, got {}".format(ge.charger_control_state)
+        assert any("paused by the car" in message for message in ge.log_messages), "The skip should be logged"
+        await ge.charger_control_apply(outside)
+        assert commands == [("evc-001", "stop-charge")], "The end of the window should stop it, got {}".format(commands)
+
+        # The session ends inside the window (Preparing: plugged, no session), so the start is sent after all
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEV"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [], "The window should open with the start skipped, got {}".format(commands)
+        ge.evc_device["evc-001"]["status"] = "Preparing"
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger back at Preparing should be started, got {}".format(commands)
+
+        # Test 18: SuspendedEVSE is the session suspended at the charger end, which start-charge is for, so it is still
+        # sent - skipping it could leave a charger Predbat (or its own schedule) paused held as charging all window
+        commands = []
+        ge = _evc_control_component(commands)
+        ge.evc_device_list = ["evc-001"]
+        ge.evc_device = {"evc-001": {"serial_number": "EVC100", "status": "SuspendedEVSE"}}
+        ge.entity_attributes = plan
+        await ge.charger_control_apply(inside)
+        assert commands == [("evc-001", "start-charge")], "A charger that paused the session should be started, got {}".format(commands)
+
         return 0
 
     return run_async(test())
@@ -11922,8 +13106,9 @@ def _test_inverter_control_setting(my_predbat):
         print("ERROR: GECloudDirect.initialize should default inverter_control to True, got {}".format(default))
         return 1
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
-    if APPS_SCHEMA.get("ge_cloud_inverter_control") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_inverter_control") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_inverter_control as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_inverter_control")))
         return 1
     return 0
@@ -11934,6 +13119,7 @@ def _test_evc_direct_setting(my_predbat):
     import inspect
     from components import COMPONENT_LIST
     from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["gecloud"]
     if entry["args"].get("evc_direct") != {"required": False, "default": False, "config": "ge_cloud_evc_direct"}:
@@ -11949,7 +13135,7 @@ def _test_evc_direct_setting(my_predbat):
     if default is None or default.default is not False:
         print("ERROR: GECloudDirect.initialize should default evc_direct to False, got {}".format(default))
         return 1
-    if APPS_SCHEMA.get("ge_cloud_evc_direct") != {"type": "boolean"}:
+    if validation_spec("ge_cloud_evc_direct") != {"type": "boolean"}:
         print("ERROR: APPS_SCHEMA should validate ge_cloud_evc_direct as a boolean, got {}".format(APPS_SCHEMA.get("ge_cloud_evc_direct")))
         return 1
     return 0

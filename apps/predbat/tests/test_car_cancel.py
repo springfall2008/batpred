@@ -917,6 +917,7 @@ MARGINAL_NAMES = (
     "marginal_costs_min",
     "marginal_costs_max",
     "marginal_time_labels",
+    "marginal_time_offsets",
     "marginal_grid_import",
     "marginal_grid_export",
 )

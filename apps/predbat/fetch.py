@@ -830,8 +830,9 @@ class Fetch:
 
         history_age = (self.now_utc - str2time(records[0]["last_updated"])).days
         # No extrapolation past the newest record: load_energy_h0 is republished every cycle, so extrapolating
-        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle
-        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False)
+        # it would add the last rate seen on top of what was published from the last fill, cycle after cycle.
+        # Each record is a measurement, so a repeated reading means nothing was used: don't spread a rise back over it
+        history_minutes, _ = minute_data(records, self.max_days_previous, self.now_utc, "state", "last_updated", backwards=True, smoothing=True, clean_increment=True, required_unit="kWh", interpolate=False, spread_held=False)
 
         # Mark the minutes before load_today's history that load_energy_h0 measured, then walk from oldest to
         # newest carrying the energy added so far forward, so the data keeps incrementing all the way to minute 0
@@ -1615,6 +1616,8 @@ class Fetch:
         self.load_minutes_age = 0
         self.load_forecast = {}
         self.load_forecast_array = []
+        self.house_load_additional_forecast_adjust = {}
+        self.house_load_additional_forecasts = {}
         # The PV forecasts are not reset here: fetch_pv_forecast_and_dawn() below replaces all three
         # at once, and until then a debug dump taken mid-fetch keeps last cycle's forecast rather
         # than capturing it empty (#4317)
@@ -1652,6 +1655,9 @@ class Fetch:
 
         # Fetch extra load forecast
         self.load_forecast, self.load_forecast_array = self.fetch_extra_load_forecast(self.now_utc, load_ml_forecast)
+
+        # Fetch named additional load forecast deltas
+        self.rebuild_additional_load_forecasts()
 
         # Load previous load data
         if self.use_ge_cloud_data():
@@ -5415,6 +5421,7 @@ class Fetch:
         self.manual_freeze_export_times = self.manual_times("manual_freeze_export")
         self.manual_demand_times = self.manual_times("manual_demand")
         self.manual_api = self.api_select_update("manual_api")
+        self.load_forecast_delta_api = self.api_select_update("load_forecast_delta_api")
         self.manual_import_rates = self.manual_rates("manual_import_rates", default_rate=self.get_arg("manual_import_value"))
         self.manual_export_rates = self.manual_rates("manual_export_rates", default_rate=self.get_arg("manual_export_value"))
         self.manual_load_adjust = self.manual_rates("manual_load_adjust", default_rate=self.get_arg("manual_load_value"))

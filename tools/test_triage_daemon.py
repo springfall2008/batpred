@@ -4166,15 +4166,19 @@ class FlowFailedRaisedTests(DaemonPathsTestCase):
             self.assertEqual(raised.exception.returncode, 2)
 
 
-def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z"):
+BOT_REVIEW_COMMENT = "_Automated comment from the triage bot._\n\nOff by one."
+
+
+def graphql_thread(thread_id, first_comment_id, last_body, resolved=False, count=2, created="2026-11-28T15:30:00Z", first_body=BOT_REVIEW_COMMENT, first_author_type="User"):
     """One reviewThreads node as GitHub's GraphQL API returns it for REVIEW_THREADS_QUERY.
 
-    By default the thread holds a review comment plus one reply, posted after RUN_START.
+    By default the thread holds the triage bot's own review comment plus one reply, posted after
+    RUN_START. The bot posts with a user account's credential, so its author type is "User".
     """
     return {
         "id": thread_id,
         "isResolved": resolved,
-        "first": {"nodes": [{"databaseId": first_comment_id}]},
+        "first": {"nodes": [{"databaseId": first_comment_id, "body": first_body, "author": {"__typename": first_author_type, "login": "springfall2008"}}]},
         "last": {"totalCount": count, "nodes": [{"body": last_body, "createdAt": created}]},
     }
 
@@ -4271,6 +4275,40 @@ class ResolveAddressedThreadsTests(unittest.TestCase):
             self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
         self.assertEqual(self.resolved_ids(), ["PRRT_listed"])
 
+    def test_a_thread_a_person_raised_stays_open_for_them(self):
+        """A thread whose first comment a person wrote is theirs to resolve, even when the bot fixed it
+        and its reply is the newest comment. Only the bot's own findings are closed by the bot."""
+        self.write_list(json.dumps({"comment_ids": [11, 12]}))
+        self.pages = [
+            graphql_threads_page(
+                [
+                    graphql_thread("PRRT_human", 11, self.BOT_REPLY, first_body="This misses the midnight case."),
+                    graphql_thread("PRRT_bot", 12, self.BOT_REPLY),
+                ]
+            )
+        ]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_bot"])
+
+    def test_a_thread_another_bot_raised_is_resolved(self):
+        """A review app such as Copilot has no disclosure line, but GitHub reports its author as a Bot."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        self.pages = [graphql_threads_page([graphql_thread("PRRT_app", 11, self.BOT_REPLY, first_body="Possible off-by-one here.", first_author_type="Bot")])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 1)
+        self.assertEqual(self.resolved_ids(), ["PRRT_app"])
+
+    def test_a_thread_with_no_readable_first_comment_stays_open(self):
+        """Without the first comment there is no evidence a bot raised the thread."""
+        self.write_list(json.dumps({"comment_ids": [11]}))
+        node = graphql_thread("PRRT_a", 11, self.BOT_REPLY)
+        node["first"]["nodes"][0]["author"] = None
+        node["first"]["nodes"][0]["body"] = None
+        self.pages = [graphql_threads_page([node])]
+        with patch("builtins.print"):
+            self.assertEqual(triage_daemon.resolve_addressed_threads(4742, self.RUN_START), 0)
+
     def test_a_reply_from_before_this_run_does_not_count(self):
         """GitHub lets a reviewer reopen a resolved thread without commenting. If an earlier run's reply
         were enough, the daemon would resolve that deliberately reopened thread again (PR #6419 review)."""
@@ -4348,6 +4386,11 @@ class PrCleanupSkillTests(unittest.TestCase):
         text = self.SKILL.read_text()
         self.assertIn(f"<scratch>/{triage_daemon.RESOLVED_THREADS_FILENAME}", text)
         self.assertIn('{"comment_ids": [', text)
+
+    def test_lists_only_threads_a_bot_raised(self):
+        """A thread a person opened is left for them to resolve, so the skill must say so."""
+        text = self.SKILL.read_text()
+        self.assertIn("List a thread only if a bot raised it", text)
 
     def test_the_appended_prompt_names_the_reply_marker_for_replies(self):
         """cleanup_pr() appends GH_API_ENDPOINT_FIRST_PROMPT, so its disclosure example must not

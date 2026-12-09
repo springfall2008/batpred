@@ -411,6 +411,9 @@ By default with this option On the latest export slots of the same value will be
 
 This alternative plan is only kept if it does not increase the overall plan metric by more than **input_number.predbat_export_more_solar_threshold** (_expert mode_, default 1p), otherwise the original plan is restored. This lets you favour exporting solar over storing it when doing so is roughly cost-neutral. The feature relies on **switch.predbat_set_export_freeze** being enabled (and your inverter supporting export/discharge freeze); it is an optimiser-only setting and uses the existing Freeze Export execution behaviour. If you turn this on when it cannot have any effect - **switch.predbat_set_export_freeze** is off, your inverter does not support freeze export, or **select.predbat_mode** is not _Control charge & discharge_ - Predbat will log a warning saying so.
 
+**switch.predbat_plan_daily_cost** (Reset plan cost at midnight) When turned On, the **Total** column of the plan table in the modern web interface shows the estimated cost since midnight of each day,
+starting again from zero at each midnight, instead of one running total from midnight today. It only changes how the cost is displayed; the plan itself is unchanged. Off by default.
+
 ## Battery margins and metrics options
 
 The money thresholds below are in your minor currency unit, with defaults and ranges chosen in pence.
@@ -477,6 +480,10 @@ The value is in pence per slot of export time.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
+
+**input_number.predbat_metric_min_improvement_plan** (_expert mode_) Predbat recalculates the plan every few minutes, and this sets how much better (in pence, on the plan metric) a newly calculated plan has to be before it replaces the plan already in place.
+The default is 2p, which stops the plan flipping back and forth between options that are almost equally good. A new plan whose metric is no worse and that has fewer separate charge and export blocks is still taken even if it is less than this much better.
+Lower it (for example to 0p) if you want Predbat to always switch to the best plan it finds; raise it if your plan changes more often than you would like. The range is -50p to 250p.
 
 **input_number.predbat_rate_low_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future import rates in the plan
 and determine the import rate threshold below which a slot will be considered to be a potential charging slot.<BR>
@@ -579,6 +586,9 @@ window with solar forecast above the threshold above charges at the full rate ra
 exported and bought back later. Turn it Off if you want low-power charging to apply during daylight anyway - worthwhile when the import in that window is free or
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
+
+**switch.predbat_set_export_low_power** Enables low-power exporting. When it is On, Predbat can plan a forced export at 70%, 50% or 30% of the battery's maximum
+discharge rate as well as at full rate, and uses the lower rate where it still reaches the planned export target, spreading the same export over a longer time. Off by default.
 
 **switch.predbat_set_reserve_enable** (_expert_mode_) When turned On (the default) the battery reserve setting is used to hold the battery charge level
 once it has been reached or to protect against discharging beyond the set limit.
@@ -741,6 +751,10 @@ days when the half-hour forecast fits underneath it. Turning **switch.predbat_me
 
 With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
 
+**predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
+is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.
+It works from the forecast alone, so it does not change when the plan does, and needs no debug setting.
+
 ### Making room is a trade-off
 
 Making room in the battery before a bright spell means exporting, or not charging, earlier in the day. That room is refilled by the clipped solar only if the clipping is as large as forecast,
@@ -751,6 +765,9 @@ and the cloud model's figure is an estimate. Whether making room pays depends on
 - **A dull day.** If the solar does not come, the room you made is not refilled at all.
 - **Export rates later in the day.** If your export rate is higher in the late afternoon or evening, being full for that window can be worth more than the solar clipped at midday. Predbat values these
   when it prices each plan, so some clipping in the plan can be the right answer.
+
+The `refill` attributes of **predbat.clip_exposure** show the first of these for today: how much spare solar each scenario has after the clipping window, over how many hours,
+and the best export rate after it. Comparing the PV10 figures with the PV50 ones shows how much room is likely to be refilled if the day turns out duller than expected.
 
 ### Using load instead of battery room
 
@@ -1043,49 +1060,27 @@ This is described in detail in [Manual API](manual-api.md) and is mentioned here
 
 ## Debug
 
-**switch.predbat_debug_enable** When turned On will create lots of debugging information to aid diagnosis of Predbat issues. By default this is turned Off and its recommended that its only switched on when debug logs are requested. With the switch on:
+### Sending debug information with a bug report
 
-- Firstly Predbat prints lots of extra debug information in the Predbat logfile which means the logfile will fill and swap to a new file more rapidly
-- Secondly Predbat will create a debug output file 'debug/predbat_debug_HH_MM_SS.yaml' in a subfolder of the Predbat installation directory.
-This file contains a full export of your current Predbat config and is extremely useful to enable recreating your setup to diagnose issues. Any sensitive information such as Solcast or GivEnergy Cloud API keys are automatically removed.
+When you raise an issue, attach these files. None of them need any debug switch turned on:
 
-Predbat automatically turns this switch back Off after 2 hours if it's still on, to bound the raw disk writes it triggers if left on by accident - if you need a longer debug session than that, you'll need to turn it back On again.
+- **`predbat_debug.yaml`** - a full export of your current Predbat configuration and state, which lets the developers replay your plan exactly. Download it with **Create** on the web interface's **Debug** panel. It downloads as `predbat_debug.yaml.txt` so that GitHub accepts it as an attachment. Any sensitive information, such as Solcast or GivEnergy Cloud API keys, is removed automatically.
+- **`predbat.log`** - download it from the **Debug** panel or the **Log** page.
+- **Debug history** - if the problem happened earlier, the recent snapshots Predbat keeps automatically (see [Debug history](#debug-history) below).
 
-**Note:** The **Create**/**Download** links on the web interface's **Debug** panel (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
+**Note:** The **Create**/**Download** links on the web interface (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
 
-The following automation might be useful to automatically turn off Predbat debug mode sooner than that, after turning it on to capture the debug logs:
+The new web interface currently shows its **Debug** panel only while debug mode is on ([#6631](https://github.com/springfall2008/batpred/issues/6631)). Until that changes, use the classic interface's dashboard **Debug** panel to download `predbat_debug.yaml` and the history; `predbat.log` is always on the new interface's **Log** page.
 
-```yaml
-alias: "Predbat: Auto turn-off debug mode"
-description: ""
-triggers:
-  - trigger: state
-    entity_id:
-      - switch.predbat_debug_enable
-    to: "on"
-    for:
-      minutes: 10
-conditions: []
-actions:
-  - action: script.notify_all_devices
-    metadata: {}
-    data:
-      title: "INFO: Turned off Predbat debug after 10 minutes"
-      critical: "N"
-      url: ""
-      message: switch.predbat_debug_enable turned off
-  - action: switch.turn_off
-    target:
-      entity_id: switch.predbat_debug_enable
-    data: {}
-mode: single
-```
+### Developer debug mode
+
+**switch.predbat_debug_enable** is a developer tool; you do not need it to report a problem, so leave it Off (the default). With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
 
 **switch.predbat_plan_debug** (_expert mode_) when turned On adds some extra debug to the Predbat HTML plan - see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan) for more details. Off by default.
 
 ### Debug history
 
-Turning on `switch.predbat_debug_enable` only captures debug information from the moment you switch it on - not much help if you have already noticed a problem and want to see what Predbat was doing an hour or two ago. Predbat also keeps a small rolling history of debug snapshots automatically, independent of that switch, so there is always some recent history to look back at:
+A `predbat_debug.yaml` shows Predbat's state at the moment you create it, which is not much help if you have already noticed a problem and want to see what Predbat was doing an hour or two ago. So Predbat also keeps a small rolling history of debug snapshots automatically, with no switch needed, so there is always some recent history to look back at:
 
 - **switch.predbat_debug_history_enable** - turns the rolling history off entirely when off (default on). `debug_history_force_capture` still works even while this is off.
 - **input_number.predbat_debug_history_count** - how many snapshots to retain (default 15, minimum 1 - use the enable switch above to turn the feature off, not a count of 0 - maximum 500).
@@ -1098,7 +1093,7 @@ _CAUTION: each snapshot is a complete debug dump rather than a delta, roughly 2M
 
 The most recent 16 retained snapshots can be downloaded together as a single gzip tarball from the **Download recent** link on the web interface's dashboard **Debug** panel. That archive is built in memory, so it is deliberately capped rather than bundling the whole retained history - with the count raised for a long investigation, use the plan's **History** view to download individual snapshots, or copy them straight out of the `debug/` folder over a Samba share. It downloads as `predbat_debug_history.tgz.dmp` - open it with `tar xzf predbat_debug_history.tgz.dmp`; the contents are an ordinary gzip tarball, only the filename differs from a `.tgz`. The trailing `.dmp` is there because some browsers unpack downloads by extension, and a history that arrives unpacked is both too large for GitHub's 25MB attachment limit and a file type GitHub will not accept, where the archive itself compresses down a great deal. Individual snapshots can also be downloaded from the **Debug** column shown on the plan's **History** view (next to any time slot a snapshot was captured for exactly). An automation can also fetch the most recent snapshot directly without needing to know its exact timestamp, by calling `GET <predbat-url>/debug_history_download?id=latest` after turning `switch.predbat_debug_history_force_capture` on.
 
-Each snapshot is written as a plain `predbat_debug_<timestamp>.yaml.txt` file into the same `debug/` folder as the `switch.predbat_debug_enable` output described above - useful in its own right (a full rolling history sitting on disk, not just what the switch happened to catch), and it's the way to get a snapshot to attach to a GitHub issue from the HA Companion app, where the archive/single-file download links above don't work (see the note above). The contents are ordinary YAML; the `.txt` on the end is there because GitHub refuses to accept a `.yaml` file as an issue attachment, so a snapshot picked up from `debug/` can be attached to a bug report as-is with no renaming. These files are pruned in step with the ring buffer itself, so there are never more of them on disk than `debug_history_count` snapshots. Snapshots written by a version before this naming change (`predbat_debug_<timestamp>.yaml`) still download and are still pruned normally, but they keep the old plain-`.yaml` name on disk until that happens, so they need renaming to `.yaml.txt` before GitHub will accept them as an attachment.
+Each snapshot is written as a plain `predbat_debug_<timestamp>.yaml.txt` file into the `debug/` folder - useful in its own right (a full rolling history sitting on disk), and it's the way to get a snapshot to attach to a GitHub issue from the HA Companion app, where the archive/single-file download links above don't work (see the note above). The contents are ordinary YAML; the `.txt` on the end is there because GitHub refuses to accept a `.yaml` file as an issue attachment, so a snapshot picked up from `debug/` can be attached to a bug report as-is with no renaming. These files are pruned in step with the ring buffer itself, so there are never more of them on disk than `debug_history_count` snapshots. Snapshots written by a version before this naming change (`predbat_debug_<timestamp>.yaml`) still download and are still pruned normally, but they keep the old plain-`.yaml` name on disk until that happens, so they need renaming to `.yaml.txt` before GitHub will accept them as an attachment.
 
 ## Updating Predbat
 

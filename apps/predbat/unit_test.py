@@ -111,6 +111,7 @@ from tests.test_plugin_startup import (
 from tests.test_plugin_system import test_plugin_system
 from tests.test_active_flag import test_active_flag
 from tests.test_time_loop_guard import test_time_loop_guard
+from tests.test_states_refresh_on_reconnect import test_states_refresh_on_reconnect, test_refresh_states_after_reconnect, test_ha_core_running
 from tests.test_plan_execute_split import test_plan_execute_split
 from tests.test_savings_bookkeeping import run_savings_bookkeeping_tests
 from tests.test_component_health_status import (
@@ -121,11 +122,15 @@ from tests.test_component_health_status import (
     test_record_status_reset_locked,
     test_record_status_after_comparison,
     test_record_status_run_state,
+    test_record_status_icon,
 )
 from tests.test_optimise_levels import run_optimise_levels_tests
 from tests.test_trim_export import run_trim_export_tests
 from tests.test_plan_tiebreak import run_plan_tiebreak_tests
 from tests.test_plan_preclip import run_plan_preclip_tests
+from tests.test_clip_exposure import run_clip_exposure_tests
+from tests.test_plugin_pages import run_plugin_pages_tests
+from tests.test_plugin_pages_modern import run_plugin_pages_modern_tests
 from tests.test_replay_manual_times import run_replay_manual_times_tests
 from tests.test_plan_version_replace import run_plan_version_replace_tests
 from tests.test_plan_charge_keep import run_plan_charge_keep_tests
@@ -147,7 +152,7 @@ from tests.test_solax import run_solax_tests
 from tests.test_sigenergy import run_sigenergy_tests
 from tests.test_stromligning import test_stromligning
 from tests.test_single_debug import run_single_debug
-from tests.replay_forward import replay_forward, summarise, chart_replay, soc_rms_error, parse_override, capture_log, write_replay_json
+from tests.replay_forward import replay_forward, summarise, chart_replay, soc_rms_error, parse_override, capture_log, write_replay_json, outcome_summary, format_outcome_table, outcome_filename, PV_OUTCOMES
 from tests.test_replay_forward import run_replay_forward_tests
 from tests.test_dummy_inverter import run_dummy_inverter_tests
 from tests.test_saving_session import (
@@ -204,6 +209,8 @@ from tests.test_web_mcp import run_web_mcp_tests
 from tests.test_web_mcp_auth import run_web_mcp_auth_tests
 from tests.test_jwt_hs256 import run_jwt_hs256_tests
 from tests.test_web_auth import run_web_auth_tests
+from tests.test_userinterface import run_userinterface_tests
+from tests.test_web import run_web_tests
 from tests.test_debug_history_client_js import test_debug_history_client_js
 from tests.test_plan_staleness_js import test_plan_staleness_js
 from tests.test_plan_totals_js import test_plan_totals_js
@@ -212,7 +219,11 @@ from tests.test_metrics_dashboard_soc_refresh import test_soc_chart_center_text_
 from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cost_colours
 from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests
 from tests.test_web_power_flow import run_web_power_flow_tests
+from tests.test_web_theme import run_web_theme_tests
+from tests.test_web_house import run_web_house_tests
+from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
+from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
 from tests.test_web_history_table import run_web_history_table_tests
 from tests.test_web_charts import run_web_charts_tests
@@ -222,6 +233,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -252,7 +264,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -385,6 +397,7 @@ from tests.test_predbat_metrics_noop import test_predbat_metrics_noop
 from tests.test_metrics_dashboard_control_conflicts import test_control_conflicts_metrics_round_trip, test_control_conflicts_dashboard_renders_section
 from tests.test_metrics_dashboard_control_failures import test_control_failures_metrics_round_trip, test_control_failures_dashboard_renders_section
 from tests.test_validate_config import test_validate_config, test_validate_config_retry, test_validate_config_secrets
+from tests.test_apps_schema_descriptions import run_apps_schema_descriptions_tests
 from tests.test_get_arg_missing_index import test_get_arg_missing_index_uses_default_quietly
 from tests.test_get_arg_combine_units import test_get_arg_combine_units
 from tests.test_plan_json_rate_adjust import run_test_plan_json_rate_adjust
@@ -425,7 +438,7 @@ from tests.test_givtcp_component import test_givtcp_component
 from tests.test_debug_yaml_scope import run_debug_yaml_scope_tests
 from tests.test_debug_yaml_series_writer import test_debug_yaml_series_writer
 from tests.test_log_replay_inputs import run_log_replay_inputs_tests
-from tests.test_replay_roundtrip import run_replay_roundtrip_tests, run_replay_roundtrip_day_tests
+from tests.test_replay_roundtrip import run_replay_roundtrip_tests, run_replay_roundtrip_day_tests, run_replay_pv_outcome_tests
 from tests.test_memory_release import run_memory_release_tests
 from tests.test_inverter_write_poll import run_inverter_write_poll_tests
 from tests.test_givtcp_rest import run_givtcp_rest_tests
@@ -515,11 +528,12 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
 from tests.test_debug_history_capture import test_debug_history_capture, test_debug_history_capture_slot_alignment, test_debug_history_count_range
+from tests.test_additional_load_forecast import run_additional_load_forecast_tests
 
 # Mock the components and plugin system
 
@@ -652,6 +666,74 @@ def create_predbat():
     return my_predbat
 
 
+def run_log_replay(my_predbat, args, overrides, pv_outcome=None, suffix=None):
+    """Replay args.replay_log forwards from args.debug_file on my_predbat, write the JSON and chart asked for, and print the summary.
+
+    pv_outcome (from --replay_pv_outcome) simulates the battery with that PV; suffix, when several outcomes are
+    replayed in one run, is added to the JSON and chart filenames so each keeps its own. Returns the outcome
+    summary of a simulated replay (outcome_summary), or None.
+    """
+    simulate = args.replay_simulate or pv_outcome is not None
+    replay_lines = []
+    if args.replay_json:
+        capture_log(my_predbat, replay_lines)
+    rows = replay_forward(my_predbat, args.debug_file, args.replay_log, until=args.replay_until, simulate=simulate, overrides=overrides, pv_outcome=pv_outcome)
+    summary = outcome_summary(my_predbat, rows) if pv_outcome else None
+    label = " ({} PV)".format(pv_outcome) if pv_outcome else ""
+    if args.replay_json:
+        with open(args.replay_log, errors="replace") as handle:
+            live_lines = handle.readlines()
+        meta = {"debug_file": args.debug_file, "log_file": args.replay_log, "mode": "simulated" if simulate else "exact", "until": args.replay_until, "overrides": overrides or {}}
+        if pv_outcome:
+            meta["pv_outcome"] = pv_outcome
+            meta["outcome"] = summary
+        filename = outcome_filename(args.replay_json, suffix)
+        write_replay_json(filename, rows, live_lines, replay_lines, meta)
+        print("Wrote replay JSON to {}".format(filename))
+    if args.replay_chart:
+        filename = outcome_filename(args.replay_chart, suffix)
+        chart_replay(rows, filename, title="Replay of {} from {}{}".format(os.path.basename(args.replay_log), os.path.basename(args.debug_file), label))
+        print("Wrote replay chart to {}".format(filename))
+    for after in (False, True):
+        if after and not any(row.get("after_version_change") for row in rows):
+            break
+        after_label = " after the version change" if after else ""
+        replanned, identical, same_start = summarise(rows, after_version_change=after)
+        print("Replay{}: adopted plans{} - of {} re-plans, {} identical to the log and {} with the same first export window start".format(label, after_label, replanned, identical, same_start))
+        replanned, identical, same_start = summarise(rows, logged="logged_candidate", replayed="replayed_candidate", after_version_change=after)
+        print("Replay{}: candidate plans{} - of {} re-plans, {} identical to the log and {} with the same first export window start".format(label, after_label, replanned, identical, same_start))
+    rms = soc_rms_error(rows)
+    if pv_outcome not in (None, "actual"):
+        # The battery was fed different PV on purpose, so drifting from the logged SoC and plans is the point, not a fault
+        print("Replay{}: SoC and plans are expected to differ from the log, as the battery was fed different PV".format(label))
+    elif rms is not None:
+        print("Replay{}: simulated SoC differs from the logged SoC by {:.2f}% RMS over {} runs".format(label, rms, len(rows)))
+    return summary
+
+
+def run_log_replays(my_predbat, args, overrides, new_instance=None, replay=None):
+    """Replay args.replay_log once, or once per PV outcome with --replay_pv_outcome all, and return the outcome summaries.
+
+    Each outcome after the first replays on a fresh instance from new_instance (create_predbat), so nothing one
+    simulated day leaves behind reaches the next, and with several outcomes each run's files carry the outcome as a
+    suffix. replay is run_log_replay, passed in by tests. Raises ValueError when --replay_pv_outcome is given without
+    both --debug_file and --replay_log. Returns a list of (outcome, summary) for the replays that produced one.
+    """
+    new_instance = new_instance or create_predbat
+    replay = replay or run_log_replay
+    if args.replay_pv_outcome and not (args.debug_file and args.replay_log):
+        raise ValueError("--replay_pv_outcome replays a log, so it needs both --debug_file and --replay_log")
+    outcomes = list(PV_OUTCOMES) if args.replay_pv_outcome == "all" else [args.replay_pv_outcome]
+    results = []
+    for index, outcome in enumerate(outcomes):
+        instance = my_predbat if index == 0 else new_instance()
+        suffix = outcome if len(outcomes) > 1 else None
+        summary = replay(instance, args, overrides, outcome, suffix)
+        if summary is not None:
+            results.append((outcome or "actual", summary))
+    return results
+
+
 def main():
     # The suite replays the same few debug dumps dozens of times; parse each once (see DEBUG_YAML_PARSE_CACHE)
     import userinterface
@@ -716,6 +798,7 @@ def main():
         ("minute_array", test_minute_array, "MinuteArray class tests", False),
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
+        ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -785,6 +868,9 @@ def main():
         ("plugin_system", test_plugin_system, "Plugin system tests (discovery strategies, hook bus, shutdown)", False),
         ("active_flag", test_active_flag, "Active flag cleared on exception tests", False),
         ("time_loop_guard", test_time_loop_guard, "Run-loop guard reports a missing HA interface and sets fatal_error (#5135)", False),
+        ("states_refresh_on_reconnect", test_states_refresh_on_reconnect, "State cache refreshed after a web socket reconnect (#6355)", False),
+        ("refresh_states_after_reconnect", test_refresh_states_after_reconnect, "Reconnect state refresh waits for HA to start and stays owed on failure (#6355)", False),
+        ("ha_core_running", test_ha_core_running, "ha_core_running() reads Home Assistant start-up state (#6355)", False),
         ("plan_execute_split", test_plan_execute_split, "plan_once/execute_once split and update_pred characterisation tests", False),
         ("savings_bookkeeping", run_savings_bookkeeping_tests, "Daily savings totals, rollover and repeated-call tests", False),
         ("component_health_status", test_component_health_status, "Component errors fail the recorded run status tests", False),
@@ -794,6 +880,7 @@ def main():
         ("record_status_reset_locked", test_record_status_reset_locked, "The start-of-run status reset waits for the status lock", False),
         ("record_status_after_comparison", test_record_status_after_comparison, "A tariff comparison warning keeps the run's state after it", False),
         ("record_status_run_state", test_record_status_run_state, "The status sensor's run_state attribute holds the run's plain state", False),
+        ("record_status_icon", test_record_status_icon, "The status sensor publishes a canonical MDI icon for each state", False),
         ("dynamic_load_car", test_dynamic_load_car_slot_cancellation, "Dynamic load car slot cancellation tests", False),
         ("dynamic_load_high", test_dynamic_load_high_load_baseline, "Dynamic load high-load baseline tests", False),
         ("dynamic_load_high_live", test_dynamic_load_high_live_confirm, "Dynamic load high load confirmed by live load tests", False),
@@ -808,11 +895,14 @@ def main():
         ("octopus_charge_target", test_octopus_charge_target, "A charger-linked Octopus Intelligent target adds to the SoC at plug-in (#3034)", False),
         ("units", run_test_units, "Unit tests", False),
         ("manual_api", run_test_manual_api, "Manual API tests", False),
+        ("additional_load_forecast", run_additional_load_forecast_tests, "Additional load forecast tests", False),
         ("manual_soc", run_test_manual_soc, "Manual SOC target tests", False),
         ("manual_soc_max", run_test_manual_soc_max, "Manual SOC maximum (ceiling) target tests (issue #1578)", False),
         ("manual_times", run_test_manual_times, "Manual times tests", False),
         ("manual_select", run_test_manual_select, "Manual select tests", False),
         ("web_if", run_test_web_if, "Web interface tests", False),
+        ("plugin_pages", run_plugin_pages_tests, "Plugin page registration, navigation and rendering tests", False),
+        ("plugin_pages_modern", run_plugin_pages_modern_tests, "Plugin pages in the modern web interface", False),
         ("web_apps_edit", run_web_apps_edit_tests, "Apps.yaml editor add/delete tests (issue #4714)", False),
         ("web_lazy_pages", run_web_lazy_pages_tests, "Lazily loaded annual/chat pages, ruamel, tarfile and PredHeat tests", False),
         ("web_apps_filter", run_web_apps_filter_tests, "Apps.yaml page filter box tests (issue #5210)", False),
@@ -829,6 +919,8 @@ def main():
         ("web_mcp", run_web_mcp_tests, "MCP get_log and apps.yaml redaction tests (issue #4768)", False),
         ("web_auth", run_web_auth_tests, "Web interface optional username/password login tests (issue #6103)", False),
         ("web_mcp_auth", run_web_mcp_auth_tests, "MCP OAuth registration, signing key, default secret and scope tests (issue #5847)", False),
+        ("userinterface", run_userinterface_tests, "HA event dispatch, config loading and settings save/restore tests", False),
+        ("web", run_web_tests, "web.py pure helper tests: chart maths, YAML path editing, entity filters, introspection", False),
         ("jwt_hs256", run_jwt_hs256_tests, "Standard-library HS256 JWT signer: PyJWT-compatible tokens, rejections, and MCP not loading PyJWT", False),
         ("debug_history_client_js", test_debug_history_client_js, "Debug-history client-side JS structure tests (#4438 review item 22)", False),
         ("plan_staleness_js", test_plan_staleness_js, "Plan page stale-data warning JS: per-view data and refresh interval", False),
@@ -838,7 +930,11 @@ def main():
         ("metrics_dashboard_cost_colours", test_metrics_dashboard_cost_colours, "Metrics dashboard cost cards coloured by sign", False),
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
+        ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
+        ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
+        ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
+        ("web_component_config", run_web_component_config_tests, "Component editor configuration endpoint tests", False),
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
         ("web_logo_image", run_web_logo_image_tests, "Local logo image route tests (issue #4562)", False),
         ("web_dark_mode_preference", run_web_dark_mode_preference_tests, "Dark mode follows OS prefers-color-scheme when unset (issue #4800)", False),
@@ -857,6 +953,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),
@@ -999,6 +1096,7 @@ def main():
         ("teslemetry_soc_estimate", run_teslemetry_soc_estimate_tests, "Teslemetry SoC estimated between Tesla's ~5 minute percentage_charged updates", False),
         ("integer_config", test_integer_config_entities, "Integer config entities tests", False),
         ("validate_config", test_validate_config, "APPS_SCHEMA validator tests (string types, sensor boolean states)", False),
+        ("apps_schema_descriptions", run_apps_schema_descriptions_tests, "APPS_SCHEMA descriptions and added-key validation", False),
         ("get_arg_missing_index", test_get_arg_missing_index_uses_default_quietly, "get_arg missing (out-of-range index) vs malformed numeric coercion tests", False),
         ("get_arg_combine_units", test_get_arg_combine_units, "get_arg combine=True converts each entry to required_unit", False),
         ("validate_config_retry", test_validate_config_retry, "Config validation retry-after-failure tests (#4379)", False),
@@ -1058,6 +1156,7 @@ def main():
         ("dummy_inverter", run_dummy_inverter_tests, "Simulated inverter and battery component (model physics, controls, automatic config)", False),
         ("replay_forward", run_replay_forward_tests, "Forward replay of a log from a debug yaml (log parsing, history shifting, window comparison)", False),
         ("replay_roundtrip", run_replay_roundtrip_tests, "Round trip: an hour of the main loop against the dummy inverter, then a replay of its log must match line for line", False),
+        ("replay_pv_outcome", run_replay_pv_outcome_tests, "Closed-loop replay fed the yaml's PV10/PV50/PV90 forecast instead of the logged PV (--replay_pv_outcome)", False),
         ("replay_roundtrip_day", run_replay_roundtrip_day_tests, "Round trip: a recorded day of real load and PV through midnight, then a replay of its log must match line for line", True),
         ("log_replay_inputs", run_log_replay_inputs_tests, "Replay-input log lines (forecasts, rates, plan state, cars, inverter)", False),
         ("memory_release", run_memory_release_tests, "glibc malloc_trim()/arena cap helper tests", False),
@@ -1125,6 +1224,7 @@ def main():
         ("trim_export", run_trim_export_tests, "Export trim ordering (buffer from cheapest slot) tests", False),
         ("plan_tiebreak", run_plan_tiebreak_tests, "Plan fragmentation near-tie tie-break tests", False),
         ("plan_preclip", run_plan_preclip_tests, "Plan selection scores the pre-clip plan", True),
+        ("clip_exposure", run_clip_exposure_tests, "Clipping exposure measure and the predbat.clip_exposure sensor", False),
         ("replay_manual_times", run_replay_manual_times_tests, "manual_all_times is derived from the manual time lists, including in a debug replay", False),
         ("plan_version_replace", run_plan_version_replace_tests, "A plan made by another Predbat version is always replaced", False),
         ("plan_charge_keep", run_plan_charge_keep_tests, "calculate_plan works out the running charge once for optimise_charge_limit to keep", False),
@@ -1216,6 +1316,12 @@ def main():
     parser.add_argument("--replay_log", action="store", help="With --debug_file: replay this Predbat log forwards from the debug yaml and compare each re-plan's export windows with the log's")
     parser.add_argument("--replay_until", action="store", help="With --replay_log: stop the replay at the first HH:MM after the yaml (the next day if that time has passed)")
     parser.add_argument("--replay_simulate", action="store_true", help="With --replay_log: simulate the battery under the replayed plan from actual PV and load, instead of taking SoC from the log")
+    parser.add_argument(
+        "--replay_pv_outcome",
+        action="store",
+        choices=list(PV_OUTCOMES) + ["all"],
+        help="With --replay_log (implies --replay_simulate): feed the simulated battery the yaml's PV10/PV50/PV90 forecast instead of the logged PV, while re-plans keep the live forecasts; 'all' runs each outcome in turn and prints a cost table",
+    )
     parser.add_argument("--override", action="append", help="With --debug_file: override a setting after restoring the yaml, as name=value (repeatable), for what-if replays")
     parser.add_argument("--replay_chart", action="store", help="With --replay_log: also write a PNG chart of SoC and the live vs replayed export plan to this file")
     parser.add_argument("--replay_json", action="store", help="With --replay_log: also write the comparison as JSON to this file - a summary, then one record per run with the plans and prediction metrics that differ and the first differing plan line")
@@ -1373,31 +1479,14 @@ def main():
         sys.exit(0)
 
     overrides = dict(parse_override(text) for text in (args.override or []))
-    if args.debug_file and args.replay_log:
-        replay_lines = []
-        if args.replay_json:
-            capture_log(my_predbat, replay_lines)
-        rows = replay_forward(my_predbat, args.debug_file, args.replay_log, until=args.replay_until, simulate=args.replay_simulate, overrides=overrides)
-        if args.replay_json:
-            with open(args.replay_log, errors="replace") as handle:
-                live_lines = handle.readlines()
-            meta = {"debug_file": args.debug_file, "log_file": args.replay_log, "mode": "simulated" if args.replay_simulate else "exact", "until": args.replay_until, "overrides": overrides or {}}
-            write_replay_json(args.replay_json, rows, live_lines, replay_lines, meta)
-            print("Wrote replay JSON to {}".format(args.replay_json))
-        if args.replay_chart:
-            chart_replay(rows, args.replay_chart, title="Replay of {} from {}".format(os.path.basename(args.replay_log), os.path.basename(args.debug_file)))
-            print("Wrote replay chart to {}".format(args.replay_chart))
-        for after in (False, True):
-            if after and not any(row.get("after_version_change") for row in rows):
-                break
-            label = " after the version change" if after else ""
-            replanned, identical, same_start = summarise(rows, after_version_change=after)
-            print("Replay: adopted plans{} - of {} re-plans, {} identical to the log and {} with the same first export window start".format(label, replanned, identical, same_start))
-            replanned, identical, same_start = summarise(rows, logged="logged_candidate", replayed="replayed_candidate", after_version_change=after)
-            print("Replay: candidate plans{} - of {} re-plans, {} identical to the log and {} with the same first export window start".format(label, replanned, identical, same_start))
-        rms = soc_rms_error(rows)
-        if rms is not None:
-            print("Replay: simulated SoC differs from the logged SoC by {:.2f}% RMS over {} runs".format(rms, len(rows)))
+    if args.replay_pv_outcome or (args.debug_file and args.replay_log):
+        try:
+            results = run_log_replays(my_predbat, args, overrides)
+        except ValueError as error:
+            print("ERROR: {}".format(error))
+            sys.exit(2)
+        if args.replay_pv_outcome:
+            print("\n".join(format_outcome_table(results)))
         sys.exit(0)
 
     if args.debug_file:
@@ -1429,17 +1518,31 @@ def main():
     total_time = 0
     skipped_count = 0
     timings = {}
+    # A serial run's per-test lines start as --jobs's do: the time so far, an estimate of the time left from the timings
+    # table, and [N/M], here the test's place in the run rather than its worker. A worker prints them bare, as the --jobs
+    # parent reads them from the start of the line and adds its own
+    run_names = [entry[0] for entry in tests_to_run if not (args.quick and entry[3])] if not args.worker else []
+    progress = None if args.worker else Progress(run_names, load_timings(TIMINGS_FILE))
+    run_index = 0
+
+    def say(line):
+        """Print one of the runner's per-test lines, with the progress column in front in a serial run."""
+        print(progress_line(progress.column(), run_index, len(run_names), line) if progress else line)
+
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
             skipped_count += 1
             continue
+        run_index += 1
+        if progress:
+            progress.started(name)
 
         # Show descriptive message for keyword/specific tests, simple for full suite.
         # The wall-clock stamps bracket each test so a run that stalls can be read straight
         # from the log: the elapsed figure below only appears once a test returns, so a test
         # still running (or one that hung) is identified by its unmatched start stamp.
-        print(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
+        say(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
 
         # Each test gets a PredBat of its own, so state an earlier test left behind cannot
         # reach it. Sharing one instance across the whole run made a test that mutated it
@@ -1452,23 +1555,25 @@ def main():
         test_failed = func(my_predbat)
         elapsed = time.time() - start_time
         for attempt in network_guard.take_attempts():
-            print(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
+            say(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
             test_failed = True
         total_time += elapsed
         timings[name] = elapsed
+        if progress:
+            progress.finished(name, elapsed)
         end_stamp = time.strftime("%H:%M:%S")
 
         if test_failed:
             if args.keyword or args.test:
-                print(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             failed = True
         else:
             if args.keyword or args.test:
-                print(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
         if args.worker:
             # Asks --jobs for the next test. A failure also ends the loop below, as it ends a serial run
             print(f"**** Worker finished: {name} {'failed' if test_failed else 'passed'} ****", flush=True)
