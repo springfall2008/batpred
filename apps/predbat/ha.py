@@ -787,7 +787,9 @@ class HAInterface(ComponentBase):
         result = response["result"]
         if not isinstance(result, dict) or "recording_disabled_by" not in result:
             return None, "unexpected answer {}".format(result)
-        return result["recording_disabled_by"] is None, None
+        # Documented as null or a reason string ("user"); any empty answer is read as recorded too, so a
+        # differently shaped "nothing disables it" can't turn into a warning for every entity
+        return not result["recording_disabled_by"], None
 
     def dispatch_service_callback(self, service_data):
         """

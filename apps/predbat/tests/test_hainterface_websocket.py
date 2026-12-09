@@ -1626,6 +1626,7 @@ def test_hainterface_recorder_records_entity(my_predbat=None):
     cases = [
         ("recorded", {"success": True, "result": {"recording_disabled_by": None}}, (True, None)),
         ("excluded", {"success": True, "result": {"recording_disabled_by": "user"}}, (False, None)),
+        ("empty reason", {"success": True, "result": {"recording_disabled_by": ""}}, (True, None)),
         ("old HA", {"success": False, "error": {"code": "unknown_command", "message": "Unknown command."}}, (None, "unsupported")),
         ("not admin", {"success": False, "error": {"code": "unauthorized", "message": "Unauthorized"}}, (None, "unauthorized")),
         ("other error", {"success": False, "error": {"code": "invalid_format", "message": "bad entity"}}, (None, "bad entity")),
