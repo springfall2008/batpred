@@ -5,7 +5,7 @@ inverter are explained in [What does Predbat do?](what-does-predbat-do.md#termin
 
 ## Home Assistant
 
-- **Home Assistant** - The home automation software Predbat runs inside. It collects readings from your devices and
+- **Home Assistant** - The home automation software Predbat usually runs in. It collects readings from your devices and
   lets programs such as Predbat control them.
 - **App** - A program that Home Assistant installs and runs alongside itself, from **Settings** → **Apps**.
   Predbat, GivTCP and the file editors are apps. They used to be called add-ons.
@@ -22,7 +22,8 @@ inverter are explained in [What does Predbat do?](what-does-predbat-do.md#termin
 
 - **`apps.yaml`** - Predbat's main configuration file: which inverter you have, which entities to read and your
   tariffs. See [apps.yaml settings](apps-yaml.md).
-- **Template** - A ready-made `apps.yaml` for one type of inverter, which you copy and adjust.
+- **Template** - A ready-made `apps.yaml` for one type of inverter, which you copy and adjust. It starts with a
+  `template: True` line, which you delete once your settings are right; Predbat makes no plan until you do.
   See [Inverter setup](inverter-setup.md).
 - **`secrets.yaml`** - A separate file for passwords and API keys, so they need not be written in `apps.yaml`.
   See [Using secrets.yaml](apps-yaml.md#using-secretsyaml).
@@ -37,9 +38,10 @@ inverter are explained in [What does Predbat do?](what-does-predbat-do.md#termin
 - **Plan** - Predbat's schedule of when to charge, hold or export over the coming hours, recalculated every few
   minutes. See [Web interface](web-interface.md) and the [Predbat Plan card](predbat-plan-card.md).
 - **Mode** - How much Predbat controls, chosen with **select.predbat_mode**. **Monitor** only predicts from your
-  inverter's current settings; the other modes let Predbat plan and set charging and exporting.
-  See [Predbat mode](customisation.md#predbat-mode).
-- **Read-only** - **switch.predbat_set_read_only**: Predbat keeps planning but changes nothing on your inverter.
+  inverter's current settings; each other mode lets Predbat control more. See [Predbat mode](customisation.md#predbat-mode)
+  for what each one does.
+- **Read-only** - **switch.predbat_set_read_only**: Predbat keeps planning but stops controlling your inverter.
+  Turning it on (or off) first resets the inverter to its default settings, so settings you made by hand are overwritten.
 - **Expert mode** - **switch.predbat_expert_mode**: shows Predbat's advanced settings. Off by default for new installs.
   See [Expert mode](customisation.md#expert-mode).
 
