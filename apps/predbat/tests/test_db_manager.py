@@ -1106,6 +1106,7 @@ def _test_db_engine_maintenance(my_predbat=None):
         engine._maintenance_db()
         assert os.path.getsize(db_path) == size_before, "Vacuum should be skipped below the reclaim threshold"
         assert any("skipping vacuum" in m for m in mock_base.log_messages), "Skipped vacuum should be logged"
+        assert not any("is vacuuming" in m for m in mock_base.log_messages), "No stall warning when the vacuum is skipped"
         print("✓ Vacuum skipped when there is little to reclaim")
 
         # Above the threshold it runs and the file shrinks
@@ -1119,6 +1120,7 @@ def _test_db_engine_maintenance(my_predbat=None):
         assert size_after < size_before, f"VACUUM should shrink the file, {size_before} -> {size_after}"
         assert _count_states(db_path) == 200, f"Surviving rows should be intact, got {_count_states(db_path)}"
         assert any("vacuumed" in m for m in mock_base.log_messages), "Maintenance should log a summary"
+        assert any(m.startswith("Warn: db_engine: Nightly maintenance is vacuuming") for m in mock_base.log_messages), "A vacuum should warn before it starts that history reads will stall"
         print(f"✓ Maintenance vacuumed {size_before} -> {size_after} bytes with 200 rows intact")
         engine._close()
     finally:

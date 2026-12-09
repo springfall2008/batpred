@@ -284,6 +284,10 @@ class DatabaseEngine:
             )
             return
 
+        # VACUUM runs on the database thread, so every history read queued behind it waits until it finishes
+        # and may time out. Say so first, so the timeouts that follow aren't read as a database failure
+        self.log("Warn: db_engine: Nightly maintenance is vacuuming the database to reclaim {} MB ({} MB file), history reads will wait until it finishes and may time out".format(round(free_bytes / (1024 * 1024), 1), round(size_before / (1024 * 1024), 1)))
+
         # VACUUM cannot run inside a transaction
         self.db.commit()
         isolation_level = self.db.isolation_level
