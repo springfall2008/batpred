@@ -835,6 +835,65 @@ def test_download_open_meteo_data_models_averaged(my_predbat):
     return failed
 
 
+def test_download_open_meteo_data_models_string_form(my_predbat):
+    """
+    models given as a comma-separated string (with the spacing people write in YAML) is trimmed before it goes in the URL;
+    a blank string sends no models parameter, and a list item containing a comma is split the same way.
+    """
+    print("  - test_download_open_meteo_data_models_string_form")
+    failed = False
+    times = ["2025-06-15T12:00", "2025-06-15T13:00"]
+    forecast_response = {
+        "hourly": {
+            "time": times,
+            "global_tilted_irradiance_ecmwf_ifs025": [400.0, 400.0],
+            "global_tilted_irradiance_icon_seamless": [600.0, 600.0],
+            "temperature_2m_ecmwf_ifs025": [20.0, 20.0],
+            "temperature_2m_icon_seamless": [30.0, 30.0],
+            "wind_speed_10m_ecmwf_ifs025": [1.0, 1.0],
+            "wind_speed_10m_icon_seamless": [3.0, 3.0],
+        }
+    }
+    cases = [
+        ("ecmwf_ifs025, icon_seamless", "models=ecmwf_ifs025,icon_seamless"),
+        (" ecmwf_ifs025 ,icon_seamless ,", "models=ecmwf_ifs025,icon_seamless"),
+        (["ecmwf_ifs025, icon_seamless"], "models=ecmwf_ifs025,icon_seamless"),
+        ("   ", None),
+    ]
+
+    def create_mock_session(*args, **kwargs):
+        return test_api.mock_aiohttp_session()
+
+    for models, expected in cases:
+        test_api = create_test_solar_api()
+        try:
+            test_api.solar.open_meteo_forecast = [{"latitude": 51.5, "longitude": -0.1, "declination": 35, "azimuth": 180, "kwp": 4.0, "efficiency": 1.0, "models": models}]
+            test_api.solar.open_meteo_forecast_max_age = 1.0
+            test_api.set_mock_response("api.open-meteo.com", forecast_response)
+            test_api.set_mock_response("ensemble-api.open-meteo.com", _make_ensemble_response(times=times, members={"global_tilted_irradiance_member01": [500.0, 500.0]}))
+            with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+                run_async(test_api.solar.download_open_meteo_data())
+            forecast_calls = [r for r in test_api.request_log if "api.open-meteo.com/v1/forecast" in r["url"]]
+            if not forecast_calls:
+                print("ERROR: no forecast request made for models={!r}".format(models))
+                failed = True
+                continue
+            url = forecast_calls[0]["url"]
+            if " " in url or "%20" in url:
+                print("ERROR: forecast URL contains a space for models={!r}: {}".format(models, url))
+                failed = True
+            if expected and expected not in url:
+                print("ERROR: expected {} in the forecast URL for models={!r}, got {}".format(expected, models, url))
+                failed = True
+            if expected is None and "models=" in url:
+                print("ERROR: blank models={!r} should send no models parameter, got {}".format(models, url))
+                failed = True
+        finally:
+            test_api.cleanup()
+
+    return failed
+
+
 # ============================================================================
 # Test runner
 # ============================================================================
@@ -861,5 +920,6 @@ def run_open_meteo_tests(my_predbat):
     failed |= test_download_open_meteo_data_azimuth_zero_south(my_predbat)
     failed |= test_merge_open_meteo_models(my_predbat)
     failed |= test_download_open_meteo_data_models_averaged(my_predbat)
+    failed |= test_download_open_meteo_data_models_string_form(my_predbat)
 
     return failed
