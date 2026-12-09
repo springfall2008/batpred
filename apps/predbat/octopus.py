@@ -397,6 +397,13 @@ EDGE_BLOCK_REFRESH_AFTER_SECONDS = 30 * 60
 # component looked healthy while every authenticated call (dispatches, saving sessions) failed.
 OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS = 60 * 60
 
+# GraphQL error codes that, on the obtainKrakenToken APIKey mutation below, mean the key itself was refused, so minting
+# stops until the key changes. KT-CT-1138 is the rejected-credential response this mutation gives (see the fixtures in
+# tests/test_kraken_auth_mixin.py and tests/test_kraken_key.py). Deliberately not here: KT-CT-1139 and the other JWT
+# errors (a bad or expired token on authenticated queries, which a re-mint fixes), KT-CT-1199 (rate limit, backed off)
+# and any unrecognised error, which may be transient and must not permanently disable a valid key.
+TOKEN_MINT_KEY_REJECTED_CODES = ("KT-CT-1138",)
+
 
 api_token_query = """mutation {{
 	obtainKrakenToken(input: {{ APIKey: "{api_key}" }}) {{
@@ -3014,7 +3021,7 @@ class OctopusAPI(ComponentBase):
                         for error in token_response_body["errors"]:
                             extensions = error.get("extensions") if isinstance(error, dict) else None
                             code = extensions.get("errorCode") if isinstance(extensions, dict) else None
-                            if code in ("KT-CT-1134", "KT-CT-1139"):
+                            if code in TOKEN_MINT_KEY_REJECTED_CODES:
                                 self.rejected_token_mint_key = self.api_key
                                 self.graphql_token = None
                                 error_code = code

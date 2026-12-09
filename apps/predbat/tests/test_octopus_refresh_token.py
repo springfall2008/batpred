@@ -26,6 +26,7 @@ async def test_octopus_refresh_token(my_predbat):
     - Test 3: Token reuse when existing token still valid
     - Test 4: Token refresh saves to cache
     - Test 5: Token refresh handles API failure gracefully
+    - Test 5b: A rejected API key (KT-CT-1138) latches the mint; KT-CT-1139, unknown errors and KT-CT-1199 do not
     - Test 6: Token refresh handles timeout gracefully
     - Test 7: Token expiry decoding from JWT
     - Test 8: Invalid token formats handled gracefully
@@ -203,21 +204,92 @@ async def test_octopus_refresh_token(my_predbat):
     else:
         print("PASS: API failure handled gracefully, returns None")
 
-    # Concurrent callers must stop after the first definitive API-key rejection.
-    api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account", automatic=False)
-    mock_session.reset_mock()
-    api.api.async_create_client_session = AsyncMock(return_value=mock_session)
-    api.async_read_response_retry = AsyncMock(return_value={"errors": [{"extensions": {"errorCode": "KT-CT-1134"}}]})
-    assert await asyncio.gather(*(api.async_refresh_token() for _ in range(3))) == [None, None, None]
-    assert mock_session.post.call_count == 1
-    assert await api.async_refresh_token() is None
-    assert mock_session.post.call_count == 1
+    # Test 5b: A rejected API key (KT-CT-1138) stops minting until the key changes; other mint errors do not
+    print("\n*** Test 5b: API key rejection latches the mint, transient errors do not ***")
 
-    api.api_key = "replacement-test-key"
-    api.async_read_response_retry.return_value = {"data": {"obtainKrakenToken": {"token": new_token}}}
+    def create_graphql_session(bodies):
+        """Build a mock session whose posts return HTTP 200 JSON bodies in turn, read by the production response reader"""
+        session = MagicMock()
+        responses = []
+        for body in bodies:
+            response = MagicMock()
+            response.status = 200
+            response.headers = {"Content-Type": "application/json"}
+            response.request_info.headers = {"Ha-Integration-Context": "refresh-token"}
+            response.text = AsyncMock(return_value=json.dumps(body))
+            response.__aenter__ = AsyncMock(return_value=response)
+            response.__aexit__ = AsyncMock(return_value=None)
+            responses.append(response)
+        session.post = MagicMock(side_effect=responses)
+        return session
+
+    def graphql_error(message, code):
+        """A GraphQL error body as Kraken returns it, with no token in data"""
+        return {"data": {"obtainKrakenToken": None}, "errors": [{"message": message, "path": ["obtainKrakenToken"], "extensions": {"errorCode": code}}]}
+
+    token_body = {"data": {"obtainKrakenToken": {"token": new_token}}}
+
+    # KT-CT-1138: three concurrent callers and a later one post once between them
+    api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account-5b", automatic=False)
+    api.graphql_token = None
     api.save_octopus_cache = AsyncMock()
-    assert await api.async_refresh_token() == new_token
-    assert mock_session.post.call_count == 2
+    session = create_graphql_session([graphql_error("Invalid data.", "KT-CT-1138"), token_body])
+    api.api.async_create_client_session = AsyncMock(return_value=session)
+    results = await asyncio.gather(*(api.async_refresh_token() for _ in range(3)))
+    later = await api.async_refresh_token()
+    if results != [None, None, None] or later is not None:
+        print(f"ERROR: Expected every caller to get None after KT-CT-1138, got {results} then {later}")
+        failed = True
+    elif session.post.call_count != 1:
+        print(f"ERROR: Expected one mint post for a rejected key, got {session.post.call_count}")
+        failed = True
+    elif api.rejected_token_mint_key != "rejected-test-key" or api.token_mint_backoff.active():
+        print("ERROR: KT-CT-1138 should latch the key without starting the rate-limit/edge backoff")
+        failed = True
+    else:
+        # A replacement key is allowed to mint straight away
+        api.api_key = "replacement-test-key"
+        result = await api.async_refresh_token()
+        if result != new_token or session.post.call_count != 2:
+            print(f"ERROR: Expected the replacement key to mint, got {result} after {session.post.call_count} posts")
+            failed = True
+        else:
+            print("PASS: KT-CT-1138 latches the rejected key across concurrent and later callers; a new key mints")
+
+    # KT-CT-1139 (bad/expired JWT), an unknown GraphQL error, and an error with no code: each posts again next time
+    for label, body in (
+        ("KT-CT-1139", graphql_error("Invalid token", "KT-CT-1139")),
+        ("unknown code", graphql_error("Something went wrong.", "KT-CT-9999")),
+        ("no code", {"errors": [{"message": "Internal server error"}]}),
+    ):
+        api = OctopusAPI(my_predbat, key="valid-test-key", account_id="test-account-5b", automatic=False)
+        api.graphql_token = None
+        api.save_octopus_cache = AsyncMock()
+        session = create_graphql_session([body, body, token_body])
+        api.api.async_create_client_session = AsyncMock(return_value=session)
+        first = await api.async_refresh_token()
+        second = await api.async_refresh_token()
+        third = await api.async_refresh_token()
+        if first is not None or second is not None or third != new_token:
+            print(f"ERROR: {label}: expected None, None, token; got {first}, {second}, {third}")
+            failed = True
+        elif session.post.call_count != 3 or api.rejected_token_mint_key is not None:
+            print(f"ERROR: {label}: must not latch the key, posts={session.post.call_count} latched={api.rejected_token_mint_key}")
+            failed = True
+        else:
+            print(f"PASS: {label} on the mint does not latch the key")
+
+    # KT-CT-1199 is still a rate limit that backs off rather than latching
+    api = OctopusAPI(my_predbat, key="valid-test-key", account_id="test-account-5b", automatic=False)
+    api.graphql_token = None
+    session = create_graphql_session([graphql_error("Too many requests.", "KT-CT-1199")])
+    api.api.async_create_client_session = AsyncMock(return_value=session)
+    result = await api.async_refresh_token()
+    if result is not None or api.rejected_token_mint_key is not None or not api.token_mint_backoff.active() or api.token_mint_backoff.reason != "rate limited":
+        print(f"ERROR: KT-CT-1199 should back off without latching, latched={api.rejected_token_mint_key} reason={api.token_mint_backoff.reason}")
+        failed = True
+    else:
+        print("PASS: KT-CT-1199 on the mint backs off without latching the key")
 
     # Test 6: Token refresh handles timeout gracefully
     print("\n*** Test 6: Token refresh handles timeout gracefully ***")
