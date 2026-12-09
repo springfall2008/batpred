@@ -11,8 +11,9 @@ inverter are explained in [What does Predbat do?](what-does-predbat-do.md#termin
   Predbat, GivTCP and the file editors are apps. They used to be called add-ons.
 - **Integration** - Home Assistant's connection to a device or online service, such as the Octopus Energy or Solcast
   integration. An integration creates entities.
-- **Entity** - One reading or control in Home Assistant, named by its type and a name, such as `sensor.predbat_status`,
-  `switch.predbat_expert_mode` or `select.predbat_mode`. Predbat reads your inverter's entities and creates its own.
+- **Entity** - One reading or control in Home Assistant, named by its type and a name, such as
+  `switch.predbat_expert_mode` or `select.predbat_mode`. Predbat reads your inverter's entities and creates its own;
+  most of its readings are named `predbat.` and a name, such as `predbat.status`.
 - **Marketplace / HACS** - Where community integrations and cards come from: the Marketplace on Home Assistant 2026.11
   and newer, HACS on older versions. See [HACS and the Marketplace](install.md#hacs-and-the-marketplace).
 - **YAML** - The text format of Home Assistant's and Predbat's configuration files. Indentation (the spaces at the
