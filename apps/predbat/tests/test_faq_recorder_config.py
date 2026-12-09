@@ -44,6 +44,10 @@ HISTORY_CALL_RE = re.compile(r"get_history_(?:wrapper|with_now_attrs)\(\s*(?:ent
 # Predbat's own entities, written as self.prefix + ".name" / "sensor." + self.prefix + "_name"
 OWN_DOMAIN_RE = re.compile(r'self\.prefix\s*\+\s*"\.([a-z0-9_]+)"')
 OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+)"')
+# PredHeat's entities, which the web PredHeat charts read as get_predheat_history(prefix + "name"), with
+# prefix being PredHeat's own ("predheat.") - those reads are noted by the recorder check too (#6288)
+PREDHEAT_PREFIX = "predheat"
+PREDHEAT_HISTORY_RE = re.compile(r'get_predheat_history\(\s*prefix\s*\+\s*"([a-z0-9_]+)"')
 
 
 def _load_recorder_example():
@@ -58,13 +62,15 @@ def _load_recorder_example():
 
 
 def _entities_read_from_history():
-    """Return the set of Predbat owned entities whose history the Predbat source reads."""
+    """Return the set of Predbat and PredHeat owned entities whose history the Predbat source reads."""
     entities = set(INDIRECT_HISTORY_ENTITIES)
     for name in sorted(os.listdir(SOURCE_DIR)):
         if not name.endswith(".py"):
             continue
         with open(os.path.join(SOURCE_DIR, name), "r") as handle:
             source = handle.read()
+        for match in PREDHEAT_HISTORY_RE.findall(source):
+            entities.add("{}.{}".format(PREDHEAT_PREFIX, match))
         for argument in HISTORY_CALL_RE.findall(source):
             for match in OWN_DOMAIN_RE.findall(argument):
                 entities.add("{}.{}".format(PREFIX, match))

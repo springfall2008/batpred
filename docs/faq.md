@@ -320,9 +320,15 @@ recorder:
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
       - predheat.external_temp
-      - predheat.heating_energy
+      - predheat.heat_energy
+      - predheat.heat_energy_h1
+      - predheat.heat_energy_h8
       - predheat.internal_temp
+      - predheat.internal_temp_h1
+      - predheat.internal_temp_h2
+      - predheat.internal_temp_h8
       - predheat.target_temp
+      - predheat.volume_temp
 
 ```
 
