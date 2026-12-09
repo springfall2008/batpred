@@ -294,11 +294,15 @@ recorder:
     entities: #The history of these entities is used by Predbat
       - predbat.car_charging_power
       - predbat.carbon_today
+      - predbat.carbon_total
+      - predbat.control_conflicts
       - predbat.cost_today
       - predbat.cost_today_import
       - predbat.cost_today_car
+      - predbat.cost_total_car
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
+      - predbat.inverter_register_writes
       - predbat.load_ml_stats
       - predbat.load_power
       - predbat.load_energy_actual
@@ -319,6 +323,8 @@ recorder:
       - predbat.status
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
+      - predbat.savings_total_soc
+      - predbat.savings_total_actual
       - predheat.external_temp
       - predheat.heat_energy
       - predheat.heat_energy_h1
