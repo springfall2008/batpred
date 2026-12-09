@@ -500,7 +500,7 @@ serial is taken over; it warns about any other inverter you configured by hand a
 ## What is, and is not, redacted
 
 Only **credentials and email addresses** are kept out of the catalogue. Everything else a component
-reports is published exactly as reported:
+reports is published exactly as reported (maintainer decision, 2 Nov 2026):
 
 - **Never included:** a password, an API key, a token or any other field whose name reads as a
   credential (`api_key`, `password`, `token`, ...). Validation refuses such a field outright,
