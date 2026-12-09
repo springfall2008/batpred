@@ -5782,8 +5782,17 @@ class Plan:
         return found
 
     def central_gate_metric(self, charge_limit, export_window, export_limits):
-        """The plan's export_gate_metric: its central-forecast metric without metric_keep, from one nominal simulation."""
-        cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, _, final_iboost, final_carbon_g = self.run_prediction(charge_limit, self.charge_window_best, export_window, export_limits, False, end_record=self.end_record)
+        """The plan's export_gate_metric: its central-forecast metric without metric_keep, from one nominal simulation.
+
+        The gate reads only the run's totals, so no SoC series is built. run_prediction overwrites predict_soc (left
+        empty without a series), car_charging_soc_next and the iBoost state, so they are put back as they were, as
+        run_prediction_metric does for its other scenarios.
+        """
+        saved_state = (self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full)
+        cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, _, final_iboost, final_carbon_g = self.run_prediction(
+            charge_limit, self.charge_window_best, export_window, export_limits, False, end_record=self.end_record, series=False
+        )
+        self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full = saved_state
         return self.export_gate_metric(self.end_record, cost, soc, final_iboost, battery_cycle, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh)
 
     def optimise_export_with_charge(self, record_charge_windows, record_export_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, debug_mode=False):
@@ -5817,7 +5826,6 @@ class Plan:
 
         held = None  # The plan as it stands, scored on the first export the move applies to
         held_gate = None  # Its central-forecast gate metric, until a move changes it
-        rescore = False  # Set once a trial has been scored outside a batch, which leaves predict_soc describing it
 
         for export_n in range(min(record_export_windows, len(self.export_window_best))):
             if export_mode_of(self.export_limits_best[export_n]) != EXPORT_MODE_TARGET or not self.allow_this_export_window(export_n):
@@ -5897,7 +5905,6 @@ class Plan:
                 try_export_limits = list(self.export_limits_best)
                 try_export_limits[export_n] = n_export
                 try_gate = self.central_gate_metric(try_charge_limit, try_export_window, try_export_limits) + self.export_gate_share(n_export, n_start, window["end"])
-                rescore = True
                 if try_gate < held_gate + held_gate_share - min_improvement:
                     chosen = (score, try_limit, n_export, n_start)
                     break
@@ -5929,14 +5936,12 @@ class Plan:
             # The next export is judged against the plan with this move in it
             held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
             held_gate = None
-            rescore = False
             self.plan_write_debug(debug_mode, "plan_joint_{}_{}.html".format(charge_n, export_n), self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
 
         if held is None:
             return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
-        if rescore:
-            # Score the plan as it now stands, which also leaves predict_soc and the other nominal-run results describing it
-            held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+        # held scores the plan as it now stands, and its run left predict_soc and the other nominal-run results
+        # describing it: the trials run as batches, which do not touch them, and central_gate_metric puts them back
         best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = held
         return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
 

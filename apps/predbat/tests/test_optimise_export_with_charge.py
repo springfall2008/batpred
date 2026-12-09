@@ -105,6 +105,60 @@ def run_joint(my_predbat, held_score):
     return my_predbat.optimise_export_with_charge(1, 1, held_metric, 0, 0, 0, 0, 0)
 
 
+def check_all_windows_runs_joint_move(my_predbat):
+    """Run optimise_all_windows from the valley and return True when the joint move did not reach the plan."""
+    setup_valley(my_predbat)
+    held_charge = list(my_predbat.charge_limit_best)
+    held_window = dict(my_predbat.export_window_best[0])
+    held_export = my_predbat.export_limits_best[0]
+    held_start = held_window["start"]
+
+    def plan_metrics():
+        """The plan's metric, cost, keep, cycle, carbon and import, as the passes return them."""
+        metric = my_predbat.run_prediction_metric(my_predbat.charge_limit_best, my_predbat.charge_window_best, my_predbat.export_window_best, my_predbat.export_limits_best, end_record=my_predbat.end_record)
+        return metric[0], metric[2], metric[3], metric[4], metric[5], metric[6], metric[1]
+
+    def levels_to_valley(best_metric, metric_keep, debug_mode=False):
+        """Hand back the held valley in place of the levels pass."""
+        my_predbat.charge_limit_best = list(held_charge)
+        my_predbat.export_window_best = [dict(held_window)]
+        my_predbat.export_limits_best = [held_export]
+        metric, cost, keep, cycle, carbon, imported, battery_value = plan_metrics()
+        return 5.0, 15.0, 5.0, 15.0, metric, cost, keep, 0, cycle, carbon, imported, battery_value
+
+    def detailed_keeps_valley(*args, **kwargs):
+        """Leave the plan as the levels stub set it."""
+        metric, cost, keep, cycle, carbon, imported, battery_value = plan_metrics()
+        return metric, cost, keep, 0, cycle, carbon, imported, battery_value
+
+    failed = False
+    # The control run stubs out the joint pass: the other passes must not reach the move by themselves, or this
+    # check would not show the joint pass is wired in
+    for joint, expect_move in ((None, True), (lambda record_charge, record_export, *metrics, debug_mode=False: metrics, False)):
+        setup_valley(my_predbat)
+        my_predbat.optimise_levels_pass = levels_to_valley
+        my_predbat.optimise_detailed_pass = detailed_keeps_valley
+        if joint:
+            my_predbat.optimise_export_with_charge = joint
+        try:
+            my_predbat.optimise_all_windows(0, 0)
+        finally:
+            del my_predbat.optimise_levels_pass
+            del my_predbat.optimise_detailed_pass
+            if joint:
+                del my_predbat.optimise_export_with_charge
+        starts = [window["start"] for window in my_predbat.export_window_best]
+        moved = my_predbat.charge_limit_best[0] > HELD_CHARGE and bool(starts) and min(starts) < held_start
+        if moved != expect_move:
+            print(
+                "ERROR: optimise_all_windows {} from the valley, got charge {} and export starts {} (held {})".format(
+                    "should take the joint move" if expect_move else "should not move without the joint pass", my_predbat.charge_limit_best, starts, held_start
+                )
+            )
+            failed = True
+    return failed
+
+
 def run_optimise_export_with_charge_tests(my_predbat):
     """Run the joint charge/export move tests and return True on failure."""
     print("**** Running optimise export with charge tests ****")
@@ -322,6 +376,10 @@ def run_optimise_export_with_charge_tests(my_predbat):
     if abs(gate_with_keep - gate_without_keep) > 1e-6:
         print("ERROR: the central gate should not include the keep penalty, got {} with keep and {} without".format(gate_with_keep, gate_without_keep))
         failed = True
+
+    # Through optimise_all_windows: with the levels and detailed passes stubbed to hand back the valley, the plan
+    # leaves the pipeline with the charge raised and the export earlier, which no other pass reaches from there
+    failed |= check_all_windows_runs_joint_move(my_predbat)
 
     # charge_window_before: the latest window ending by the start, within the record, else -1
     my_predbat.charge_window_best = [{"start": 0, "end": 60}, {"start": 60, "end": 120}, {"start": 200, "end": 300}, {"start": 400, "end": 500}]
