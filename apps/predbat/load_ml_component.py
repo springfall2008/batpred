@@ -107,6 +107,8 @@ class LoadMLComponent(ComponentBase):
         self.data_ready = False
         self.data_lock = asyncio.Lock()
         self.last_data_fetch = None
+        # Days the first fetch after loading the saved history needs, None for a full fetch
+        self.startup_fetch_days = None
         self.load_ml_calculating = False
         # Cumulative load since local midnight, captured at fetch time along with the timestamp
         # it refers to so a stale snapshot can be detected if publishing is delayed across midnight
@@ -333,6 +335,10 @@ class LoadMLComponent(ComponentBase):
         try:
             # Determine how many days of history to fetch, up to N days back
             days_to_fetch = max(self.ml_max_days_history, self.ml_min_days)
+            if self.startup_fetch_days:
+                # The saved history already covers the older days, so only fetch what it is missing
+                days_to_fetch = min(days_to_fetch, self.startup_fetch_days)
+                self.startup_fetch_days = None
 
             # Fetch load sensor history
             self.log("ML Component: Fetching {} days of load history from {}".format(days_to_fetch, self.ml_load_sensor))
@@ -451,11 +457,12 @@ class LoadMLComponent(ComponentBase):
 
             pv_forecast_minute, pv_forecast_minute10, _ = self.base.fetch_pv_forecast()
             # Add future PV forecast as per-5-min energy with negative keys (negative = future)
-            # key -5 = first future step, -10 = second, etc.
+            # key -5 = first future step (minutes_now .. minutes_now+4), -10 = second, etc.
+            # pv_forecast_minute holds kWh per minute, so each step sums the PREDICT_STEP minutes it covers
             if pv_forecast_minute:
-                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP
+                max_minute = max(pv_forecast_minute.keys()) + PREDICT_STEP + 1
                 for minute in range(self.minutes_now + PREDICT_STEP, max_minute, PREDICT_STEP):
-                    step_energy = pv_forecast_minute.get(minute, 0.0)
+                    step_energy = sum(pv_forecast_minute.get(step_minute, 0.0) for step_minute in range(minute - PREDICT_STEP, minute))
                     pv_data[-(minute - self.minutes_now)] = dp4(step_energy)
 
             # Temperature predictions
@@ -776,6 +783,9 @@ class LoadMLComponent(ComponentBase):
             async with self.data_lock:
                 await self.load_database_history()
             should_fetch = True
+            # A saved history that already spans the whole window needs only the days since it was saved, plus one of overlap
+            if self.data_ready and self.last_data_fetch and self.load_data_age_days >= max(self.ml_max_days_history, self.ml_min_days):
+                self.startup_fetch_days = max(0, (self.now_utc - self.last_data_fetch).days) + 2
 
         if should_fetch:
             # Shift existing data to keep it anchored to 'minutes ago from now' before fetching new data, so that we can merge them and preserve historical depth even if the fetch returns limited history
