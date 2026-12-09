@@ -2,8 +2,8 @@
 # This is an example configuration, please modify it
 #
 # Victron MultiPlus-II / Quattro with a Cerbo GX (Venus OS), ESS assistant,
-# controlled through the "target SoC" route described in the Victron section
-# of docs/inverter-setup.md. Read that section first: this template does NOT
+# controlled through the "target SoC" route described in the Victron page,
+# docs/inverter-victron.md. Read that page first: this template does NOT
 # work on its own, it needs two helpers and two Home Assistant automations
 # that translate what Predbat writes into Cerbo settings.
 #
