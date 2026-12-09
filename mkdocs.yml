@@ -13,7 +13,11 @@ nav:
     - 'Video guides': video-guides.md
   - 'Setting up':
     - 'Inverter setup': inverter-setup.md
-    - 'apps.yaml settings': apps-yaml.md
+    - 'apps.yaml':
+      - 'apps.yaml settings': apps-yaml.md
+      - 'apps.yaml: inverter settings': apps-yaml-inverter.md
+      - 'apps.yaml: forecasts and rates': apps-yaml-forecasts.md
+      - 'apps.yaml: advanced settings': apps-yaml-advanced.md
     - 'Energy rates': energy-rates.md
     - 'Configuration guide': configuration-guide.md
     - 'Car charging':
