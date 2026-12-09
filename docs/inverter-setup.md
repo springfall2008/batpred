@@ -2666,7 +2666,7 @@ max: 10
     and Max sub-interval to '0:05:00'
     - Create a helper entity of type 'Utility Meter', set the Name to 'Todays House Load', Input sensor to 'Todays House Load Integral' (that you just created) and Meter Reset Cycle to 'Daily'
 
- - On versions of the Solax integration 2026.12.1 and newer, all of the remote control entities are located in a child device called "Remote Control Auto". This makes it easier to find the appropriate entity IDs to use in the above scripts. Make sure all the entities in this child device are enabled.<BR>
+- On versions of the Solax integration 2026.12.1 and newer, all of the remote control entities are located in a child device called "Remote Control Auto". This makes it easier to find the appropriate entity IDs to use in the above scripts. Make sure all the entities in this child device are enabled.<BR>
 If this child device is not visible when using 2026.12.1 or newer, it is possible the device was disabled. Make sure that the "Remote Control Functionality (VPP)" option in the Solax integration device configuration is enabled.
 
 - If you are using the inverter in Backup mode then you will need to set **input_number.predbat_set_reserve_min** to no lower than 15% minimum SoC, other modes allow a lower minimum SoC of 10%. This is a Solax limitation.
