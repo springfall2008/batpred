@@ -1104,6 +1104,57 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         charge=10,
         curtail_on_negative_export_price="curtail_excess_and_negative_buy",
     )
+    # A hybrid whose battery takes 2 kW on its DC side but only 1 kW through the AC side: PV is cut to the 1 kW of DC
+    # headroom, not to zero, so the battery charges at 2 kW with the grid still supplying its full 1 kW at the negative
+    # rate. PV off altogether would leave the battery at 1 kW (curtail_negative_buy_charging above)
+    failed |= simple_scenario(
+        "curtail_negative_buy_hybrid_dc_headroom",
+        my_predbat,
+        0,
+        3,
+        assert_final_metric=negative_import_rate * 24,
+        assert_final_soc=48,
+        with_battery=True,
+        hybrid=True,
+        battery_rate_max_charge=1.0,
+        battery_rate_max_charge_dc=2.0,
+        charge=100,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+        assert_clipped=0,
+    )
+    # ...but an AC-coupled inverter takes both the grid and the PV through the same AC side, so any PV would displace
+    # grid import: PV stays off and the battery charges at 1 kW from the grid
+    failed |= simple_scenario(
+        "curtail_negative_buy_ac_coupled_no_headroom",
+        my_predbat,
+        0,
+        3,
+        assert_final_metric=negative_import_rate * 24,
+        assert_final_soc=24,
+        with_battery=True,
+        hybrid=False,
+        battery_rate_max_charge=1.0,
+        battery_rate_max_charge_dc=2.0,
+        charge=100,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+        assert_clipped=0,
+    )
+    # ...and a hybrid holding at its charge limit takes no PV, so PV stays off as in curtail_negative_buy_charge_limit_reached
+    failed |= simple_scenario(
+        "curtail_negative_buy_hybrid_holding",
+        my_predbat,
+        1,
+        3,
+        assert_final_metric=negative_import_rate * (10 + 24),
+        assert_final_soc=10,
+        assert_clipped=0,
+        with_battery=True,
+        hybrid=True,
+        battery_rate_max_charge=1.0,
+        battery_rate_max_charge_dc=2.0,
+        charge=10,
+        curtail_on_negative_export_price="curtail_excess_and_negative_buy",
+    )
     reset_rates(my_predbat, import_rate, export_rate)
     # Positive export price: even with the feature enabled, curtailment does NOT trigger and export proceeds as
     # normal (matches pv_only_bat_ac_clips3 above). Guards against false triggering when the price is not negative.

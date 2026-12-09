@@ -999,6 +999,7 @@ class Prediction(PredictionBatch):
 
             # Get load and pv forecast, total up for all values in the step
             pv_now = pv_forecast_minute_step_flat[minute]
+            pv_dc_headroom = False
             # Model PV as fully off during curtailed slots for inverters that can only disable generation (issue #3986)
             if export_curtailed and curtail_mode == CURTAIL_MODE_SOLAR_OFF:
                 pv_now = 0
@@ -1006,7 +1007,17 @@ class Prediction(PredictionBatch):
             # once it reaches its limit), PV off means the house and battery import more at a rate that pays.
             # Outside a charge window the PV stays on and keeps filling the battery.
             elif curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY and import_rate < 0 and charge_window_active:
-                pv_now = 0
+                # Charging a hybrid whose battery takes more on its DC side than the grid can supply through the AC side:
+                # PV can fill that DC headroom, so the battery charges at its DC limit with the grid at the AC limit. That
+                # only pays when the grid alone cannot reach the charge limit before the window ends - otherwise each kWh of
+                # PV just replaces a kWh the grid would have been paid to deliver, so the PV stays off.
+                charge_window_minutes_left = max(charge_window[charge_window_n]["end"] - minute_absolute, 0)
+                grid_fills = (charge_limit_n - soc) <= battery_rate_max_charge * battery_rate_max_scaling * battery_loss * charge_window_minutes_left
+                if inverter_hybrid and soc < charge_limit_n and battery_rate_max_charge_dc > battery_rate_max_charge and not grid_fills:
+                    pv_now = min(pv_now, (battery_rate_max_charge_dc - battery_rate_max_charge) * step)
+                    pv_dc_headroom = True
+                else:
+                    pv_now = 0
             load_yesterday = load_minutes_step_flat[minute]
 
             # Count PV kWh
@@ -1262,7 +1273,10 @@ class Prediction(PredictionBatch):
             elif charge_window_active and soc < charge_limit_n:
                 # Charge enable
                 # Only tune charge rate on final plan not every simulation
-                if inverter_hybrid and (battery_rate_max_charge_dc > battery_rate_max_charge):
+                if pv_dc_headroom:
+                    # Negative-buy curtailment kept only the PV the DC headroom takes (above): the grid supplies the AC limit and the PV adds to it
+                    battery_rate_max_charge_combined = battery_rate_max_charge + min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_now / step)
+                elif inverter_hybrid and (battery_rate_max_charge_dc > battery_rate_max_charge):
                     # For a hybrid inverter if the DC rate is higher than the max charge rate then we can use some of the extra for PV charging.
                     pv_above = max((pv_now / step) - battery_rate_max_charge, 0)
                     battery_rate_max_charge_combined = battery_rate_max_charge + min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_above)
