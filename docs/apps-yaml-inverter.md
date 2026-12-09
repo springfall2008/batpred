@@ -1158,7 +1158,7 @@ GivTCP does not recognise this and so still provides the select.givtcp_xxxx_batt
 Predbat can report an error trying to set them, or they revert back to 00:00:00 after being changed by Predbat and there will also be errors setting these controls reported in the GivTCP log.<BR>
 For these inverters the pause_start_time and pause_end_time entries should be commented out in `apps.yaml` to stop Predbat trying to use them.
 
-See section below on [creating the battery charge power curve](apps-yaml-advanced.md#workarounds).
+See [creating the battery charge power curve](apps-yaml-advanced.md#battery-chargedischarge-curves) on the advanced settings page.
 
 ### REST Interface inverter control
 
