@@ -381,6 +381,36 @@ def run_optimise_export_with_charge_tests(my_predbat):
     # leaves the pipeline with the charge raised and the export earlier, which no other pass reaches from there
     failed |= check_all_windows_runs_joint_move(my_predbat)
 
+    # The gate's nominal run puts back every piece of nominal-run state it overwrites, including when it raises
+    setup_valley(my_predbat)
+    names = ("predict_soc", "car_charging_soc_next", "iboost_next", "iboost_running", "iboost_running_solar", "iboost_running_full")
+    markers = {name: object() for name in names}
+    for name in names:
+        setattr(my_predbat, name, markers[name])
+    my_predbat.central_gate_metric(my_predbat.charge_limit_best, my_predbat.export_window_best, my_predbat.export_limits_best)
+    changed = [name for name in names if getattr(my_predbat, name) is not markers[name]]
+    if changed:
+        print("ERROR: central_gate_metric should restore the nominal-run state, changed {}".format(changed))
+        failed = True
+
+    def run_prediction_fails(*args, **kwargs):
+        """Overwrite the state as a real run would, then fail."""
+        for name in names:
+            setattr(my_predbat, name, None)
+        raise RuntimeError("simulated prediction failure")
+
+    my_predbat.run_prediction = run_prediction_fails
+    try:
+        my_predbat.central_gate_metric(my_predbat.charge_limit_best, my_predbat.export_window_best, my_predbat.export_limits_best)
+    except RuntimeError:
+        pass
+    finally:
+        del my_predbat.run_prediction
+    changed = [name for name in names if getattr(my_predbat, name) is not markers[name]]
+    if changed:
+        print("ERROR: central_gate_metric should restore the nominal-run state when the run raises, changed {}".format(changed))
+        failed = True
+
     # charge_window_before: the latest window ending by the start, within the record, else -1
     my_predbat.charge_window_best = [{"start": 0, "end": 60}, {"start": 60, "end": 120}, {"start": 200, "end": 300}, {"start": 400, "end": 500}]
     for start, record, expect in ((120, 4, 1), (119, 4, 0), (300, 4, 2), (1000, 4, 3), (1000, 2, 1), (59, 4, -1)):
