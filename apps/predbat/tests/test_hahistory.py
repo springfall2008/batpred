@@ -1429,7 +1429,7 @@ def test_held_lifetime_counter_history_counts_every_increment():
     cache.add_entity(entity, 1)
     for offset in range(0, len(records), 2):
         cache.update_entity(entity, records[offset : offset + 2])
-    base = SimpleNamespace(prefix="custom", components=mock_base.components, ha_interface=object(), get_state_wrapper=lambda *args, **kwargs: "kWh")
+    base = SimpleNamespace(prefix="custom", components=mock_base.components, ha_interface=object(), get_state_wrapper=lambda *args, **kwargs: "kWh", note_history_read=lambda entity_id: None)
     history = PredBat.get_history_wrapper(base, entity, days=1)[0]
     if [row["last_updated"] for row in history] != [row["last_updated"] for row in records]:
         print("ERROR: The history wrapper must return every cached sample unchanged")
