@@ -36,8 +36,8 @@ with email addresses removed. "Show raw values" (`?raw=1`) switches to the docum
 raw view is labelled on screen and is **not safe to share**: Predbat's web interface has no
 authentication of its own, so treat raw mode the way you already treat the Apps page.
 
-**A debug dump.** Every `predbat_debug.yaml` (written to `debug/` when
-`switch.predbat_debug_enable` is on, and what you normally attach to a bug report) carries the full
+**A debug dump.** Every `predbat_debug.yaml` (the file you download from the web interface's
+**Debug** panel and attach to a bug report, and each debug history snapshot) carries the full
 catalogue under a top-level `discovery:` key. This is the complete document, in the form described
 below: no passwords, keys or email addresses, but every identifier readable.
 
@@ -237,7 +237,7 @@ inverter when the slots compact.
 A manual slot whose entities name a discovered inverter's serial (casefolded, six characters or more,
 found in any per-inverter entry of that slot, or in `ge_cloud_serial` for slot 0) is the same
 inverter configured twice. Entries are read as Predbat reads them, with `{geserial}`-style templates
-filled in from your other settings, so the template's `sensor.ge_inverter_{geserial}_...` entities name
+filled in from your other settings, so the `sensor.ge_inverter_{geserial}_...` entities of an older `givenergy_cloud.yaml` template name
 the serial you set in `geserial`. A template naming a `re:` pattern that has not matched yet when
 discovery first runs is not filled in. Your settings are read only that once, so it cannot name a serial
 until Predbat next starts with the pattern already matched. Discovery takes the slot over and says so:
@@ -247,7 +247,7 @@ Warn: Coordinator: Inverter slot 0: gecloud inverter ce1234g567 is also configur
 ```
 
 A GivTCP inverter also takes over the manual slot whose `givtcp_rest` entry is its own endpoint URL (compared without
-surrounding spaces or a trailing `/`). On a REST-only install the template's `{geserial}` entities never resolve, so the URL is
+surrounding spaces or a trailing `/`). On a REST-only install the `{geserial}` entities an older GivTCP template carries never resolve, so the URL is
 the only thing naming the inverter:
 
 ```text
@@ -265,7 +265,7 @@ account covering several devices never takes a slot over:
 Warn: Coordinator: Inverter slot 0: enphase account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot
 ```
 
-So an install still carrying the `givenergy_cloud.yaml` template bindings for its own serial ends up
+So an install still carrying an older `givenergy_cloud.yaml` template's bindings for its own serial ends up
 configured exactly as one with no template at all - except for a kept setting such as
 `inverter_mode`, where your value stays. Any other manual slot naming the same serial (or account id) is cleared,
 with its own warning. The serials are looked for in your settings as they were before discovery first

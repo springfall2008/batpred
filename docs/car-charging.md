@@ -104,7 +104,7 @@ car_charging_energy can be set to a list of energy sensors, one per line if you 
 ```
 
 - **input_number.predbat_car_charging_energy_scale** - Used to define a scaling factor (in the range of 0 to 1.0)
-to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Watts to kW). Default 1.0, i.e. no scaling.
+to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Wh to kWh). Default 1.0, i.e. no scaling.
 
 - **car_charging_power** - Set in `apps.yaml` to point to an entity giving the **live charging power** of your car charger (in Watts, or any unit Predbat can convert such as kW).
 This has been pre-defined as a regular expression that should auto-detect the appropriate Wallbox and Zappi car charger sensors, or edit as necessary in `apps.yaml` for your charger sensor.<BR>
@@ -370,6 +370,9 @@ Multiple cars can be planned with Predbat, in which case you should set **num_ca
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1
 
+- **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
+The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
+
 #### One charger shared by more than one car
 
 A single charger sensor listed for both cars shows both cars as plugged in (in **car_charging_planned**) or charging (in **car_charging_now**) whenever either one is.
@@ -617,7 +620,7 @@ A few things to know about this mode:
 
 ### Predbat-led Ohme charging
 
-**ohme_control** lets Predbat start and stop the charger itself, according to its own car charging plan. Unlike the GivEnergy and myenergi chargers, it is only on when you set it to `true` (see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger)); otherwise the Ohme keeps to its own schedule, which becomes Predbat's car plan. Set `car_charging_battery_size` and `car_charging_limit` too, as Predbat sets the charger to max charge, which overrides the target in the Ohme app:
+**ohme_control** lets Predbat start and stop the charger itself, according to its own car charging plan. Like the other chargers' control settings, it is only on when you set it to `true` (see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger)); otherwise the Ohme keeps to its own schedule, which becomes Predbat's car plan. Set `car_charging_battery_size` and `car_charging_limit` too, as Predbat sets the charger to max charge, which overrides the target in the Ohme app:
 
 ```yaml
   ohme_login: !secret ohme_login
@@ -695,6 +698,45 @@ See [Hypervolt Charger](components.md#hypervolt-charger-hypervolt) for the entit
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
 
+## myenergi Zappi direct integration
+
+Predbat can talk directly to your Zappi through your myenergi account. For the hub serial and API key connection, add to `apps.yaml`:
+
+```yaml
+  myenergi_hub_serial: '12345678'
+  myenergi_api_key: !secret myenergi_api_key
+  # Let Predbat switch the Zappi between Fast and Stopped from its own car charging plan
+  #myenergi_zappi_control: True
+```
+
+Predbat then sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, one entry per online Zappi in serial number order, so your first Zappi is car 0. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+Unlike the other charger integrations it does not change **num_cars**, so set **num_cars** in `apps.yaml` to the number of Zappis - many templates set it to 0, which turns car charging off.
+A Zappi cannot report the car's state of charge. If you have no **car_charging_soc** sensor from your car's own integration, Predbat tracks the car's charge itself from the Zappi's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [myenergi](components.md#myenergi-myenergi) for how to get the API key, the entities it publishes, how an Eddi is handled and the full list of options.
+If you would rather use the Home Assistant myenergi integration, see [Zappi](devices.md#zappi); use one or the other, not both.
+
+## GivEnergy EV charger direct integration
+
+Predbat can read and control a GivEnergy EV charger through GivEnergy Cloud. If Predbat already uses GE Cloud Direct for your inverter, add the EV charger settings to it; if your inverter is controlled some other way, use `ge_cloud_evc_direct` so only the charger is served:
+
+```yaml
+  ge_cloud_evc_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_automatic_evc: true
+  # Let Predbat start and stop the charger from its own car charging plan
+  #ge_cloud_evc_control: true
+```
+
+With **ge_cloud_automatic_evc** set to `true` (it is off by default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, in serial number order so charger N is car N, and raises **num_cars** to the number of chargers. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+**car_charging_battery_size** and **car_charging_limit** still come from your `apps.yaml`. Without a **car_charging_soc** sensor, Predbat tracks the car's charge itself from the charger's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default and needs **ge_cloud_automatic_evc**; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [EV chargers](components.md#ev-chargers-gecloud) and [Charger control](components.md#charger-control-gecloud) for the entities it publishes and how control behaves.
+
 ## GivEnergy Gateway OCPP EV charger
 
 When Predbat is connected to a GivEnergy Gateway that has an OCPP EV charger attached, the charger's live state is reported to Predbat over the gateway's MQTT telemetry and exposed as Home Assistant entities.
@@ -747,7 +789,7 @@ Because Predbat works from what the charger reports rather than from what it las
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger or a myenergi Zappi itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
@@ -756,6 +798,8 @@ Each has a control setting, off unless you set it to `true` in `apps.yaml`. Cont
 | GivEnergy EV charger | `ge_cloud_evc_control` | `ge_cloud_automatic_evc` set to `true` |
 | Ohme | `ohme_control` | `ohme_automatic` set to `true` |
 | myenergi Zappi | `myenergi_zappi_control` | `myenergi_automatic`, `myenergi_automatic_zappi` and `myenergi_enable_controls` (all on by default) |
+| Wallbox | `wallbox_control` | `wallbox_automatic` (on by default) |
+| Hypervolt | `hypervolt_control` | `hypervolt_automatic` (on by default) |
 
 If something it needs is missing, Predbat logs a warning saying which and leaves the charger alone.
 
@@ -779,7 +823,7 @@ Wherever Predbat drives the charger with **switch.predbat_octopus_intelligent_ch
 
 ### Restarts and charger control
 
-For the GivEnergy, myenergi, Ohme and Wallbox chargers, Predbat saves which chargers it has stopped, alongside the control switch. After a restart it still knows, so turning on read only mode, turning the control switch off, turning on guest charging or turning the charger's control setting off in `apps.yaml` lets them charge again. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. A stop is saved before it is sent, so one whose reply was lost is released like any other. With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
+For the GivEnergy, myenergi, Ohme, Wallbox and Hypervolt chargers, Predbat saves which chargers it has stopped, alongside the control switch. After a restart it still knows, so turning on read only mode, turning the control switch off, turning on guest charging or turning the charger's control setting off in `apps.yaml` lets them charge again. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. A stop is saved before it is sent, so one whose reply was lost is released like any other. With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
 
 ### Guest charging
 
@@ -1053,7 +1097,7 @@ NB2: If you have **car_charging_soc** set and working for your car SoC sensor in
 
 - Ensure **switch.predbat_octopus_intelligent_charging** in Home Assistant is set to Off
 
-- Set **input_number.predbat_car_charging_rate** to the car's charging rate in kW per hour (e.g. 7.5 for 7.5kWh)
+- Set **input_number.predbat_car_charging_rate** to the car's charging rate in kW (e.g. 7.5 for 7.5kW)
 
 - If you have more than one car then **input_number.predbat_car_charging_rate_1** will be the second car etc.
 To set the starting values in `apps.yaml` instead, use either a key per car (`car_charging_rate: 11.0` and `car_charging_rate_1: 7.4`) or one list with an entry per car (`car_charging_rate: [11.0, 7.4]`).
@@ -1092,10 +1136,10 @@ actions:
             entity_id: binary_sensor.predbat_car_charging_slot
             state: "on"
         sequence:
-          <commands to turn on your car charger, e.g.>
-          - service: select.select_option
+          # commands to turn on your car charger, e.g.
+          - action: select.select_option
             data:
-              option: Eco+
+              option: Fast
             target:
               entity_id: select.myenergi_zappi_charge_mode
       - conditions:
@@ -1103,8 +1147,8 @@ actions:
             entity_id: binary_sensor.predbat_car_charging_slot
             state: "off"
         sequence:
-          <commands to turn off your car charger, e.g.>
-          - service: select.select_option
+          # commands to turn off your car charger, e.g.
+          - action: select.select_option
             data:
               option: Stopped
             target:
@@ -1478,7 +1522,7 @@ Create a helper entity (Settings / Devices & Services / Helpers) of type 'Integr
 - Integration method : Right Riemann sum
 - Metric prefix : k (kilo)
 
-Please look into [Integration - Riemann sum integral](URL) to convert kW into kWh.
+Please look into [Integration - Riemann sum integral](https://www.home-assistant.io/integrations/integration/) to convert kW into kWh.
 
 And add your custom car charging energy sensor in `apps.yaml` in place of the template Wallbox and Zappi regular expression:
 
@@ -1510,7 +1554,7 @@ And turn **off** the Predbat control switch:
 **HA Charging Slot Automation**
 
 In Home Assistant (Settings / Automation & Scenes), create an automation to monitor the Predbat car charging slot sensor and turn the charger on and off according to the Predbat plan
-(the numeric entity id's below would need replacing with the appropriate sensor name for your car charger):
+(replace **switch.your_car_charger** below with the switch that turns your car charger on and off):
 
 ```yaml
 alias: Car Charging Slot
@@ -1525,17 +1569,17 @@ actions:
         entity_id: binary_sensor.predbat_car_charging_slot
         state: "off"
     then:
-      - type: turn_off
-        entity_id: f6de2df0758744aba60f6b5f
-        domain: switch
+      - action: switch.turn_off
+        target:
+          entity_id: switch.your_car_charger
   - if:
       - condition: state
         entity_id: binary_sensor.predbat_car_charging_slot
         state: "on"
     then:
-      - type: turn_on
-        entity_id: f6de2df0758744aba60f6b5f
-        domain: switch
+      - action: switch.turn_on
+        target:
+          entity_id: switch.your_car_charger
 mode: single
 ```
 
@@ -1584,39 +1628,35 @@ Step = 0.01
 alias: Allocate EV Charging Cost
 description: ""
 triggers:
-  - entity_id:
-   - predbat.cost_today_car
- trigger: state
+  - trigger: state
+    entity_id:
+      - predbat.cost_today_car
 actions:
   - variables:
-   new_cost: "{{ trigger.to_state.state | float }}"
-   old_cost: "{{ trigger.from_state.state | float }}"
-   delta: "{{ new_cost - old_cost }}"
+      new_cost: "{{ trigger.to_state.state | float(0) }}"
+      old_cost: "{{ trigger.from_state.state | float(0) }}"
+      delta: "{{ new_cost - old_cost }}"
   - condition: template
- value_template: "{{ delta > 0 }}"
+    value_template: "{{ delta > 0 }}"
   - choose:
-   - conditions:
-    - condition: template
-   value_template: "{{ is_state('sensor.car1_connected', 'on') }}"
-  sequence:
-    - target:
-     entity_id: input_number.car_car1_cost_today
-   data:
-     value: >
-    {{ (states('input_number.car_car1_cost_today') | float) + delta
-    }}
-   action: input_number.set_value
-   - conditions:
-    - condition: template
-   value_template: "{{ is_state('sensor.car2_connected', 'on') }}"
-  sequence:
-    - target:
-     entity_id: input_number.car_car2_cost_today
-   data:
-     value: >
-    {{ (states('input_number.car_car2_cost_today') | float) + delta
-    }}
-   action: input_number.set_value
+      - conditions:
+          - condition: template
+            value_template: "{{ is_state('sensor.car1_connected', 'on') }}"
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car1_cost_today
+            data:
+              value: "{{ (states('input_number.car_car1_cost_today') | float(0)) + delta }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ is_state('sensor.car2_connected', 'on') }}"
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car2_cost_today
+            data:
+              value: "{{ (states('input_number.car_car2_cost_today') | float(0)) + delta }}"
 mode: single
 ```
 
@@ -1626,15 +1666,15 @@ mode: single
 alias: Reset Daily EV Car Costs
 description: ""
 triggers:
-  - at: "00:00:00"
- trigger: time
+  - trigger: time
+    at: "00:00:00"
 actions:
-  - target:
-   entity_id:
-  - input_number.car_car1_cost_today
-  - input_number.car_car2_cost_today
- data:
-   value: 0
- action: input_number.set_value
+  - action: input_number.set_value
+    target:
+      entity_id:
+        - input_number.car_car1_cost_today
+        - input_number.car_car2_cost_today
+    data:
+      value: 0
 mode: single
 ```

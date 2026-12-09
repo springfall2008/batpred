@@ -2098,7 +2098,7 @@ def test_accept_givtcp_whole_house_totals():
     whole list, as before discovery, so no slot adds its inverter's own counter; export_today, left out, is a grid-CT total
     and is bound from the first inverter only. With no total named, load, import and export come from the first inverter
     and pv_today from both.
-    Beside a hand-configured inverter, or in the template's num_inverters 1 layout, a named total is kept as written, no warning.
+    The shipped layout names no total. Beside a hand-configured inverter, or in an older template's num_inverters 1 layout, a named total is kept as written, no warning.
     """
     apps_yaml = {"num_inverters": 2, "load_today": ["sensor.house_load_today"], "import_today": ["sensor.house_import_today"], "pv_today": ["sensor.site_pv_today"]}
     base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
@@ -2129,8 +2129,15 @@ def test_accept_givtcp_whole_house_totals():
     assert base.args["charge_rate"] == ["number.my_inverter_charge_rate", "number.predbat_givtcp_0_charge_rate"], base.args.get("charge_rate")
     assert base.args["load_today"] == ["sensor.house_load_today"], base.args.get("load_today")
     assert not _checker_warnings(lines), _checker_warnings(lines)
-    # The shipped apps.yaml and template as they come, one entry per total and two endpoints: each list is used as written,
-    # so the second inverter's PV is counted only once the user adds it, as the comment above pv_today asks
+    # The shipped apps.yaml and template as they come name no total and no num_inverters: with two endpoints, load, import
+    # and export come from the first inverter and pv_today from both
+    base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml={})
+    for key in ("load_today", "import_today", "export_today"):
+        assert base.args[key] == ["sensor.predbat_givtcp_0_{}".format(key)], (key, base.args.get(key))
+    assert base.args["pv_today"] == ["sensor.predbat_givtcp_0_pv_today", "sensor.predbat_givtcp_1_pv_today"], base.args.get("pv_today")
+    assert not _checker_warnings(lines), _checker_warnings(lines)
+    # An apps.yaml written from an older template, one entry per total and two endpoints: each list is used as written,
+    # so the second inverter's PV is counted only once the user adds it
     apps_yaml = {"num_inverters": 1, "load_today": ["sensor.givtcp_a_load_today"], "pv_today": ["sensor.givtcp_a_pv_today"]}
     base, _, lines = _givtcp_site([_energy_blob("AB123456"), _energy_blob("CD654321")], apps_yaml=apps_yaml)
     assert base.args["load_today"] == ["sensor.givtcp_a_load_today"], base.args.get("load_today")
