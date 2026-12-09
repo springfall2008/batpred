@@ -1809,7 +1809,7 @@ The Predbat Gateway (also called the Predbat Hub) is a small device that connect
 
 The Gateway is for Predbat.com users: when you pair a Gateway there, its device ID and the MQTT connection settings are supplied for you.
 
-Once paired, Predbat configures the inverters the Gateway reports for you; per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`; it also clears `givtcp_rest` and turns off `ge_cloud_data` and `ge_cloud_direct`.
+Once paired, Predbat configures the inverters the Gateway reports for you (unless `gateway_display_only` is on); per-inverter and site settings you give in `apps.yaml` are kept, except `inverter_type` and `num_inverters`; it also clears `givtcp_rest` and turns off `ge_cloud_data` and `ge_cloud_direct`.
 See [Predbat Gateway (gateway)](components.md#predbat-gateway-gateway) for the options and what they do.
 
 ## SigEnergy Sigenstor
