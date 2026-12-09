@@ -340,6 +340,12 @@ def run_web_history_table_tests(my_predbat):
     elif abs((datetime.strptime(latest["last_updated"], "%Y-%m-%dT%H:%M:%S%z") - web.now_utc_exact).total_seconds()) > 60:
         print(f"  ERROR: expected the appended record stamped at the real time, got {latest['last_updated']}")
         failed += 1
+    wrapper_calls = []
+    web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: wrapper_calls.append(recorder_check) or [[record(utc(10, 0), "on", {"soc": 50})]]
+    web.get_attributes_html("sensor.x", from_db=True)
+    if wrapper_calls != [False]:
+        print(f"  ERROR: the entity page's attributes read should pass recorder_check=False (#6288), got {wrapper_calls}")
+        failed += 1
     web.get_history_wrapper = lambda entity_id, days, required=False, tracked=False, recorder_check=True: []
     history = asyncio.run(web.get_history_with_now("sensor.x", 1, attribute="soc"))
     if not history or len(history[0]) != 2 or history[0][0].get("attributes", {}).get("soc") != 70:

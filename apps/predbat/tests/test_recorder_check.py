@@ -197,13 +197,43 @@ def test_recorder_check_never_raises(my_predbat):
     return failed
 
 
+def test_recorder_check_bookkeeping(my_predbat):
+    """The plan cycle's bookkeeping runs the check on a scheduled cycle and not on an unscheduled one."""
+    from contextlib import ExitStack
+    from copy import deepcopy
+
+    from tests.test_plan_execute_split import _quiet_bookkeeping
+
+    saved = dict(vars(my_predbat))
+    saved["args"] = deepcopy(my_predbat.args)
+    for name in ("control_ledger", "dashboard_values", "dashboard_index", "dashboard_index_app"):
+        if name in saved:
+            saved[name] = deepcopy(saved[name])
+    failed = 0
+    try:
+        _quiet_bookkeeping(my_predbat)
+        for scheduled in (True, False):
+            with ExitStack() as stack:
+                check = stack.enter_context(patch.object(my_predbat, "recorder_check"))
+                for name in ("save_current_config", "_capture_debug_history", "record_final_run_status"):
+                    stack.enter_context(patch.object(my_predbat, name))
+                my_predbat._post_run_bookkeeping("Demand", "", scheduled, True)
+            if check.call_count != (1 if scheduled else 0):
+                print("ERROR: scheduled={}: expected the recorder check run {} time(s), got {}".format(scheduled, 1 if scheduled else 0, check.call_count))
+                failed += 1
+    finally:
+        vars(my_predbat).clear()
+        vars(my_predbat).update(saved)
+    return failed
+
+
 def run_recorder_check_tests(my_predbat):
     """Run the recorder check tests (#6288)."""
     print("**** Running recorder check tests (#6288) ****")
     saved = (my_predbat.ha_interface, my_predbat.log)
     failed = 0
     try:
-        for test in (test_recorder_check_notes_reads, test_recorder_check_reports, test_recorder_check_daily, test_recorder_check_skips, test_recorder_check_no_answer, test_recorder_check_never_raises):
+        for test in (test_recorder_check_notes_reads, test_recorder_check_reports, test_recorder_check_daily, test_recorder_check_skips, test_recorder_check_no_answer, test_recorder_check_never_raises, test_recorder_check_bookkeeping):
             result = test(my_predbat)
             print("{} {}".format("✓" if not result else "✗", test.__name__))
             failed += result
