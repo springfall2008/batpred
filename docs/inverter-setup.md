@@ -3205,7 +3205,7 @@ Now create an automation to populate the access token:
       data:
         value: "{{ token_response.stdout[1000:] }}"
   mode: single
-  ```
+```
 
 ### Option 2: Another integration
 
