@@ -57,9 +57,11 @@ pred_bat:
 
   # The daily energy totals are configured from GivTCP as well. Only set one of these to use a different
   # sensor - for example to add a second solar inverter to pv_today; a list of sensors is summed.
-  # A value set here is used in place of the one Predbat configures.
+  # A value set here is used in place of the one Predbat configures, as the whole total, so list every inverter
+  # you want counted (delete the predbat_givtcp_1 line if you have one inverter).
   #pv_today:
   #  - sensor.predbat_givtcp_0_pv_today
+  #  - sensor.predbat_givtcp_1_pv_today
   #  - sensor.my_other_solar_inverter_energy_today
 
   # Load forecast can be used to add to the historical load data (heat-pump)

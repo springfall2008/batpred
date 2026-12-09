@@ -300,7 +300,7 @@ GIVTCP_AUTO_CONFIG_USER_WINS_KEYS = tuple(GIVTCP_ENERGY_TODAY_FIELDS) + ("export
 # The energy totals a GivTCP site measures once, at the grid CT its inverters share: every inverter on one site reports the
 # same import, export and house load, so summing them double counts (#6562). Only the first driven inverter's record binds
 # them. pv_today stays per inverter, as each inverter measures its own PV. A site with one CT per inverter (three phase,
-# one inverter per phase) lists its load sensors in apps.yaml, as the template says.
+# one inverter per phase) lists its load sensors in apps.yaml, as docs/apps-yaml.md says.
 GIVTCP_SITE_TOTAL_KEYS = ("load_today", "import_today", "export_today")
 
 # Keys whose apps.yaml value wins only when it is more than the neutral value given here. A hand-set
