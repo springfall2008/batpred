@@ -58,10 +58,10 @@ If your house load is unusually low in the Predbat plan, then its often due to P
 - If energy is being excluded and you have an EV/iBoost, have you configured the correct **car_charging_energy** energy sensor(s) to [filter car charging energy](car-charging.md#filtering-car-charging-energy-from-house-load) in `apps.yaml`?
 - Do these sensors increment over the day or are there gaps or resets back to zero during the day?  Use a daily utility meter to wrap around your EV charger sensor to provide Predbat with a sensor that doesn't do this.
 - Depending on the wiring of your EV charger and inverter, the inverter may not 'see' the EV charging energy.
-If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.car_charging_hold** off to stop this.
+If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.predbat_car_charging_hold** off to stop this.
 - If you don't have a sensor that provides car charging energy then Predbat will use **input_number.predbat_car_charging_threshold** as the
 [threshold to detect car charging](car-charging.md/#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
-- If you don't have an EV charger then turn **switch.car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
+- If you don't have an EV charger then turn **switch.predbat_car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
 
 ## Why is my predicted charge % higher or lower than I might expect?
 
@@ -254,12 +254,12 @@ If you turn [debug mode on for the Predbat plan](predbat-plan-card.md#debug-mode
 effective import and export rates after losses that Predbat calculates in the Predbat plan.
 
 Predbat also uses **input_number.predbat_metric_battery_cycle** (*expert mode* setting) to apply a 'virtual cost' in pence per kWh for charging and discharging the battery.
-The default value is 1p but this this can be changed to a different value to recognise the 'cost of using the battery', or set to zero to disable this feature.
+The default value is 0 (feature disabled), but it can be set to a value such as 1p to recognise the 'cost of using the battery'.
 
 So if the metric battery cycle is set to 1p, and continuing the example above, each kWh of battery charge will be costed at 22.7p (21.7p + 1p battery metric to charge),
 and the battery will not be discharged to support the home unless the current import rate is more than 25.6p (23.6p + 1p cost of charging + 1p cost to discharge).
 
-**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_discharge** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
+**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_export** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
 as to [whether it is cost beneficial to charge or discharge the battery](customisation.md#battery-margins-and-metrics-options)
 so could be tweaked if you feel Predbat is charging or discharging with marginal benefits. The defaults (0p and 0.1p respectively) should however give good results for most users.
 

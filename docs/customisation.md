@@ -185,7 +185,7 @@ The export rate used here is your tariff's own rate looking forward from the end
 A saving session paying well above your tariff does not count towards it - a one-off event says nothing about whether your surplus can be sold in general,
 and letting it count would switch the discount off for a whole plan on a system that in fact cannot export at all.
 
-**input_number.metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
+**input_number.predbat_metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
 Effectively saying to Predbat to account for imports at a higher price than reality in the calculation and thus selecting plans with less import.
 If you want to be as self-sufficient as possible then set this to the difference between your lowest import rate and the highest export rate to take exports that require additional import appear unprofitable.
 This setting will not impact the real calculated costs and is only used for plan selection. Values of 5-10p may be worth trying if you prefer to avoid importing even if it saves you money.
@@ -440,7 +440,7 @@ If you set this to a non-zero value you will need to use the low rate threshold 
 **input_number.predbat_best_soc_max** (_expert mode_) sets the maximum charge level (in kWh) for charging during each slot.
 A value of 0kWh (the default) disables this feature. Be careful setting this feature on as it will constrain charging in the Predbat plan and may result in charging or grid usage in expensive rate periods.
 
-**input_number.combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
+**input_number.predbat_combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
 The default is 0p which disables this feature and all rate changes result in a new slot.
 The exception is a manual override slot (for example a manual charge or export): it is always kept as one whole slot, even when the rate changes inside it, and is planned at the slot's average rate.
 
@@ -549,7 +549,7 @@ Set the list of [devices to notify](apps-yaml.md#notify_devices) in `apps.yaml`.
 
 | Switch | Default | Controls |
 | ------- | ------- | -------- |
-| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Idle, Charging, Exporting) |
+| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Demand, Charging, Exporting) |
 | **switch.predbat_set_inverter_notify** | Off | Notifications when inverter settings are changed (e.g. charge/discharge rates, reserve levels, time windows) |
 | **switch.predbat_set_event_notify** | On | Notifications for energy market events (e.g. Octopus Saving Sessions joined, Axle VPP events scheduled) |
 | **switch.predbat_set_system_notify** | On | Notifications for system events (e.g. auto-restart service, software updates, settings save/restore) |
@@ -573,7 +573,7 @@ The YouTube video [low power charging and charging curve](https://youtu.be/L2vY_
 explains how the low-power charging works and shows how Predbat automatically creates it.
 
 **input_number.predbat_charge_low_power_margin** (requires **switch.predbat_set_charge_low_power** to be turned On) Controls how many minutes before the completion time to target finishing charging,
-this defaults to 10 but can be changed between 0 and 30.
+this defaults to 10 but can be changed between 0 and 60.
 
 **input_number.predbat_low_power_pv_threshold_w** (requires **switch.predbat_set_charge_low_power** to be turned On) The average forecast solar power, in Watts,
 above which a charge window (or the daylight portion of one split at dawn) is considered bright enough to abandon low-power charging for. This is an absolute
@@ -625,11 +625,11 @@ With no `battery_min_soc` set and no minimum on the reserve register, the `min` 
 Note that the **input_number.predbat_set_reserve_min**'s are used by Predbat to stop the battery SoC dropping below the specified level but are not used in planning battery charging.
 i.e. if you change a reserve min to a level higher than the current battery SoC then Predbat will not plan charging activity to increase the SoC to that level; you should set [manual charges](#manual-control) to increase the SoC level.
 
-**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default) the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
+**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default), and **switch.predbat_inverter_hybrid** is Off, the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
 this can be used to workaround some firmware issues where the SoC target is used for solar charging as well as grid charging.
 When disabled the SoC target % will not be changed after a charge slot.
 
-**input_number.inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
+**input_number.predbat_inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
 Useful to workaround bad installs that trip the fuse/breaker when operating at full power.
 A value of 0 applies no limit.
 
@@ -712,7 +712,7 @@ On a system whose solar can exceed its inverter or export limit, the raised step
 By default Predbat tries to model changes in your household load by modulating the historical data on a 5-minute interval up and down while retaining the same predicted total.
 The amount of modulation depends on the standard deviation of your load predictions over the coming period (currently 4 hours).
 
-You can disable this feature (_expert mode only_) using **switch.metric_load_divergence_enable**.
+You can disable this feature (_expert mode only_) using **switch.predbat_metric_load_divergence_enable**.
 
 ## Systems that clip
 

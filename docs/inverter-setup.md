@@ -176,7 +176,7 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 
 - Firstly [create a GivEnergy API key](apps-yaml.md#givenergy-cloud-data) so that Predbat can control your inverters
 - Now copy the template `givenergy_cloud.yaml` from templates over the top of your `apps.yaml` and edit
-    - Set **ge_cloud_key** to your API key
+    - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
 - The template sets **ge_cloud_automatic** to `true`, so Predbat finds your inverters and batteries in the GE Cloud and configures itself to use the appropriate GE Cloud controls; you don't need to set serial numbers or controls in `apps.yaml`, and any inverter and battery controls you add there are ignored
 - Predbat talks to GE Cloud itself, so no GivEnergy Home Assistant integration is needed.
   If you set Predbat up with an older copy of this template, which pointed at the `sensor.ge_inverter_...` entities of the old `ge_cloud` Home Assistant integration, replace your `apps.yaml` with the new template and then remove that integration
@@ -194,7 +194,8 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 
 - First, [create a GivEnergy API key](apps-yaml.md#givenergy-cloud-data) so that Predbat can control your inverters
 - Now copy the template `givenergy_ems.yaml` from templates over the top of your `apps.yaml` and edit
-    - Set **ge_cloud_key** to your API key
+    - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
+    - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
 - As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
 - On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads the inverter settings hourly and will warn in the log, and in the Predbat status, if it finds a slot 1 window set to anything else.
@@ -341,7 +342,7 @@ The EP Cube has no local Modbus; the only published control interface is the ven
 
 - Install from the [Marketplace](install.md#hacs-and-the-marketplace) (or HACS on Home Assistant 2026.10 or older) - search "Canadian Solar EP Cube", Install (Download in HACS), then restart Home Assistant. Configure the integration with your EP Cube cloud account email + password (captcha is handled automatically).
 - Copy the template [ep_cube_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml) over your `apps.yaml`. No additional helpers or template sensors are needed - entity IDs are stable (no per-account devId substitution).
-- The integration exposes the standard 7 Predbat services (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`, `idle`) and translates each rate + window into a TOU-schedule rewrite on the cube.
+- Predbat calls six of the integration's services (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`), and the integration translates each rate + window into a TOU-schedule rewrite on the cube. The template also lists an `idle_service`, which Predbat does not use.
 - Writes are idempotent (no cloud call if the requested state is already active) and budgeted to a low number of writes per day. The integration snapshots your normal mode + TOU schedule on the first override and auto-reverts at the slot end.
 - Restart Predbat after saving `apps.yaml` and check its log to confirm it sees the `sensor.ep_cube_*` entities and successfully calls the `ep_cube.*` services.
 
@@ -412,30 +413,32 @@ Thanks to the work of @PeterHaban, for this Predbat configuration for Fox ESS in
   Max value: 100
 ```
 
-- Create a template sensor helper using the HA UI to hold the SoC remaining percentage converted to kWh
+- Create a template sensor in `configuration.yaml` (or the equivalent template helper in the HA UI) to hold the SoC remaining percentage converted to kWh
 
 ```yaml
-    - sensor:
-    - name: "FoxESS SoC kWh remaining"
-      unit_of_measurement: "kWh"
-      device_class: energy
-      state_class: total
-      state: >
-        {{ ((float(states.sensor.foxess_battery_soc.state)/100) *float(states.sensor.foxess_bms_kwh_remaining.state)) }}
+template:
+  - sensor:
+      - name: "FoxESS SoC kWh remaining"
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total
+        state: >
+          {{ ((float(states.sensor.foxess_battery_soc.state)/100) *float(states.sensor.foxess_bms_kwh_remaining.state)) }}
 ```
 
-- Create a template sensor helper using the HA UI to hold the net grid power, combining the separate FoxESS integration import and export power sensors
+- Create a template sensor in `configuration.yaml` (or the equivalent template helper in the HA UI) to hold the net grid power, combining the separate FoxESS integration import and export power sensors
 
 ```yaml
-    - sensor:
-    - name: "FoxESS Grid Power"
-      unit_of_measurement: "kW"
-      device_class: power
-      state_class: measurement
-      state: >
-        {% set import_p = states('sensor.foxess_grid_consumption') | float(0) %}
-        {% set export_p = states('sensor.foxess_feed_in') | float(0) %}
-        {{ import_p - export_p }}
+template:
+  - sensor:
+      - name: "FoxESS Grid Power"
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set import_p = states('sensor.foxess_grid_consumption') | float(0) %}
+          {% set export_p = states('sensor.foxess_feed_in') | float(0) %}
+          {{ import_p - export_p }}
 ```
 
 - For an AC-coupled FoxESS inverter you will need a method to measure Solar Generation power and energy today for Predbat to use. The author of this configuration used an ESPHome flashed Emporia Vue 2, or you can use a Shelly EM or similar energy monitor.
@@ -546,7 +549,7 @@ shell_command:
     --action reset
 ```
 
-The `--revert-time 900` flag instructs the inverter to revert to automatic mode after 15 minutes if no further commands are received. Predbat re-issues commands every 5 minutes, so this acts as a safety fallback.
+The `--rvrt 900` flag instructs the inverter to revert to automatic mode after 15 minutes if no further commands are received. Predbat re-issues commands every 5 minutes, so this acts as a safety fallback.
 
 Also create daily [utility meter](https://www.home-assistant.io/integrations/utility_meter/) helpers for the energy sensors that Predbat requires. Add the following to `configuration.yaml`:
 
@@ -686,7 +689,7 @@ Edit `apps.yaml`:
 - Set `soc_kw` to the template sensor created in Step 2
 - Set `soc_max`, `battery_rate_max`, `inverter_limit`, `inverter_limit_charge` and `inverter_limit_discharge` for your system
 - Set `export_limit` if your grid connection has a software export cap
-- Configure your energy rates — see [Energy Rates](../energy-rates/)
+- Configure your energy rates — see [Energy Rates](energy-rates.md)
 - Delete the `template: True` line to allow Predbat to start
 
 ### Fronius Notes
@@ -2224,10 +2227,7 @@ Copy the template [sigenergy_cloud.yaml](https://raw.githubusercontent.com/sprin
 You must set at least one system ID as it is required to onboard your system.
 The System ID can be found in the **SigEnergy app** under **Settings → System Settings → About → System ID**. Tap the System ID to copy it to the clipboard.
 
-With `automatic: true`, Predbat will wire all sensor and control entities automatically — no manual `apps.yaml` sensor configuration is needed.
-
-```yaml
-```
+With `sigenergy_automatic: true`, Predbat will wire all sensor and control entities automatically — no manual `apps.yaml` sensor configuration is needed.
 
 ### First run — onboarding approval
 
