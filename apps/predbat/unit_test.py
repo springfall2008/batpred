@@ -542,6 +542,9 @@ def run_debug_cases(my_predbat):
     ordering, and made the plan produced here differ from the one `--debug <case>` produces standalone.
     Neither is a property a golden regression test can afford. Building the instance the same way the
     standalone path does makes the two agree and makes the result independent of what ran before.
+
+    Every case replays with --redo, the supported route: a dump written since #4853 ships its PV and load
+    step arrays empty, and the older cases, which carry them, give the same plans either way.
     """
     failed = False
     print("**** Running debug case files ****")
@@ -556,7 +559,7 @@ def run_debug_cases(my_predbat):
         if basename == "random_scenarios.yaml":
             continue  # Skip the random scenarios template file
         case_predbat = create_predbat()
-        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", write_debug_dump=False)
+        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", redo=True, write_debug_dump=False)
         total_calculate_plan_time += getattr(case_predbat, "last_calculate_plan_time", 0.0)
         case_count += 1
         if test_failed:
