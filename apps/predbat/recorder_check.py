@@ -30,10 +30,12 @@ from utils import is_entity_id
 RECORDER_CHECK_INTERVAL_HOURS = 24
 # After Home Assistant didn't answer, the check runs again this much sooner than the full interval
 RECORDER_CHECK_RETRY_HOURS = 1
-# The check stops once it has taken this long, so a slow Home Assistant can't hold up a cycle for long
-RECORDER_CHECK_BUDGET_SECONDS = 60
+# The check runs on the plan cycle's thread and stops once it has taken this long, so a slow Home Assistant
+# holds up a cycle by seconds at most. A healthy one answers each question in milliseconds, and any entity
+# not reached is asked again an hour later
+RECORDER_CHECK_BUDGET_SECONDS = 10
 # How long one question waits for Home Assistant's answer, at most (and never past the budget)
-RECORDER_CHECK_TIMEOUT = 30
+RECORDER_CHECK_TIMEOUT = 5
 
 
 class RecorderCheck:

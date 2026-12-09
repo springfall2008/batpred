@@ -63,8 +63,8 @@ def test_recorder_check_reports(my_predbat):
     if sorted(ha.recorder_calls) != ["sensor.load_today", "sensor.pv_today"]:
         print("ERROR: expected both entities asked about, got {}".format(ha.recorder_calls))
         failed += 1
-    if not ha.recorder_timeouts or any(timeout is None or timeout > 30 for timeout in ha.recorder_timeouts):
-        print("ERROR: each question should wait at most 30 s, got timeouts {}".format(ha.recorder_timeouts))
+    if not ha.recorder_timeouts or any(timeout is None or timeout > 5 for timeout in ha.recorder_timeouts):
+        print("ERROR: each question should wait at most 5 s, got timeouts {}".format(ha.recorder_timeouts))
         failed += 1
 
     ha, logs = setup_check(my_predbat)
