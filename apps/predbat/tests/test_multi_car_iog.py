@@ -25,9 +25,14 @@ def pin_test_clock(my_predbat):
     following UTC date. Slot times built from the pinned now_utc are then before it, so
     decode_octopus_slot() clamps them to 0 and drops them - failing these tests for the one
     hour a day CI happens to run in that window. minutes_now=0 keeps slots out of the past.
+
+    now_utc_real is pinned with them: octopus_cap_idle_load() settles the cap record up to
+    now_utc_real less OCTOPUS_CAP_LAG_MINUTES, so left on the wall clock it falls before the
+    pinned midnight in the first minutes after midnight UTC and minute 0 is never idle.
     """
-    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now)
+    saved = (my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real)
     my_predbat.now_utc = datetime.now(tz=timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    my_predbat.now_utc_real = my_predbat.now_utc
     my_predbat.midnight_utc = my_predbat.now_utc.replace(hour=0)
     my_predbat.minutes_now = 0
     return saved
@@ -37,7 +42,7 @@ def restore_test_clock(my_predbat, saved):
     """
     Restore the clock attributes saved by pin_test_clock() so they don't leak into later tests
     """
-    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now = saved
+    my_predbat.now_utc, my_predbat.midnight_utc, my_predbat.minutes_now, my_predbat.now_utc_real = saved
 
 
 def process_octopus_intelligent_slots(my_predbat):
