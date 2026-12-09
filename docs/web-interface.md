@@ -45,12 +45,11 @@ If **switch.predbat_car_energy_reported_load** is on (the default) then your cha
 and its power is subtracted from the House figure, which then shows the rest of your household load rather than counting the car twice.
 If the switch is off then the charger is outside the clamp and its power was never in your house load reading, so the car is drawn as being fed from the Grid and the House figure is shown as it is read.
 
-The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
+In the classic interface, the Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
-all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
-This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
+- **Create predbat_debug.yaml** - downloads `predbat_debug.yaml.txt` with your Predbat Home Assistant configuration, all input settings and all output data, including the current HTML plan and the `best_*` entities.
+  Developers can use this file to reproduce bugs and diagnose configuration issues. Predbat redacts confidential information such as Solcast and GECloud API keys.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
 - **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
@@ -314,7 +313,13 @@ The Errors tab shows a filtered list of logfile Errors, the Info tab shows a fil
 
 Normal and info log messages are coloured Green, Warnings are Orange, and Errors in Red.  The Logfile view shows newest entries at the top and auto-refreshes so as Predbat is executing the most recent logs will appear at the top and the log will scroll downwards.
 
-The Download tab gives the ability to download the logfile.
+In the classic interface, use the Download tab to save the log file.
+
+In the modern interface, open **Log** to download files for a [bug report](customisation.md#sending-debug-information-with-a-bug-report). All three downloads work with debug mode off.
+
+- **Download log** saves `predbat.log`.
+- **Download debug YAML** generates a snapshot of the current state and saves it as `predbat_debug.yaml.txt`.
+- **Download debug history** saves recent snapshots as `predbat_debug_history.tgz.dmp`.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 

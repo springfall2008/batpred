@@ -114,6 +114,10 @@ export default function LogPage() {
             <FontAwesomeIcon icon={faDownload} />
             Download debug YAML
           </a>
+          <a href="../debug_history_download_recent">
+            <FontAwesomeIcon icon={faDownload} />
+            Download debug history
+          </a>
         </div>
       </header>
 
