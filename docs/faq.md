@@ -400,18 +400,19 @@ but the entities listed in brackets returned no history. It is followed by a "Se
 
 [The battery rate grids](apps-yaml.md#battery-rate-grids) are described in the `apps.yaml` document.
 
-One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter in REST mode
-but have not uncommented the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve:
+One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter through GivTCP's REST API
+with `givtcp_automatic: false` but have not set the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve
+(with `givtcp_automatic` on, the default, Predbat sets them itself):
 
 ```yaml
   charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
+    - number.predbat_givtcp_0_charge_rate
   discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
+    - number.predbat_givtcp_0_discharge_rate
   battery_power:
-    - sensor.givtcp_{geserial}_battery_power
+    - sensor.predbat_givtcp_0_battery_power
   soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
+    - sensor.predbat_givtcp_0_soc_kw
 ```
 
 The "missing history" message means one or more of the entities that Predbat is trying to use to create the charge curve does not have any history - check the entity named in the message exists in Home Assistant and is not excluded from the recorder.
@@ -442,7 +443,7 @@ There are several potential causes of this problem:
 
 - Check that the inverter time is correctly set, especially that it is set to GMT (even if it's summertime).
 In the GivEnergy portal, go to My Inverters / Remote Control (cog symbol) / click SEND next to 'Set Date and Time'
-- Check that the time zone for [Predbat in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
+- Check that the [timezone in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
 - Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml.md#rest-interface-inverter-control)
 is recommended to be set to a value of between 20 and 60 seconds.
 

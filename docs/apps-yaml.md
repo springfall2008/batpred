@@ -22,7 +22,8 @@ You don't need to restart Predbat app for your edits to take effect.
 
 You can find template configurations in the following location: <https://github.com/springfall2008/batpred/tree/main/templates>
 
-The GivEnergy GivTCP template will be installed by default but if you are using another inverter please copy [the correct template for your inverter](inverter-setup.md) into the directory
+The GivEnergy GivTCP template will be installed by default. It is set up for [GivTCP's REST API](#rest-interface-inverter-control), from which Predbat configures your inverter itself.
+If you are not using GivTCP please copy [the correct template for your inverter](inverter-setup.md) into the directory
 where your `apps.yaml` is stored, replacing the existing `apps.yaml` file, and modify it from there.
 
 Please read [Inverter Setup](inverter-setup.md) for inverter control software and details of setting `apps.yaml` for non-GivEnergy inverters.
@@ -734,7 +735,6 @@ you will need to wait until you have a few days of history established (at least
 ```yaml
   ge_cloud_direct: true
   ge_cloud_automatic: true
-  ge_cloud_serial: '{geserial}'
   ge_cloud_key: !secret ge_cloud_key
   ge_cloud_data: true
   ge_cloud_load_today_ignore: false
@@ -1130,6 +1130,8 @@ Keep `deye_app_id`, `deye_app_secret`, `deye_username` and `deye_password` in `s
 - `deye_inverter_sn` - Optional, restrict Predbat to specific inverter serial number(s) - a single string or a list. Default is all battery inverters found on the account
 - `deye_automatic` - Set to `true` to automatically configure Predbat entities (recommended, default: `false`)
 - `deye_automatic_ignore_pv` - Optional, defaults to `false`. When `automatic` is enabled, set to `true` to prevent DEYE Cloud from overwriting the `pv_power` config
+- `deye_battery_nominal_voltage` - Optional, your battery's nominal voltage in volts (for example `51.2` for a typical 16-cell LiFePO4 pack). Predbat multiplies the Ah and amp figures DEYE Cloud reports by this voltage to work out the battery size and maximum charge rate.
+  Normally Predbat works out the voltage from the charge voltage the battery reports, assuming LiFePO4 cells; set it if your battery uses a different chemistry, or if the log warns that kWh cannot be derived and asks you to set `deye_battery_nominal_voltage` (or set `soc_max` instead).
 
 `deye_auth_method` defaults to `'app_credentials'` so the self-hosted add-on manages its own DeyeCloud token from the credentials above. On Predbat.com the token is injected and refreshed by the platform instead (`deye_auth_method: 'oauth'`) - self-hosted users should leave this at the default.
 
@@ -1304,6 +1306,8 @@ See [Components - Fox ESS API](components.md#fox-ess-api-fox) for the full list 
 
 The number of inverters you have. If you increase this above 1 you must provide multiple of each of the inverter entities
 
+It can be left out when a component configures your inverters automatically, such as [givtcp_rest](#rest-interface-inverter-control) or **ge_cloud_automatic**: it is then set for you.
+
 ```yaml
   num_inverters: 1
 ```
@@ -1380,6 +1384,10 @@ Teslemetry's own `teslemetry_hybrid` still sets what Teslemetry reports; `invert
 
 ### geserial
 
+geserial is only needed when you point `apps.yaml` at GivTCP's own Home Assistant entities yourself - without [givtcp_rest](#rest-interface-inverter-control),
+or with `givtcp_automatic: false`. With `givtcp_rest` and `givtcp_automatic` on (the default) Predbat configures your inverters from GivTCP's REST API,
+so the GivTCP template does not set it.
+
 Only for GE inverters, this is a helper regular expression to find your inverter serial number, if it doesn't work edit it manually or change individual entities to match.
 
 If you  have more than one GivEnergy inverter you will need one per inverter to be used in the later configuration lines.  If you only have a single GivEnergy inverter then comment out all lines that refer to geserial2 in `apps.yaml`.
@@ -1417,7 +1425,8 @@ Unless you have a specific reason to not use the GivTCP data (e.g. you've lost y
 
 ### Data from Home Assistant
 
-The following configuration entries in `apps.yaml` are pre-configured to automatically use the appropriate sensors.
+If a component configures your inverter automatically, such as [givtcp_rest](#rest-interface-inverter-control) or [ge_cloud_automatic](#givenergy-cloud-direct), these entries are set for you;
+those sections say when a value of your own is used instead. Otherwise the template for your inverter sets them to the appropriate sensors.
 
 If you have a 3-phase electricity supply and one inverter (and battery) on each phase then you will need to add one line for the load, import, export and PV sensors
 for each of the 3 phases.
@@ -1532,7 +1541,7 @@ i.e.
 Predbat supports GE Cloud controls directly from inside Predbat. When enabled Predbat will connect directly with the GE Cloud and expose
 the controls of your inverter inside home assistant.
 
-*Note:* You will still have to configure `apps.yaml` to point to these controls.
+*Note:* With **ge_cloud_automatic** set to true, as the `givenergy_cloud.yaml` and `givenergy_ems.yaml` templates do, Predbat points `apps.yaml` at these controls itself; otherwise you have to configure `apps.yaml` to point to them.
 
 - **ge_cloud_direct** - Set to true to enable GE Cloud direct access
 - **ge_cloud_key** - Set to your API Key for the GE Cloud (long string), or the Predbat.com partner access token in OAuth mode - see [GivEnergy partner connection](#givenergy-partner-connection-predbatcom)
@@ -2162,7 +2171,7 @@ Example service is below:
     entity_id: "switch.sunsynk_inverter_use_timer"
 ```
 
-See [Service API](inverter-setup.md#has_service_api) for details.
+See [Service API](inverter-setup.md#service-api) for details.
 
 Note that **device_id** will be passed to the service automatically, or it can be set in `apps.yaml`.
 
@@ -3301,18 +3310,19 @@ Example:
 
 For Predbat to learn the grids it needs historical Home Assistant data for **status**, **charge_rate** (and **discharge_rate**), **battery_power** (one per inverter, or a [site-wide sensor on the first](#power-data)) and **soc_percent** or **soc_kw**,
 plus **battery_temperature_history** for the temperature dimension and **grid_power** to spot exports that did not reach the grid.
-If you have a GivEnergy inverter and are using the recommended default [REST mode to control your inverter](#inverter-control-configurations)
-then you will need to uncomment out the following entries in `apps.yaml`:
+If you have a GivEnergy inverter controlled through [GivTCP's REST API](#rest-interface-inverter-control) with `givtcp_automatic` on (the default),
+Predbat points these at its own `predbat_givtcp_<n>_*` entities, which Home Assistant records, so there is nothing to add.
+With `givtcp_automatic: false` set them in `apps.yaml` yourself, e.g. for the first inverter:
 
 ```yaml
   charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
+    - number.predbat_givtcp_0_charge_rate
   discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
+    - number.predbat_givtcp_0_discharge_rate
   battery_power:
-    - sensor.givtcp_{geserial}_battery_power
+    - sensor.predbat_givtcp_0_battery_power
   soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
+    - sensor.predbat_givtcp_0_soc_kw
 ```
 
 ## Battery temperature curves

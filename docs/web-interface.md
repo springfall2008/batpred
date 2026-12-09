@@ -178,6 +178,11 @@ The Compare View provides access to Predbat's [Compare Energy Tariff feature](co
 
 ![image](images/web-interface-compare-view.png)
 
+### WhatIf View
+
+The WhatIf view runs Predbat's [What If annual prediction](annual-prediction.md#using-the-whatif-tab), which estimates a year of electricity costs with and without solar, a battery and Predbat's planning, so you can see what each would save.
+It does not change anything in your running Predbat. If you have set a [web login](apps-yaml.md#web-interface), WhatIf asks for it. See [the What If annual prediction page](annual-prediction.md) for how to fill in the form and read the results.
+
 ### Chat View
 
 The Chat tab gives you a conversational way to ask about your Predbat setup, backed by a large
@@ -316,6 +321,10 @@ Normal and info log messages are coloured Green, Warnings are Orange, and Errors
 The Download tab gives the ability to download the logfile.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
+
+### Plugins Menu
+
+The Plugins menu only appears when you have installed a [plugin](plugins.md) that adds its own pages; each page it registers is listed there, so most people will not see this menu.
 
 ### Settings Menu
 
