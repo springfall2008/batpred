@@ -212,6 +212,7 @@ from tests.test_web_house import run_web_house_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
+from tests.test_web_plan_override import run_web_plan_override_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
 from tests.test_web_history_table import run_web_history_table_tests
 from tests.test_web_charts import run_web_charts_tests
@@ -913,6 +914,7 @@ def main():
         ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
         ("web_component_config", run_web_component_config_tests, "Component editor configuration endpoint tests", False),
+        ("web_plan_override", run_web_plan_override_tests, "Plan override endpoint re-plan tests", False),
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
         ("web_logo_image", run_web_logo_image_tests, "Local logo image route tests (issue #4562)", False),
         ("web_dark_mode_preference", run_web_dark_mode_preference_tests, "Dark mode follows OS prefers-color-scheme when unset (issue #4800)", False),
