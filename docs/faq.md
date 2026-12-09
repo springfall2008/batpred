@@ -58,10 +58,10 @@ If your house load is unusually low in the Predbat plan, then its often due to P
 - If energy is being excluded and you have an EV/iBoost, have you configured the correct **car_charging_energy** energy sensor(s) to [filter car charging energy](car-charging.md#filtering-car-charging-energy-from-house-load) in `apps.yaml`?
 - Do these sensors increment over the day or are there gaps or resets back to zero during the day?  Use a daily utility meter to wrap around your EV charger sensor to provide Predbat with a sensor that doesn't do this.
 - Depending on the wiring of your EV charger and inverter, the inverter may not 'see' the EV charging energy.
-If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.car_charging_hold** off to stop this.
+If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.predbat_car_charging_hold** off to stop this.
 - If you don't have a sensor that provides car charging energy then Predbat will use **input_number.predbat_car_charging_threshold** as the
 [threshold to detect car charging](car-charging.md/#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
-- If you don't have an EV charger then turn **switch.car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
+- If you don't have an EV charger then turn **switch.predbat_car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
 
 ## Why is my predicted charge % higher or lower than I might expect?
 
@@ -189,6 +189,17 @@ If you set **metric_battery_cycle** to say 2p then that would add another 4p to 
 
 *Bottom line, be careful how you configure things.*
 
+## My solar was clipped - why didn't Predbat make room in the battery?
+
+If your array can produce more than your inverter can pass, or more than you may export, some solar is lost on bright days.
+First check that Predbat knows your `inverter_limit` and `export_limit` (from `apps.yaml` or your integration), that Predbat has the unclipped Solcast forecast, and, if your export limit curtails your solar, that PV calibration is off.
+
+Some clipping cannot be avoided by any plan. The rest is a trade-off: room made in the battery is only refilled by the clipped solar if the clipping is as large as forecast, and on a short winter day, or a day that
+turns out duller than forecast, the shortfall is bought back from the grid. Raising `pv_metric90_weight` (*expert mode*) to make more room also changes the rest of the plan, including evening exports.
+
+See [Systems that clip](customisation.md#systems-that-clip) for how Predbat estimates clipping, what helps (including using extra load such as car charging when it is the export limit that clips),
+and the settings involved.
+
 ## When my battery is charging to 100% it fluctuates between 98% and 100%, and/or gives an error setting reserve
 
 Some inverters e.g. GE AIO inverter won't allow the reserve to be set to 100, in which case set in apps.yaml
@@ -243,12 +254,12 @@ If you turn [debug mode on for the Predbat plan](predbat-plan-card.md#debug-mode
 effective import and export rates after losses that Predbat calculates in the Predbat plan.
 
 Predbat also uses **input_number.predbat_metric_battery_cycle** (*expert mode* setting) to apply a 'virtual cost' in pence per kWh for charging and discharging the battery.
-The default value is 1p but this this can be changed to a different value to recognise the 'cost of using the battery', or set to zero to disable this feature.
+The default value is 0 (feature disabled), but it can be set to a value such as 1p to recognise the 'cost of using the battery'.
 
 So if the metric battery cycle is set to 1p, and continuing the example above, each kWh of battery charge will be costed at 22.7p (21.7p + 1p battery metric to charge),
 and the battery will not be discharged to support the home unless the current import rate is more than 25.6p (23.6p + 1p cost of charging + 1p cost to discharge).
 
-**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_discharge** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
+**input_number.predbat_metric_min_improvement** and **input_number.predbat_metric_min_improvement_export** (both *expert mode* settings) also affect Predbat's cost optimisation decisions
 as to [whether it is cost beneficial to charge or discharge the battery](customisation.md#battery-margins-and-metrics-options)
 so could be tweaked if you feel Predbat is charging or discharging with marginal benefits. The defaults (0p and 0.1p respectively) should however give good results for most users.
 
@@ -389,18 +400,19 @@ but the entities listed in brackets returned no history. It is followed by a "Se
 
 [The battery rate grids](apps-yaml.md#battery-rate-grids) are described in the `apps.yaml` document.
 
-One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter in REST mode
-but have not uncommented the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve:
+One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter through GivTCP's REST API
+with `givtcp_automatic: false` but have not set the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve
+(with `givtcp_automatic` on, the default, Predbat sets them itself):
 
 ```yaml
   charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
+    - number.predbat_givtcp_0_charge_rate
   discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
+    - number.predbat_givtcp_0_discharge_rate
   battery_power:
-    - sensor.givtcp_{geserial}_battery_power
+    - sensor.predbat_givtcp_0_battery_power
   soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
+    - sensor.predbat_givtcp_0_soc_kw
 ```
 
 The "missing history" message means one or more of the entities that Predbat is trying to use to create the charge curve does not have any history - check the entity named in the message exists in Home Assistant and is not excluded from the recorder.
@@ -431,8 +443,7 @@ There are several potential causes of this problem:
 
 - Check that the inverter time is correctly set, especially that it is set to GMT (even if it's summertime).
 In the GivEnergy portal, go to My Inverters / Remote Control (cog symbol) / click SEND next to 'Set Date and Time'
-- Check that the [time_zone in appdaemon.yaml](install.md#appdaemon-install) is correctly set for your location (e.g. Europe/London)
-- The time zone for [Predbat in apps.yaml](apps-yaml.md#basics) needs to be set to the same value
+- Check that the [timezone in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
 - Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml.md#rest-interface-inverter-control)
 is recommended to be set to a value of between 20 and 60 seconds.
 

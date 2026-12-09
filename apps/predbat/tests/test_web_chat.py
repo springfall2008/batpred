@@ -18,6 +18,8 @@ import inspect
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -67,6 +69,7 @@ class _StubSelectionStore:
 def _make_web(my_predbat, agent=None):
     """Build a WebInterface bound to my_predbat without standing up the aiohttp app."""
     interface = WebInterface.__new__(WebInterface)
+    interface.registered_pages = {}  # normally set by initialize(); get_header() lists plugin pages from it
     interface.base = my_predbat
     interface.log = my_predbat.log
     interface.prefix = my_predbat.prefix
@@ -77,6 +80,11 @@ def _make_web(my_predbat, agent=None):
     interface.default_page = "./dash"
     interface.chat_page = WebChat(interface)
     interface.chat_page.agent_override = agent
+    if hasattr(agent, "__dict__"):
+        # Stands in for the component's first run(), which loads the conversation index; until
+        # then the conversation routes answer 503 (see test_unknown_conversation_waits_for_the_index_to_load).
+        # A bare object() sentinel has no attributes to set and never reaches those routes.
+        agent.index_loaded = True
     return interface
 
 
@@ -133,6 +141,7 @@ def test_routes_always_registered_handlers_404_unconfigured(my_predbat):
             "/chat/providers",
             "/chat/providers/models",
             "/chat/provider",
+            "/chat/system-context",
         ]
         for expected in expected_routes:
             if expected not in paths:
@@ -371,6 +380,7 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
         """An agent stand-in with a store rich enough to exercise the history success path."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in recording which read method the handler actually calls."""
@@ -384,6 +394,11 @@ def test_history_reads_via_snapshot_not_get_messages(my_predbat):
             def get_last_error(cid, message_count=None):
                 """No failed turn recorded. The history route reports last_error beside messages."""
                 return None
+
+            @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
 
             @staticmethod
             def get_meta(cid):
@@ -528,6 +543,7 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
         """An agent stand-in whose store reports usage_total and last_prompt_tokens distinctly."""
 
         active = None
+        system_context = ""
 
         class store:
             """A store stand-in with a conversation carrying two different usage figures."""
@@ -541,6 +557,11 @@ def test_history_route_reports_last_prompt_tokens(my_predbat):
             def get_last_error(cid, message_count=None):
                 """No failed turn recorded. The history route reports last_error beside messages."""
                 return None
+
+            @staticmethod
+            def get_use_system_context(cid):
+                """Report the store's default: include the installation's system context."""
+                return True
 
             @staticmethod
             def get_meta(cid):
@@ -2700,6 +2721,7 @@ class _ProbeAgent:
 
     def __init__(self, providers=None):
         """Present a provider list and capture probe calls."""
+        self.system_context = ""
         self.providers = providers or [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model", "settings": {"needs_key": True}, "configured": True}]
         self.calls = []
 
@@ -2739,9 +2761,16 @@ def _run_inline_on_agent(agent):
     return agent
 
 
-def _save_providers(page, providers, active=None):
-    """POST a provider list to the save route and return (status, decoded body)."""
-    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body={"providers": providers, "active": active})))
+def _save_providers(page, providers, active=None, system_context=None):
+    """POST a provider list to the save route and return (status, decoded body).
+
+    system_context is only included when the test names one, so the existing callers keep
+    exercising the "field absent, leave the file's context alone" path.
+    """
+    body = {"providers": providers, "active": active}
+    if system_context is not None:
+        body["system_context"] = system_context
+    response = asyncio.run(page.html_chat_providers_post(FakeRequest(body=body)))
     return response.status, json.loads(response.text)
 
 
@@ -2813,6 +2842,140 @@ def test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat):
                 failed = True
         if types["local"]["url"]:
             print("ERROR: 'local' has no sensible default URL and should offer none: {}".format(types["local"]))
+            failed = True
+    return failed
+
+
+def test_system_context_is_saved_with_the_provider_block(my_predbat):
+    """The Settings dialog's system context is written to apps.yaml, returned to the dialog, and
+    left alone by a save that does not carry the field.
+
+    The "leave it alone" case is what makes the setting safe to add to an existing route: an older
+    page, or any request posting only providers, must not erase a context the owner wrote by hand.
+    """
+    failed = False
+    print("**** Testing the system context is saved with the provider block ****")
+    path = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+    original = web_chat.APPS_YAML_PATH
+    web_chat.APPS_YAML_PATH = path
+    unset = object()
+    saved_chat = my_predbat.args.get("chat", unset)
+    try:
+        agent = _run_inline_on_agent(_make_agent(my_predbat))
+        page = _make_web(my_predbat, agent=agent).chat_page
+        providers = [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "a/model", "api_key": None, "original_name": "openrouter"}]
+        context = "Solar: 8 kWp east/west.\nBattery: 9.5 kWh.\nCar charger: Zappi."
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        body = json.loads(response.text)
+        if body.get("system_context") != "":
+            print("ERROR: a dialog with no context configured reported one: {!r}".format(body.get("system_context")))
+            failed = True
+
+        status, body = _save_providers(page, providers, active="openrouter", system_context=context)
+        if status != 200:
+            print("ERROR: saving a system context failed: {} {}".format(status, body))
+            failed = True
+        written = open(path).read()
+        if context.splitlines()[0] not in written or "system_context" not in written:
+            print("ERROR: the system context was not written to apps.yaml:\n{}".format(written))
+            failed = True
+        if agent.system_context != context:
+            print("ERROR: the live agent did not adopt the saved system context: {!r}".format(agent.system_context))
+            failed = True
+
+        response = asyncio.run(page.html_chat_providers(FakeRequest()))
+        if json.loads(response.text).get("system_context") != context:
+            print("ERROR: the saved context was not returned to the dialog")
+            failed = True
+
+        # A request without the field leaves the file's context exactly as it was.
+        status, body = _save_providers(page, providers, active="openrouter")
+        if status != 200 or context.splitlines()[0] not in open(path).read():
+            print("ERROR: a provider-only save erased the system context")
+            failed = True
+
+        # An explicitly empty string clears it.
+        status, body = _save_providers(page, providers, active="openrouter", system_context="")
+        if status != 200 or "system_context" in open(path).read():
+            print("ERROR: clearing the system context did not remove it from apps.yaml:\n{}".format(open(path).read()))
+            failed = True
+        if agent.system_context != "":
+            print("ERROR: the live agent kept a cleared system context: {!r}".format(agent.system_context))
+            failed = True
+    finally:
+        web_chat.APPS_YAML_PATH = original
+        if saved_chat is unset:
+            my_predbat.args.pop("chat", None)
+        else:
+            my_predbat.args["chat"] = saved_chat
+    return failed
+
+
+def test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat):
+    """The footer toggle flips one conversation, drops its frozen prompt, and is reported back by
+    history so a reload restores the checkbox.
+    """
+    failed = False
+    print("**** Testing the per-conversation system context route ****")
+    context = "Battery: 9.5 kWh on a GivEnergy inverter."
+    agent = _run_inline_on_agent(_make_agent(my_predbat, system_context=context))
+    page = _make_web(my_predbat, agent=agent).chat_page
+    cid = asyncio.run(agent.store.create())
+
+    asyncio.run(agent._frozen_system_prompt(cid))
+    if asyncio.run(agent.store.get_system_prompt(cid)) == (None, None):
+        print("ERROR: test setup did not freeze an initial prompt")
+        return True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": cid, "enabled": False})))
+    body = json.loads(response.text)
+    if response.status != 200 or body.get("enabled") is not False:
+        print("ERROR: opting out through the route failed: {} {}".format(response.status, body))
+        failed = True
+    if agent.store.get_use_system_context(cid) is not False:
+        print("ERROR: the conversation still includes the system context")
+        failed = True
+    if asyncio.run(agent.store.get_system_prompt(cid)) != (None, None):
+        print("ERROR: the route did not drop the conversation's frozen prompt")
+        failed = True
+
+    history = asyncio.run(page.html_chat_history(FakeRequest(query={"conversation": cid})))
+    payload = json.loads(history.text)
+    if payload.get("system_context_configured") is not True or payload.get("use_system_context") is not False:
+        print("ERROR: history does not report the conversation's context state: {}".format({key: payload.get(key) for key in ("system_context_configured", "use_system_context")}))
+        failed = True
+
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": "0123456789abcdef", "enabled": True})))
+    if response.status != 404:
+        print("ERROR: toggling an unknown conversation returned {}, expected 404".format(response.status))
+        failed = True
+
+    return failed
+
+
+def test_system_context_ui_is_wired_to_both_routes(my_predbat):
+    """The footer toggle and the Settings textarea are present and actually wired up.
+
+    Split across two mechanisms on purpose: the textarea is part of the provider save that restarts
+    Predbat, while the footer checkbox is a per-conversation preference that takes effect without
+    a restart. A rename on either side would leave the control looking present but doing nothing.
+    """
+    failed = False
+    print("**** Testing the system context UI is wired ****")
+    body = web_chat.get_chat_body()
+    script = web_chat.get_chat_script()
+    styles = web_chat.get_chat_styles()
+    for needle in ("chat-system-context", "chat-context-toggle", "chat-context-toggle-wrap"):
+        if needle not in body:
+            print("ERROR: the Chat page is missing the {!r} control".format(needle))
+            failed = True
+    if "#chat-context-toggle-wrap.visible" not in styles:
+        print("ERROR: the footer toggle has no visible state in the stylesheet")
+        failed = True
+    for needle in ("changeSystemContext", "./chat/system-context", "updateSystemContextToggle", "system_context: settings.system_context", "payload.system_context_configured"):
+        if needle not in script:
+            print("ERROR: the Chat script is missing {!r}".format(needle))
             failed = True
     return failed
 
@@ -3504,7 +3667,9 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
         """An agent on one provider, holding a conversation whose model was chosen on another."""
 
         active = None
+        index_loaded = True
         active_provider = "ollama"
+        system_context = ""
 
         def __init__(self, model_provider):
             """Hold the provider the stored override should claim to belong to."""
@@ -3528,6 +3693,11 @@ def test_history_reports_the_override_only_for_its_own_provider(my_predbat):
                 def get_approvals(cid):
                     """No approvals recorded."""
                     return []
+
+                @staticmethod
+                def get_use_system_context(cid):
+                    """Report the store's default: include the installation's system context."""
+                    return True
 
                 @staticmethod
                 async def snapshot(cid):
@@ -4086,6 +4256,789 @@ def test_own_message_is_shown_without_waiting_for_the_server_echo(my_predbat):
     return failed
 
 
+def test_unknown_conversation_waits_for_the_index_to_load(my_predbat):
+    """Before the conversation index has loaded, a conversation the store cannot find is 503, not 404.
+
+    The web server is up (phase 0) before the chat component's first run() loads the index, so a
+    page opened during boot would otherwise be told its saved conversation is unknown - and the page
+    forgets an unknown conversation. 503 is the answer the page keeps the id on and retries later.
+    """
+    failed = False
+    print("**** Testing chat routes answer 503, not 404, until the conversation index has loaded ****")
+
+    class BootingAgent:
+        """An agent whose store has nothing in it yet because load_index() has not run."""
+
+        index_loaded = False
+        active = None
+
+        def submit_turn(self, conversation, message):
+            """Fail the test - nothing should reach the agent for an unchecked conversation."""
+            raise AssertionError("submit_turn ran for a conversation the store does not know")
+
+        class store:
+            """A store with an empty index."""
+
+            @staticmethod
+            def get_meta(cid):
+                """Know nothing, as an unloaded index does."""
+                return None
+
+    agent = BootingAgent()
+    page = _make_web(my_predbat, agent=agent).chat_page
+    agent.index_loaded = False
+
+    calls = {
+        "history": lambda: page.html_chat_history(FakeRequest(query={"conversation": "aaaabbbbccccdddd"})),
+        "send": lambda: page.html_chat_send(FakeRequest(body={"conversation": "aaaabbbbccccdddd", "message": "hello"})),
+    }
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 503:
+            print("ERROR: {} before the index loaded returned {}, expected 503: {}".format(name, response.status, response.text))
+            failed = True
+
+    agent.index_loaded = True
+    for name, call in calls.items():
+        response = asyncio.run(call())
+        if response.status != 404 or "Unknown conversation" not in response.text:
+            print("ERROR: {} after the index loaded returned {} {}, expected 404 Unknown conversation".format(name, response.status, response.text))
+            failed = True
+    return failed
+
+
+def _extract_function_source(script, name):
+    """Return a top-level JS function's full source, signature included, or None if it is absent."""
+    match = re.search(r"function\s+{}\s*\(".format(re.escape(name)), script)
+    body = _extract_function_body(script, name)
+    if not match or body is None:
+        return None
+    end = script.index(body, match.start()) + len(body) + 1
+    return script[match.start() : end]
+
+
+STALE_CONVERSATION_HARNESS = r"""
+var store = {};
+var localStorage = {
+    getItem: function (key) { return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null; },
+    setItem: function (key, value) { store[key] = String(value); },
+    removeItem: function (key) { delete store[key]; }
+};
+var state = { conversation: null, source: null, cursor: 0 };
+var pendingUserBubble = null;
+var transcript = { innerHTML: '' };
+var created = [];
+var removed = 0;
+var responses = [];
+function byId() { return transcript; }
+function clearThinkingBubble() {}
+function updateChatTitle() {}
+function updateSystemContextToggle() {}
+function refreshConversations() {}
+function setBusy() {}
+function createAndSend(text) { created.push(text); }
+function fetch() {
+    var next = responses.shift();
+    return Promise.resolve({ ok: next.status < 400, status: next.status, json: function () { return Promise.resolve(next.body); } });
+}
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 20); }); }
+function open(id) { state.conversation = id; store.predbatChatConversation = id; transcript.innerHTML = 'old transcript'; }
+function bubble() { pendingUserBubble = { remove: function () { removed += 1; } }; }
+%FUNCTIONS%
+(async function () {
+    var out = {};
+
+    open('stale');
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    await loadConversationData('stale').catch(function () {});
+    out.history_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), transcript: transcript.innerHTML };
+
+    open('kept');
+    responses = [{ status: 404, body: { error: 'Chat is not configured' } }];
+    await loadConversationData('kept').catch(function () {});
+    out.history_not_configured = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation') };
+
+    open('gone');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('gone', 'hello');
+    await settle();
+    out.send_unknown = { conversation: state.conversation, stored: localStorage.getItem('predbatChatConversation'), created: created, removed: removed };
+
+    open('left');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('left', 'moved on');
+    state.conversation = 'other';
+    await settle();
+    out.send_unknown_after_switch = { conversation: state.conversation, created: created, removed: removed };
+
+    open('fresh');
+    created = []; removed = 0; bubble();
+    responses = [{ status: 404, body: { error: 'Unknown conversation' } }];
+    doSend('fresh', 'again', true);
+    await settle();
+    out.send_unknown_fresh = { created: created, removed: removed };
+
+    console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat):
+    """A conversation the server does not know is forgotten, and a message sent to it starts a new one.
+
+    The page remembers the open conversation in localStorage. Once the server stops knowing that id
+    (pruned, expired, deleted from another browser, or a fresh install on the same address) the
+    history fetch 404s and the page used to keep the id anyway, so every send 404'd too and the
+    message bubble it had drawn was silently taken back down: type, flash, nothing.
+    """
+    failed = False
+    print("**** Testing the chat page forgets a conversation the server no longer knows ****")
+    script = web_chat.get_chat_script()
+
+    names = ["isUnknownConversation", "forgetConversation", "loadConversationData", "doSend"]
+    sources = {name: _extract_function_source(script, name) for name in names}
+    for name, source in sources.items():
+        if source is None:
+            print("ERROR: the chat script has no {} function".format(name))
+            failed = True
+    if failed:
+        return True
+    required_calls = {"loadConversationData": ["isUnknownConversation(", "forgetConversation("], "doSend": ["isUnknownConversation(", "forgetConversation(", "createAndSend("]}
+    for name, calls in required_calls.items():
+        for call in calls:
+            if call not in sources[name]:
+                print("ERROR: {} does not call {} - an unknown conversation would be kept and sent to again".format(name, call.rstrip("(")))
+                failed = True
+    create_and_send = _extract_function_source(script, "createAndSend") or ""
+    if "doSend(payload.id, text, true)" not in create_and_send:
+        print("ERROR: createAndSend must mark its send as fresh so an unknown reply cannot loop into another create")
+        failed = True
+
+    node = shutil.which("node")
+    if not node:
+        print("node not installed: skipping execution of the stale conversation handling")
+        return failed
+
+    program = STALE_CONVERSATION_HARNESS.replace("%FUNCTIONS%", "\n".join(sources[name] for name in names))
+    result = subprocess.run([node, "-e", program], capture_output=True, encoding="utf-8", timeout=30, check=False)
+    if result.returncode != 0:
+        print("ERROR: node failed: {}".format(result.stderr))
+        return True
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+
+    expected = {
+        "history_unknown": {"conversation": None, "stored": None, "transcript": ""},
+        "history_not_configured": {"conversation": "kept", "stored": "kept"},
+        "send_unknown": {"conversation": None, "stored": None, "created": ["hello"], "removed": 1},
+        "send_unknown_after_switch": {"conversation": "other", "created": [], "removed": 1},
+        "send_unknown_fresh": {"created": [], "removed": 1},
+    }
+    for case, want in expected.items():
+        if out.get(case) != want:
+            print("ERROR: {}: expected {} got {}".format(case, want, out.get(case)))
+            failed = True
+    return failed
+
+
+def test_every_chat_data_route_404s_while_the_component_is_absent(my_predbat):
+    """Every chat data route answers the same JSON 404 while no chat component exists.
+
+    The Chat tab's script calls these routes on load and after every action; while the component is
+    absent - never configured, or stopped - each one must answer 404 "Chat is not configured"
+    rather than a 500, an empty page, or a hang. The /chat page itself is the documented exception:
+    it renders the setup page instead (pinned by test_routes_always_registered_handlers_404_unconfigured).
+    """
+    failed = False
+    print("**** Testing every chat data route 404s while chat is unconfigured ****")
+
+    class NoChat:
+        """A components registry with no chat component."""
+
+        def get_component(self, name):
+            """Return nothing for every component."""
+            return None
+
+    original_components = getattr(my_predbat, "components", None)
+    try:
+        my_predbat.components = NoChat()
+        page = _make_web(my_predbat).chat_page
+        if page.agent is not None:
+            print("ERROR: the chat page resolved an agent with no chat component present")
+            failed = True
+
+        handlers = [
+            (page.html_chat_conversations, "GET /chat/conversations", FakeRequest()),
+            (page.html_chat_create, "POST /chat/conversations", FakeRequest()),
+            (page.html_chat_rename, "POST /chat/rename", FakeRequest(body={"id": "x", "title": "t"})),
+            (page.html_chat_delete, "POST /chat/delete", FakeRequest(body={"id": "x"})),
+            (page.html_chat_system_context, "POST /chat/system-context", FakeRequest(body={"id": "x", "enabled": True})),
+            (page.html_chat_history, "GET /chat/history", FakeRequest(query={"conversation": "x"})),
+            (page.html_chat_send, "POST /chat/send", FakeRequest(body={"conversation": "x", "message": "hello"})),
+            (page.html_chat_confirm, "POST /chat/confirm", FakeRequest(body={"call_id": "c", "conversation": "x", "approve": True})),
+            (page.html_chat_cancel, "POST /chat/cancel", FakeRequest(body={"turn_id": 1})),
+            (page.html_chat_stream, "GET /chat/stream", FakeRequest(query={"conversation": "x"})),
+            (page.html_chat_models, "GET /chat/models", FakeRequest()),
+            (page.html_chat_model, "POST /chat/model", FakeRequest(body={"conversation": "x", "id": "m"})),
+            (page.html_chat_status, "GET /chat/status", FakeRequest()),
+            (page.html_chat_status_post, "POST /chat/status", FakeRequest(body={"name": "expert_mode", "enabled": True})),
+            (page.html_chat_providers, "GET /chat/providers", FakeRequest()),
+            (page.html_chat_provider_models, "POST /chat/providers/models", FakeRequest(body={"type": "openrouter"})),
+            (page.html_chat_provider_select, "POST /chat/provider", FakeRequest(body={"name": "openrouter"})),
+            (page.html_chat_providers_post, "POST /chat/providers", FakeRequest(body={"providers": []})),
+        ]
+        for handler, label, request in handlers:
+            response = asyncio.run(handler(request))
+            if response.status != 404:
+                print("ERROR: {} answered {} with chat unconfigured, expected 404".format(label, response.status))
+                failed = True
+            elif json.loads(response.text).get("error") != "Chat is not configured":
+                print("ERROR: {}'s 404 body does not say chat is unconfigured: {}".format(label, response.text))
+                failed = True
+        if not failed:
+            print("Test passed: all {} chat data routes 404 while chat is unconfigured".format(len(handlers)))
+    finally:
+        my_predbat.components = original_components
+
+    return failed
+
+
+def test_conversation_lifecycle_routes_create_list_rename_delete(my_predbat):
+    """The conversation lifecycle against a real agent and its real conversation store.
+
+    The route tests elsewhere pin each handler's error mapping with stand-in agents; this one pins
+    the happy path end to end - create hands back an id the list route shows, the rename reaches the
+    listing, the delete removes it - so a handler answering a shape the page's script cannot use
+    fails here rather than in a browser.
+    """
+    failed = False
+    print("**** Testing the conversation lifecycle routes ****")
+
+    agent = _run_inline_on_agent(_make_agent(my_predbat))
+    page = _make_web(my_predbat, agent=agent).chat_page
+
+    response = asyncio.run(page.html_chat_create(FakeRequest()))
+    if response.status != 200:
+        print("ERROR: POST /chat/conversations answered {}".format(response.status))
+        failed = True
+    cid = json.loads(response.text).get("id")
+    if not cid:
+        print("ERROR: the create route handed back no conversation id: {}".format(response.text))
+        failed = True
+
+    response = asyncio.run(page.html_chat_conversations(FakeRequest()))
+    if response.status != 200:
+        print("ERROR: GET /chat/conversations answered {}".format(response.status))
+        failed = True
+    body = json.loads(response.text)
+    entries = body.get("conversations") or []
+    if len(entries) != 1 or entries[0].get("id") != cid:
+        print("ERROR: the list route did not show the created conversation: {}".format(body))
+        failed = True
+    if body.get("active") is not None:
+        print("ERROR: the list route reported an active turn where there is none")
+        failed = True
+
+    response = asyncio.run(page.html_chat_rename(FakeRequest(body={"id": cid, "title": "Renamed"})))
+    if response.status != 200:
+        print("ERROR: POST /chat/rename answered {} {}".format(response.status, response.text))
+        failed = True
+    renamed_title = json.loads(response.text).get("title")
+    if not renamed_title:
+        print("ERROR: the rename route handed back no title: {}".format(response.text))
+        failed = True
+    body = json.loads(asyncio.run(page.html_chat_conversations(FakeRequest())).text)
+    if (body.get("conversations") or [{}])[0].get("title") != renamed_title:
+        print("ERROR: the renamed title did not reach the list route: {}".format(body))
+        failed = True
+
+    response = asyncio.run(page.html_chat_delete(FakeRequest(body={"id": cid})))
+    if response.status != 200 or json.loads(response.text).get("deleted") != cid:
+        print("ERROR: POST /chat/delete answered {} {}".format(response.status, response.text))
+        failed = True
+    body = json.loads(asyncio.run(page.html_chat_conversations(FakeRequest())).text)
+    if body.get("conversations"):
+        print("ERROR: the deleted conversation is still listed: {}".format(body))
+        failed = True
+
+    if not failed:
+        print("Test passed: the lifecycle routes create, list, rename and delete a conversation")
+    return failed
+
+
+def test_send_and_confirm_map_the_agents_refusals(my_predbat):
+    """The send and confirm routes turn the agent's refusals into the statuses the script switches on.
+
+    send() can refuse three distinct ways - an empty message the handler itself rejects with 400, the
+    component's loop not existing yet (503), and an unknown conversation (404) - and succeed with a
+    turn id; confirm() answers 404 for a call id the agent is not waiting on and 200 for one it is.
+    Each mapping is part of the contract the page's script branches on, and each has a different
+    user-visible consequence, so each is pinned here.
+    """
+    failed = False
+    print("**** Testing send/confirm refusal mapping ****")
+
+    agent = _make_agent(my_predbat)
+    page = _make_web(my_predbat, agent=agent).chat_page
+    cid = asyncio.run(agent.store.create())
+
+    response = asyncio.run(page.html_chat_send(FakeRequest(body={"conversation": cid, "message": "   "})))
+    if response.status != 400 or "empty" not in json.loads(response.text).get("error", "").lower():
+        print("ERROR: an empty message answered {} {}".format(response.status, response.text))
+        failed = True
+
+    response = asyncio.run(page.html_chat_send(FakeRequest(body={"conversation": cid, "message": "hello"})))
+    if response.status != 503 or json.loads(response.text).get("error") != "The chat component is still starting":
+        print("ERROR: sending before the component's loop exists answered {} {}".format(response.status, response.text))
+        failed = True
+
+    class KeyErrorAgent:
+        """An agent whose submit_turn refuses an unknown conversation the way claim_turn does."""
+
+        active = None
+
+        class store:
+            """A store stand-in that resolves every id, so the route reaches submit_turn."""
+
+            @staticmethod
+            def get_meta(conversation_id):
+                """Resolve any id as known."""
+                return {"id": conversation_id, "title": "known"}
+
+        def submit_turn(self, conversation, message):
+            """Refuse the unknown conversation."""
+            raise KeyError("Unknown conversation {}".format(conversation))
+
+    page = _make_web(my_predbat, agent=KeyErrorAgent()).chat_page
+    response = asyncio.run(page.html_chat_send(FakeRequest(body={"conversation": "ffffffffffffffff", "message": "hello"})))
+    if response.status != 404 or json.loads(response.text).get("error") != "Unknown conversation":
+        print("ERROR: an unknown conversation answered {} {}".format(response.status, response.text))
+        failed = True
+
+    class AcceptedAgent:
+        """An agent that accepts the turn and hands back its id."""
+
+        active = None
+
+        class store:
+            """A store stand-in that resolves every id, so the route reaches submit_turn."""
+
+            @staticmethod
+            def get_meta(conversation_id):
+                """Resolve any id as known."""
+                return {"id": conversation_id, "title": "known"}
+
+        def submit_turn(self, conversation, message):
+            """Return a turn id without scheduling anything."""
+            return 7
+
+    page = _make_web(my_predbat, agent=AcceptedAgent()).chat_page
+    response = asyncio.run(page.html_chat_send(FakeRequest(body={"conversation": "known", "message": "hello"})))
+    if response.status != 200 or json.loads(response.text).get("turn_id") != 7:
+        print("ERROR: an accepted turn answered {} {}".format(response.status, response.text))
+        failed = True
+
+    page = _make_web(my_predbat, agent=agent).chat_page
+    response = asyncio.run(page.html_chat_confirm(FakeRequest(body={"call_id": "no-such-call", "conversation": cid, "approve": True})))
+    if response.status != 404 or json.loads(response.text).get("error") != "Unknown or expired confirmation":
+        print("ERROR: confirming an unknown call answered {} {}".format(response.status, response.text))
+        failed = True
+
+    agent.pending_confirm["call-1"] = {"conversation_id": cid, "turn_id": 1}
+    response = asyncio.run(page.html_chat_confirm(FakeRequest(body={"call_id": "call-1", "conversation": cid, "approve": True})))
+    if response.status != 200 or json.loads(response.text) != {"ok": True}:
+        print("ERROR: confirming a pending call answered {} {}".format(response.status, response.text))
+        failed = True
+
+    if not failed:
+        print("Test passed: send and confirm map every refusal to its status")
+    return failed
+
+
+def test_stream_frames_events_heartbeats_and_both_reload_signals(my_predbat):
+    """The SSE stream's body frames and its exits, against stand-in agents.
+
+    The framing is what the browser's EventSource consumes: one frame per buffered event, a comment
+    heartbeat while nothing arrives, and a reload frame the stream must not continue past - either
+    because the event store asked for a reconnect or because the transport died under it. The poll
+    and heartbeat cadences are module constants read at call time, so this test shortens both for its
+    duration and restores them; the writes are recorded by patching the stream's write method, the
+    same trick the reconnect test uses.
+    """
+    failed = False
+    print("**** Testing the SSE stream's event, heartbeat and reload frames ****")
+
+    writes = []
+
+    async def fake_write(self, data):
+        """Record what would have been written instead of touching a real transport."""
+        writes.append(data)
+
+    class CountingAgent:
+        """Delivers one event, then nothing, then replaces itself under the stream."""
+
+        def __init__(self, page, swap_after):
+            """Count polls so the swap lands after the heartbeats have had time to appear."""
+            self.page = page
+            self.swap_after = swap_after
+            self.polls = 0
+
+        def events_since(self, cursor, conversation_id):
+            """Hand back the event once, then empty, then swap the page's agent."""
+            self.polls += 1
+            if self.polls == 1:
+                return [{"seq": 1, "type": "delta", "data": {"text": "hello"}}], cursor, False
+            if self.polls >= self.swap_after:
+                self.page.agent_override = object()
+            return [], cursor, False
+
+    class BufferWrapAgent:
+        """The event store asks the client to reconnect."""
+
+        def events_since(self, cursor, conversation_id):
+            """Request the reload the store uses on a buffer wraparound."""
+            return [], cursor, True
+
+    class DyingAgent:
+        """The transport dies under the stream."""
+
+        def events_since(self, cursor, conversation_id):
+            """Raise the way a closed connection surfaces."""
+            raise ConnectionResetError("connection closed by peer")
+
+    original_write = aiohttp_web.StreamResponse.write
+    aiohttp_web.StreamResponse.write = fake_write
+    original_poll = web_chat.SSE_POLL_SECONDS
+    original_heartbeat = web_chat.SSE_HEARTBEAT_SECONDS
+    web_chat.SSE_POLL_SECONDS = 0.01
+    web_chat.SSE_HEARTBEAT_SECONDS = 0.05
+    try:
+        # Events, heartbeats, and the agent-swap reload all in one stream.
+        writes.clear()
+        interface = _make_web(my_predbat)
+        page = interface.chat_page
+        page.agent_override = CountingAgent(page, 12)
+        request = make_mocked_request("GET", "/chat/stream?conversation=abc&cursor=0")
+        try:
+            asyncio.run(asyncio.wait_for(page.html_chat_stream(request), timeout=5))
+        except asyncio.TimeoutError:
+            print("ERROR: the stream never finished")
+            failed = True
+        event_frames = [frame for frame in writes if b"event: delta" in frame]
+        heartbeat_frames = [frame for frame in writes if b": heartbeat" in frame]
+        reload_frames = [frame for frame in writes if b"event: reload" in frame]
+        if len(event_frames) != 1 or event_frames[0] != format_sse_event({"seq": 1, "type": "delta", "data": {"text": "hello"}}).encode("utf-8"):
+            print("ERROR: the event was not framed as expected: {!r}".format(writes[:1]))
+            failed = True
+        if not heartbeat_frames:
+            print("ERROR: no heartbeat frame was written while the stream idled")
+            failed = True
+        if len(reload_frames) != 1 or writes[-1] != b"event: reload\ndata: {}\n\n":
+            print("ERROR: the agent swap did not end the stream with exactly one reload frame: {!r}".format(writes[-2:]))
+            failed = True
+
+        # The store's own reload-needed flag ends the stream the same way.
+        writes.clear()
+        page.agent_override = BufferWrapAgent()
+        try:
+            asyncio.run(asyncio.wait_for(page.html_chat_stream(make_mocked_request("GET", "/chat/stream?conversation=abc")), timeout=5))
+        except asyncio.TimeoutError:
+            print("ERROR: the buffer-wraparound stream never finished")
+            failed = True
+        if writes != [b"event: reload\ndata: {}\n\n"]:
+            print("ERROR: a reload_needed result wrote {!r}, expected a single reload frame".format(writes))
+            failed = True
+
+        # A transport error while polling ends the stream without a traceback.
+        writes.clear()
+        page.agent_override = DyingAgent()
+        try:
+            response = asyncio.run(asyncio.wait_for(page.html_chat_stream(make_mocked_request("GET", "/chat/stream?conversation=abc")), timeout=5))
+        except asyncio.TimeoutError:
+            print("ERROR: the dying-connection stream never finished")
+            failed = True
+        except Exception as error:
+            print("ERROR: a ConnectionResetError from events_since escaped the stream: {!r}".format(error))
+            failed = True
+        else:
+            if getattr(response, "status", None) != 200 or writes:
+                print("ERROR: the dropped connection did not end the stream cleanly: status={} writes={!r}".format(getattr(response, "status", None), writes))
+                failed = True
+
+        if not failed:
+            print("Test passed: the stream frames events, heartbeats and both reload signals")
+    finally:
+        aiohttp_web.StreamResponse.write = original_write
+        web_chat.SSE_POLL_SECONDS = original_poll
+        web_chat.SSE_HEARTBEAT_SECONDS = original_heartbeat
+
+    return failed
+
+
+def test_provider_save_route_refuses_malformed_reserved_and_non_string_context(my_predbat):
+    """The save route's last three refusals: a non-dict entry, the reserved name, a non-string context.
+
+    The bad-input test elsewhere covers the name pattern, the type, the URL, duplicates and the
+    active check; these three shapes sit beside them: an entry that is not a dict at all, an entry
+    named 'providers' (which would collide with the request's own field name), and a system context
+    that is not a string. All are refused with 400 before apps.yaml is opened.
+    """
+    failed = False
+    print("**** Testing provider save's remaining validation refusals ****")
+
+    path = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+    original = web_chat.APPS_YAML_PATH
+    web_chat.APPS_YAML_PATH = path
+    before = open(path).read()
+    try:
+        agent = _make_agent(my_predbat, providers={"openrouter": {"type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model"}})
+        page = _make_web(my_predbat, agent=agent).chat_page
+        good = {"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "", "api_key": None, "original_name": "openrouter"}
+
+        cases = [
+            ("an entry that is not a dict", {"providers": [42]}),
+            ("the reserved name 'providers'", {"providers": [dict(good, name="providers")]}),
+            ("a system context that is not a string", {"providers": [good], "system_context": 42}),
+        ]
+        for label, body in cases:
+            response = asyncio.run(page.html_chat_providers_post(FakeRequest(body=body)))
+            if response.status != 400:
+                print("ERROR: {} was accepted with status {}: {}".format(label, response.status, response.text))
+                failed = True
+            elif not json.loads(response.text).get("error"):
+                print("ERROR: {} was refused without saying why: {}".format(label, response.text))
+                failed = True
+
+        if open(path).read() != before:
+            print("ERROR: a refused save still rewrote apps.yaml:\n{}".format(open(path).read()))
+            failed = True
+        if agent.providers[0]["url"] != "https://openrouter.ai/api/v1":
+            print("ERROR: a refused save changed the live providers: {}".format(agent.providers))
+            failed = True
+        if not failed:
+            print("Test passed: the save route refuses malformed entries, the reserved name and a non-string context")
+    finally:
+        web_chat.APPS_YAML_PATH = original
+    return failed
+
+
+class DumpExplodingYAML:
+    """A ruamel YAML stand-in that loads for real but refuses to dump.
+
+    The save route's write-failure branch is what a full disk or a read-only file surface as; faking
+    it at the dumper keeps the test off the filesystem's permission bits, which behave differently
+    for root and differ between platforms.
+    """
+
+    def __init__(self):
+        """Delegate loading to a real YAML instance."""
+        self._real = YAML()
+        self.preserve_quotes = False
+        self.width = 0
+
+    def load(self, handle):
+        """Load with the real implementation."""
+        return self._real.load(handle)
+
+    def dump(self, data, handle):
+        """Refuse to dump, the way a full disk would."""
+        raise OSError(28, "No space left on device")
+
+
+def test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat):
+    """The save route's file-failure modes surface as 500s, and a cleared key is cleared.
+
+    _write_provider_block has three failure modes - the file cannot be read, it has no root section,
+    and it cannot be written - and the route answers each with 500 rather than a traceback or a
+    half-adopted configuration. A provider posted with an empty key field is a deliberate clear, not
+    an absent field: the key must leave the file, where an absent field keeps it (the keeping is
+    pinned by test_provider_save_keeps_a_key_the_dialog_never_saw).
+    """
+    failed = False
+    print("**** Testing provider save file errors and key clearing ****")
+
+    original = web_chat.APPS_YAML_PATH
+    good = {"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "", "api_key": None, "original_name": "openrouter"}
+    agent = _make_agent(my_predbat, providers={"openrouter": {"type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model"}})
+    page = _make_web(my_predbat, agent=agent).chat_page
+    try:
+        # The file cannot be read at all.
+        web_chat.APPS_YAML_PATH = os.path.join(tempfile.mkdtemp(prefix="predbat_chat_err_"), "no_such_directory", "apps.yaml")
+        status, body = _save_providers(page, [good])
+        if status != 500 or "Error reading apps.yaml" not in body.get("error", ""):
+            print("ERROR: an unreadable apps.yaml answered {} {}".format(status, body))
+            failed = True
+
+        # The file parses but has no root section.
+        web_chat.APPS_YAML_PATH = _apps_yaml_fixture("other_root:\n  battery_size: 1\n")
+        status, body = _save_providers(page, [good])
+        if status != 500 or "section not found" not in body.get("error", ""):
+            print("ERROR: a rootless apps.yaml answered {} {}".format(status, body))
+            failed = True
+
+        # The write fails: the dumper refuses, the way a full disk would.
+        web_chat.APPS_YAML_PATH = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+        original_yaml = web_chat.YAML
+        web_chat.YAML = DumpExplodingYAML
+        try:
+            status, body = _save_providers(page, [good])
+        finally:
+            web_chat.YAML = original_yaml
+        if status != 500 or "Error writing to apps.yaml" not in body.get("error", ""):
+            print("ERROR: an unwritable apps.yaml answered {} {}".format(status, body))
+            failed = True
+        if agent.providers[0]["url"] != "https://openrouter.ai/api/v1":
+            print("ERROR: a failed write still adopted the providers in memory: {}".format(agent.providers))
+            failed = True
+
+        # A cleared key field clears the key from the file.
+        inline_agent = _run_inline_on_agent(_make_agent(my_predbat, providers={"openrouter": {"type": "openrouter", "url": "https://openrouter.ai/api/v1", "api_key": "sk-or-secret-value", "model": "a/model"}}))
+        inline_page = _make_web(my_predbat, agent=inline_agent).chat_page
+        web_chat.APPS_YAML_PATH = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+        status, body = _save_providers(inline_page, [dict(good, api_key="")])
+        if status != 200:
+            print("ERROR: clearing a key answered {} {}".format(status, body))
+            failed = True
+        written = open(web_chat.APPS_YAML_PATH).read()
+        if "sk-or-secret-value" in written:
+            print("ERROR: the cleared API key survived the save:\n{}".format(written))
+            failed = True
+
+        # A file with no chat block grows one.
+        web_chat.APPS_YAML_PATH = _apps_yaml_fixture("pred_bat:\n  battery_size: 9.5\n")
+        status, body = _save_providers(inline_page, [good])
+        if status != 200:
+            print("ERROR: saving into an apps.yaml with no chat block answered {} {}".format(status, body))
+            failed = True
+        written = open(web_chat.APPS_YAML_PATH).read()
+        if "chat:" not in written or "openrouter" not in written:
+            print("ERROR: the chat block was not created in the no-chat apps.yaml:\n{}".format(written))
+            failed = True
+
+        if not failed:
+            print("Test passed: the save route reports file errors and honours a cleared key")
+    finally:
+        web_chat.APPS_YAML_PATH = original
+    return failed
+
+
+def test_provider_routes_answer_503_while_the_component_loop_does_not_exist(my_predbat):
+    """The four routes that marshal into the component's loop answer 503 while it does not exist.
+
+    The component is one of the last to start, so "reload the Chat tab while chat is coming back" is
+    a normal user action, not a rare race: every route that touches the store or the provider
+    machinery must answer the same 503 the marshal helper produces, rather than a 500 or a hang. The
+    system-context case uses a real conversation id so the 503 is what is being pinned, not the 404
+    that precedes it.
+    """
+    failed = False
+    print("**** Testing the 503s of the marshalling provider routes ****")
+
+    agent = _make_agent(my_predbat)
+    page = _make_web(my_predbat, agent=agent).chat_page
+    cid = asyncio.run(agent.store.create())
+    path = _apps_yaml_fixture(APPS_YAML_WITH_PROVIDERS)
+    original = web_chat.APPS_YAML_PATH
+    web_chat.APPS_YAML_PATH = path
+    try:
+        cases = [
+            ("system context", page.html_chat_system_context, FakeRequest(body={"id": cid, "enabled": True})),
+            ("provider models probe", page.html_chat_provider_models, FakeRequest(body={"type": "openrouter"})),
+            ("provider select", page.html_chat_provider_select, FakeRequest(body={"name": "openrouter"})),
+            ("provider save", page.html_chat_providers_post, FakeRequest(body={"providers": [{"name": "openrouter", "type": "openrouter", "url": "https://openrouter.ai/api/v1", "model": "", "api_key": None, "original_name": "openrouter"}]})),
+        ]
+        for label, handler, request in cases:
+            response = asyncio.run(handler(request))
+            if response.status != 503 or json.loads(response.text).get("error") != "The chat component is still starting":
+                print("ERROR: {} answered {} {} while the loop does not exist".format(label, response.status, response.text))
+                failed = True
+        if not failed:
+            print("Test passed: the marshalling routes 503 while the component's loop does not exist")
+    finally:
+        web_chat.APPS_YAML_PATH = original
+    return failed
+
+
+def test_conversation_scoped_routes_refuse_unknown_and_vanished_ids(my_predbat):
+    """The conversation-scoped routes refuse an id the store does not know, in both ways it can happen.
+
+    An id the store never knew fails the route's own lookup; an id that vanished between the lookup
+    and the store's write fails the store's own refusal - the handler must answer that refusal rather
+    than report success. The model route and the system-context route are pinned here because their
+    lookups sit at different depths of the handler.
+    """
+    failed = False
+    print("**** Testing unknown and vanished conversation ids ****")
+
+    agent = _make_agent(my_predbat)
+    page = _make_web(my_predbat, agent=agent).chat_page
+    response = asyncio.run(page.html_chat_model(FakeRequest(body={"conversation": "ffffffffffffffff", "id": "m"})))
+    if response.status != 404 or json.loads(response.text).get("error") != "Unknown conversation":
+        print("ERROR: the model route answered {} {} for an unknown conversation".format(response.status, response.text))
+        failed = True
+
+    class VanishingAgent:
+        """An agent whose store resolves an id once and then refuses to change it."""
+
+        active = None
+
+        class store:
+            """A store stand-in that knows the id exists but refuses to act on it."""
+
+            @staticmethod
+            def get_meta(conversation_id):
+                """Resolve any id as known."""
+                return {"id": conversation_id, "title": "known"}
+
+            @staticmethod
+            def set_use_system_context(conversation_id, enabled):
+                """Refuse the change, the way a conversation deleted mid-request would."""
+                return False
+
+    page = _make_web(my_predbat, agent=VanishingAgent()).chat_page
+    response = asyncio.run(page.html_chat_system_context(FakeRequest(body={"id": "x", "enabled": True})))
+    if response.status != 404 or json.loads(response.text).get("error") != "Unknown conversation":
+        print("ERROR: the system-context route answered {} {} for a vanished conversation".format(response.status, response.text))
+        failed = True
+
+    if not failed:
+        print("Test passed: unknown and vanished conversation ids are refused with 404")
+    return failed
+
+
+def test_pure_helpers_handle_the_shapes_they_must_not_trust(my_predbat):
+    """same_endpoint survives a URL urlsplit refuses; plain_yaml_value deep-copies lists.
+
+    same_endpoint compares two provider URLs for endpoint equality; a malformed URL (an unclosed IPv6
+    literal) makes urlsplit raise, and the comparison must answer False rather than propagate.
+    plain_yaml_value deep-copies containers into plain Python ones; the list branch is the one a
+    chat block carrying a list-valued setting would take.
+    """
+    failed = False
+    print("**** Testing the pure helpers' odd shapes ****")
+
+    if web_chat.same_endpoint("http://[::1", "https://example.com") is not False:
+        print("ERROR: same_endpoint did not survive a malformed first URL")
+        failed = True
+    if web_chat.same_endpoint("https://example.com", "http://[::1") is not False:
+        print("ERROR: same_endpoint did not survive a malformed second URL")
+        failed = True
+    if web_chat.same_endpoint("HTTPS://Example.COM/api/", "https://example.com/api") is not True:
+        print("ERROR: same_endpoint failed to compare two equal endpoints")
+        failed = True
+
+    source = [{"a": 1}, [2, 3], "text"]
+    copied = web_chat.plain_yaml_value(source)
+    if copied != source or copied is source or copied[1] is source[1]:
+        print("ERROR: plain_yaml_value did not deep-copy the list: {!r}".format(copied))
+        failed = True
+
+    if not failed:
+        print("Test passed: the pure helpers handle the shapes they must not trust")
+    return failed
+
+
 def run_web_chat_tests(my_predbat):
     """Run every Chat tab web layer test, returning True if any of them failed."""
     failed = False
@@ -4141,6 +5094,9 @@ def run_web_chat_tests(my_predbat):
     failed |= test_retry_countdown_interval_is_genuinely_cleared(my_predbat)
     failed |= test_retry_status_element_takes_its_colour_from_theme_variables(my_predbat)
     failed |= test_provider_list_route_never_hands_a_key_to_the_browser(my_predbat)
+    failed |= test_system_context_is_saved_with_the_provider_block(my_predbat)
+    failed |= test_system_context_toggle_route_changes_only_the_chosen_conversation(my_predbat)
+    failed |= test_system_context_ui_is_wired_to_both_routes(my_predbat)
     failed |= test_provider_save_keeps_a_key_the_dialog_never_saw(my_predbat)
     failed |= test_provider_save_invalidates_log_secret_cache(my_predbat)
     failed |= test_provider_save_does_not_rewrap_long_values(my_predbat)
@@ -4161,4 +5117,15 @@ def run_web_chat_tests(my_predbat):
     failed |= test_save_button_is_ghosted_until_something_changes(my_predbat)
     failed |= test_provider_selector_sits_in_the_footer_beside_the_model_picker(my_predbat)
     failed |= test_nothing_is_revealed_by_clearing_an_inline_display(my_predbat)
+    failed |= test_unknown_conversation_is_forgotten_not_sent_to_forever(my_predbat)
+    failed |= test_unknown_conversation_waits_for_the_index_to_load(my_predbat)
+    failed |= test_every_chat_data_route_404s_while_the_component_is_absent(my_predbat)
+    failed |= test_conversation_lifecycle_routes_create_list_rename_delete(my_predbat)
+    failed |= test_send_and_confirm_map_the_agents_refusals(my_predbat)
+    failed |= test_stream_frames_events_heartbeats_and_both_reload_signals(my_predbat)
+    failed |= test_provider_save_route_refuses_malformed_reserved_and_non_string_context(my_predbat)
+    failed |= test_provider_save_reports_file_errors_and_honours_a_cleared_key(my_predbat)
+    failed |= test_provider_routes_answer_503_while_the_component_loop_does_not_exist(my_predbat)
+    failed |= test_conversation_scoped_routes_refuse_unknown_and_vanished_ids(my_predbat)
+    failed |= test_pure_helpers_handle_the_shapes_they_must_not_trust(my_predbat)
     return failed
