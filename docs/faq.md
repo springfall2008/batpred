@@ -60,7 +60,7 @@ If your house load is unusually low in the Predbat plan, then its often due to P
 - Depending on the wiring of your EV charger and inverter, the inverter may not 'see' the EV charging energy.
 If you configure car_charging_energy in `apps.yaml` then Predbat will be calculating an artificially low house load - turn **switch.predbat_car_charging_hold** off to stop this.
 - If you don't have a sensor that provides car charging energy then Predbat will use **input_number.predbat_car_charging_threshold** as the
-[threshold to detect car charging](car-charging.md/#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
+[threshold to detect car charging](car-charging.md#filtering-car-charging-energy-from-house-load) - adjust as necessary for your EV charger.
 - If you don't have an EV charger then turn **switch.predbat_car_charging_hold** off as Predbat will still use **input_number.predbat_car_charging_threshold** and assume any house load above this is EV charging.
 
 ## Why is my predicted charge % higher or lower than I might expect?
