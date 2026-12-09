@@ -63,7 +63,7 @@ def _check_curtail_control_slot():
     return failed
 
 
-def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0):
+def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0):
     """
     Plan 24 hours with a flat PV and load, negative prices in the first NEGATIVE_MINUTES, and optionally a charge window
     over them; return the published (curtail_export, curtail_solar) items, None for one not published.
@@ -86,7 +86,7 @@ def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, nega
     reset_rates(my_predbat, 10.0, 5.0)
     for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + NEGATIVE_MINUTES):
         if negative_export:
-            my_predbat.rate_export[minute] = -5.0
+            my_predbat.rate_export[minute] = export_rate
         if negative_import:
             my_predbat.rate_import[minute] = -5.0
 
@@ -146,6 +146,11 @@ def test_plan_curtail_control(my_predbat):
     # The same with a full battery blocks export straight away
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True)
     failed |= _check("AC-coupled full", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, soc_full_at=lambda v: v is not None, planned=lambda v: len(v) == 1 and v[0]["state"] == CURTAIL_EXPORT_BLOCK)
+
+    # A tiny negative export rate (Amber has sent -0.00106 c/kWh) still blocks, and the published rate is not rounded
+    # to -0.0, so an automation reading rate_export sees the same sign as the state
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True, export_rate=-0.00106)
+    failed |= _check("tiny negative rate", export, CURTAIL_EXPORT_BLOCK, rate_export=lambda v: v is not None and v < 0, soc_full_at=lambda v: v is not None)
 
     # A hybrid charges ahead of its export limit, so it blocks even while the battery fills
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, True, negative_export=True)
