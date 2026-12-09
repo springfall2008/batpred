@@ -357,7 +357,9 @@ for each one the recorder's `include` and `exclude` settings leave out. Add thos
 `exclude`, and restart Home Assistant. When all are recorded it logs
 `Info: Recorder check: all N entities Predbat reads history from are recorded by Home Assistant`. On older Home Assistant
 versions, when `ha_key` belongs to a user who isn't an administrator, or with `db_primary`, the check is skipped and an
-`Info: Recorder check: skipped` line says why.
+`Info: Recorder check: skipped` line says why. The check does not cover how long the recorder keeps history: an entity
+that is recorded but purged sooner than a feature needs, such as the battery rate grid's 28 days against the recorder's
+default `purge_keep_days` of 10, is not reported.
 
 When the serialized attributes payload for a Predbat entity state exceeds 16384 bytes, the recorder will not store any attributes for that state (only the state value itself is stored). States whose serialized attributes payload is below this limit are stored normally.
 You can suppress these warnings by adding the following to your `configuration.yaml` file:
