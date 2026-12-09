@@ -1024,8 +1024,12 @@ class HAInterface(ComponentBase):
                                     self.update_success_timestamp()
                                     error_count = 0  # Reset error count on successful result
                                 except Exception as e:
-                                    # Failed to send - notify caller immediately
-                                    self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
+                                    # Failed to send - notify caller immediately. The socket itself has failed, so a
+                                    # ws_request() counts towards the reconnect limit like any other command
+                                    if domain == WS_REQUEST:
+                                        self.log("Warn: Failed to send web socket request {}: exception: {}".format(service_data.get("type"), e))
+                                    else:
+                                        self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
                                     error_count += 1
                                     result_holder["error"] = "send_failed: {}".format(e)
                                     result_holder["success"] = False

@@ -1662,6 +1662,33 @@ def test_hainterface_recorder_records_entity(my_predbat=None):
         else:
             print("✓ {}: {}".format(label, expected))
 
+    # The send itself fails: the socket is broken, so it is logged naming the command and counted like any other
+    # command's send failure, and the caller gets no answer at once rather than after a timeout
+    mock_base = MockBase()
+    ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123", websocket_active=True)
+    mock_ws = MagicMock()
+    outcome = {}
+
+    async def send_json_fails(frame):
+        """Fail the recorder command's send, as a broken socket does"""
+        if frame.get("type") == "recorder/entity_options/get":
+            raise ConnectionResetError("socket gone")
+
+    mock_ws.send_json = AsyncMock(side_effect=send_json_fails)
+    worker = threading.Thread(target=lambda: outcome.update(result=ha_interface.recorder_records_entity("sensor.load_today")), daemon=True)
+    worker.start()
+    run_socketloop_until(ha_interface, mock_ws, [create_mock_websocket_message(WSMsgType.TEXT, {"type": "auth_ok"})], lambda: "result" in outcome)
+    worker.join(timeout=5)
+    send_logs = [log for log in mock_base.log_messages if "Failed to send" in log]
+    if outcome.get("result") != (None, "no_answer"):
+        print("ERROR: send failure: expected (None, 'no_answer'), got {}".format(outcome.get("result", "no result")))
+        failed += 1
+    elif len(send_logs) != 1 or "web socket request recorder/entity_options/get" not in send_logs[0] or "ws_request" in send_logs[0]:
+        print("ERROR: send failure: expected one warning naming recorder/entity_options/get, got {}".format(send_logs))
+        failed += 1
+    else:
+        print("✓ Send failure: no answer, logged naming the command")
+
     # No web socket: answered at once, nothing queued
     mock_base = MockBase()
     ha_interface = create_ha_interface(mock_base, ha_key="test_key", ha_url="http://localhost:8123", websocket_active=False)
