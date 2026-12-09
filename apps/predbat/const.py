@@ -270,6 +270,15 @@ CURTAIL_MODE_EXCESS = 1  # Negative export rate: grid export blocked, PV still c
 CURTAIL_MODE_SOLAR_OFF = 2  # Negative export rate: PV off
 CURTAIL_MODE_EXCESS_NEGATIVE_BUY = 3  # As CURTAIL_MODE_EXCESS, and PV off in a charge window (charging or holding) at a negative import rate
 CURTAIL_MODE_NAMES = ["off", "curtail_excess", "solar_production_off", "curtail_excess_and_negative_buy"]
+# Curtailment control states (PR C prototype): what the plan wants an automation to do with export and with solar this
+# slot. Export: "filling" lets PV the battery is still taking pass (AC-coupled sites), "block" holds export at zero.
+# Solar: "headroom" limits PV to the DC charge headroom while the grid charges a hybrid, "off_full" turns PV off.
+CURTAIL_EXPORT_OFF = "off"
+CURTAIL_EXPORT_FILLING = "filling"
+CURTAIL_EXPORT_BLOCK = "block"
+CURTAIL_SOLAR_OFF = "off"
+CURTAIL_SOLAR_HEADROOM = "headroom"
+CURTAIL_SOLAR_OFF_FULL = "off_full"
 # Plan PV colour for a slot where solar is held back under curtail_on_negative_export_price (lilac; see docs/predbat-plan-card.md)
 PV_COLOR_CURTAILED = "#C8A2C8"
 
