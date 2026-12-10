@@ -414,3 +414,12 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
+
+test('export rates are coloured like the import rates', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
+  const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)
+  assert.ok(exportCell, 'export rate cell carries a colour')
+  assert.match(exportCell[1], /has-plan-cell-colour/)
+  assert.match(exportCell[2], /--plan-cell-colour:#48deff/)
+  assert.match(html, /class="plan-value-indicator" style="background-color:#48deff"/)
+})

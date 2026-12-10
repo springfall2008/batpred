@@ -232,6 +232,7 @@ function RateCell({
   const override = getManualRateOverride(row.slot_minute, type, overrides)
 
   const rate = type === 'import' ? row.import_rate : row.export_rate
+  const rateColour = type === 'import' ? row.rate_color_import : row.rate_color_export
 
   const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
 
@@ -384,8 +385,8 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', type === 'import' && row.rate_color_import ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
-      style={cellColour(type === 'import' ? row.rate_color_import : undefined)}
+      className={['plan-number', 'plan-rate-cell', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={cellColour(rateColour)}
     >
       <div ref={controlRef} className="plan-rate-control">
         <button
@@ -401,10 +402,10 @@ function RateCell({
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
-              {type === 'import' && row.rate_color_import && (
+              {rateColour && (
                 <span
                   className="plan-value-indicator"
-                  style={{ backgroundColor: row.rate_color_import }}
+                  style={{ backgroundColor: rateColour }}
                   aria-hidden="true"
                 />
               )}
