@@ -1837,7 +1837,7 @@ export default function PlanTable({
                                 >
                                   {getActionIcon(plannedAction)}
 
-                                  <span>{getActionLabel(plannedAction)}</span>
+                                  <span className="plan-action-label">{getActionLabel(plannedAction)}</span>
                                 </span>
                               ))}
                             </span>
@@ -1845,7 +1845,7 @@ export default function PlanTable({
                             <>
                               {getActionIcon(action)}
 
-                              <span>{getActionLabel(action)}</span>
+                              <span className="plan-action-label">{getActionLabel(action)}</span>
                             </>
                           )}
 

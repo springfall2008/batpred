@@ -423,3 +423,13 @@ test('export rates are coloured like the import rates', () => {
   assert.match(exportCell[2], /--plan-cell-colour:#48deff/)
   assert.match(html, /class="plan-value-indicator" style="background-color:#48deff"/)
 })
+
+test('phone layout hides action labels by class, so layered icons and split badges stay visible', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, state: 'Exp' }] })
+  assert.match(html, /<span class="fa-layers[^"]*">/)
+  assert.match(html, /<span class="plan-action-label">Export<\/span>/)
+
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
+  assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
+})
