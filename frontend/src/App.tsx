@@ -47,7 +47,8 @@ const defaultPages = defaultPageOptions.map(option => option.value)
 function App() {
   const themeSettings = useThemeSettings()
   const [defaultPage, setDefaultPage] = useStoredState(defaultPageStorageKey(window.location.pathname), 'dash', defaultPages)
-  const currentPage = resolveCurrentPage(window.location.pathname, window.location.search, defaultPage, defaultPages)
+  const [initialDefaultPage] = useState(() => defaultPage)
+  const currentPage = resolveCurrentPage(window.location.pathname, window.location.search, initialDefaultPage, defaultPages)
 
   const API_FAILURE_THRESHOLD = 2
 
