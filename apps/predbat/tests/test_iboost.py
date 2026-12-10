@@ -194,8 +194,9 @@ def run_iboost_smart_remainder_test(my_predbat):
     """
     Regression test for plan_iboost_smart() booking what is left of iboost_max_energy as a run of its own, shorter
     than iboost_smart_min_length, wherever its window ranked (#6528). The maximum rarely divides into whole slots:
-    4 kWh at 3 kW is 80 minutes, two 30 minute slots and 20 minutes over. The 20 minutes join a run already booked,
-    or run alone only if the minimum allows it, or are dropped. A maximum smaller than a whole window still runs.
+    4 kWh at 3 kW is 80 minutes, two 30 minute slots and 20 minutes over. The plan takes the cheapest way to place
+    the remainder without a short run: book the window it did not fit and trim a run, or join a neighbouring slot,
+    or run alone if the minimum allows. With none possible it is dropped. A maximum smaller than a window still runs.
     """
     failed = False
     print("**** Running Test: iboost_smart_remainder ****")
@@ -205,15 +206,6 @@ def run_iboost_smart_remainder_test(my_predbat):
     orig = {key: getattr(my_predbat, key) for key in keys}
     my_predbat.minutes_now = 0
     my_predbat.forecast_minutes = 24 * 60
-    my_predbat.plan_interval_minutes = 30
-    # 00:00-01:00 is the cheapest hour, 05:00-05:30 the next cheapest slot, and 01:00-01:30 is dear
-    my_predbat.rate_import = {minute: 20.0 for minute in range(0, 48 * 60)}
-    for minute in range(0, 60):
-        my_predbat.rate_import[minute] = 5.0
-    for minute in range(300, 330):
-        my_predbat.rate_import[minute] = 6.0
-    for minute in range(60, 90):
-        my_predbat.rate_import[minute] = 25.0
     my_predbat.rate_export = {minute: 0 for minute in range(0, 48 * 60)}
     my_predbat.iboost_rate_threshold_export = 9999
     my_predbat.iboost_gas = False
@@ -223,15 +215,30 @@ def run_iboost_smart_remainder_test(my_predbat):
     my_predbat.iboost_today = 0
     my_predbat.iboost_max_power = 3 / 60
 
-    # (label, maximum kWh, min length, import rate threshold, expected runs, expected kWh)
+    # 00:00-01:00 is the cheapest hour, 05:00-05:30 the next cheapest slot, 01:00-01:30 is dear and the rest 20p
+    hour_then_slot = {(0, 60): 5.0, (300, 330): 6.0, (60, 90): 25.0}
+    # One cheap slot with a cheaper and a dearer neighbour; the next cheapest slot is too short to trim
+    two_neighbours = {(120, 150): 5.0, (90, 120): 9.0, (150, 180): 12.0, (400, 430): 7.0}
+    # One cheap slot with a dear neighbour after it and none before
+    slot_then_slot = {(0, 30): 5.0, (300, 330): 6.0, (30, 60): 25.0}
+
+    # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh)
     cases = [
-        ("joins the run after it", 4, 30, 9999, [(0, 80)], 4.0),
-        ("runs alone when the minimum allows", 4, 0, 9999, [(0, 60), (300, 320)], 4.0),
-        ("dropped with no neighbour under the threshold", 4, 30, 10, [(0, 60)], 3.0),
-        ("a maximum smaller than a window still runs", 2, 60, 9999, [(0, 40)], 2.0),
+        ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0),
+        ("the #6528 settings: 15 minute slots, 30 minute minimum", 15, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0),
+        ("runs alone when the minimum allows", 30, hour_then_slot, 4, 0, 9999, [(0, 60), (300, 320)], 4.0),
+        ("trims when the neighbour is over the threshold", 30, hour_then_slot, 4, 30, 10, [(0, 50), (300, 330)], 4.0),
+        ("joins the cheaper of two neighbours", 30, two_neighbours, 2, 30, 9999, [(110, 150)], 2.0),
+        ("dropped when no choice keeps the minimum", 30, slot_then_slot, 2, 30, 10, [(0, 30)], 1.5),
+        ("a maximum smaller than a window still runs", 30, hour_then_slot, 2, 60, 9999, [(0, 40)], 2.0),
     ]
     try:
-        for label, max_energy, min_length, threshold, expect_runs, expect_kwh in cases:
+        for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh in cases:
+            my_predbat.plan_interval_minutes = interval
+            my_predbat.rate_import = {minute: 20.0 for minute in range(0, 48 * 60)}
+            for (start, end), rate in rates.items():
+                for minute in range(start, end):
+                    my_predbat.rate_import[minute] = rate
             my_predbat.iboost_max_energy = max_energy
             my_predbat.iboost_smart_min_length = min_length
             my_predbat.iboost_rate_threshold = threshold
