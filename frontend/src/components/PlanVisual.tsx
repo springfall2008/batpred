@@ -1249,14 +1249,27 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                     `${formatEventRange(event.start, event.end)}`
                   }
                   aria-pressed={selectedEventId === event.id}
-                  onMouseEnter={() => {
-                    setHoveredEventId(event.id)
+                  /*
+                   * Only a mouse or pen hover, or keyboard focus, previews an action.
+                   * A tap also fires hover and focus before its click; acting
+                   * on them resized the detail panel, which moved the ribbon
+                   * under the finger, so the click missed the tapped action
+                   * and the panel fell back to the current one.
+                   */
+                  onPointerEnter={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(event.id)
+                    }
                   }}
-                  onMouseLeave={() => {
-                    setHoveredEventId(null)
+                  onPointerLeave={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(null)
+                    }
                   }}
-                  onFocus={() => {
-                    setHoveredEventId(event.id)
+                  onFocus={(focusEvent) => {
+                    if (focusEvent.currentTarget.matches(':focus-visible')) {
+                      setHoveredEventId(event.id)
+                    }
                   }}
                   onBlur={() => {
                     setHoveredEventId(null)
