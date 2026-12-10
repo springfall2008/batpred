@@ -139,6 +139,8 @@ INVERTER_ERROR_UNHEALTHY_AFTER_SECONDS = 30 * 60
 EMS_SLOT_FULL_DAY_START = "00:00"
 EMS_SLOT_FULL_DAY_END = "23:59"
 EMS_SLOT_FAMILIES = ("ac_charge_1", "dc_discharge_1")
+# The EMS's own discharge slot 1, which must span the whole day as well: Predbat does not use it as an idle window
+EMS_DISCHARGE_SLOT_1 = {"discharge_start_time_slot_1": EMS_SLOT_FULL_DAY_START, "discharge_end_time_slot_1": EMS_SLOT_FULL_DAY_END}
 
 # 0	Current.Export	Instantaneous current flow from EV
 # 1	Current.Import	Instantaneous current flow to EV
@@ -911,11 +913,13 @@ def ems_load_balance(counters):
     return max(0.0, counters["import"] - counters["export"] + counters["solar"] + counters["discharge"] - counters["charge"])
 
 
-def find_ems_slot_overrides(registers):
+def find_ems_slot_repairs(registers, ems=False):
     """
-    Return the slot 1 charge/DC discharge window registers that do not span the whole day, keyed by HA name
+    Return the slot 1 window registers that do not span the whole day, keyed by register key, as
+    (HA name, current value, the value that spans the day): a battery inverter's own charge/DC discharge
+    slot 1, or with ems=True the EMS's own discharge slot 1
     """
-    overrides = {}
+    repairs = {}
     for key in registers:
         entry = registers[key]
         if not isinstance(entry, dict):
@@ -923,6 +927,11 @@ def find_ems_slot_overrides(registers):
         ha_name = regname_to_ha(entry.get("name", None) or "")
         value = normalise_register_time(entry.get("value", None))
         if value is None:
+            continue
+        if ems:
+            expected = EMS_DISCHARGE_SLOT_1.get(ha_name)
+            if expected is not None and value != expected:
+                repairs[key] = (ha_name, value, expected)
             continue
         for family in EMS_SLOT_FAMILIES:
             if "{}_start_time".format(family) in ha_name:
@@ -932,8 +941,15 @@ def find_ems_slot_overrides(registers):
             else:
                 continue
             if value != expected:
-                overrides[ha_name] = value
-    return overrides
+                repairs[key] = (ha_name, value, expected)
+    return repairs
+
+
+def find_ems_slot_overrides(registers):
+    """
+    Return the slot 1 charge/DC discharge window registers that do not span the whole day, keyed by HA name
+    """
+    return {ha_name: value for ha_name, value, _ in find_ems_slot_repairs(registers).values()}
 
 
 def coerce_watts(value):
@@ -1982,6 +1998,36 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             self.base.record_status("Warn: GE Cloud: " + message, had_errors=True)
         self.ems_slot_warned.add(device)
 
+    @writes
+    async def repair_ems_inverter_slots(self, device, registers):
+        """
+        Put a slot 1 window back to the whole day (00:00-23:59) on an EMS site: a battery inverter's own charge
+        and DC discharge slot 1, and the EMS's own discharge slot 1.
+
+        A battery inverter's slot 1 window shorter than the day overrides the EMS and can stop the battery
+        charging or discharging early (check_ems_inverter_slots reports it), and the EMS's discharge slot 1 bars
+        the plant from discharging outside it. Predbat drives the EMS through its charge and export slots, rates
+        and reserve, never these registers, so putting them back takes no control from it. Older versions did
+        write the EMS discharge slot as an idle window, which this also undoes. The caller only runs this while
+        Predbat is in control and not read only. Returns True when anything was written.
+        """
+        if not self.ems_device or device == self.gateway_device:
+            return False
+        is_ems = device == self.ems_device
+        if not is_ems and device not in self.devices_dict.get("battery", []):
+            return False
+        changed = False
+        for key, (ha_name, value, expected) in find_ems_slot_repairs(registers, ems=is_ems).items():
+            self.log("GECloud: Setting {} to {} for {} under the EMS, previous value was {}".format(ha_name, expected, device, value))
+            result = await self.async_write_inverter_setting(device, key, expected)
+            if result and ("value" in result):
+                registers[key]["value"] = result["value"]
+                await self.publish_registers(device, registers, select_key=key)
+                changed = True
+            else:
+                self.log("GECloud: Warn: Failed to set {} for {}".format(ha_name, device))
+        return changed
+
     async def track_inverter_error(self, device, status):
         """
         Note when a device's GivEnergy status (system-data/latest) is first seen at Error, and forget it once it reads anything else.
@@ -2630,8 +2676,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             bound["pv_today"] = [f"sensor.{self.prefix}_gecloud_{ems}_solar_total"]
             bound["charge_start_time"] = [f"select.{self.prefix}_gecloud_{ems}_charge_start_time_slot_1" for _ in range(num_inverters)]
             bound["charge_end_time"] = [f"select.{self.prefix}_gecloud_{ems}_charge_end_time_slot_1" for _ in range(num_inverters)]
-            bound["idle_start_time"] = [f"select.{self.prefix}_gecloud_{ems}_discharge_start_time_slot_1" for _ in range(num_inverters)]
-            bound["idle_end_time"] = [f"select.{self.prefix}_gecloud_{ems}_discharge_end_time_slot_1" for _ in range(num_inverters)]
+            # No idle (demand) window on an EMS: its discharge slot 1 is left at 00:00-23:59, as the EMS
+            # setup requires. adjust_idle_time writes a window from now to the next charge or export there,
+            # and 00:00-00:00 when none is due until tomorrow, which bars the plant from discharging. The
+            # same 00:00 end was then seen on a battery inverter's own DC discharge slot 1, credited to
+            # Predbat's API key, with that inverter no longer discharging.
             bound["charge_limit"] = [f"number.{self.prefix}_gecloud_{ems}_charge_soc_percent_limit_1" for _ in range(num_inverters)]
             bound["discharge_start_time"] = [f"select.{self.prefix}_gecloud_{ems}_export_start_time_slot_1" for _ in range(num_inverters)]
             bound["discharge_end_time"] = [f"select.{self.prefix}_gecloud_{ems}_export_end_time_slot_1" for _ in range(num_inverters)]
@@ -2936,8 +2985,6 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     sensor(setting, ems, suffix)
             control("charge_start_time", "select", ems, "charge_start_time_slot_1", **time_select)
             control("charge_end_time", "select", ems, "charge_end_time_slot_1", **time_select)
-            control("idle_start_time", "select", ems, "discharge_start_time_slot_1", **time_select)
-            control("idle_end_time", "select", ems, "discharge_end_time_slot_1", **time_select)
             control("charge_limit", "number", ems, "charge_soc_percent_limit_1")
             control("discharge_start_time", "select", ems, "export_start_time_slot_1", **time_select)
             control("discharge_end_time", "select", ems, "export_end_time_slot_1", **time_select)
@@ -3765,6 +3812,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     self.pending_default_options.update(option_devices)
                     if options_due:
                         self.default_options_stamp = None
+                # Every settings cycle, not just the 24 hour pass: a battery inverter under an EMS whose own
+                # slot 1 is not the whole day overrides the EMS until it is put back
+                for device in self.device_list:
+                    if device in self.settings:
+                        await self.repair_ems_inverter_slots(device, self.settings[device])
 
             # The 24 hour pass above is only a backstop for the AC charge gate: while a force charge is
             # running, re-assert it on every settings refresh in case it was cleared mid-charge (GH#5269).

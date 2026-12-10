@@ -390,6 +390,7 @@ def test_ge_cloud(my_predbat=None):
         ("run_method", _test_run_method, "Run method execution"),
         ("ems_slot_overrides", _test_ems_slot_overrides, "EMS slot 1 override detection"),
         ("ems_settings_reread", _test_run_ems_rereads_inverter_settings, "EMS battery inverter settings re-read and slot warning"),
+        ("ems_slot_repair", _test_ems_slot_repair, "EMS battery inverter slot 1 put back to the whole day"),
         ("rediscover_added_inverter", _test_run_rediscovers_added_inverter, "Inverter added after startup is picked up without a restart"),
         ("rediscover_removed_inverter", _test_run_rediscovers_removed_inverter, "Inverter removed after startup stops being polled"),
         ("rediscover_unchanged_or_failed", _test_run_rediscovery_unchanged_or_failed, "Unchanged or failed device read leaves devices alone"),
@@ -4477,6 +4478,15 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
         async def mock_publish_registers(device, settings, select_key=None):
             return None
 
+        # The inverter refuses the slot 1 repair writes in this test, so an override stands until it is
+        # put back by hand; _test_ems_slot_repair covers a repair that lands
+        repair_writes = []
+
+        async def mock_write_inverter_setting(device, key, value):
+            repair_writes.append((device, key, value))
+            return None
+
+        ge_cloud.async_write_inverter_setting = mock_write_inverter_setting
         ge_cloud.update_account = benign
         ge_cloud.update_site = benign
         ge_cloud.async_get_inverter_status = benign
@@ -4536,6 +4546,9 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
         if not any("dc_discharge_1_end_time is 19:00" in message for message in ge_cloud.log_messages):
             print("ERROR: the slot override should be logged, got {}".format(ge_cloud.log_messages))
             return 1
+        if ("inv001", "54", "23:59") not in repair_writes:
+            print("ERROR: the override should be put back to 23:59, got {}".format(repair_writes))
+            return 1
 
         # A standing misconfiguration must not re-raise the status every hour
         await control_cycle(2400)
@@ -4566,6 +4579,106 @@ def _test_run_ems_rereads_inverter_settings(my_predbat):
             print("ERROR: a non-EMS plant should not be checked, got {}".format(ge_cloud.ems_slot_warned))
             return 1
 
+        return 0
+
+    return run_async(test())
+
+
+def _test_ems_slot_repair(my_predbat):
+    """Under an EMS, a battery inverter's own slot 1 window is put back to 00:00-23:59, and nothing else is written"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.ems_device = "ems001"
+        ge_cloud.devices_dict = {"battery": ["inv001"], "ems": "ems001", "gateway": None, "pv": []}
+
+        writes = []
+
+        async def mock_write_inverter_setting(device, key, value):
+            writes.append((device, key, value))
+            return {"value": value}
+
+        async def mock_publish_registers(device, settings, select_key=None):
+            return None
+
+        ge_cloud.async_write_inverter_setting = mock_write_inverter_setting
+        ge_cloud.publish_registers = mock_publish_registers
+
+        def registers():
+            # The incident: DC discharge slot 1 zeroed and AC charge slot 1 ending at 05:30, slot 2 cleared as asked
+            return {
+                "17": _ems_time_register("AC Charge 1 Start Time", "00:00"),
+                "18": _ems_time_register("AC Charge 1 End Time", "05:30"),
+                "53": _ems_time_register("DC Discharge 1 Start Time", "00:00"),
+                "54": _ems_time_register("DC Discharge 1 End Time", "00:00"),
+                "55": _ems_time_register("DC Discharge 2 Start Time", "00:00"),
+                "56": _ems_time_register("DC Discharge 2 End Time", "00:00"),
+                "77": {"name": "Battery Charge Power", "value": 3000, "validation_rules": ["between:0,6000"]},
+            }
+
+        regs = registers()
+        changed = await ge_cloud.repair_ems_inverter_slots("inv001", regs)
+        if not changed or sorted(writes) != [("inv001", "18", "23:59"), ("inv001", "54", "23:59")]:
+            print("ERROR: only the two slot 1 end times should be put back to 23:59, got changed={} writes={}".format(changed, writes))
+            return 1
+        if regs["18"]["value"] != "23:59" or regs["54"]["value"] != "23:59":
+            print("ERROR: the settings should hold the written values, got {} / {}".format(regs["18"]["value"], regs["54"]["value"]))
+            return 1
+
+        # Already the whole day: nothing to write
+        writes.clear()
+        if await ge_cloud.repair_ems_inverter_slots("inv001", regs) or writes:
+            print("ERROR: a compliant inverter should not be written, got {}".format(writes))
+            return 1
+
+        # The EMS's own discharge slot 1 is put back to the whole day too (older versions wrote it as an idle
+        # window), and nothing else on the EMS is touched: its charge and export slots are Predbat's controls
+        ems_regs = {
+            "1": _ems_time_register("Charge Start Time Slot 1", "02:30"),
+            "2": _ems_time_register("Charge End Time Slot 1", "05:30"),
+            "3": _ems_time_register("Discharge Start Time Slot 1", "00:00"),
+            "4": _ems_time_register("Discharge End Time Slot 1", "00:00"),
+            "5": _ems_time_register("Export Start Time Slot 1", "16:00"),
+            "6": _ems_time_register("Export End Time Slot 1", "19:00"),
+            "7": _ems_time_register("Discharge End Time Slot 2", "00:00"),
+        }
+        writes.clear()
+        if not await ge_cloud.repair_ems_inverter_slots("ems001", ems_regs) or writes != [("ems001", "4", "23:59")]:
+            print("ERROR: only the EMS discharge slot 1 end should be put back to 23:59, got {}".format(writes))
+            return 1
+
+        # A device that is neither the EMS nor a battery inverter is not ours to touch, and a plant with no
+        # EMS has Predbat writing those windows itself
+        for device, ems in (("gw001", "ems001"), ("inv001", None), ("ems001", None)):
+            ge_cloud.ems_device = ems
+            writes.clear()
+            if await ge_cloud.repair_ems_inverter_slots(device, registers()) or writes:
+                print("ERROR: {} (ems {}) should not be written, got {}".format(device, ems, writes))
+                return 1
+        ge_cloud.ems_device = "ems001"
+
+        # A refused write is logged and left for the next cycle, not reported as a change
+        async def refuse(device, key, value):
+            writes.append((device, key, value))
+            return None
+
+        ge_cloud.async_write_inverter_setting = refuse
+        writes.clear()
+        ge_cloud.log_messages.clear()
+        regs = registers()
+        if await ge_cloud.repair_ems_inverter_slots("inv001", regs):
+            print("ERROR: a refused write should not count as a change")
+            return 1
+        if regs["54"]["value"] != "00:00" or not any("Failed to set dc_discharge_1_end_time" in m for m in ge_cloud.log_messages):
+            print("ERROR: a refused write should keep the value and log it, got {} {}".format(regs["54"]["value"], ge_cloud.log_messages))
+            return 1
+
+        # Never on an EMS's discharge slot 1: GEE has no idle window, so Predbat does not write it
+        from config import INVERTER_DEF
+
+        if INVERTER_DEF["GEE"]["has_idle_time"]:
+            print("ERROR: GEE must not have an idle window - it is the EMS's discharge slot 1, which stays 00:00-23:59")
+            return 1
         return 0
 
     return run_async(test())
@@ -7432,8 +7545,8 @@ def _test_async_automatic_config(my_predbat):
         # EMS-specific controls
         assert bound.get("charge_start_time") == ["select.predbat_gecloud_ems001_charge_start_time_slot_1"]
         assert bound.get("charge_end_time") == ["select.predbat_gecloud_ems001_charge_end_time_slot_1"]
-        assert bound.get("idle_start_time") == ["select.predbat_gecloud_ems001_discharge_start_time_slot_1"]
-        assert bound.get("idle_end_time") == ["select.predbat_gecloud_ems001_discharge_end_time_slot_1"]
+        # No idle window on an EMS: its discharge slot 1 stays 00:00-23:59 (GEE has_idle_time is False)
+        assert "idle_start_time" not in bound and "idle_end_time" not in bound, "an EMS's discharge slot 1 is never bound as the idle window"
         assert bound.get("charge_limit") == ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1"]
         assert bound.get("discharge_start_time") == ["select.predbat_gecloud_ems001_export_start_time_slot_1"]
         assert bound.get("discharge_end_time") == ["select.predbat_gecloud_ems001_export_end_time_slot_1"]
@@ -8287,7 +8400,7 @@ def _test_discovery_record_ems(my_predbat):
     for index, record in enumerate(records):
         _agree_at(record, captured, index)
     first, second = records[0]["entities"], records[1]["entities"]
-    assert first["idle_start_time"] == {"entity_id": "select.predbat_gecloud_ems001_discharge_start_time_slot_1", "access": "rw", "domain": "select", "format": "HH:MM:SS"}
+    assert "idle_start_time" not in first and "idle_end_time" not in first, "an EMS's discharge slot 1 is never bound as the idle window"
     assert second["charge_limit"]["entity_id"] == "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"
     assert first["battery_power"]["entity_id"] == "sensor.predbat_gecloud_ems001_battery_power"
     assert second["battery_power"] == {"value": 0, "access": "r"}
@@ -9257,8 +9370,6 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "givtcp_rest": None,
             "ge_cloud_serial": "ems001",
             "ge_cloud_data": False,
-            "idle_start_time": ["select.predbat_gecloud_ems001_discharge_start_time_slot_1", "select.predbat_gecloud_ems001_discharge_start_time_slot_1"],
-            "idle_end_time": ["select.predbat_gecloud_ems001_discharge_end_time_slot_1", "select.predbat_gecloud_ems001_discharge_end_time_slot_1"],
         },
         "auto": {"inverter_mode": False},
         "kept": {},
@@ -9417,8 +9528,6 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "givtcp_rest": None,
             "ge_cloud_serial": "ems001",
             "ge_cloud_data": False,
-            "idle_start_time": ["select.predbat_gecloud_ems001_discharge_start_time_slot_1", "select.predbat_gecloud_ems001_discharge_start_time_slot_1"],
-            "idle_end_time": ["select.predbat_gecloud_ems001_discharge_end_time_slot_1", "select.predbat_gecloud_ems001_discharge_end_time_slot_1"],
         },
         "auto": {"inverter_mode": False},
         "kept": {"ge_cloud_load_today_ignore": True},
