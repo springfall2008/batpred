@@ -12,7 +12,7 @@ import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
-import { defaultPageStorageKey, resolveCurrentPage } from './utils/defaultPage'
+import { defaultPageStorageKey, lastPageStorageKey, LAST_PAGE, readPageSetting, resolveCurrentPage, resolveStartPage, shouldRememberPage, writePageSetting } from './utils/defaultPage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
@@ -42,13 +42,24 @@ import { snapshotState } from './utils/dataFreshness'
 
 type ApiSource = 'plan' | 'status' | 'powerFlow'
 const defaultPages = defaultPageOptions.map(option => option.value)
+const startPageOptions = [{ value: LAST_PAGE, label: 'Last opened page' }, ...defaultPageOptions]
+const startPages = startPageOptions.map(option => option.value)
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
   const themeSettings = useThemeSettings()
-  const [defaultPage, setDefaultPage] = useStoredState(defaultPageStorageKey(window.location.pathname), 'dash', defaultPages)
-  const [initialDefaultPage] = useState(() => defaultPage)
+  const pathname = window.location.pathname
+  const [defaultPage, setDefaultPage] = useState(() => readPageSetting(defaultPageStorageKey(pathname), startPages, 'dash'))
+  const [initialDefaultPage] = useState(() => resolveStartPage(defaultPage, readPageSetting(lastPageStorageKey(pathname), defaultPages, 'dash'), defaultPages))
   const currentPage = resolveCurrentPage(window.location.pathname, window.location.search, initialDefaultPage, defaultPages)
+  useEffect(() => {
+    if (shouldRememberPage(currentPage, defaultPages)) writePageSetting(lastPageStorageKey(pathname), currentPage)
+  }, [currentPage, pathname])
+
+  const changeDefaultPage = (page: string) => {
+    setDefaultPage(page)
+    writePageSetting(defaultPageStorageKey(pathname), page)
+  }
 
   const API_FAILURE_THRESHOLD = 2
 
@@ -541,7 +552,7 @@ function App() {
           <div className="app-content">
             <main id="main-content" tabIndex={-1}>
               <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} defaultPage={defaultPage} onDefaultPageChange={setDefaultPage} defaultPageOptions={defaultPageOptions} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
+                {currentPage === 'theme' ? <ThemePage {...themeSettings} defaultPage={defaultPage} onDefaultPageChange={changeDefaultPage} defaultPageOptions={startPageOptions} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
               </Suspense>
             </main>
           </div>
