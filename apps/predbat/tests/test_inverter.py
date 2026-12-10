@@ -2002,6 +2002,70 @@ def test_export_cap_rounds_current_down(ha, inv):
     return False
 
 
+def test_export_cap_rate_step(test_name, ha, inv, prev_rate, rate, inverter_capacity_wh, rounding, expect_applied, expect_writes, expect_rate, stuck=False, nominal_capacity=15.67):
+    """
+    A strict export cap on an inverter that holds its rate as a whole percent of capacity (#6688).
+
+    The cap is written as the step at or below it, and any read-back up to the cap confirms, so the
+    export is no longer stopped every cycle; a read-back over the cap still fails. The inverter rounds
+    the percent itself, to the nearest (as in the #6688 report) or down (#5324), against its own
+    capacity, which can differ from Predbat's nominal_capacity. stuck models an inverter that ignores the write.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    inv.rest_data = None
+    inv.rest_api = None
+    entity = "number.discharge_rate"
+    saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api)
+    saved_percent = inv.base.args.pop("discharge_rate_percent", None)
+    saved_rate = ha.dummy_items.get(entity)
+    writes = []
+    applied = None
+    held = None
+    call_service = ha.call_service
+
+    def quantising_call_service(service, **kwargs):
+        """Store a rate write as the inverter would hold it."""
+        if service == "number/set_value" and kwargs.get("entity_id") == entity:
+            writes.append(kwargs.get("value"))
+            if stuck:
+                return None
+            percent = float(kwargs["value"]) * 100 / inverter_capacity_wh
+            percent = int(percent + 0.5) if rounding == "nearest" else int(percent)
+            kwargs["value"] = int(percent * inverter_capacity_wh / 100)
+        return call_service(service, **kwargs)
+
+    try:
+        inv.inv_rate_step_percent_of_capacity = 1
+        inv.nominal_capacity = nominal_capacity
+        inv.battery_rate_max_discharge = 3000 / MINUTE_WATT
+        inv.inv_output_charge_control = "power"
+        ha.call_service = quantising_call_service
+        ha.dummy_items[entity] = prev_rate
+        applied = inv.adjust_discharge_rate(rate, strict_limit=True)
+        held = float(ha.get_state(entity))
+    finally:
+        ha.call_service = call_service
+        if saved_percent is not None:
+            inv.base.args["discharge_rate_percent"] = saved_percent
+        inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api = saved
+        if saved_rate is None:
+            ha.dummy_items.pop(entity, None)
+        else:
+            ha.dummy_items[entity] = saved_rate
+
+    if bool(applied) != expect_applied:
+        print("ERROR: {} expected applied {} got {}".format(test_name, expect_applied, applied))
+        failed = True
+    if len(writes) != expect_writes:
+        print("ERROR: {} expected {} write(s) got {}: {}".format(test_name, expect_writes, len(writes), writes))
+        failed = True
+    if held != expect_rate:
+        print("ERROR: {} expected rate {} got {}".format(test_name, expect_rate, held))
+        failed = True
+    return failed
+
+
 def test_limit_export_rate(test_name, inv):
     """
     limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
@@ -7077,6 +7141,24 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
     failed |= test_export_cap_rounds_current_down(ha, inv)
+    # #6688: 2171 W is 13.85% of 15.67 kWh; the cap is written as 13% (2037 W), never held at 14% (2193 W)
+    failed |= test_export_cap_rate_step("export_cap_step_nearest", ha, inv, 3000, 2171, 15664, "nearest", True, 1, 2036)
+    failed |= test_export_cap_rate_step("export_cap_step_floor", ha, inv, 3000, 2171, 15664, "floor", True, 1, 2036)
+    # The inverter's capacity 0.5% over Predbat's holds 13% a few watts over the written step: its own rounding, accepted
+    failed |= test_export_cap_rate_step("export_cap_step_capacity_over", ha, inv, 3000, 2171, 15750, "nearest", True, 1, 2047)
+    # Already on the step below the ceiling: no write
+    failed |= test_export_cap_rate_step("export_cap_step_already_held", ha, inv, 2036, 2171, 15664, "nearest", True, 0, 2036)
+    # A cap a fraction under a step (13% is 2037.1 W) goes to the step below it
+    failed |= test_export_cap_rate_step("export_cap_step_just_under", ha, inv, 3000, 2037, 15670, "nearest", True, 1, 1880)
+    # A cap exactly on a whole-watt step (10% of 10 kWh) stays on it; 1 W under goes to the step below
+    failed |= test_export_cap_rate_step("export_cap_step_exact", ha, inv, 3000, 1000, 10000, "nearest", True, 1, 1000, nominal_capacity=10.0)
+    failed |= test_export_cap_rate_step("export_cap_step_one_under", ha, inv, 3000, 999, 10000, "nearest", True, 1, 900, nominal_capacity=10.0)
+    # The inverter's capacity 2% over Predbat's rounds the written 13% up past a 2040 W cap (2080 W): still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_over_ceiling", ha, inv, 3000, 2040, 16000, "nearest", False, 10, 2080)
+    # Under one step: held at 0
+    failed |= test_export_cap_rate_step("export_cap_step_below_one", ha, inv, 3000, 150, 15664, "nearest", True, 1, 0)
+    # An inverter still holding the uncapped rate is still a failed cap
+    failed |= test_export_cap_rate_step("export_cap_step_stuck", ha, inv, 3000, 2171, 15664, "nearest", False, 10, 3000, stuck=True)
     failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed

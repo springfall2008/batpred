@@ -2142,10 +2142,12 @@ class Inverter(BatteryCurve):
 
         fuzzy is 5% of rate_max - the rate ceiling, battery_rate_max_charge/discharge per minute. On an
         inverter that stores the rate coarsely, fuzzy_below widens a read-back SHORT of the rate to one
-        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity, rounded down:
-        1300W on a 13.41kWh battery reads back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance
-        rejected - re-writing it ten times every cycle (#5324). A read-back over the rate is never that
-        rounding, so it keeps fuzzy: a rate held one step up (134W) is still written down to a 0W hold.
+        hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
+        13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
+        re-writing it ten times every cycle (#5324). Other units round to the nearest percent instead
+        (#6688), so a read-back can also land up to half a step over; for an ordinary rate fuzzy covers
+        that, and a strict export cap is written on a whole step (adjust_discharge_rate). A rate held a
+        whole step up (134W) is still written down to a 0W hold.
 
         Deliberately relaxed rather than predicting the exact read-back, which would need Predbat's
         capacity to match the inverter's to the watt. The cost is a ~1W boundary: a short read-back can
@@ -2155,10 +2157,16 @@ class Inverter(BatteryCurve):
         """
         fuzzy = rate_max * MINUTE_WATT / 20
         fuzzy_below = None
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            step = self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        step = self.rate_step_watts()
+        if step:
             fuzzy_below = max(fuzzy, step + 1)
         return fuzzy, fuzzy_below
+
+    def rate_step_watts(self):
+        """The watts one hardware rate step holds where the rate is stored as a percent of nominal capacity (GivEnergy), else 0."""
+        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
+            return self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
+        return 0
 
     def adjust_charge_rate(self, new_rate, notify=True):
         """
@@ -2309,8 +2317,7 @@ class Inverter(BatteryCurve):
         minimum = max(1, self.battery_rate_min * MINUTE_WATT)
         if self.rate_controls("discharge_rate")[1] and not self.rate_without_entity("discharge"):
             minimum = max(minimum, self.battery_rate_max_raw / 100)
-        if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
-            minimum = max(minimum, self.nominal_capacity * 10 * self.inv_rate_step_percent_of_capacity)
+        minimum = max(minimum, self.rate_step_watts())
         if self.inv_output_charge_control == "current":
             if not self.battery_voltage:
                 return 0
@@ -2342,9 +2349,19 @@ class Inverter(BatteryCurve):
         held_by_predbat = self.rate_without_entity("discharge")
         fuzzy, fuzzy_below = self.rate_tolerances(self.battery_rate_max_discharge)
         if strict_limit:
-            # Keep the allowance for devices that round down, but never accept a higher rate.
+            # Keep the allowance for devices that round down, but never accept a higher setting.
             fuzzy_below = fuzzy if fuzzy_below is None else fuzzy_below
             fuzzy = 0
+            step = self.rate_step_watts() if self.inv_output_charge_control != "current" else 0
+            if step:
+                # A ceiling between two steps can be held one step up, which the zero tolerance above rejects
+                # and so stops the export every cycle (#6688). Write the step at or below the ceiling instead,
+                # and accept any read-back up to the ceiling itself: the inverter rounds that percent against
+                # its own capacity, which can sit a little off Predbat's. Current control floors its own amps
+                # register instead (set_current_from_power)
+                ceiling = new_rate
+                new_rate = int(math.floor(ceiling / step + 1e-9) * step)
+                fuzzy = ceiling - new_rate
         applied = True
         if self.rate_changed(current_rate, new_rate, fuzzy, fuzzy_below, held_by_predbat):
             self.base.log("Inverter {} current discharge rate is {}W and new target is {}W".format(self.id, current_rate, new_rate))
