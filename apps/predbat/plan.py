@@ -6583,14 +6583,54 @@ class Plan:
         iboost_soc = [0 for n in range(total_days)]
         iboost_soc[0] = iboost_today
 
+        def boost_rate_okay(price, export_price, start):
+            """
+            Check the import, export and gas rate gates for a boost at this price starting at this minute
+            """
+            # Boost on import/export rate
+            if price > self.iboost_rate_threshold:
+                return False
+            if export_price > self.iboost_rate_threshold_export:
+                return False
+
+            # Boost on gas rate vs import price
+            if self.iboost_gas and self.rate_gas:
+                gas_rate = self.rate_gas.get(start, 99) * self.iboost_gas_scale
+                if price > gas_rate:
+                    return False
+
+            # Boost on gas rate vs export price
+            if self.iboost_gas_export and self.rate_gas:
+                gas_rate = self.rate_gas.get(start, 99) * self.iboost_gas_scale
+                if export_price > gas_rate:
+                    return False
+            return True
+
         used_slots = {}
+
+        def book_slot(day, slot_key, start, end, average, kwh):
+            """
+            Add one plan interval slot to the plan and count its energy against the day's maximum
+            """
+            if kwh > 0:
+                iboost_soc[day] = dp3(iboost_soc[day] + kwh)
+                new_slot = {}
+                new_slot["start"] = start
+                new_slot["end"] = end
+                new_slot["kwh"] = dp3(kwh)
+                new_slot["average"] = average
+                new_slot["cost"] = dp2(new_slot["average"] * kwh)
+                plan.append(new_slot)
+                used_slots[slot_key] = True
+
+        # A window is booked whole or not at all: the day's maximum rarely divides into whole slots, and cutting the
+        # last window short left a run shorter than iboost_smart_min_length wherever that window ranked (#6528).
+        # What is left of each day's maximum is placed afterwards, below
+        remainders = {}
         for window_n in price_sorted:
             window = low_rates[window_n]
             price = window["average"]
             export_price = window["export"]
-
-            length = 0
-            kwh = 0
 
             for day in range(0, total_days):
                 day_start_minutes = day * 24 * 60
@@ -6599,64 +6639,105 @@ class Plan:
                 slot_start = max(window["start"], self.minutes_now, day_start_minutes)
                 slot_end = min(window["end"], day_end_minutes)
 
-                if slot_start < slot_end:
-                    rate_okay = True
+                # Once a window has not fitted, only the remainder is left to place that day
+                if slot_start >= slot_end or day in remainders:
+                    continue
 
-                    # Step on the plan interval grid, clipping only the first slot to now: minutes_now need not be on
-                    # it, and a slot off the grid would overlap the next window's slots without sharing their start
-                    grid_start = slot_start - slot_start % self.plan_interval_minutes
-                    for slot_key in range(grid_start, slot_end, self.plan_interval_minutes):
-                        start = max(slot_key, slot_start)
-                        end = min(slot_key + self.plan_interval_minutes, slot_end)
+                # Step on the plan interval grid, clipping only the first slot to now: minutes_now need not be on
+                # it, and a slot off the grid would overlap the next window's slots without sharing their start
+                pieces = []
+                grid_start = slot_start - slot_start % self.plan_interval_minutes
+                for slot_key in range(grid_start, slot_end, self.plan_interval_minutes):
+                    start = max(slot_key, slot_start)
+                    end = min(slot_key + self.plan_interval_minutes, slot_end)
 
-                        # Skip a slot an overlapping window has already booked (#6309). The windows start every plan
-                        # interval and are iboost_smart_min_length long, so a slot can fall in several of them
-                        if slot_key in used_slots:
-                            continue
+                    # Skip a slot an overlapping window has already booked (#6309). The windows start every plan
+                    # interval and are iboost_smart_min_length long, so a slot can fall in several of them
+                    if slot_key in used_slots:
+                        continue
 
-                        # Boost on import/export rate
-                        if price > self.iboost_rate_threshold:
-                            rate_okay = False
-                        if export_price > self.iboost_rate_threshold_export:
-                            rate_okay = False
+                    # A rate gate that fails stops the rest of the window
+                    if not boost_rate_okay(price, export_price, start):
+                        break
+                    pieces.append((slot_key, start, end))
 
-                        # Boost on gas rate vs import price
-                        if self.iboost_gas and self.rate_gas:
-                            gas_rate = self.rate_gas.get(start, 99) * self.iboost_gas_scale
-                            if price > gas_rate:
-                                rate_okay = False
+                if not pieces:
+                    continue
 
-                        # Boost on gas rate vs export price
-                        if self.iboost_gas_export and self.rate_gas:
-                            gas_rate = self.rate_gas.get(start, 99) * self.iboost_gas_scale
-                            if export_price > gas_rate:
-                                rate_okay = False
+                kwh = iboost_power * sum(end - start for _, start, end in pieces) / 60
+                iboost_left = max(iboost_max - iboost_soc[day], 0)
+                if kwh > iboost_left:
+                    if iboost_left > 0 and day not in remainders:
+                        remainders[day] = {"start": pieces[0][1], "average": price, "export": export_price}
+                    continue
+                for slot_key, start, end in pieces:
+                    book_slot(day, slot_key, start, end, price, iboost_power * (end - start) / 60)
 
-                        if not rate_okay:
-                            continue
+        # Place what is left of each day's maximum, less than a whole window. A remainder as long as
+        # iboost_smart_min_length, or the whole of a maximum smaller than a window, may run on its own from the start
+        # of the best ranked window it did not fit. Any
+        # remainder may be joined to the start or end of a run already booked that day. The cheapest choice whose
+        # slots are free and pass the rate gates is taken; with none, the remainder is dropped
+        def remainder_slots(seg_start, length, day_start_minutes, day_end_minutes, window=None):
+            """
+            Split a run on the plan interval grid, or return None if it leaves the day, or one of its slots is booked or
+            fails the rate gates. In a window the window's average rates are gated and booked, as above
+            """
+            if seg_start < max(self.minutes_now, day_start_minutes) or seg_start + length > day_end_minutes:
+                return None
+            slots = []
+            minute = seg_start
+            while minute < seg_start + length:
+                slot_key = minute - minute % self.plan_interval_minutes
+                end = min(slot_key + self.plan_interval_minutes, seg_start + length)
+                rate = window["average"] if window else self.rate_import.get(slot_key, self.rate_min)
+                export_rate = window["export"] if window else self.rate_export.get(slot_key, 0)
+                if slot_key in used_slots or not boost_rate_okay(rate, export_rate, minute):
+                    return None
+                slots.append((slot_key, minute, end, rate))
+                minute = end
+            return slots
 
-                        # Work out charging amounts
-                        length = end - start
-                        hours = length / 60
-                        kwh = iboost_power * hours
-                        iboost_left = max(iboost_max - iboost_soc[day], 0)
-                        # Scale down the number of minutes if the value exceeds the max
-                        if kwh > iboost_left:
-                            percent = iboost_left / kwh
-                            length = int(min(round(((length * percent) / 5) + 0.5, 0) * 5, end - start))
-                            end = start + length
-                            hours = length / 60
-                            kwh = min(iboost_power * hours, iboost_left)
-                        if kwh > 0:
-                            iboost_soc[day] = dp3(iboost_soc[day] + kwh)
-                            new_slot = {}
-                            new_slot["start"] = start
-                            new_slot["end"] = start + length
-                            new_slot["kwh"] = dp3(kwh)
-                            new_slot["average"] = window["average"]
-                            new_slot["cost"] = dp2(new_slot["average"] * kwh)
-                            plan.append(new_slot)
-                            used_slots[slot_key] = True
+        for day, best in sorted(remainders.items()):
+            iboost_left = max(iboost_max - iboost_soc[day], 0)
+            if iboost_left <= 0 or iboost_power <= 0:
+                continue
+            day_start_minutes = day * 24 * 60
+            day_end_minutes = day_start_minutes + 24 * 60
+            length = int(round(((iboost_left / iboost_power * 60) / 5) + 0.5, 0) * 5)
+
+            runs = []
+            for slot in self.sort_window_by_time(plan):
+                if day_start_minutes <= slot["start"] < day_end_minutes:
+                    if runs and runs[-1][1] == slot["start"]:
+                        runs[-1][1] = slot["end"]
+                    else:
+                        runs.append([slot["start"], slot["end"]])
+            options = []
+            # With nothing booked that day the maximum is less than a whole window, so the longest run it allows is
+            # the best there is, even if shorter than the minimum
+            if length >= self.iboost_smart_min_length or not runs:
+                options.append(remainder_slots(best["start"], length, day_start_minutes, day_end_minutes, best))
+            for run_start, run_end in runs:
+                options.append(remainder_slots(run_end, length, day_start_minutes, day_end_minutes))
+                options.append(remainder_slots(run_start - length, length, day_start_minutes, day_end_minutes))
+            options = [option for option in options if option]
+            if not options:
+                continue
+
+            if self.iboost_smart:
+                options.sort(key=lambda option: (sum(rate * (end - start) for _, start, end, rate in option), option[0][1]))
+            else:
+                options.sort(key=lambda option: option[0][1])
+            # The remainder's energy is spread over its minutes, so rounding its length up to 5 minutes leaves no slot
+            # empty, and its last slot takes what is left so the day's total matches the maximum
+            remainder_kwh = dp3(min(iboost_power * length / 60, iboost_left))
+            booked_kwh = 0
+            chosen = options[0]
+            for index, (slot_key, start, end, rate) in enumerate(chosen):
+                kwh = dp3(remainder_kwh - booked_kwh) if index == len(chosen) - 1 else dp3(remainder_kwh * (end - start) / length)
+                booked_kwh += kwh
+                book_slot(day, slot_key, start, end, rate, kwh)
 
         # Return sorted back in time order
         plan = self.sort_window_by_time(plan)

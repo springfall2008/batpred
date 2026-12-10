@@ -190,6 +190,74 @@ def run_iboost_smart_duplicate_slots_test(my_predbat):
     return failed
 
 
+def run_iboost_smart_remainder_test(my_predbat):
+    """
+    Regression test for plan_iboost_smart() booking what is left of iboost_max_energy as a run of its own, shorter
+    than iboost_smart_min_length, wherever its window ranked (#6528). The maximum rarely divides into whole slots:
+    4 kWh at 3 kW is 80 minutes, two 30 minute slots and 20 minutes over. The 20 minutes join a run already booked,
+    or run alone only if the minimum allows it, or are dropped. A maximum smaller than a whole window still runs.
+    """
+    failed = False
+    print("**** Running Test: iboost_smart_remainder ****")
+    reset_inverter(my_predbat)
+
+    keys = ["minutes_now", "forecast_minutes", "plan_interval_minutes", "rate_import", "rate_export", "iboost_rate_threshold", "iboost_rate_threshold_export", "iboost_gas", "iboost_gas_export", "iboost_smart"]
+    orig = {key: getattr(my_predbat, key) for key in keys}
+    my_predbat.minutes_now = 0
+    my_predbat.forecast_minutes = 24 * 60
+    my_predbat.plan_interval_minutes = 30
+    # 00:00-01:00 is the cheapest hour, 05:00-05:30 the next cheapest slot, and 01:00-01:30 is dear
+    my_predbat.rate_import = {minute: 20.0 for minute in range(0, 48 * 60)}
+    for minute in range(0, 60):
+        my_predbat.rate_import[minute] = 5.0
+    for minute in range(300, 330):
+        my_predbat.rate_import[minute] = 6.0
+    for minute in range(60, 90):
+        my_predbat.rate_import[minute] = 25.0
+    my_predbat.rate_export = {minute: 0 for minute in range(0, 48 * 60)}
+    my_predbat.iboost_rate_threshold_export = 9999
+    my_predbat.iboost_gas = False
+    my_predbat.iboost_gas_export = False
+    my_predbat.iboost_smart = True
+    my_predbat.iboost_slots = []
+    my_predbat.iboost_today = 0
+    my_predbat.iboost_max_power = 3 / 60
+
+    # (label, maximum kWh, min length, import rate threshold, expected runs, expected kWh)
+    cases = [
+        ("joins the run after it", 4, 30, 9999, [(0, 80)], 4.0),
+        ("runs alone when the minimum allows", 4, 0, 9999, [(0, 60), (300, 320)], 4.0),
+        ("dropped with no neighbour under the threshold", 4, 30, 10, [(0, 60)], 3.0),
+        ("a maximum smaller than a window still runs", 2, 60, 9999, [(0, 40)], 2.0),
+    ]
+    try:
+        for label, max_energy, min_length, threshold, expect_runs, expect_kwh in cases:
+            my_predbat.iboost_max_energy = max_energy
+            my_predbat.iboost_smart_min_length = min_length
+            my_predbat.iboost_rate_threshold = threshold
+            slots = my_predbat.plan_iboost_smart()
+            runs = []
+            for slot in slots:
+                if runs and runs[-1][1] == slot["start"]:
+                    runs[-1] = (runs[-1][0], slot["end"])
+                else:
+                    runs.append((slot["start"], slot["end"]))
+            kwh = round(sum(slot["kwh"] for slot in slots), 3)
+            if runs != expect_runs or kwh != expect_kwh:
+                print("ERROR: iboost_smart_remainder {}: expected runs {} and {} kWh, got {} and {} kWh: {}".format(label, expect_runs, expect_kwh, runs, kwh, slots))
+                failed = True
+    finally:
+        for key, value in orig.items():
+            setattr(my_predbat, key, value)
+        my_predbat.iboost_slots = []
+        my_predbat.iboost_today = 0
+        my_predbat.iboost_max_energy = my_predbat.get_arg("iboost_max_energy")
+        my_predbat.iboost_max_power = my_predbat.get_arg("iboost_max_power") / (60 * 1000)
+        my_predbat.iboost_smart_min_length = my_predbat.get_arg("iboost_smart_min_length")
+
+    return failed
+
+
 def run_iboost_smart_tests(my_predbat):
     """
     Test for Iboost smart
@@ -207,5 +275,6 @@ def run_iboost_smart_tests(my_predbat):
     failed |= run_iboost_smart_test("iboost3", my_predbat, today=4.95, max_energy=5, max_power=1, min_length=0, expect_cost=import_rate * (0.05 + 5), expect_kwh=(0.05 + 5), expect_time=5 + 5 * 60)
     failed |= run_iboost_smart_average_test(my_predbat)
     failed |= run_iboost_smart_duplicate_slots_test(my_predbat)
+    failed |= run_iboost_smart_remainder_test(my_predbat)
 
     return failed
