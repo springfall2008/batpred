@@ -14,11 +14,12 @@ import tempfile
 import shutil
 import asyncio
 import threading
+import time
 import pytz
 from datetime import datetime, timedelta, timezone
 import db_manager as db_manager_module
 from db_manager import DatabaseManager
-from db_engine import DatabaseEngine, TIME_FORMAT_DB
+from db_engine import DatabaseEngine, TIME_FORMAT_DB, db_utc
 
 # How long a test waits for DatabaseManager.start() to return after stop(), so a lost wakeup fails the test instead of hanging the run
 STOP_WAIT_SECONDS = 10
@@ -147,6 +148,8 @@ def test_db_manager(my_predbat=None):
         ("page_cache", _test_db_engine_page_cache, "SQLite page cache capped, results unchanged"),
         ("stop_race", _test_db_manager_stop_race, "Stop returns when the bridge thread exits before stop's signal"),
         ("bridge_closed_loop", _test_db_manager_bridge_closed_loop, "The bridge thread's last wake is safe once start()'s loop is closed"),
+        ("failure_paths", _test_db_manager_failure_paths, "Engine start failure, request errors, connection rebuild, reply timeout"),
+        ("engine_edge_cases", _test_db_engine_edge_cases, "Engine fallbacks when SQLite gives no answer or a close fails"),
     ]
 
     print("\n" + "=" * 70)
@@ -1370,3 +1373,282 @@ def _test_db_manager_maintenance_schedule(my_predbat=None):
         shutil.rmtree(mock_base.config_root)
     print("=== test_db_manager_maintenance_schedule PASSED ===\n")
     return False
+
+
+def _make_db_manager(mock_base, manager_class=None):
+    """Return an initialised DatabaseManager that bypasses ComponentBase, wired to mock_base"""
+    db_mgr = (manager_class or MockDatabaseManager)()
+    db_mgr.api_stop = False
+    db_mgr.base = mock_base
+    db_mgr.log = mock_base.log
+    db_mgr.initialize(db_enable=True, db_days=30)
+    return db_mgr
+
+
+def _test_db_manager_failure_paths(my_predbat=None):
+    """Test the manager when its engine can't be built, a request fails, the connection needs rebuilding or a reply never comes"""
+    print("\n=== Testing DatabaseManager failure paths ===")
+    mock_base = MockBase()
+    real_engine_class = db_manager_module.DatabaseEngine
+    real_ipc_timeout = db_manager_module.IPC_TIMEOUT
+    try:
+        # Test 1: an engine that can't be built marks the manager failed. start() returns without serving, and
+        # a request returns None at once instead of waiting out IPC_TIMEOUT for a reply that will never come
+        class BrokenEngine:
+            def __init__(self, *args, **kwargs):
+                raise RuntimeError("unable to open database file")
+
+        db_manager_module.DatabaseEngine = BrokenEngine
+        db_mgr = _make_db_manager(mock_base)
+        run_async(db_mgr.start())
+        db_manager_module.DatabaseEngine = real_engine_class
+        assert db_mgr.engine_failed, "A failed engine build should mark the manager failed"
+        assert not db_mgr.api_started, "start() should not start serving without an engine"
+        assert any("Failed to start database engine" in m for m in mock_base.log_messages), "The engine failure should be logged"
+        started = time.monotonic()
+        assert db_mgr.get_state_db("sensor.anything") is None, "A request to a failed manager should return None"
+        assert time.monotonic() - started < 1.0, "A request to a failed manager should not wait for a reply"
+        print("✓ An engine that can't be built fails the manager, and requests return at once")
+
+        # Test 2: only corruption-type errors count towards a rebuild, and the fifth in a row rebuilds the connection
+        class RecoveringEngine:
+            def __init__(self):
+                self.connects = 0
+                self.cleanups = 0
+                self.still_broken = False
+
+            def _connect(self):
+                self.connects += 1
+
+            def _cleanup_db_retry(self):
+                self.cleanups += 1
+                if self.still_broken:
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+
+        db_mgr = _make_db_manager(mock_base)
+        engine = RecoveringEngine()
+        db_mgr.db_engine = engine
+        db_mgr.recover_from_error(RuntimeError("a bug of our own"))
+        db_mgr.recover_from_error(sqlite3.OperationalError("database is locked"))
+        assert db_mgr.db_error_count == 0, "Neither a non-database error nor a lock should count towards a rebuild"
+        for _ in range(db_manager_module.DB_ERROR_RECOVER_AFTER - 1):
+            db_mgr.recover_from_error(sqlite3.DatabaseError("database disk image is malformed"))
+        assert engine.connects == 0, "The connection should not be rebuilt before DB_ERROR_RECOVER_AFTER errors"
+        db_mgr.recover_from_error(sqlite3.DatabaseError("database disk image is malformed"))
+        assert engine.connects == 1 and engine.cleanups == 1, f"The connection should be rebuilt once, got {engine.connects} connects, {engine.cleanups} cleanups"
+        assert db_mgr.db_error_count == 0, "A rebuild should reset the error count"
+        assert any("Database connection rebuilt" in m for m in mock_base.log_messages), "A rebuild should be logged"
+        print("✓ Only corruption errors count, and the fifth in a row rebuilds the connection")
+
+        # Test 3: a rebuild that fails is logged, not raised, so the database thread keeps running
+        engine.still_broken = True
+        for _ in range(db_manager_module.DB_ERROR_RECOVER_AFTER):
+            db_mgr.recover_from_error(sqlite3.DatabaseError("database disk image is malformed"))
+        assert any("Unable to recover the database" in m for m in mock_base.log_messages), "A failed rebuild should be logged"
+        print("✓ A failed rebuild is logged, not raised")
+
+        # Test 4: a request that raises in the database thread is logged and counted, and the thread goes on to
+        # serve the next request, which clears the count
+        class FailingWriteEngine:
+            def __init__(self):
+                self.closed = False
+
+            def _set_state_db(self, *args, **kwargs):
+                raise sqlite3.DatabaseError("database disk image is malformed")
+
+            def _get_state_db(self, entity_id):
+                return {"state": "on"}
+
+            def _commit_db(self):
+                pass
+
+            def _close(self):
+                self.closed = True
+
+            def _maintenance_db(self):
+                pass
+
+        failing_engine = FailingWriteEngine()
+
+        class FailingWriteManager(MockDatabaseManager):
+            def start_engine(self):
+                self.db_engine = failing_engine
+                return True
+
+        async def run_thread_test():
+            thread_mgr = _make_db_manager(mock_base, FailingWriteManager)
+            task = asyncio.create_task(thread_mgr.start())
+            try:
+                for _ in range(50):
+                    if thread_mgr.api_started:
+                        break
+                    await asyncio.sleep(0.1)
+                assert thread_mgr.api_started, "The manager should start with the fake engine"
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(None, thread_mgr.set_state_db, "sensor.bad_write", "1", {}, None)
+                for _ in range(50):
+                    if thread_mgr.db_error_count:
+                        break
+                    await asyncio.sleep(0.1)
+                assert thread_mgr.db_error_count == 1, f"The failed write should count one error, got {thread_mgr.db_error_count}"
+                assert any("Error in database thread" in m for m in mock_base.log_messages), "The failed write should be logged"
+                state = await loop.run_in_executor(None, thread_mgr.get_state_db, "sensor.good")
+                assert state == {"state": "on"}, f"The thread should still serve requests after an error, got {state}"
+                assert thread_mgr.db_error_count == 0, "A successful request should clear the error count"
+            finally:
+                await thread_mgr.stop()
+                await asyncio.wait_for(task, STOP_WAIT_SECONDS)
+            assert failing_engine.closed, "Stopping should close the engine"
+
+        run_async(run_thread_test())
+        print("✓ A request that fails in the database thread is logged and counted, and the thread keeps serving")
+
+        # Test 5: with nothing serving the queue, a request that expects a reply gives up after IPC_TIMEOUT
+        db_manager_module.IPC_TIMEOUT = 0.3
+        db_mgr = _make_db_manager(mock_base)
+        started = time.monotonic()
+        assert db_mgr.send_via_ipc("get_state", {"entity_id": "sensor.unanswered"}, expect_response=True) is None, "An unanswered request should return None"
+        assert time.monotonic() - started < 5.0, "An unanswered request should give up after the patched IPC_TIMEOUT, not the default"
+        assert any("No response received for command 'get_state'" in m for m in mock_base.log_messages), "An unanswered request should be logged"
+        print("✓ An unanswered request gives up after IPC_TIMEOUT")
+
+        # Test 6: an engine whose _get_history_db signature can't be read is called without from_time
+        class UnreadableSignature:
+            __signature__ = "not a signature"
+
+            def __init__(self):
+                self.calls = []
+
+            def __call__(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                return [[]]
+
+        class OpaqueEngine:
+            _get_history_db = UnreadableSignature()
+
+        db_mgr.db_engine = OpaqueEngine()
+        assert db_mgr.engine_accepts_from_time() is False, "An unreadable signature should be treated as not taking from_time"
+        now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        db_mgr.get_history_from_engine({"sensor": "sensor.x", "now": now, "days": 1, "from_time": now - timedelta(hours=1)})
+        assert OpaqueEngine._get_history_db.calls == [(("sensor.x", now, 1), {})], f"from_time should not be passed, got {OpaqueEngine._get_history_db.calls}"
+        print("✓ An engine with an unreadable signature is called without from_time")
+    finally:
+        db_manager_module.DatabaseEngine = real_engine_class
+        db_manager_module.IPC_TIMEOUT = real_ipc_timeout
+        shutil.rmtree(mock_base.config_root, ignore_errors=True)
+
+
+def _test_db_engine_edge_cases(my_predbat=None):
+    """Test the engine's fallbacks when SQLite gives no usable answer, a close fails or a notification can't be sent"""
+    print("\n=== Testing DatabaseEngine edge cases ===")
+    import db_engine as db_engine_module
+
+    class NoAnswerCursor:
+        """A cursor whose every query returns no row"""
+
+        def execute(self, *args):
+            return self
+
+        def fetchone(self):
+            return None
+
+    class VerdictCursor(NoAnswerCursor):
+        """A cursor whose every query returns the given single-column row"""
+
+        def __init__(self, verdict):
+            self.verdict = verdict
+
+        def fetchone(self):
+            return (self.verdict,)
+
+    class UnclosableDb:
+        """A connection whose close fails, as an already-broken one can"""
+
+        def close(self):
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+
+        def commit(self):
+            pass
+
+    # db_utc leaves a naive time alone (it is already UTC) and converts an aware one
+    naive = datetime(2026, 1, 1, 12, 0, 0)
+    assert db_utc(naive) is naive, "A naive time should be returned unchanged"
+    assert db_utc(datetime(2026, 1, 1, 12, 0, 0, tzinfo=pytz.timezone("Etc/GMT-2"))) == datetime(2026, 1, 1, 10, 0, 0), "An aware time should be converted to naive UTC"
+    print("✓ db_utc keeps naive times and converts aware ones")
+
+    original_wait = db_engine_module.DB_OPEN_RETRY_WAIT
+    db_engine_module.DB_OPEN_RETRY_WAIT = 0
+    mock_base = MockBase()
+    engine = None
+    real_db = None
+    try:
+        engine = DatabaseEngine(mock_base, 14)
+        real_db = engine.db
+
+        # _freelist_bytes and _db_size report 0 rather than raising when there is nothing to read
+        real_cursor = engine.db_cursor
+        engine.db_cursor = NoAnswerCursor()
+        assert engine._freelist_bytes() == 0, "No PRAGMA answer should count as nothing to reclaim"
+        engine.db_cursor = real_cursor
+        real_path = engine.db_path
+        engine.db_path = os.path.join(mock_base.config_root, "missing.db")
+        assert engine._db_size() == 0, "A missing file should report a size of 0"
+        engine.db_path = real_path
+        print("✓ Free-page and file-size checks report 0 when there is nothing to read")
+
+        # Cleanup that keeps failing, with a quick_check that gives no verdict, keeps the database. A close that
+        # fails between attempts is ignored
+        attempts = {"count": 0}
+
+        def failing_cleanup():
+            attempts["count"] += 1
+            raise sqlite3.DatabaseError("database disk image is malformed")
+
+        engine._cleanup_db = failing_cleanup
+        engine._connect = lambda: None
+        engine.db = UnclosableDb()
+        engine.db_cursor = NoAnswerCursor()
+        engine._cleanup_db_retry()
+        assert attempts["count"] == db_engine_module.DB_OPEN_RETRIES, f"Cleanup should be tried {db_engine_module.DB_OPEN_RETRIES} times, got {attempts['count']}"
+        assert any("quick_check returned no verdict" in m for m in mock_base.log_messages), "No verdict should be logged"
+        assert os.path.exists(real_path), "No verdict must keep the database"
+        print("✓ No quick_check verdict keeps the database, and a failing close is ignored")
+
+        # A clean quick_check followed by a cleanup that now works recovers in place
+        def recovering_cleanup():
+            attempts["count"] += 1
+            if attempts["count"] <= db_engine_module.DB_OPEN_RETRIES:
+                raise sqlite3.DatabaseError("database disk image is malformed")
+
+        attempts["count"] = 0
+        engine._cleanup_db = recovering_cleanup
+        engine.db_cursor = VerdictCursor("ok")
+        engine._cleanup_db_retry()
+        assert any("Database recovered after quick_check" in m for m in mock_base.log_messages), "Recovery after a clean quick_check should be logged"
+        assert os.path.exists(real_path), "A clean quick_check must keep the database"
+        print("✓ A clean quick_check followed by a working cleanup recovers in place")
+
+        # Quarantine carries on when the old connection won't close and the notification can't be sent
+        del engine._cleanup_db
+        del engine._connect
+        real_db.close()
+        engine.db = UnclosableDb()
+
+        def failing_notify(message):
+            raise RuntimeError("notify service not loaded yet")
+
+        mock_base.call_notify = failing_notify
+        engine._quarantine_db()
+        assert any("Unable to send corruption notification" in m for m in mock_base.log_messages), "A failed notification should be logged"
+        assert any(name.startswith("predbat.db.corrupt-") for name in os.listdir(mock_base.config_root)), "The database should be moved aside"
+        assert os.path.exists(real_path) and isinstance(engine.db, sqlite3.Connection), "A fresh database should be opened"
+        assert engine.db_cursor.execute("SELECT count(*) FROM states").fetchone() == (0,), "The fresh database should be empty and usable"
+        print("✓ Quarantine carries on when the close and the notification fail")
+    finally:
+        db_engine_module.DB_OPEN_RETRY_WAIT = original_wait
+        if engine is not None and not isinstance(engine.db, UnclosableDb):
+            engine._close()
+        if real_db is not None:
+            # Closing a sqlite3 connection twice is harmless, and an assertion that fails part-way must not leave it open
+            real_db.close()
+        shutil.rmtree(mock_base.config_root, ignore_errors=True)
