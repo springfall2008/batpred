@@ -451,3 +451,16 @@ test('a past slot is described by its explanation instead of being disabled', ()
   assert.match(html, /aria-haspopup="menu"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
+
+test('SOC cells use the theme battery colours and the UI Settings boundaries', () => {
+  const socCell = html => html.match(/<td class="plan-number plan-soc has-plan-cell-colour" style="--plan-cell-colour:([^"]+)">/)?.[1]
+  const rowAt = soc => ({ ...plan, rows: [{ ...row, soc_percent: soc }] })
+  assert.equal(socCell(renderPlanTable(false, rowAt(60))), 'var(--color-battery-high)')
+  assert.equal(socCell(renderPlanTable(false, rowAt(50))), 'var(--color-battery-medium)')
+  assert.equal(socCell(renderPlanTable(false, rowAt(20))), 'var(--color-battery-low)')
+
+  const PlanTable = loadPlanTable()
+  const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
+  assert.equal(socCell(custom), 'var(--color-battery-medium)')
+  assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
+})

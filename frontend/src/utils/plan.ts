@@ -42,3 +42,21 @@ export function hasCarHoldBeforeExport(row: PlanRow) {
 export function isCarBatteryProtected(row: PlanRow, plan: Plan) {
   return isCarCharging(row) && !plan.car_charging_from_battery && plan.car_energy_reported_load
 }
+
+export type SocBoundaries = { low: number; medium: number }
+
+/** The theme's default SOC boundaries (DEFAULT_THEME in hooks/useThemeSettings.ts), for tables shown without UI Settings. */
+export const DEFAULT_SOC_BOUNDARIES: SocBoundaries = { low: 20, medium: 50 }
+
+/** Theme colour for a state of charge: the user's battery low/medium/high colours and boundaries (UI Settings). */
+export function getSocColour(soc: number, boundaries: SocBoundaries) {
+  if (soc <= boundaries.low) {
+    return 'var(--color-battery-low)'
+  }
+
+  if (soc <= boundaries.medium) {
+    return 'var(--color-battery-medium)'
+  }
+
+  return 'var(--color-battery-high)'
+}

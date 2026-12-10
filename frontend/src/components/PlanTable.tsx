@@ -38,7 +38,7 @@ import NordPoolIcon from './NordPoolIcon'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getEffectivePlanState, hasCarHoldBeforeExport, DEFAULT_SOC_BOUNDARIES, getSocColour, type SocBoundaries } from '../utils/plan'
 
 import './PlanTable.css'
 
@@ -48,6 +48,8 @@ type PlanTableProps = {
   debugEnabled: boolean
   readOnly?: boolean
   onOverrideSubmitted: () => void
+  /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
+  socBoundaries?: SocBoundaries
 }
 
 type PlanRow = Plan['rows'][number]
@@ -1308,7 +1310,8 @@ export default function PlanTable({
   overrides,
   debugEnabled,
   readOnly = false,
-  onOverrideSubmitted
+  onOverrideSubmitted,
+  socBoundaries = DEFAULT_SOC_BOUNDARIES
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   const dailyCosts = (() => {
@@ -2148,7 +2151,19 @@ export default function PlanTable({
                       onOverrideSubmitted={onOverrideSubmitted}
                     />
 
-                    <td className="plan-number plan-soc">{row.soc_percent}%</td>
+                    <td
+                      className="plan-number plan-soc has-plan-cell-colour"
+                      style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
+                    >
+                      <span className="plan-value-with-indicator">
+                        <span
+                          className="plan-value-indicator"
+                          style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
+                          aria-hidden="true"
+                        />
+                        <span>{row.soc_percent}%</span>
+                      </span>
+                    </td>
 
                     <td
                       className={['plan-number', Math.abs(row.cost_change) >= 0.005 && row.cost_color ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}

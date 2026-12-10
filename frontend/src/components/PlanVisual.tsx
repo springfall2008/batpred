@@ -19,7 +19,7 @@ import {
 
 import type { Plan } from '../types/plan'
 import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
 
@@ -328,18 +328,6 @@ function getActionIcon(action?: TimelineAction) {
     default:
       return <FontAwesomeIcon icon={faArrowRight} />
   }
-}
-
-function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
-  if (soc <= boundaries.low) {
-    return 'var(--color-battery-low)'
-  }
-
-  if (soc <= boundaries.medium) {
-    return 'var(--color-battery-medium)'
-  }
-
-  return 'var(--color-battery-high)'
 }
 
 /*
