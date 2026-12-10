@@ -84,6 +84,21 @@
   border-top: 1px solid var(--color-border-soft);
 }
 
+.plan-summary-curtail {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+  padding: 0.14rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--color-curtail) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-curtail) 14%, transparent);
+  color: var(--color-curtail);
+  font-size: 0.78rem;
+  font-weight: 700;
+  width: fit-content;
+}
+
 .state-reason {
   display: flex;
   align-items: center;

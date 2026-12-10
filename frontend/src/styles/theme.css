@@ -91,6 +91,7 @@
   --shadow-tooltip: 0 8px 24px color-mix(in srgb, var(--color-text) 18%, transparent);
   --color-flow-solar: var(--user-light-flow-solar, var(--default-light-flow-solar));
   --color-solar-text: #92400e;
+  --color-curtail: #8e5cb5;
   /* Match the battery connection to the charging label; green identifies household load. */
   --color-flow-battery: var(--color-charge);
   --color-flow-grid: var(--user-light-flow-grid, var(--default-light-flow-grid));
@@ -143,6 +144,7 @@
   --shadow-tooltip: 0 8px 24px color-mix(in srgb, black 40%, transparent);
   --color-flow-solar: var(--user-dark-flow-solar, var(--default-dark-flow-solar));
   --color-solar-text: #fbbf24;
+  --color-curtail: #c8a2c8;
   --color-flow-battery: var(--color-charge);
   --color-flow-grid: var(--user-dark-flow-grid, var(--default-dark-flow-grid));
   --color-flow-car: var(--color-charge);

@@ -28,7 +28,8 @@ from const import (
 )
 from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
-from utils import curtail_control_slot
+from utils import curtail_control_slot, pack_export_limit
+from const import EXPORT_MODE_FREEZE
 
 # The first two hours of the plan carry the negative price
 NEGATIVE_MINUTES = 120
@@ -108,6 +109,39 @@ def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, nega
     return my_predbat.dashboard_values.get(export_entity), my_predbat.dashboard_values.get(solar_entity)
 
 
+def _plan_rows(my_predbat, pv_kw, load_kw, curtail_control=True):
+    """The live plan's JSON rows for the plan _plan_sensors() just made, as the web UI receives them."""
+    pv_step = {minute: pv_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    load_step = {minute: load_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    _, raw_plan = my_predbat.publish_html_plan(pv_step, pv_step, load_step, load_step, my_predbat.end_record, publish=False, curtail_control=curtail_control)
+    return raw_plan["rows"]
+
+
+def _check_rows(name, rows, key, first, later):
+    """The first row carries the call `first`; rows after the negative price carry `later`."""
+    after = [row.get(key) for row in rows if row["slot_minute"] >= rows[0]["slot_minute"] + NEGATIVE_MINUTES + 60]
+    if not rows or rows[0].get(key) != first or not after or any(value != later for value in after):
+        print("ERROR: {}: {} first {} expected {}, later {} expected all {}".format(name, key, rows[0].get(key) if rows else None, first, sorted(set(map(str, after))), later))
+        return True
+    print("Test: {} - OK".format(name))
+    return False
+
+
+def _plan_text(my_predbat):
+    """The textual plan for the plan _plan_sensors() just made."""
+    flat = {minute: 0.1 for minute in range(0, my_predbat.forecast_minutes, 5)}
+    return my_predbat.short_textual_plan(0.0, 0, flat, flat, flat, flat, my_predbat.end_record, publish=False)
+
+
+def _check_text(name, text, expected, absent=None):
+    """The textual plan includes `expected` and, when given, not `absent`."""
+    if expected not in text or (absent is not None and absent in text):
+        print("ERROR: {}: textual plan should have {!r}{} - got {!r}".format(name, expected, "" if absent is None else " and not {!r}".format(absent), text))
+        return True
+    print("Test: {} - OK".format(name))
+    return False
+
+
 def _check(name, item, state, **attributes):
     """Check a published sensor's state and some of its attributes."""
     if item is None:
@@ -178,8 +212,57 @@ def test_plan_curtail_control(my_predbat):
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 10.0, 3.0, 0.0, True, negative_import=True, charge_window=True)
     failed |= _check("negative buy, hybrid holding", solar, CURTAIL_SOLAR_OFF_FULL, pv_limit_w=0)
 
+    # The plan's JSON rows carry the same calls for the web UI's Action column
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True)
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    failed |= _check_rows("plan rows, export blocked", rows, "curtail_export", CURTAIL_EXPORT_BLOCK, CURTAIL_EXPORT_OFF)
+    failed |= _check_rows("plan rows, solar on", rows, "curtail_solar", CURTAIL_SOLAR_OFF, CURTAIL_SOLAR_OFF)
+    # The curtail reason comes first, so the explanation doesn't say the surplus goes to the grid
+    if rows[0]["reasons"][0] != {"code": "curtail_export_block", "params": {"curtail_rate": "-5.00"}} or any(reason["code"].startswith("curtail_") for row in rows[-3:] for reason in row["reasons"]):
+        print("ERROR: plan rows curtail reason {} / last rows {}".format(rows[0]["reasons"][:1], [row["reasons"] for row in rows[-3:]]))
+        failed = True
+    else:
+        print("Test: plan rows, curtail reason first - OK")
+    if any("curtail_export" in row for row in _plan_rows(my_predbat, 3.0, 0.5, curtail_control=False)):
+        print("ERROR: plan rows carry curtail calls when not asked for (History, compare)")
+        failed = True
+    failed |= _check_text("text, export curtailed now", _plan_text(my_predbat), "- Export is curtailed for the next 2 hours because the export rate is negative (-5.0")
+
+    # A freeze export while export is curtailed doesn't say the surplus goes to the grid
+    my_predbat.export_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + NEGATIVE_MINUTES, "average": -5.0}]
+    my_predbat.export_limits_best = [pack_export_limit(EXPORT_MODE_FREEZE)]
+    codes = [reason["code"] for reason in _plan_rows(my_predbat, 3.0, 0.5)[0]["reasons"]]
+    if codes[:2] != ["curtail_export_block", "freeze_export_curtailed"]:
+        print("ERROR: freeze export while curtailed, reasons {}".format(codes))
+        failed = True
+    else:
+        print("Test: freeze export while curtailed, reasons - OK")
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
+    failed |= _check_text("text, solar off now", _plan_text(my_predbat), "- Solar is turned off for the next 2 hours because the export rate is negative (-5.0")
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    failed |= _check_rows("plan rows, solar off", rows, "curtail_solar", CURTAIL_SOLAR_OFF_FULL, CURTAIL_SOLAR_OFF)
+    if rows[0]["reasons"][0]["code"] != "curtail_solar_off_full":
+        print("ERROR: solar off reason {}".format(rows[0]["reasons"][:1]))
+        failed = True
+
+    # Positive prices: nothing in the text
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 5.0, 3.0, 0.5, True)
+    text = _plan_text(my_predbat)
+    if "curtail" in text.lower() or "Solar is" in text or "Solar will" in text:
+        print("ERROR: positive prices put curtailment in the text: {!r}".format(text))
+        failed = True
+
     # Mode off publishes neither sensor
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_OFF, 0.0, 3.0, 0.5, False, negative_export=True)
+    if "curtail" in _plan_text(my_predbat).lower():
+        print("ERROR: mode off put curtailment in the text")
+        failed = True
+    if any("curtail_export" in row or "curtail_solar" in row for row in _plan_rows(my_predbat, 3.0, 0.5)):
+        print("ERROR: mode off put curtail calls in the plan rows")
+        failed = True
     if export is not None or solar is not None:
         print("ERROR: mode off published the curtailment sensors")
         failed = True

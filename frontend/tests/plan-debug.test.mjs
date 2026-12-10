@@ -414,3 +414,18 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
+
+test('curtailment calls show beside the battery action and tint the PV value', () => {
+  const rows = [
+    { ...row, time: '2099-01-01T12:00:00Z', curtail_export: 'block', curtail_solar: 'off' },
+    { ...row, time: '2099-01-01T12:30:00Z', curtail_export: 'block', curtail_solar: 'off_full', pv_color: '#C8A2C8' },
+    { ...row, time: '2099-01-01T13:00:00Z', curtail_export: 'off', curtail_solar: 'off' }
+  ]
+  const html = renderPlanTable(false, { ...plan, rows })
+  assert.equal((html.match(/plan-saving-session-badge is-curtail/g) ?? []).length, 2)
+  assert.match(html, /Curtail export/)
+  assert.match(html, /Solar off/)
+  // The tint follows the plan's lilac PV colour (solar actually held back), not the call
+  assert.equal((html.match(/plan-pv-value[^"]*is-curtailed/g) ?? []).length, 1)
+  assert.doesNotMatch(renderPlanTable(false), /is-curtail/)
+})

@@ -42,3 +42,32 @@ export function hasCarHoldBeforeExport(row: PlanRow) {
 export function isCarBatteryProtected(row: PlanRow, plan: Plan) {
   return isCarCharging(row) && !plan.car_charging_from_battery && plan.car_energy_reported_load
 }
+
+/** The slot's solar/export curtailment call (issue #3986) as a short label, or null when there is none. */
+export function getCurtailLabel(row: Pick<PlanRow, 'curtail_export' | 'curtail_solar'>): string | null {
+  if (row.curtail_solar === 'off_full') return 'Solar off'
+  if (row.curtail_solar === 'headroom') return 'Solar limited'
+  if (row.curtail_export === 'block') return 'Curtail export'
+  if (row.curtail_export === 'filling') return 'Fill, then curtail'
+  return null
+}
+
+export type CurtailPeriod = { label: string, start: Date, end: Date }
+
+/** Merge consecutive rows with the same curtailment call into periods; each row lasts until the next starts. */
+export function getCurtailPeriods(rows: PlanRow[], slotDuration: number): CurtailPeriod[] {
+  const periods: CurtailPeriod[] = []
+  rows.forEach((row, index) => {
+    const label = getCurtailLabel(row)
+    if (!label) return
+    const start = new Date(row.time)
+    const end = index < rows.length - 1 ? new Date(rows[index + 1].time) : new Date(start.getTime() + slotDuration)
+    const last = periods[periods.length - 1]
+    if (last && last.label === label && last.end.getTime() === start.getTime()) {
+      last.end = end
+    } else {
+      periods.push({ label, start, end })
+    }
+  })
+  return periods
+}

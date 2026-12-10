@@ -218,3 +218,22 @@ test('event tooltips use SOC at both actual boundaries, including a short first 
   assert.equal(last.startSoc, 28)
   assert.equal(last.endSoc, 0)
 })
+
+test('curtailment periods merge consecutive rows with the same call', () => {
+  const row = (time, curtail_export, curtail_solar = 'off') => ({ time, curtail_export, curtail_solar })
+  const periods = planModule.exports.getCurtailPeriods([
+    row('2026-12-11T11:00:00+11:00', 'filling'),
+    row('2026-12-11T11:30:00+11:00', 'block'),
+    row('2026-12-11T12:00:00+11:00', 'block'),
+    row('2026-12-11T12:30:00+11:00', 'block', 'off_full'),
+    row('2026-12-11T13:00:00+11:00', 'off'),
+    row('2026-12-11T13:30:00+11:00', 'block')
+  ], 30 * 60 * 1000)
+  assert.deepEqual(JSON.parse(JSON.stringify(periods.map(period => [period.label, period.start.toISOString(), period.end.toISOString()]))), [
+    ['Fill, then curtail', '2026-12-11T00:00:00.000Z', '2026-12-11T00:30:00.000Z'],
+    ['Curtail export', '2026-12-11T00:30:00.000Z', '2026-12-11T01:30:00.000Z'],
+    ['Solar off', '2026-12-11T01:30:00.000Z', '2026-12-11T02:00:00.000Z'],
+    ['Curtail export', '2026-12-11T02:30:00.000Z', '2026-12-11T03:00:00.000Z']
+  ])
+  assert.match(source, /className="plan-timeline-curtail"/)
+})
