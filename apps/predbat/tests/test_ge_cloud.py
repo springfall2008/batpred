@@ -519,6 +519,7 @@ def test_ge_cloud(my_predbat=None):
         ("pending_write_latest_wins", _test_pending_write_latest_wins, "A read answered from pending writes returns the newest write"),
         ("failed_read_marks_unconfirmed", _test_failed_read_marks_unconfirmed, "A failed register read marks the setting unconfirmed, a good read or write clears it"),
         ("rewrite_unconfirmed_settings", _test_rewrite_unconfirmed_settings, "An unconfirmed control register is rewritten once on the next cycle"),
+        ("rewrite_skips_ems_watched_slots", _test_rewrite_skips_ems_watched_slots, "A battery inverter's watched slot 1 under an EMS is never rewritten from the cache"),
         ("rewrite_unconfirmed_concurrent_write", _test_rewrite_unconfirmed_concurrent_write, "A plan write that lands during the rewrite of an unconfirmed register is kept"),
         ("rewrite_unconfirmed_respects_control", _test_rewrite_unconfirmed_respects_control, "Unconfirmed registers are not rewritten read only, without inverter control or while held"),
         ("run_rewrites_unconfirmed", _test_run_rewrites_unconfirmed, "The settings cycle rewrites a control register whose read failed last cycle"),
@@ -13716,6 +13717,59 @@ def _test_rewrite_unconfirmed_settings(my_predbat):
             return 1
         if sent > DEVICE_TIMEOUT_ATTEMPTS:
             print("ERROR: the second call should not rewrite again, got {} calls".format(sent))
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_rewrite_skips_ems_watched_slots(my_predbat):
+    """Under an EMS a battery inverter's slot 1 windows are watched, not driven: a failed read must not write the cached value back.
+
+    The incident: Predbat cached DC Discharge 1 End 00:00, the owner set it back to 23:59, the next read failed, and the
+    rewrite put the stale 00:00 back over the owner's fix on two of three inverters.
+    """
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.ems_device = "ems001"
+        ge_cloud.devices_dict = {"battery": ["inv001"], "ems": "ems001", "gateway": None, "pv": []}
+        ge_cloud.settings = {
+            "inv001": {
+                "17": _ems_time_register("AC Charge 1 Start Time", "00:00"),
+                "18": _ems_time_register("AC Charge 1 End Time", "23:59"),
+                "53": _ems_time_register("DC Discharge 1 Start Time", "00:00"),
+                "54": _ems_time_register("DC Discharge 1 End Time", "00:00"),
+                "71": {"name": "Battery Discharge Power", "value": 3000, "validation_rules": ["between:0,3000"], "validation": None},
+            }
+        }
+        ge_cloud.pending_writes = {"inv001": []}
+        ge_cloud.unconfirmed_settings = {"inv001": {"54", "71"}}
+        # Watched windows are still control registers, so they keep being read with the control registers
+        if not {"17", "18", "53", "54"} <= ge_cloud.control_register_keys("inv001"):
+            print("ERROR: the watched slot 1 windows should still be read with the control registers, got {}".format(ge_cloud.control_register_keys("inv001")))
+            return 1
+
+        written = []
+
+        async def mock_write(device, key, value):
+            written.append((device, key, value))
+            return {"value": value}
+
+        async def mock_publish(device, registers, select_key=None):
+            return None
+
+        ge_cloud.async_write_inverter_setting = mock_write
+        ge_cloud.publish_registers = mock_publish
+        # The discharge power is a register Predbat drives here, so it alone is written back
+        real_keys = ge_cloud.control_register_keys
+        ge_cloud.control_register_keys = lambda device: real_keys(device) | {"71"}
+        await ge_cloud.rewrite_unconfirmed_settings("inv001")
+        if written != [("inv001", "71", 3000)]:
+            print("ERROR: only the driven register should be rewritten, never the watched DC discharge 1 end, got {}".format(written))
+            return 1
+        if ge_cloud.unconfirmed_settings.get("inv001"):
+            print("ERROR: the watched window's mark should be dropped, not kept for a later rewrite, got {}".format(ge_cloud.unconfirmed_settings))
             return 1
         return 0
 

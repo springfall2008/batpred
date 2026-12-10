@@ -4140,6 +4140,15 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         keys = {entry["key"] for entity_id, entry in self.register_entity_map.items() if entry.get("device") == device and entity_id in entities}
         keys.update(self.ac_charge_gate_keys(device))
         keys.update(self.full_power_eco_keys(device))
+        keys.update(self.ems_watched_slot_keys(device))
+        return keys
+
+    def ems_watched_slot_keys(self, device):
+        """
+        Under an EMS, the keys of a battery inverter's slot 1 charge/DC discharge windows (#5103): read with the
+        control registers so a window that would override the EMS is seen, but never driven from Predbat's cache
+        """
+        keys = set()
         if self.ems_device and device != self.ems_device and device in self.devices_dict.get("battery", []):
             for key, register in self.settings.get(device, {}).items():
                 ha_name = regname_to_ha(register.get("name", None) or "")
@@ -4287,7 +4296,10 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             return False
         if not self.inverter_control or self.read_only_now() or self.device_held(device):
             return False
-        control_keys = self.control_register_keys(device)
+        # A battery inverter's watched slot 1 windows under an EMS are only watched: writing back a cached value
+        # after a failed read put a stale 00:00 over a window the owner had just set back to 23:59.
+        # repair_ems_inverter_slots puts them to the whole day instead, from a fresh read.
+        control_keys = self.control_register_keys(device) - self.ems_watched_slot_keys(device)
         registers = self.settings.get(device, {})
         keys = sorted(key for key in unconfirmed if key in control_keys)
         # A register Predbat does not drive is never rewritten; the next failed read marks it again
