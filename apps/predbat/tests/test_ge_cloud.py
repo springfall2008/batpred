@@ -391,6 +391,7 @@ def test_ge_cloud(my_predbat=None):
         ("ems_slot_overrides", _test_ems_slot_overrides, "EMS slot 1 override detection"),
         ("ems_settings_reread", _test_run_ems_rereads_inverter_settings, "EMS battery inverter settings re-read and slot warning"),
         ("ems_slot_repair", _test_ems_slot_repair, "EMS battery inverter slot 1 put back to the whole day"),
+        ("ems_leaf_left_alone", _test_ems_leaf_left_alone, "Under an EMS the defaults pass and full power eco never write a battery inverter"),
         ("rediscover_added_inverter", _test_run_rediscovers_added_inverter, "Inverter added after startup is picked up without a restart"),
         ("rediscover_removed_inverter", _test_run_rediscovers_removed_inverter, "Inverter removed after startup stops being polled"),
         ("rediscover_unchanged_or_failed", _test_run_rediscovery_unchanged_or_failed, "Unchanged or failed device read leaves devices alone"),
@@ -4618,7 +4619,7 @@ def _test_ems_slot_repair(my_predbat):
             }
 
         regs = registers()
-        changed = await ge_cloud.repair_ems_inverter_slots("inv001", regs)
+        changed = await ge_cloud.repair_ems_baseline("inv001", regs)
         if not changed or sorted(writes) != [("inv001", "18", "23:59"), ("inv001", "54", "23:59")]:
             print("ERROR: only the two slot 1 end times should be put back to 23:59, got changed={} writes={}".format(changed, writes))
             return 1
@@ -4628,7 +4629,7 @@ def _test_ems_slot_repair(my_predbat):
 
         # Already the whole day: nothing to write
         writes.clear()
-        if await ge_cloud.repair_ems_inverter_slots("inv001", regs) or writes:
+        if await ge_cloud.repair_ems_baseline("inv001", regs) or writes:
             print("ERROR: a compliant inverter should not be written, got {}".format(writes))
             return 1
 
@@ -4644,7 +4645,7 @@ def _test_ems_slot_repair(my_predbat):
             "7": _ems_time_register("Discharge End Time Slot 2", "00:00"),
         }
         writes.clear()
-        if not await ge_cloud.repair_ems_inverter_slots("ems001", ems_regs) or writes != [("ems001", "4", "23:59")]:
+        if not await ge_cloud.repair_ems_baseline("ems001", ems_regs) or writes != [("ems001", "4", "23:59")]:
             print("ERROR: only the EMS discharge slot 1 end should be put back to 23:59, got {}".format(writes))
             return 1
 
@@ -4653,7 +4654,7 @@ def _test_ems_slot_repair(my_predbat):
         for device, ems in (("gw001", "ems001"), ("inv001", None), ("ems001", None)):
             ge_cloud.ems_device = ems
             writes.clear()
-            if await ge_cloud.repair_ems_inverter_slots(device, registers()) or writes:
+            if await ge_cloud.repair_ems_baseline(device, registers()) or writes:
                 print("ERROR: {} (ems {}) should not be written, got {}".format(device, ems, writes))
                 return 1
         ge_cloud.ems_device = "ems001"
@@ -4667,11 +4668,37 @@ def _test_ems_slot_repair(my_predbat):
         writes.clear()
         ge_cloud.log_messages.clear()
         regs = registers()
-        if await ge_cloud.repair_ems_inverter_slots("inv001", regs):
+        if await ge_cloud.repair_ems_baseline("inv001", regs):
             print("ERROR: a refused write should not count as a change")
             return 1
         if regs["54"]["value"] != "00:00" or not any("Failed to set dc_discharge_1_end_time" in m for m in ge_cloud.log_messages):
             print("ERROR: a refused write should keep the value and log it, got {} {}".format(regs["54"]["value"], ge_cloud.log_messages))
+            return 1
+
+        # The rest of a battery inverter's baseline: eco off, AC charge upper limit 100% and switched off. Its rates
+        # and reserve are not baseline settings and are never touched here.
+        ge_cloud.async_write_inverter_setting = mock_write_inverter_setting
+        writes.clear()
+        leaf = {
+            "17": _ems_time_register("AC Charge 1 Start Time", "00:00"),
+            "18": _ems_time_register("AC Charge 1 End Time", "23:59"),
+            "60": {"name": "Enable Eco Mode", "value": True, "validation_rules": ["boolean"]},
+            "61": {"name": "AC Charge Upper % Limit", "value": 80, "validation_rules": ["between:0,100"]},
+            "62": {"name": "Enable AC Charge Upper % Limit", "value": True, "validation_rules": ["boolean"]},
+            "63": {"name": "Battery Reserve % Limit", "value": 20, "validation_rules": ["between:4,100"]},
+            "64": {"name": "Battery Discharge Power", "value": 1500, "validation_rules": ["between:0,3000"]},
+        }
+        if not await ge_cloud.repair_ems_baseline("inv001", leaf) or sorted(writes) != [("inv001", "60", False), ("inv001", "61", 100), ("inv001", "62", False)]:
+            print("ERROR: eco should go off and the upper limit to 100% and off, and nothing else, got {}".format(writes))
+            return 1
+        writes.clear()
+        if await ge_cloud.repair_ems_baseline("inv001", leaf) or writes:
+            print("ERROR: a battery inverter at its baseline should not be written, got {}".format(writes))
+            return 1
+        # The EMS's own eco and limits are not a battery inverter's baseline
+        writes.clear()
+        if await ge_cloud.repair_ems_baseline("ems001", {"60": {"name": "Enable Eco Mode", "value": True, "validation_rules": ["boolean"]}}) or writes:
+            print("ERROR: the EMS's own settings are not held at a battery inverter's baseline, got {}".format(writes))
             return 1
 
         # Never on an EMS's discharge slot 1: GEE has no idle window, so Predbat does not write it
@@ -4679,6 +4706,62 @@ def _test_ems_slot_repair(my_predbat):
 
         if INVERTER_DEF["GEE"]["has_idle_time"]:
             print("ERROR: GEE must not have an idle window - it is the EMS's discharge slot 1, which stays 00:00-23:59")
+            return 1
+        return 0
+
+    return run_async(test())
+
+
+def _test_ems_leaf_left_alone(my_predbat):
+    """Under an EMS a battery inverter gets no reserve floor, no slot 2-10 or real-time control writes, and its eco is never turned on"""
+
+    async def test():
+        ge_cloud = MockGECloudDirect()
+        ge_cloud.ems_device = "ems001"
+        ge_cloud.devices_dict = {"battery": ["inv001"], "ems": "ems001", "gateway": None, "pv": []}
+        writes = []
+
+        async def mock_write(device, key, value):
+            writes.append((device, key, value))
+            return {"value": value}
+
+        async def mock_publish(device, registers, select_key=None):
+            return None
+
+        ge_cloud.async_write_inverter_setting = mock_write
+        ge_cloud.publish_registers = mock_publish
+        leaf = {
+            "1": {"name": "Battery Reserve % Limit", "value": 20, "validation_rules": ["between:4,100"]},
+            "2": {"name": "Real Time Control", "value": False, "validation_rules": ["boolean"]},
+            "3": _ems_time_register("DC Discharge 2 Start Time", "19:00"),
+            "4": {"name": "Enable Eco Mode", "value": False, "validation_rules": ["boolean"]},
+        }
+        ge_cloud.settings = {"inv001": leaf}
+        if await ge_cloud.enable_default_options("inv001", leaf) or writes:
+            print("ERROR: the defaults pass should not write a battery inverter under an EMS, got {}".format(writes))
+            return 1
+
+        # Even when GE Cloud flags it as exporting at full power in eco, its eco is held off, never turned on
+        ge_cloud.full_power_discharge_eco = lambda device: True
+        if ge_cloud.full_power_eco_keys("inv001"):
+            print("ERROR: a battery inverter under an EMS should have no full power eco keys, got {}".format(ge_cloud.full_power_eco_keys("inv001")))
+            return 1
+        ge_cloud.inverter_control = True
+        if await ge_cloud.ensure_full_power_eco("inv001") or writes:
+            print("ERROR: eco should never be turned on for a battery inverter under an EMS, got {}".format(writes))
+            return 1
+
+        # Its eco is watched, so a failed read never writes a cached "on" back
+        if "4" not in ge_cloud.ems_watched_slot_keys("inv001"):
+            print("ERROR: a battery inverter's eco should be a watched key under an EMS")
+            return 1
+
+        # Without an EMS nothing changes: the same device gets the defaults pass as before
+        ge_cloud.ems_device = None
+        ge_cloud.devices_dict = {"battery": ["inv001"], "ems": None, "gateway": None, "pv": []}
+        await ge_cloud.enable_default_options("inv001", leaf)
+        if not writes:
+            print("ERROR: without an EMS the defaults pass should still run")
             return 1
         return 0
 
@@ -9346,12 +9429,12 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
             "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
             "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
-            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_limit_1", "number.predbat_gecloud_ems001_discharge_soc_limit_1"],
             "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
             "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
             "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
             "charge_limit": ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1", "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"],
-            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": None,
             "discharge_start_time": ["select.predbat_gecloud_ems001_export_start_time_slot_1", "select.predbat_gecloud_ems001_export_start_time_slot_1"],
             "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
@@ -9365,7 +9448,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
             "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
             "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
-            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_limit_1", "number.predbat_gecloud_ems001_export_soc_limit_1"],
             "charge_rate_percent": None,
             "discharge_rate_percent": None,
             "givtcp_rest": None,
@@ -9504,12 +9587,12 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "grid_power": ["sensor.predbat_gecloud_ems001_grid_power", 0],
             "soc_percent": ["sensor.predbat_gecloud_battery001_battery_percent", "sensor.predbat_gecloud_battery002_battery_percent"],
             "soc_max": ["sensor.predbat_gecloud_battery001_battery_size", "sensor.predbat_gecloud_battery002_battery_size"],
-            "reserve": ["number.predbat_gecloud_battery001_battery_reserve_percent_limit", "number.predbat_gecloud_battery002_battery_reserve_percent_limit"],
+            "reserve": ["number.predbat_gecloud_ems001_discharge_soc_limit_1", "number.predbat_gecloud_ems001_discharge_soc_limit_1"],
             "inverter_time": ["sensor.predbat_gecloud_battery001_time", "sensor.predbat_gecloud_battery002_time"],
             "charge_start_time": ["select.predbat_gecloud_ems001_charge_start_time_slot_1", "select.predbat_gecloud_ems001_charge_start_time_slot_1"],
             "charge_end_time": ["select.predbat_gecloud_ems001_charge_end_time_slot_1", "select.predbat_gecloud_ems001_charge_end_time_slot_1"],
             "charge_limit": ["number.predbat_gecloud_ems001_charge_soc_percent_limit_1", "number.predbat_gecloud_ems001_charge_soc_percent_limit_1"],
-            "charge_limit_enable": ["switch.predbat_gecloud_battery001_enable_ac_charge_upper_percent_limit", "switch.predbat_gecloud_battery002_enable_ac_charge_upper_percent_limit"],
+            "charge_limit_enable": None,
             "discharge_start_time": ["select.predbat_gecloud_ems001_export_start_time_slot_1", "select.predbat_gecloud_ems001_export_start_time_slot_1"],
             "discharge_end_time": ["select.predbat_gecloud_ems001_export_end_time_slot_1", "select.predbat_gecloud_ems001_export_end_time_slot_1"],
             "scheduled_charge_enable": ["switch.predbat_gecloud_battery001_enable_force_charge", "switch.predbat_gecloud_battery002_enable_force_charge"],
@@ -9523,7 +9606,7 @@ AUTOMATIC_CONFIG_GOLDEN = {
             "pause_mode": ["select.predbat_gecloud_battery001_pause_battery", "select.predbat_gecloud_battery002_pause_battery"],
             "pause_start_time": ["select.predbat_gecloud_battery001_pause_battery_start_time", "select.predbat_gecloud_battery002_pause_battery_start_time"],
             "pause_end_time": ["select.predbat_gecloud_battery001_pause_battery_end_time", "select.predbat_gecloud_battery002_pause_battery_end_time"],
-            "discharge_target_soc": ["number.predbat_gecloud_battery001_dc_discharge_1_lower_soc_percent_limit", "number.predbat_gecloud_battery002_dc_discharge_1_lower_soc_percent_limit"],
+            "discharge_target_soc": ["number.predbat_gecloud_ems001_export_soc_limit_1", "number.predbat_gecloud_ems001_export_soc_limit_1"],
             "charge_rate_percent": None,
             "discharge_rate_percent": None,
             "givtcp_rest": None,
