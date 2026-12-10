@@ -110,6 +110,7 @@ from tests.test_component_health_status import (
     test_record_status_reset_locked,
     test_record_status_after_comparison,
     test_record_status_run_state,
+    test_record_status_icon,
 )
 from tests.test_optimise_levels import run_optimise_levels_tests
 from tests.test_trim_export import run_trim_export_tests
@@ -220,6 +221,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -250,7 +252,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -514,7 +516,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -784,6 +786,7 @@ def main():
         ("minute_array", test_minute_array, "MinuteArray class tests", False),
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
+        ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -855,6 +858,7 @@ def main():
         ("record_status_reset_locked", test_record_status_reset_locked, "The start-of-run status reset waits for the status lock", False),
         ("record_status_after_comparison", test_record_status_after_comparison, "A tariff comparison warning keeps the run's state after it", False),
         ("record_status_run_state", test_record_status_run_state, "The status sensor's run_state attribute holds the run's plain state", False),
+        ("record_status_icon", test_record_status_icon, "The status sensor publishes a canonical MDI icon for each state", False),
         ("dynamic_load_car", test_dynamic_load_car_slot_cancellation, "Dynamic load car slot cancellation tests", False),
         ("dynamic_load_high", test_dynamic_load_high_load_baseline, "Dynamic load high-load baseline tests", False),
         ("dynamic_load_high_live", test_dynamic_load_high_live_confirm, "Dynamic load high load confirmed by live load tests", False),
@@ -927,6 +931,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),
@@ -1491,17 +1496,31 @@ def main():
     total_time = 0
     skipped_count = 0
     timings = {}
+    # A serial run's per-test lines start as --jobs's do: the time so far, an estimate of the time left from the timings
+    # table, and [N/M], here the test's place in the run rather than its worker. A worker prints them bare, as the --jobs
+    # parent reads them from the start of the line and adds its own
+    run_names = [entry[0] for entry in tests_to_run if not (args.quick and entry[3])] if not args.worker else []
+    progress = None if args.worker else Progress(run_names, load_timings(TIMINGS_FILE))
+    run_index = 0
+
+    def say(line):
+        """Print one of the runner's per-test lines, with the progress column in front in a serial run."""
+        print(progress_line(progress.column(), run_index, len(run_names), line) if progress else line)
+
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
             skipped_count += 1
             continue
+        run_index += 1
+        if progress:
+            progress.started(name)
 
         # Show descriptive message for keyword/specific tests, simple for full suite.
         # The wall-clock stamps bracket each test so a run that stalls can be read straight
         # from the log: the elapsed figure below only appears once a test returns, so a test
         # still running (or one that hung) is identified by its unmatched start stamp.
-        print(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
+        say(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
 
         # Each test gets a PredBat of its own, so state an earlier test left behind cannot
         # reach it. Sharing one instance across the whole run made a test that mutated it
@@ -1514,23 +1533,25 @@ def main():
         test_failed = func(my_predbat)
         elapsed = time.time() - start_time
         for attempt in network_guard.take_attempts():
-            print(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
+            say(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
             test_failed = True
         total_time += elapsed
         timings[name] = elapsed
+        if progress:
+            progress.finished(name, elapsed)
         end_stamp = time.strftime("%H:%M:%S")
 
         if test_failed:
             if args.keyword or args.test:
-                print(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             failed = True
         else:
             if args.keyword or args.test:
-                print(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
         if args.worker:
             # Asks --jobs for the next test. A failure also ends the loop below, as it ends a serial run
             print(f"**** Worker finished: {name} {'failed' if test_failed else 'passed'} ****", flush=True)
