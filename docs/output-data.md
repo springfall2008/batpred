@@ -356,7 +356,7 @@ Predbat outputs the following 'best' entities from the forecast (for the forecas
 The 'best' plan in Predbat parlance is simply Predbat's lowest cost predicted plan:
 
 - predbat.battery_cycle_best - Predicted best battery cycle in kWh (total kWh processed) with attributes of the prediction in 5-minute slots.
-- predbat.battery_power_best - Sensor gives the current battery power in watts, attributes give the future prediction of battery power in 5-minute slots
+- predbat.battery_power_best - Sensor gives the current battery power in kW, attributes give the future prediction of battery power in 5-minute slots
 - predbat.best_battery_hours_left - Predicted total number of hours of battery capacity left under the best plan
 - predbat.best_charge_end - Predicted end time of the next forced battery charging under the best plan
 - predbat.best_charge_limit - Predicted best battery charge limit for the next charge in percent with attributes of all future battery charging times & limits
@@ -379,12 +379,12 @@ Attributes contain data for charting the cost prediction in 5-minute slots to th
 - predbat.best_soc_min_kwh - Predicted lowest battery SoC value in kWh under the best plan with attribute of the date/time that that lowest SoC occurs at
 - predbat.car_soc_best - See [Car data](#car-data) below
 - predbat.carbon_best - See [Carbon data](#carbon-data) below
-- predbat.grid_power_best - The sensor gives the current grid power in Watts, attributes contain future prediction of battery power in 5 minute slots.
+- predbat.grid_power_best - The sensor gives the current grid power in kW, attributes contain future prediction of grid power in 5 minute slots.
 in kW per 5 minute slots to the end of the best plan for charting
 - predbat.iboost_best - See [iBoost data](#iboost-solar-diverter-data) below
-- predbat.load_power_best - Gives the current grid power in W, attributes contain the predicted house load over time.
+- predbat.load_power_best - Gives the current house load power in kW, attributes contain the predicted house load over time.
 with attributes of the average instantaneous house load power in kW in 5-minute slots to the end of the plan
-- predbat.pv_power_best - Gives the current PV power in Watts, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
+- predbat.pv_power_best - Gives the current PV power in kW, attributes contain the predicted PV power in kW per 5-minute slots to the end of the best plan for charting
 - predbat.soc_kw_best - Predicted final state of charge (in kWh) with attributes of the predicted SoC in 5-minute time slots to the end of the best plan, for charting
 - predbat.soc_kw_best_h1 - Single data point for the predicted state of charge in 1 hour (useful for calibration charts, predicted vs actual)
 - predbat.soc_kw_best_h8 - Single data point for the predicted state of charge in 8 hours (useful for calibration charts, predicted vs actual)
@@ -419,7 +419,7 @@ After midnight when insufficient data is available, this blends yesterday's fina
 
   Additional attributes available:
     - `yesterday_adjustment`: Yesterday's final in-day adjustment factor as a percentage
-    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% at midnight, decreasing to 0% by 8 hours)
+    - `yesterday_weight`: The current blend weight applied to yesterday's factor as a percentage (100% until 3am, when it drops to 87.5% and then decreases steadily to 0% at midnight)
 
 ## Clipping exposure data
 
@@ -506,8 +506,6 @@ These are useful for automations if for example, you want to turn off car chargi
 - predbat.cost_today_export - Same as predbat.cost_today, but for all export income since midnight today
 - predbat.cost_today_import - Same as predbat.cost_today, but for all import costs since midnight today
 - predbat.cost_hour - The total cost of energy averaged over the last hour
-- predbat.cost_today_export - Same as predbat.cost_hour, but for export
-- predbat.cost_today_import - Same as predbat.cost_hour, but for import
 - predbat.ppkwh_today - The cost in currency minor unit (pence, cents, etc)/kWh of the house load today accounting for the change in battery level
 - predbat.ppkwh_hour - The cost in currency minor unit (pence, cents, etc)/kWh of the house load averaged over the last hour, accounting for the change in battery level
 
@@ -596,21 +594,21 @@ See [Example Automation to separate car charging costs](car-charging.md#example-
 Template sensor to convert Predbat car charging times to full HA date format such as for displaying on an Apex chart:
 
 ```yaml
-- unique_id: "PredBat Car Charging Times"
 - sensor:
     - name: "PredBat Car Charging Times"
+      unique_id: predbat_car_charging_times
       state: "{{ now() }}"
       attributes:
-      planned_times: >
-        {% set times = state_attr('binary_sensor.predbat_car_charging_slot','planned') %}
-        {% set ns = namespace(erg = []) %}
-        {% set delta = now().date().strftime("%Y") | int %}
-        {% for time in times %}
-          {% set x = strptime(time.start,"%m-%d %H:%M:%S").replace(year=delta) %}
-          {% set item = { "start": x | string } %}
-          {% set ns.erg = ns.erg + [item] %}
-        {% endfor %}
-        {{ ns.erg }}
+        planned_times: >
+          {% set times = state_attr('binary_sensor.predbat_car_charging_slot','planned') %}
+          {% set ns = namespace(erg = []) %}
+          {% set delta = now().date().strftime("%Y") | int %}
+          {% for time in times %}
+            {% set x = strptime(time.start,"%m-%d %H:%M:%S").replace(year=delta) %}
+            {% set item = { "start": x | string } %}
+            {% set ns.erg = ns.erg + [item] %}
+          {% endfor %}
+          {{ ns.erg }}
 ```
 
 ## iBoost Solar Diverter data
@@ -618,7 +616,7 @@ Template sensor to convert Predbat car charging times to full HA date format suc
 - binary_sensor.predbat_iboost_active - A binary sensor indicating when there is excess solar and the solar diverter (e.g. iBoost, Eddi or just plain immersion heater) should be active,
 can be used for automations to trigger the immersion heater boost
 - input_number.predbat_iboost_today - Gives the amount of energy modelled that will be sent to the solar diverter today,
-increments during the day and is reset to zero at 11:30pm each night
+increments during the day and is reset to zero at midnight
 - predbat.iboost_best - Predicted energy in kWh going into the iBoost solar diverter under the best plan
 
 You can use the iboost_best sensor to create a custom template sensor that gives the time to next planned iBoost:

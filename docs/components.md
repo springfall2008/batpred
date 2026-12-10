@@ -321,8 +321,8 @@ Every other tool above reads *Predbat's own* entities and configuration. `search
 `get_entity_state` and `get_entity_history` are different: they can read **any** entity in your
 Home Assistant install - presence sensors, device names, anything else in the state machine -
 not just the ones Predbat publishes itself. That is a materially larger disclosure to whichever
-third-party model is asking than everything else on this page, so all three are off by default
-and gated behind `switch.predbat_ai_ha_state_enable`. With the switch off, each tool still
+third-party model is asking than everything else on this page, so all three can be turned off with
+`switch.predbat_ai_ha_state_enable`. The switch is **on** by default, so these tools can read every entity unless you turn it off. With the switch off, each tool still
 appears in the tool list but returns a clean failure naming the switch, rather than vanishing -
 so an assistant can tell you which switch to turn on instead of just failing silently. The
 switch is prefixed `ai_`, not `chat_`: it controls this for MCP as well as the Chat tab, since an
@@ -389,14 +389,16 @@ disappear - the static system prompt may still be cached.
 
 #### Security note (chat)
 
-***CAUTION*** The web UI has **no authentication** of its own. Anyone who can reach port 5052 can
-open the Chat tab, read every saved conversation, and spend your OpenRouter credit - the same
-caution about exposing the web/MCP port outside your home network applies here, more so.
+***CAUTION*** The web UI has no login unless you set **web_username** and **web_password**
+(see [Web interface in apps.yaml](apps-yaml.md#web-interface)); both are unset by default. Without
+them, anyone who can reach port 5052 can open the Chat tab, read every saved conversation, and
+spend your OpenRouter credit - the same caution about exposing the web/MCP port outside your home
+network applies here, more so. With them set, the Chat tab asks for the login first.
 
 - Tool results - including log lines and configuration - are sent to OpenRouter, and on to
   whichever provider serves the model you selected. `get_apps` always redacts credential-like
   values before they leave; unlike MCP, chat cannot ask for the unmasked `masked: false` form.
-- Conversations are stored on disk and expire after `chat_expiry_days` of inactivity. Deleting a
+- Conversations are stored on disk and expire after `expiry_days` of inactivity. Deleting a
   conversation hides it immediately, but Predbat's storage layer has no delete operation -
   deletion is a flag, not a removal - so **its stored copy remains readable to anyone with
   filesystem access until it expires**.
@@ -454,8 +456,8 @@ Thirteen tools are shared with the [MCP server](#mcp-server-mcp) - see
 `set_plan_override`
 
 `search_entities`, `get_entity_state` and `get_entity_history` are the three that read arbitrary
-Home Assistant state rather than just Predbat's own, and are off by default behind
-`switch.predbat_ai_ha_state_enable` - see the Security note above and
+Home Assistant state rather than just Predbat's own, and sit behind
+`switch.predbat_ai_ha_state_enable` (on by default) - see the Security note above and
 [Reading Home Assistant state](#reading-home-assistant-state-mcp) in the MCP section. The Chat
 tab's footer carries a live toggle for this switch, next to the model picker.
 
@@ -976,10 +978,13 @@ See [Axle VPP](energy-rates.md#axle-vpp) for which batteries Axle supports, how 
 
 | Option | Type | Required | Default | Config Key | Description |
 | ------ | ---- | -------- | ------- | ---------- | ----------- |
-| `api_key` | String | Yes | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
+| `api_key` | String | Yes, unless in managed mode | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
 | `pence_per_kwh` | Integer | No | 100 | `axle_pence_per_kwh` | Payment rate in pence per kWh for VPP events |
 | `automatic` | Bool | No | true | `axle_automatic` | When enabled use the default Axle event entity name (**binary_sensor.predbat_axle_event**) |
 | `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events. Only needed if Axle controls your inverter itself; see [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event) |
+| `managed_mode` | Bool | No | false | `axle_managed_mode` | Managed mode, for sites that Axle manages through a partner such as Predbat.com: events are read from the site's price curve using partner credentials instead of your own API key. Self-hosted users with an API key should leave this off |
+| `site_id`, `partner_username`, `partner_password` | String | Managed mode only | - | `axle_site_id`, `axle_partner_username`, `axle_partner_password` | The Axle site and partner login used in managed mode. These are supplied by the partner, not something you get from the Axle VPP portal. Sensitive: keep them in `secrets.yaml` |
+| `api_base_url` | String | No | `https://api.axle.energy` | `axle_api_base_url` | Address of the Axle API. Leave at the default |
 
 #### How to get your API credentials (axle)
 
@@ -1065,7 +1070,7 @@ solax_client_secret: !secret solax_client_secret
 5. Add to your `secrets.yaml` file
 6. Reference in `apps.yaml` using `!secret` notation
 
-*Note:* Do configure Predbat to reuse existing Solax Cloud API credentials that are being used for any other purpose (e.g. with the SolaX Developer Integration) as this will cause token key expiry errors if both Predbat and another service are trying to use the same credentials at the same time.
+*Note:* Do not configure Predbat to reuse existing Solax Cloud API credentials that are being used for any other purpose (e.g. with the SolaX Developer Integration) as this will cause token key expiry errors if both Predbat and another service are trying to use the same credentials at the same time.
 
 #### Published Entities (solax)
 
@@ -1125,7 +1130,7 @@ continues to include every inverter on the plant.
 You can test your SolaX Cloud API connection independently:
 
 ```bash
-cd /config/appdaemon/apps/predbat
+cd /app_configs/6adb4f0d_predbat
 python3 solax.py --client-id YOUR_CLIENT_ID --client-secret YOUR_CLIENT_SECRET --region eu
 ```
 
@@ -1307,7 +1312,7 @@ The one case it cannot see is a small session. A drop of less than 1 kWh is smoo
 You can test either transport independently of Predbat:
 
 ```bash
-cd /config/appdaemon/apps/predbat
+cd /app_configs/6adb4f0d_predbat
 python3 myenergi.py --hub-serial YOUR_HUB_SERIAL --api-key YOUR_API_KEY
 ```
 
