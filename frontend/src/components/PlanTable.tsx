@@ -38,9 +38,42 @@ import NordPoolIcon from './NordPoolIcon'
 
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport, DEFAULT_SOC_BOUNDARIES, getSocColour, type SocBoundaries } from '../utils/plan'
+import {
+  getEffectivePlanState,
+  hasCarHoldBeforeExport,
+  DEFAULT_SOC_BOUNDARIES,
+  getSocColour,
+  pastSlotClickOpensExplanation,
+  type SocBoundaries
+} from '../utils/plan'
 
 import './PlanTable.css'
+
+/*
+ * Below this width PlanTable.css hides the action tooltip and shows the
+ * action menu as a bottom sheet. Keep the two in step.
+ */
+const ACTION_SHEET_QUERY = '(max-width: 700px)'
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+  )
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') {
+      return
+    }
+
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+
+  return matches
+}
 
 type PlanTableProps = {
   plan: Plan
@@ -1336,6 +1369,8 @@ export default function PlanTable({
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
   const tooltipIdPrefix = useId()
+  const actionSheetLayout = useMediaQuery(ACTION_SHEET_QUERY)
+  const lastActionPointerType = useRef('')
 
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
 
@@ -1817,28 +1852,23 @@ export default function PlanTable({
                             .filter(Boolean)
                             .join(' ')}
                           /*
-                           * A past slot opens no popup on wide screens, so it
-                           * promises none; the explanation reaches screen
-                           * readers as the button's description at any width.
+                           * A past slot opens its explanation sheet only in the
+                           * sheet layout (or on a touch tap, below), so it
+                           * promises a dialog only there, and reports expanded
+                           * whenever its explanation is open. The explanation
+                           * reaches screen readers as the button's description
+                           * at any width.
                            */
-                          aria-expanded={isPast ? undefined : menuOpen}
-                          aria-haspopup={isPast ? undefined : 'menu'}
+                          aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
+                          aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
                           aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          onPointerDown={(event) => {
+                            lastActionPointerType.current = event.pointerType
+                          }}
                           onClick={(event) => {
-                            /*
-                             * Historical slots cannot be modified. Where the
-                             * hover/focus tooltip is shown, it already holds
-                             * their explanation (and any warning flag), so a
-                             * click changes nothing. Where the narrow layout
-                             * hides that tooltip, a tap opens the same text in
-                             * the action sheet instead.
-                             */
-                            if (isPast) {
-                              const tooltip = event.currentTarget.parentElement?.querySelector('.plan-action-tooltip')
-
-                              if (tooltip && getComputedStyle(tooltip).display !== 'none') {
-                                return
-                              }
+                            // Historical slots cannot be modified; a tap only shows their explanation.
+                            if (isPast && !pastSlotClickOpensExplanation(actionSheetLayout, lastActionPointerType.current, event.detail)) {
+                              return
                             }
 
                             setOverrideError(null)

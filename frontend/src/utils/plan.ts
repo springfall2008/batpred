@@ -60,3 +60,15 @@ export function getSocColour(soc: number, boundaries: SocBoundaries) {
 
   return 'var(--color-battery-high)'
 }
+
+/*
+ * Whether a click on a past slot opens its explanation. A mouse hover or
+ * keyboard focus already shows it in the tooltip, so there a click changes
+ * nothing. The sheet layout hides that tooltip, and a finger or pen tap
+ * cannot hover (iOS does not even focus a tapped button), so a tap opens the
+ * same text in the action menu instead, which hides the tooltip while open.
+ * A keyboard click has no pointer (detail 0), whatever pointer came before.
+ */
+export function pastSlotClickOpensExplanation(sheetLayout: boolean, pointerType: string, clickDetail: number): boolean {
+  return sheetLayout || (clickDetail > 0 && pointerType !== '' && pointerType !== 'mouse')
+}
