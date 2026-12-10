@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
 import {
@@ -1332,6 +1332,8 @@ export default function PlanTable({
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
 
+  const tooltipIdPrefix = useId()
+
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
 
   const [overrideError, setOverrideError] = useState<string | null>(null)
@@ -1811,16 +1813,29 @@ export default function PlanTable({
                           ]
                             .filter(Boolean)
                             .join(' ')}
-                          aria-expanded={menuOpen}
-                          aria-haspopup={!isPast ? 'menu' : undefined}
-                          aria-disabled={isPast}
-                          onClick={() => {
+                          /*
+                           * A past slot opens no popup on wide screens, so it
+                           * promises none; the explanation reaches screen
+                           * readers as the button's description at any width.
+                           */
+                          aria-expanded={isPast ? undefined : menuOpen}
+                          aria-haspopup={isPast ? undefined : 'menu'}
+                          aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          onClick={(event) => {
                             /*
-                             * Historical slots remain available for their
-                             * explanation tooltip but cannot be modified.
+                             * Historical slots cannot be modified. Where the
+                             * hover/focus tooltip is shown, it already holds
+                             * their explanation (and any warning flag), so a
+                             * click changes nothing. Where the narrow layout
+                             * hides that tooltip, a tap opens the same text in
+                             * the action sheet instead.
                              */
                             if (isPast) {
-                              return
+                              const tooltip = event.currentTarget.parentElement?.querySelector('.plan-action-tooltip')
+
+                              if (tooltip && getComputedStyle(tooltip).display !== 'none') {
+                                return
+                              }
                             }
 
                             setOverrideError(null)
@@ -1883,79 +1898,88 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <span ref={constrainActionTooltip} className="plan-action-tooltip" role="tooltip">
+                        <span ref={constrainActionTooltip} id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip" role="tooltip">
                           {actionTooltip}
                         </span>
 
                         {menuOpen && (
-                          <div ref={constrainActionMenu} className="plan-action-menu" role="menu">
+                          <div
+                            ref={constrainActionMenu}
+                            className="plan-action-menu"
+                            role={isPast ? 'dialog' : 'menu'}
+                            aria-label={isPast ? `${formatDateHeading(row.time)}, ${formatTime(row.time)} explanation` : undefined}
+                          >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
-                            <div className="plan-action-menu-divider" />
-
-                            <div className="plan-action-menu-title">
-                              {new Date(row.time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} override
-                            </div>
-
-                            {OVERRIDE_OPTIONS.map((option) => {
-                              const selected = manualOverride === option.action
-
-                              return (
-                                <button
-                                  key={option.action}
-                                  type="button"
-                                  role="menuitem"
-                                  className={selected ? 'is-selected' : ''}
-                                  disabled={saving}
-                                  onClick={() => {
-                                    void setPlanOverride(row, option.action)
-                                  }}
-                                >
-                                  <FontAwesomeIcon
-                                    icon={option.icon}
-                                    className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                                  />
-
-                                  <span>{option.label}</span>
-
-                                  {selected && (
-                                    <FontAwesomeIcon
-                                      icon={faCheck}
-                                      className="plan-action-menu-check"
-                                    />
-                                  )}
-                                </button>
-                              )
-                            })}
-
-                            {manualOverride && (
+                            {!isPast && (
                               <>
                                 <div className="plan-action-menu-divider" />
 
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="plan-action-menu-clear"
-                                  disabled={saving}
-                                  onClick={() => {
-                                    void setPlanOverride(row, 'Clear')
-                                  }}
-                                >
-                                  <FontAwesomeIcon icon={faRotateLeft} />
+                                <div className="plan-action-menu-title">
+                                  {new Date(row.time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} override
+                                </div>
 
-                                  <span>Automatic</span>
-                                </button>
+                                {OVERRIDE_OPTIONS.map((option) => {
+                                  const selected = manualOverride === option.action
+
+                                  return (
+                                    <button
+                                      key={option.action}
+                                      type="button"
+                                      role="menuitem"
+                                      className={selected ? 'is-selected' : ''}
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride(row, option.action)
+                                      }}
+                                    >
+                                      <FontAwesomeIcon
+                                        icon={option.icon}
+                                        className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                                      />
+
+                                      <span>{option.label}</span>
+
+                                      {selected && (
+                                        <FontAwesomeIcon
+                                          icon={faCheck}
+                                          className="plan-action-menu-check"
+                                        />
+                                      )}
+                                    </button>
+                                  )
+                                })}
+
+                                {manualOverride && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="plan-action-menu-clear"
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride(row, 'Clear')
+                                      }}
+                                    >
+                                      <FontAwesomeIcon icon={faRotateLeft} />
+
+                                      <span>Automatic</span>
+                                    </button>
+                                  </>
+                                )}
+
+                                {saving && (
+                                  <div className="plan-action-menu-status">Updating plan…</div>
+                                )}
+
+                                {overrideError && (
+                                  <div className="plan-action-menu-error" role="alert">
+                                    {overrideError}
+                                  </div>
+                                )}
                               </>
-                            )}
-
-                            {saving && (
-                              <div className="plan-action-menu-status">Updating plan…</div>
-                            )}
-
-                            {overrideError && (
-                              <div className="plan-action-menu-error" role="alert">
-                                {overrideError}
-                              </div>
                             )}
                           </div>
                         )}

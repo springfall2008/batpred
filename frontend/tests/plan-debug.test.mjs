@@ -433,3 +433,21 @@ test('phone layout hides action labels by class, so layered icons and split badg
   assert.match(css, /\.plan-table \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
   assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
 })
+
+test('a past slot is described by its explanation instead of being disabled', () => {
+  const html = renderPlanTable(false, {
+    ...plan,
+    rows: [
+      { ...row, time: '2020-01-01T12:00:00Z', reasons: [{ code: 'status_warning', params: { warnings: 'Error: Inverter offline' } }] },
+      { ...row, time: '2020-01-01T12:30:00Z' },
+      { ...row, time: '2099-01-01T12:00:00Z' }
+    ]
+  })
+  // The past slot promises no popup (wide screens open none) and is described by its tooltip text.
+  const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
+  assert.ok(pastButton, 'past slot button is described by its tooltip')
+  assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
+  assert.match(html, new RegExp(`id="${pastButton[1]}" class="plan-action-tooltip" role="tooltip">[^<]*Error: Inverter offline`))
+  assert.match(html, /aria-haspopup="menu"/)
+  assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
+})
