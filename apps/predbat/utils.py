@@ -1833,6 +1833,7 @@ def minute_data(
     debug=False,
     can_modify_history=False,
     pad=True,
+    spread_held=True,
 ):
     """
     Turns data from HA into a hash of data indexed by minute with the data being the value
@@ -1841,6 +1842,11 @@ def minute_data(
     Backwards history is filled minute by minute between records. With pad (the default) the minutes of the window older
     than the oldest record are filled too, with that record's value; pad=False leaves them out, so the result only covers
     the history that exists.
+
+    For an incrementing counter (clean_increment, backwards) a rise after a run of repeated readings is spread back to
+    when the value last changed, as a counter that only steps in whole units collects the energy over the whole run.
+    spread_held=False keeps a repeated reading as a measurement that nothing was added, for history whose records
+    themselves say what was measured.
     """
     if accumulate is None:
         accumulate = []
@@ -1849,6 +1855,8 @@ def minute_data(
     io_adjusted = {}
     newest_state = 0
     newest_age = 999999
+    # Start of the current run of equal readings, so a held counter's rise is measured from its last change
+    run_start_time = None
 
     # Bounds on the data we store
     minute_min = -days * 24 * 60
@@ -2041,6 +2049,16 @@ def minute_data(
                         # Otherwise linearly interpolate between the two points, ignoring small dips in the data
                         if clean_increment and state < last_state:
                             state = last_state
+
+                        # A counter only steps when its reading crosses a unit, and a source that republishes the held
+                        # value (or a cache refresh that keeps a boundary sample) repeats it until then. The energy in a
+                        # step came in over the whole time the value was held, so spread the rise back to the last change,
+                        # as for a recorder that keeps changes only.
+                        sample_minutes_to = minutes_to
+                        if spread_held and clean_increment and backwards and state > last_state and run_start_time and run_start_time < prev_last_updated_time:
+                            minutes_delta = (last_updated_time - run_start_time).total_seconds() / 60.0
+                            minutes_to = int((now - run_start_time).total_seconds() / 60)
+
                         diff = (state - last_state) / minutes_delta
 
                         if debug:
@@ -2051,6 +2069,8 @@ def minute_data(
                             if debug:
                                 print(f"    Increment larger than max {max_increment}, setting diff to 0.")
                             diff = 0
+                            # Leave the rejected step at the sample it came in, not at the start of the held run
+                            minutes_to = sample_minutes_to
 
                         index = 0
                         while minute < minutes_to:
@@ -2091,7 +2111,9 @@ def minute_data(
                 if minutes >= minute_min and minutes <= minute_max:
                     mdata[minutes] = state
 
-        # Store previous time & state
+        # Store previous time & state, and when the value last changed
+        if run_start_time is None or state != last_state:
+            run_start_time = last_updated_time
         if to_time and not backwards:
             prev_last_updated_time = to_time
         else:
