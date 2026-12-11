@@ -25,7 +25,14 @@ vm.runInNewContext(compiled, {
   }
 })
 
-const { formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+const { formatCarName, formatCarStatus, formatOverviewAction, formatWeatherStatus, getOverviewActions, getOverviewCarbonValues, getOverviewPowerTone, getOverviewSceneKey, getOverviewWeatherEffect, mapOverviewImagePoint } = module.exports
+
+test('car names fall back to each car position when empty or missing', () => {
+  assert.equal(formatCarName('  Family car  ', 0), 'Family car')
+  assert.equal(formatCarName('', 1), 'Car 2')
+  assert.equal(formatCarName('  ', 2), 'Car 3')
+  assert.equal(formatCarName(undefined, 3), 'Car 4')
+})
 
 test('scene selection covers day, night, car and heat pump combinations', () => {
   assert.equal(getOverviewSceneKey('above_horizon', false, false), 'day-house')
@@ -149,6 +156,8 @@ test('Home Assistant weather condition codes are expanded into readable labels',
 test('charger and Predbat states are expanded into readable labels', () => {
   assert.equal(formatCarStatus('EV connected', false), 'Connected')
   assert.equal(formatCarStatus('disconnected', false), 'Unplugged')
+  assert.equal(formatCarStatus('not_charging', false), 'Not charging')
+  assert.equal(formatCarStatus('Connected', true), 'Charging')
   assert.equal(formatCarStatus('waiting_for_charge', true), 'Charging')
   assert.equal(formatOverviewAction('Hold for car'), 'Hold for Car')
 })

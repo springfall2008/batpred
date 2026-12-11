@@ -8,7 +8,7 @@ export const DEFAULT_HOUSE_POSITIONS: HousePositions = {
   solarStart: { x: 920, y: 355 }, solarBend: { x: 1180, y: 500 }, solarEnd: { x: 1180, y: 663 },
   homeStart: { x: 1180, y: 690 }, homeBend: { x: 1026, y: 515 }, homeEnd: { x: 775, y: 680 },
   gridStart: { x: 1200, y: 700 }, gridBend: { x: 1430, y: 700 }, gridEnd: { x: 1430, y: 480 },
-  carStart: { x: 1180, y: 690 }, carBend: { x: 792, y: 705 }, carEnd: { x: 792, y: 810 }
+  carStart: { x: 1180, y: 690 }, carBend: { x: 792, y: 705 }, carEnd: { x: 792, y: 870 }
 }
 
 export const HOUSE_VARIANTS = ['day-house', 'day-car', 'day-heat-pump', 'day-car-heat-pump', 'day-house-snow', 'day-car-snow', 'day-heat-pump-snow', 'day-car-heat-pump-snow', 'night-house', 'night-car', 'night-heat-pump', 'night-car-heat-pump', 'night-house-snow', 'night-car-snow', 'night-heat-pump-snow', 'night-car-heat-pump-snow'] as const

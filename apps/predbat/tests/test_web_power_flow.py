@@ -340,6 +340,8 @@ def run_overview_api_tests(my_predbat, web_interface):
     print("**** Running Overview API tests ****")
     original_args = my_predbat.args.copy()
     original_predheat = my_predbat.predheat
+    original_num_cars = my_predbat.num_cars
+    original_manual_api = my_predbat.manual_api[:]
     original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at")}
     added_entities = [
         "weather.forecast_home",
@@ -350,6 +352,10 @@ def run_overview_api_tests(my_predbat, web_interface):
         "sensor.car_status",
         "sensor.car_soc",
         "sensor.car_energy",
+        "sensor.car_status_2",
+        "sensor.car_soc_2",
+        "sensor.car_now",
+        "sensor.car_now_2",
         "sensor.ashp_power",
         "sensor.ashp_status",
         "sensor.ashp_energy",
@@ -415,6 +421,58 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.2:
             print("  ERROR: EV status, state of charge or today's energy was not returned")
             failed += 1
+        my_predbat.num_cars = 2
+        my_predbat.args.update({"car_charging_status": ["sensor.car_status", "sensor.car_status_2"], "car_charging_soc": ["sensor.car_soc", "sensor.car_soc_2"], "car_charging_now": ["sensor.car_now", "sensor.car_now_2"]})
+        my_predbat.ha_interface.dummy_items.update({"sensor.car_status_2": {"state": "unplugged"}, "sensor.car_soc_2": {"state": 42, "unit_of_measurement": "%"}, "sensor.car_now": {"state": "off"}, "sensor.car_now_2": {"state": "on"}})
+        cars_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]
+        if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False}, {"name": None, "status": "unplugged", "soc": 42, "charging": True}] or cars_data["energy_today"] != 4.2:
+            print(f"  ERROR: per-car readings or shared energy were incorrect: {cars_data!r}")
+            failed += 1
+        my_predbat.ha_interface.dummy_items.pop("sensor.car_soc")
+        missing_first = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["soc"] for car in missing_first] != [None, 42]:
+            print(f"  ERROR: missing first car SOC shifted another car's reading: {missing_first!r}")
+            failed += 1
+        my_predbat.ha_interface.dummy_items["sensor.car_soc"] = {"state": 68, "unit_of_measurement": "%"}
+        my_predbat.ha_interface.dummy_items.pop("sensor.car_status")
+        my_predbat.args["car_charging_planned"] = [False, True]
+        missing_status = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["status"] for car in missing_status] != ["Not planned", "unplugged"]:
+            print(f"  ERROR: missing first status shifted another car's status: {missing_status!r}")
+            failed += 1
+        my_predbat.ha_interface.dummy_items["sensor.car_status"] = {"state": "EV Connected"}
+        my_predbat.args["car_charging_planned"] = ["sensor.car_status"]
+        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": 1.5, "unit_of_measurement": "kW"}
+        if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not True:
+            print("  ERROR: per-car charging power in kW was not converted to watts")
+            failed += 1
+        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": "unavailable"}
+        if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not None:
+            print("  ERROR: unavailable per-car charging state should remain unknown")
+            failed += 1
+        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": "on"}
+        my_predbat.ha_interface.dummy_items["sensor.car_soc_2"]["state"] = "unavailable"
+        my_predbat.ha_interface.dummy_items["sensor.car_status_2"]["state"] = "unavailable"
+        missing_car = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]
+        if missing_car != {"name": None, "status": None, "soc": None, "charging": True}:
+            print(f"  ERROR: unavailable readings must not be assigned to the second car: {missing_car!r}")
+            failed += 1
+        my_predbat.num_cars = 3
+        my_predbat.args["car_names"] = ["Family car", "  ", "EV 3.5"]
+        named_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["name"] for car in named_cars] != ["Family car", None, "EV 3.5"]:
+            print(f"  ERROR: car names or unnamed fallback were not returned correctly: {named_cars!r}")
+            failed += 1
+        my_predbat.args["car_names"] = ["Family car"]
+        named_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["name"] for car in named_cars] != ["Family car", None, None]:
+            print(f"  ERROR: omitted names should retain their car positions: {named_cars!r}")
+            failed += 1
+        my_predbat.manual_api.append("car_charging_soc(2)=37")
+        overridden_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if overridden_cars[2]["soc"] != 37:
+            print(f"  ERROR: car SOC override without a sensor was not shown: {overridden_cars!r}")
+            failed += 1
         if data.get("ashp") != {"power": 1250.0, "status": "heating", "energy_today": 5.6, "internal_temperature": 20.4}:
             print("  ERROR: the complete ASHP configuration was not returned with converted power and indoor temperature")
             failed += 1
@@ -455,6 +513,8 @@ def run_overview_api_tests(my_predbat, web_interface):
     finally:
         my_predbat.args = original_args
         my_predbat.predheat = original_predheat
+        my_predbat.num_cars = original_num_cars
+        my_predbat.manual_api = original_manual_api
         for name, value in original_values.items():
             setattr(my_predbat, name, value)
         for entity_id, value in original_entities.items():

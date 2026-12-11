@@ -365,6 +365,15 @@ For multiple cars, set it to a list with one sensor per car.
 
 Multiple cars can be planned with Predbat, in which case you should set **num_cars** in `apps.yaml` to the number of cars you want to plan.
 
+You can optionally name cars in the modern Overview's EV card using **car_names** in `apps.yaml`, in the same order as the other car lists. Leave a name empty or omit trailing entries to use the default label, such as `Car 2`:
+
+```yaml
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Family EV'
+```
+
 - **car_charging_limit**, **car_charging_planned**, **car_charging_battery_size** and **car_charging_soc** must then be a list of values (i.e. 2 entries for 2 cars), and so should **car_charging_now** if you set it
 
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,

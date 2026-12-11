@@ -48,7 +48,9 @@ test('Overview page shows the age of their last successful refresh', () => {
 
 test('the shared refresh timestamp appears once, outside the cards', () => {
   assert.equal((source.match(/className="overview-updated"/g) ?? []).length, 1)
-  assert.ok(source.lastIndexOf('className="overview-updated"') > source.lastIndexOf('</section>'))
+  const footer = source.slice(source.indexOf('<footer className="overview-footer">'), source.indexOf('</footer>'))
+  assert.ok(footer.includes('className="overview-updated"'))
+  assert.ok(footer.indexOf('className="overview-updated"') < footer.indexOf('className="overview-display-controls"'))
 })
 
 test('Overview clock refreshes every second and clears its timers', () => {

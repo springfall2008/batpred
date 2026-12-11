@@ -3208,14 +3208,46 @@ chart.render();
 
             pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
-            car_status_values = self.get_arg("car_charging_status", default=[])
+            car_status_values = self.get_arg("car_charging_status", default=None)
             if not car_status_values:
-                car_status_values = self.get_arg("car_charging_planned", default=[])
+                car_status_values = self.get_arg("car_charging_planned", default=None)
             if not isinstance(car_status_values, list):
                 car_status_values = [car_status_values] if car_status_values else []
             car_status = next((str(value) for value in car_status_values if value not in (None, "unknown", "unavailable")), None)
 
             car_soc = _optional_float(self.get_arg("car_charging_soc", default=None, index=0))
+
+            # Status and SOC are indexed by car; charger power and energy may be
+            # shared by several cars, so keep those as combined readings.
+            car_socs = self.get_arg("car_charging_soc", default=None)
+            planned_values = self.get_arg("car_charging_planned", default=None)
+            charging_entities = self.get_arg("car_charging_now", default=None, indirect=False)
+            car_names = self.get_arg("car_names", default=[], indirect=False)
+            if not isinstance(car_socs, list):
+                car_socs = [car_socs]
+            if not isinstance(planned_values, list):
+                planned_values = [planned_values]
+            if not isinstance(car_names, list):
+                car_names = [car_names]
+            if not isinstance(charging_entities, list):
+                charging_entities = [charging_entities]
+            soc_override_indices = {entry.get("index") if entry.get("index") is not None else 0 for entry in self.base.get_manual_api("car_charging_soc")}
+            cars = []
+            for index in range(self.base.num_cars):
+                status = car_status_values[index] if index < len(car_status_values) else None
+                if status in (None, "unknown", "unavailable", ""):
+                    status = planned_values[index] if index < len(planned_values) else None
+                if status in (None, "unknown", "unavailable", ""):
+                    status = None
+                if isinstance(status, bool) or (isinstance(status, str) and status.lower() in ("on", "off", "true", "false")):
+                    status = "Planned" if str(status).lower() in ("true", "on") else "Not planned"
+                name = car_names[index].strip() if index < len(car_names) and isinstance(car_names[index], str) else ""
+                soc = self.get_arg("car_charging_soc", default=None, index=index) if index < len(car_socs) or index in soc_override_indices else None
+                charging = None
+                if index < len(charging_entities) and charging_entities[index] is not None:
+                    reading = self.base.resolve_arg("car_charging_now", charging_entities[index], default=None, required_unit="W")
+                    charging = self.base.car_charging_now_value(reading)
+                cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
 
             car_energy_values = self.get_arg("car_charging_energy", default=[])
             if not isinstance(car_energy_values, list):
@@ -3301,6 +3333,7 @@ chart.render();
                         "status": car_status,
                         "soc": car_soc,
                         "energy_today": car_energy_today,
+                        "cars": cars,
                     },
                     "ashp": ashp,
                 }

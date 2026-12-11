@@ -38,6 +38,7 @@ export type PowerFlowData = {
     status: string | null
     soc: number | null
     energy_today: number | null
+    cars?: { name?: string | null; status: string | null; soc: number | null; charging?: boolean | null }[]
   }
 
   ashp: {

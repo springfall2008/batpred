@@ -11,7 +11,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const source = fs.readFileSync(new URL('../src/utils/powerFlow.ts', import.meta.url), 'utf8')
 const module = { exports: {} }
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module, exports: module.exports })
-const { resolvePowerFlow, getFlowDuration } = module.exports
+const { resolvePowerFlow, getFlowDuration, gridToCarPath } = module.exports
+
+test('outside-clamp overview route uses the configured grid and car points', () => {
+  assert.equal(gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }), 'M 1430 480 L 1430 970 L 792 970 L 792 870')
+  assert.equal(gridToCarPath({ x: 1400, y: 480 }, { x: 800, y: 1150 }), 'M 1400 480 L 1400 1050 L 800 1050 L 800 1150')
+})
 const data = {
   load_power: 1600, house_power: 1100, pv_power: 3000, battery_power: 1000, grid_power: 400,
   battery_charging: true, battery_discharging: false, grid_importing: false,
