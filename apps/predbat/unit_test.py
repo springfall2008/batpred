@@ -162,6 +162,10 @@ from tests.test_saving_session import (
     test_templates_do_not_watch_octopus_saving_session,
     test_saving_session_select_entity_join_defers_notify,
     test_saving_session_zero_octopoints_joined_is_free_slot,
+    test_saving_session_legacy_html_fallback,
+    test_saving_session_flexibility_api_payload,
+    test_saving_session_fetch_fallback_and_malformed,
+    test_saving_session_load_slot_injection,
 )
 from tests.test_secrets import run_secrets_tests
 from tests.test_env_config import run_env_config_tests
@@ -993,6 +997,10 @@ def main():
         ("templates_no_saving_session_watch", test_templates_do_not_watch_octopus_saving_session, "apps.yaml templates and docs do not watch octopus_saving_session or car_charging_soc (issue #6106)", False),
         ("saving_session_select_entity_join_defers_notify", test_saving_session_select_entity_join_defers_notify, "Select-entity join defers the joined notification test (issue #4593)", False),
         ("saving_session_zero_octopoints_free_slot", test_saving_session_zero_octopoints_joined_is_free_slot, "Joined zero octopoints session becomes a free import slot test (issue #4851)", False),
+        ("saving_session_legacy_html_fallback", test_saving_session_legacy_html_fallback, "Legacy HTML fallback for free sessions (download_octopus_free_legacy/create_free_session_simple)", False),
+        ("saving_session_flexibility_api_payload", test_saving_session_flexibility_api_payload, "Flexibility API payload branches in get_saving_session_data (null reward, unparseable dates, free events)", False),
+        ("saving_session_fetch_fallback_and_malformed", test_saving_session_fetch_fallback_and_malformed, "fetch_octopus_sessions legacy entity fallback and malformed joined times", False),
+        ("saving_session_load_slot_injection", test_saving_session_load_slot_injection, "load_saving_slot rate-injection defensive branches", False),
         ("alert_feed", test_alert_feed, "Alert feed tests", False),
         ("fox_api", run_fox_api_tests, "Fox API tests", False),
         ("tou_schedule", run_tou_schedule_tests, "Shared TOU slot programme tests", False),

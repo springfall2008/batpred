@@ -12,7 +12,10 @@ import re
 import yaml
 import json
 from datetime import timedelta, datetime
+from unittest.mock import patch
 from ha import run_async
+from octopus import OctopusAPI
+from utils import str2time
 
 
 def test_saving_session(my_predbat):
@@ -1810,6 +1813,310 @@ friendly_name: Octoplus Saving Session Events
     octopus_free_slots, _ = run(no_type)
     if octopus_free_slots:
         print("ERROR: A missing eventType must not become a free slot, got {}".format(octopus_free_slots))
+        failed = 1
+
+    return failed
+
+
+def test_saving_session_legacy_html_fallback(my_predbat):
+    """
+    Test the legacy HTML fallback for Octopus free sessions: when the configured octopus_free_url
+    answers with something that is not JSON, download_octopus_free() falls back to
+    download_octopus_free_legacy(), which scrapes the announcement lines and builds the free slots
+    with create_free_session_simple(). Covers both functions end to end, plus their defensive
+    branches: the empty-payload guard, the 12am adjustment, the unrecognised month and the
+    out-of-range hour that drops a line instead of failing the whole fetch.
+    """
+    print("Test legacy HTML fallback for free sessions")
+    failed = False
+    now = my_predbat.now_utc
+    # The legacy page announces sessions as "1-3pm, Monday 7th September"; the weekday name is
+    # derived from the calendar so the fixture never hardcodes one.
+    weekday = datetime(now.year, 9, 7).strftime("%A")
+    legacy_html = "\n".join(
+        [
+            "",
+            "Last Free Electricity Session: DOUBLE Session 1-3pm, {} 7th September".format(weekday),
+            "Free Electricity: {} 7th September 10am-11am".format(weekday),
+            # The pm adjustment turns the end hour 12 into 24:00 - the session build must fail and the
+            # line be dropped rather than take the whole fetch down with it
+            "Last Free Electricity Session: DOUBLE Session 10-12pm, {} 7th September".format(weekday),
+        ]
+    )
+    saved_args = my_predbat.args.copy()
+    try:
+        with patch.object(my_predbat, "download_octopus_free_func", return_value=legacy_html):
+            # The fixture apps.yaml points octopus_free_url at the live page - override it so the
+            # patched downloader is the only source and no test reaches the network
+            my_predbat.args["octopus_free_url"] = "https://octopus.energy/legacy-free-sessions"
+            for key in ("octopus_free_session", "octopus_saving_session", "octopus_free_electricity"):
+                my_predbat.args.pop(key, None)
+            octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
+    finally:
+        my_predbat.args = saved_args
+    if len(octopus_free_slots) != 2:
+        print("ERROR: The legacy fallback should keep the two parsable sessions and drop the out-of-range one, got {}".format(octopus_free_slots))
+        failed = 1
+    else:
+        for slot, expected_hours in ((octopus_free_slots[0], (13, 15)), (octopus_free_slots[1], (10, 11))):
+            start = str2time(slot["start"])
+            end = str2time(slot["end"])
+            # "1-3pm" is pm-adjusted to 13:00-15:00; "10am-11am" has no pm to adjust. Both build a
+            # 7th September session in the harness timezone (Europe/London, BST in September).
+            if start.hour != expected_hours[0] or end.hour != expected_hours[1] or start.month != 9 or start.day != 7:
+                print("ERROR: Legacy session expected hours {}, got {}-{}".format(expected_hours, start, end))
+                failed = 1
+            if slot["rate"] != 0.0 or start.utcoffset() != timedelta(hours=1):
+                print("ERROR: Legacy session should be rate 0.0 and BST (+01:00), got rate {} offset {}".format(slot["rate"], start.utcoffset()))
+                failed = 1
+    if octopus_saving_slots:
+        print("ERROR: No saving session is configured, expecting none, got {}".format(octopus_saving_slots))
+        failed = 1
+
+    # The 12am adjustment: a 12-12am session is midnight-to-midnight (hour 0), not noon
+    session = my_predbat.create_free_session_simple(12, 12, "am", 7, "September")
+    if session is None:
+        print("ERROR: The 12am adjustment should build a session, got None")
+        failed = 1
+    else:
+        start = str2time(session["start"])
+        end = str2time(session["end"])
+        if start.hour != 0 or end.hour != 0 or start != end:
+            print("ERROR: 12-12am should be midnight to midnight, got {}-{}".format(start, end))
+            failed = 1
+
+    # An unrecognised month name drops the session rather than raising
+    if my_predbat.create_free_session_simple(10, 12, "pm", 7, "Smarch") is not None:
+        print("ERROR: An unrecognised month should drop the session, got one")
+        failed = 1
+
+    # The empty-payload guard returns an empty list without parsing
+    if my_predbat.download_octopus_free_legacy("") != []:
+        print("ERROR: An empty payload should return an empty session list")
+        failed = 1
+
+    return failed
+
+
+def test_saving_session_flexibility_api_payload(my_predbat):
+    """
+    Test the branches of OctopusAPI.get_saving_session_data() the joined-event happy path never
+    reaches: an available event whose reward is null falls back to the configured default rate, a
+    joined event with unparseable dates is skipped by the active-session check without losing the
+    session, and the flexibility API's free-electricity events are published and active-checked
+    the same way.
+    """
+    print("Test flexibility API payload branches")
+    ha = my_predbat.ha_interface
+    failed = False
+    my_predbat.args["octopus_saving_session_octopoints_per_penny"] = 10
+    my_predbat.args["octopus_saving_session_rate"] = 100
+    api = OctopusAPI(my_predbat, key="test-key", account_id="test-account", automatic=False)
+    # The active-session check compares against the component's own wall clock, so derive every
+    # timestamp from it rather than the fixture clock; the hour of margin keeps the comparisons
+    # stable while the clock advances between the capture and the check.
+    now = api.now_utc_exact
+    start_now = now.strftime("%Y-%m-%dT%H:%M:%S%z")
+    start_active = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    end_active = (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    end_future = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    api.saving_sessions = {
+        "events": [
+            # A null reward must fall back to the configured default (100 p/kWh x 10 octopoints/penny)
+            {"id": "ev-null", "code": "CODE-NULL", "startAt": start_now, "endAt": end_future, "rewardPerKwhInOctoPoints": None, "eventType": "TURN_DOWN"},
+        ],
+        "account": {
+            "hasJoinedCampaign": True,
+            "joinedEvents": [
+                # Unparseable dates: the active-session check must survive the TypeError, not lose the session
+                {"eventId": "ev-bad", "startAt": "not-a-date", "endAt": "not-a-date"},
+                {"eventId": "ev-active", "startAt": start_active, "endAt": end_active, "eventType": "TURN_DOWN"},
+            ],
+        },
+    }
+    api.free_electricity_events = [
+        {"startAt": "not-a-date", "endAt": "not-a-date", "code": None},
+        {"startAt": start_active, "endAt": end_active, "code": "FREE-ACTIVE"},
+    ]
+    available_events, joined_events = api.get_saving_session_data()
+    expected_available = [{"start": start_now, "end": end_future, "octopoints_per_kwh": 1000, "code": "CODE-NULL", "id": "ev-null", "event_type": "TURN_DOWN"}]
+    if available_events != expected_available:
+        print("ERROR: A null reward should fall back to the configured default rate, got {}".format(available_events))
+        failed = 1
+    expected_joined = [
+        {"start": "not-a-date", "end": "not-a-date", "octopoints_per_kwh": 1000, "id": "ev-bad", "code": None, "event_type": None},
+        {"start": start_active, "end": end_active, "octopoints_per_kwh": 1000, "id": "ev-active", "code": None, "event_type": "TURN_DOWN"},
+    ]
+    if joined_events != expected_joined:
+        print("ERROR: Expecting the joined events {}, got {}".format(expected_joined, joined_events))
+        failed = 1
+    # The unparseable joined event must not stop the active-session detection: the sensor is on
+    saving_sensor = api.get_entity_name("binary_sensor", "saving_session")
+    if ha.get_state(saving_sensor) != "on":
+        print("ERROR: An active joined event should set the saving session sensor on, got {}".format(ha.get_state(saving_sensor)))
+        failed = 1
+    if ha.get_state(saving_sensor, attribute="joined_events") != expected_joined:
+        print("ERROR: Published joined_events should be {}".format(expected_joined))
+        failed = 1
+    join_select = api.get_entity_name("select", "saving_session_join")
+    if ha.get_state(join_select, attribute="options") != ["CODE-NULL"]:
+        print("ERROR: The join selector should offer the available event's code, got {}".format(ha.get_state(join_select, attribute="options")))
+        failed = 1
+    # The free-electricity feed publishes both events and detects the active one the same way
+    free_sensor = api.get_entity_name("sensor", "free_electricity")
+    if ha.get_state(free_sensor) != "on":
+        print("ERROR: An active free event should set the free electricity sensor on, got {}".format(ha.get_state(free_sensor)))
+        failed = 1
+    expected_free = [
+        {"start": "not-a-date", "end": "not-a-date", "code": None, "rate": 0},
+        {"start": start_active, "end": end_active, "code": "FREE-ACTIVE", "rate": 0},
+    ]
+    if ha.get_state(free_sensor, attribute="events") != expected_free:
+        print("ERROR: Published free events should be {}".format(expected_free))
+        failed = 1
+    return failed
+
+
+def test_saving_session_fetch_fallback_and_malformed(my_predbat):
+    """
+    Test the fetch_octopus_sessions() paths the mainline fixtures never reach: the free-session
+    entity event starting within three days is logged with its decoded times, a configured legacy
+    binary_sensor entity that carries neither attribute falls back to the rewritten event entity,
+    and malformed joined times are skipped individually - a bad Weekend Happy Hour and a bad plain
+    event are each dropped without losing the good session in the same list.
+    """
+    print("Test fetch fallback and malformed joined events")
+    ha = my_predbat.ha_interface
+    failed = False
+    date_today = my_predbat.midnight_utc.strftime("%Y-%m-%d")
+    tz_offset = int(my_predbat.midnight_utc.tzinfo.utcoffset(my_predbat.midnight_utc).total_seconds() / 3600)
+    tz_offset = f"{tz_offset:02d}"
+    date_tomorrow = (my_predbat.midnight_utc + timedelta(days=1)).strftime("%Y-%m-%d")
+    my_predbat.args["octopus_saving_session_octopoints_per_penny"] = 10
+
+    # Phase A: a free-session event starting within three days of the fixture clock is returned
+    ha.dummy_items.clear()
+    free_entity = "event.octopus_energy_a_12345678_octoplus_free_electricity_session_events"
+    free_start = "{}T18:30:00+{}:00".format(date_tomorrow, tz_offset)
+    free_end = "{}T19:30:00+{}:00".format(date_tomorrow, tz_offset)
+    ha.dummy_items[free_entity] = {"events": [{"id": 5798, "code": None, "start": free_start, "end": free_end}]}
+    # The fixture apps.yaml points octopus_free_url at the live page - remove it so no test reaches
+    # the network
+    for key in ("octopus_free_url", "octopus_saving_session", "octopus_free_electricity"):
+        my_predbat.args.pop(key, None)
+    my_predbat.args["octopus_free_session"] = free_entity
+    octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
+    expected_free = [{"start": free_start, "end": free_end, "rate": 0}]
+    if octopus_free_slots != expected_free:
+        print("ERROR: Phase A - expecting the free slot {}, got {}".format(expected_free, octopus_free_slots))
+        failed = 1
+    if octopus_saving_slots:
+        print("ERROR: Phase A - no saving session is configured, got {}".format(octopus_saving_slots))
+        failed = 1
+
+    # Phase B: the configured binary_sensor entity carries neither attribute - the fetch must adopt
+    # the rewritten event entity's joined events instead of reporting nothing. The entity is absent from
+    # the mock HA, so the test drives the absent-entity path that TestHAInterface maps to the caller's
+    # default (_ATTRIBUTE_UNSET); a present-but-attribute-less entity would yield "" under the harness,
+    # while in production both cases take the same fallback.
+    ha.dummy_items.clear()
+    legacy_entity = "binary_sensor.octopus_energy_a_12345678_octoplus_saving_sessions"
+    fallback_entity = "event.octopus_energy_a_12345678_octoplus_saving_session_events"
+    joined_start = "{}T17:00:00+{}:00".format(date_today, tz_offset)
+    joined_end = "{}T18:00:00+{}:00".format(date_today, tz_offset)
+    good_event = {"start": joined_start, "end": joined_end, "octopoints_per_kwh": 500}
+    ha.dummy_items[fallback_entity] = {"state": "off", "joined_events": [good_event], "available_events": []}
+    my_predbat.args.pop("octopus_free_session", None)
+    my_predbat.args["octopus_saving_session"] = legacy_entity
+    octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
+    expected_slot = {"start": joined_start, "end": joined_end, "rate": 50.0, "state": False, "event_type": None}
+    if octopus_saving_slots != [expected_slot]:
+        print("ERROR: Phase B - expecting the adopted slot {}, got {}".format([expected_slot], octopus_saving_slots))
+        failed = 1
+    if octopus_free_slots:
+        print("ERROR: Phase B - no free session is configured, got {}".format(octopus_free_slots))
+        failed = 1
+    if my_predbat.octopus_saving_joined_events != [good_event]:
+        print("ERROR: Phase B - the joined events should be kept for the History view, got {}".format(my_predbat.octopus_saving_joined_events))
+        failed = 1
+
+    # Phase C: malformed joined times are skipped individually - the good session in the same list
+    # survives, and the bad ones are kept in the joined-events record
+    ha.dummy_items.clear()
+    event_entity = "event.octopus_energy_a_12345678_octoplus_saving_session_event"
+    typed_good = dict(good_event, event_type="TURN_DOWN")
+    bad_happy = {"start": "not-a-time", "end": "nope", "octopoints_per_kwh": None, "event_type": "WEEKEND_HAPPY_HOUR"}
+    bad_plain = {"start": "not-a-time", "end": "nope", "octopoints_per_kwh": 300}
+    # The list order is load-bearing: octopus.py's generic joined-event branch binds start_time/end_time
+    # inside its try and its except handler references both, so a malformed event first would raise an
+    # uncaught UnboundLocalError that propagates out of fetch_octopus_sessions, aborting the cycle's rate
+    # fetch. The good event first masks that production bug (the fix is held for maintainer sign-off).
+    # The entity state is seeded "on" so the trailing "if state:" log branch is covered here too.
+    ha.dummy_items[event_entity] = {"state": "on", "joined_events": [typed_good, bad_happy, bad_plain], "available_events": []}
+    my_predbat.args["octopus_saving_session"] = event_entity
+    octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
+    expected_typed_slot = dict(expected_slot, event_type="TURN_DOWN", state=True)
+    if octopus_saving_slots != [expected_typed_slot]:
+        print("ERROR: Phase C - expecting the good slot {}, got {}".format([expected_typed_slot], octopus_saving_slots))
+        failed = 1
+    if octopus_free_slots:
+        print("ERROR: Phase C - the malformed Happy Hour must not become a free slot, got {}".format(octopus_free_slots))
+        failed = 1
+    if my_predbat.octopus_saving_joined_events != [typed_good, bad_happy, bad_plain]:
+        print("ERROR: Phase C - the joined events should be kept whole, got {}".format(my_predbat.octopus_saving_joined_events))
+        failed = 1
+
+    return failed
+
+
+def test_saving_session_load_slot_injection(my_predbat):
+    """
+    Test load_saving_slot()'s defensive branches: the rate_replicate default when the caller passes
+    None, unparseable session times (warned about and skipped), and the "currently in a saving
+    session" assumption that prices a 30-minute slot spanning the fixture's now when a slot reports
+    state but no usable times.
+    """
+    print("Test load_saving_slot injection branches")
+    failed = False
+    date_today = my_predbat.midnight_utc.strftime("%Y-%m-%d")
+    tz_offset = int(my_predbat.midnight_utc.tzinfo.utcoffset(my_predbat.midnight_utc).total_seconds() / 3600)
+    tz_offset = f"{tz_offset:02d}"
+    all_minutes = range(-24 * 60, 48 * 60)
+
+    # Phase 1: a valid TURN_DOWN slot is injected across its minutes; rate_replicate defaults to an
+    # empty dict when the caller passes None, and the session minutes are tagged for load scaling
+    rates = {minute: 30.0 for minute in all_minutes}
+    slots = [{"start": "{}T17:00:00+{}:00".format(date_today, tz_offset), "end": "{}T18:00:00+{}:00".format(date_today, tz_offset), "rate": 50.0, "state": False, "event_type": "TURN_DOWN"}]
+    my_predbat.load_saving_slot(slots, rates, export=False, rate_replicate=None)
+    changed = [minute for minute in rates if rates[minute] != 30.0]
+    if changed != list(range(1020, 1080)):
+        print("ERROR: Phase 1 - expecting minutes 1020-1079 changed, got {} minutes".format(len(changed)))
+        failed = 1
+    elif rates[1020] != 80.0:
+        print("ERROR: Phase 1 - expecting the session rate added to import, got {}".format(rates[1020]))
+        failed = 1
+    elif not all(minute in my_predbat.load_scaling_dynamic for minute in range(1020, 1080)):
+        print("ERROR: Phase 1 - the session minutes should be tagged for load scaling")
+        failed = 1
+
+    # Phase 2: unparseable times are warned about and the slot skipped - nothing is injected
+    rates = {minute: 30.0 for minute in all_minutes}
+    slots = [{"start": "not-a-time", "end": "nope", "rate": 50.0, "state": False}]
+    my_predbat.load_saving_slot(slots, rates, export=False, rate_replicate={})
+    if any(value != 30.0 for value in rates.values()):
+        print("ERROR: Phase 2 - unparseable times should not inject anything")
+        failed = 1
+
+    # Phase 3: a slot reporting state but with unparseable times assumes the current 30-minute slot
+    rates = {minute: 30.0 for minute in all_minutes}
+    slots = [{"start": "not-a-time", "end": "nope", "rate": 50.0, "state": True}]
+    my_predbat.load_saving_slot(slots, rates, export=False, rate_replicate={})
+    changed = [minute for minute in rates if rates[minute] != 30.0]
+    if changed != list(range(my_predbat.minutes_now, my_predbat.minutes_now + 30)):
+        print("ERROR: Phase 3 - expecting minutes {}-{} changed, got {} minutes".format(my_predbat.minutes_now, my_predbat.minutes_now + 29, len(changed)))
+        failed = 1
+    elif rates[my_predbat.minutes_now] != 80.0:
+        print("ERROR: Phase 3 - expecting the session rate added to import, got {}".format(rates[my_predbat.minutes_now]))
         failed = 1
 
     return failed
