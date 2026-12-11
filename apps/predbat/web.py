@@ -3232,7 +3232,6 @@ chart.render();
             car_socs = self.get_arg("car_charging_soc", default=None)
             status_values = self.get_arg("car_charging_status", default=None)
             planned_values = self.get_arg("car_charging_planned", default=None)
-            charging_entities = self.get_arg("car_charging_now", default=None, indirect=False)
             # Raw list: resolving would format {..} in a name and drop that entry, shifting later names
             car_names = self.base.args.get("car_names", [])
             if not isinstance(car_socs, list):
@@ -3243,18 +3242,17 @@ chart.render();
                 planned_values = [planned_values]
             if not isinstance(car_names, list):
                 car_names = [car_names]
-            if not isinstance(charging_entities, list):
-                charging_entities = [charging_entities]
             # Read overrides once here: get_arg logs a note for every overridden read, and this endpoint is polled
             soc_overrides = {}
             for entry in self.base.get_manual_api("car_charging_soc"):
                 soc_overrides.setdefault(entry.get("index") if entry.get("index") is not None else 0, entry.get("value"))
-            # Set by the fetch cycle, so absent before the first one
-            manual_soc = getattr(self.base, "car_charging_manual_soc", [])
-            tracked_kwh = getattr(self.base, "car_charging_soc", [])
-            battery_sizes = getattr(self.base, "car_charging_battery_size", [])
+            # Empty until the fetch cycle fills them
+            manual_soc = self.base.car_charging_manual_soc
+            tracked_kwh = self.base.car_charging_soc
+            battery_sizes = self.base.car_charging_battery_size
+            charging_states = self.base.car_charging_now_state
             cars = []
-            for index in range(self.base.num_cars):
+            for index in range(self.num_cars):
                 # A status sensor is shown as it reads; car_charging_planned means what its response list says
                 status = status_values[index] if index < len(status_values) else None
                 if status in missing_values:
@@ -3268,10 +3266,8 @@ chart.render();
                     soc = soc_overrides[index]
                 else:
                     soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
-                charging = None
-                if index < len(charging_entities) and charging_entities[index] is not None:
-                    reading = self.base.resolve_arg("car_charging_now", charging_entities[index], default=None, required_unit="W")
-                    charging = self.base.car_charging_now_value(reading)
+                # The fetch cycle's reading, so each row agrees with the rest of the card
+                charging = charging_states[index] if index < len(charging_states) else None
                 cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
             # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
             car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))

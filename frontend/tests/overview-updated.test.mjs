@@ -137,7 +137,42 @@ test('successful polling uses the backend snapshot time rather than the request 
   assert.equal(updatedAt, null)
 })
 
-test('multi-car EV card waits for per-car rows before leaving the single-car view', () => {
-  // An empty cars list (before the first fetch) must keep the single-car view, not an empty multi-car card
-  assert.match(source, /plan\.num_cars > 1 && powerFlow\.car\.cars\?\.length \?/)
+test('multi-car EV card renders one row per car and waits for per-car rows', () => {
+  let carRows
+  function findCarRows(node) {
+    if (ts.isConditionalExpression(node) && node.condition.getText(tree).includes('powerFlow.car.cars')) carRows = node
+    ts.forEachChild(node, findCarRows)
+  }
+  findCarRows(tree)
+  assert.ok(carRows, 'Overview must render the EV card body')
+  const loadTs = (url, extra = {}) => {
+    const loaded = { exports: {} }
+    vm.runInNewContext(compile(readFileSync(new URL(url, import.meta.url), 'utf8')), { module: loaded, exports: loaded.exports, ...extra })
+    return loaded.exports
+  }
+  const plan = loadTs('../src/utils/plan.ts')
+  const overview = loadTs('../src/utils/overview.ts', { require: specifier => specifier === './plan' ? plan : require(specifier) })
+  const card = { exports: {} }
+  vm.runInNewContext(compile(`export function CarRows({ plan, powerFlow, carStatus }) { return (<>{${carRows.getText(tree)}}</>); }`), {
+    module: card, exports: card.exports, require,
+    Detail: ({ label, value }) => React.createElement('p', null, `${label}: ${value}`),
+    formatCarName: overview.formatCarName, formatCarStatus: overview.formatCarStatus,
+    formatEnergy: value => value === null ? 'n/a' : `${value} kWh`
+  })
+  const cars = [
+    { name: null, status: 'connected', soc: 68, charging: false },
+    { name: 'Van', status: 'unplugged', soc: null, charging: null },
+    { name: null, status: 'connected', soc: 40.4, charging: true }
+  ]
+  const html = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars, energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
+  const text = html.replace(/<[^>]+>/g, '|')
+  assert.match(text, /Combined energy: 4\.2 kWh/)
+  // Labels count from Car 1; an unknown (null) charging reading is not Charging; a missing SOC has no SOC line
+  assert.match(text, /Car 1\|+Status: Connected\|+Car SOC: 68%/)
+  assert.match(text, /Van\|+Status: Unplugged\|+(?!Car SOC)/)
+  assert.match(text, /Car 3\|+Status: Charging\|+Car SOC: 40%/)
+  // Before the first fetch the API returns no rows: keep the single-car view
+  const empty = renderToStaticMarkup(React.createElement(card.exports.CarRows, { plan: { num_cars: 3 }, powerFlow: { car: { cars: [], energy_today: 4.2, soc: 68 } }, carStatus: 'Connected' }))
+  assert.match(empty, /Last session: 4\.2 kWh/)
+  assert.doesNotMatch(empty, /Combined energy/)
 })

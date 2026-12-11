@@ -343,6 +343,7 @@ def run_overview_api_tests(my_predbat, web_interface):
     original_predheat = my_predbat.predheat
     original_num_cars = my_predbat.num_cars
     original_manual_api = my_predbat.manual_api[:]
+    original_charging_state = my_predbat.car_charging_now_state
     original_values = {name: getattr(my_predbat, name) for name in ("load_minutes_now", "pv_today_now", "import_today_now", "export_today_now", "cost_today_sofar", "power_flow_updated_at")}
     added_entities = [
         "weather.forecast_home",
@@ -425,6 +426,8 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.num_cars = 2
         my_predbat.args.update({"car_charging_status": ["sensor.car_status", "sensor.car_status_2"], "car_charging_soc": ["sensor.car_soc", "sensor.car_soc_2"], "car_charging_now": ["sensor.car_now", "sensor.car_now_2"]})
         my_predbat.ha_interface.dummy_items.update({"sensor.car_status_2": {"state": "unplugged"}, "sensor.car_soc_2": {"state": 42, "unit_of_measurement": "%"}, "sensor.car_now": {"state": "off"}, "sensor.car_now_2": {"state": "on"}})
+        # Per-car charging comes from the fetch cycle's reading, not a fresh read per poll
+        my_predbat.car_charging_now_state = [False, True]
         cars_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]
         if cars_data["cars"] != [{"name": None, "status": "EV Connected", "soc": 68, "charging": False}, {"name": None, "status": "unplugged", "soc": 42, "charging": True}] or cars_data["energy_today"] != 4.2:
             print(f"  ERROR: per-car readings or shared energy were incorrect: {cars_data!r}")
@@ -452,15 +455,15 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.args["car_charging_status"] = ["sensor.car_status", "sensor.car_status_2"]
         my_predbat.ha_interface.dummy_items["sensor.car_status"] = {"state": "EV Connected"}
         my_predbat.args["car_charging_planned"] = ["sensor.car_status"]
-        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": 1.5, "unit_of_measurement": "kW"}
-        if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not True:
-            print("  ERROR: per-car charging power in kW was not converted to watts")
-            failed += 1
-        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": "unavailable"}
+        my_predbat.car_charging_now_state = [False, None]
         if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not None:
-            print("  ERROR: unavailable per-car charging state should remain unknown")
+            print("  ERROR: unknown per-car charging state should remain unknown")
             failed += 1
-        my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": "on"}
+        my_predbat.car_charging_now_state = [False]
+        if json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["charging"] is not None:
+            print("  ERROR: a car the fetch cycle has not read yet should have no charging state")
+            failed += 1
+        my_predbat.car_charging_now_state = [False, True]
         my_predbat.ha_interface.dummy_items["sensor.car_soc_2"]["state"] = "unavailable"
         my_predbat.ha_interface.dummy_items["sensor.car_status_2"]["state"] = "unavailable"
         missing_car = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]
@@ -481,10 +484,10 @@ def run_overview_api_tests(my_predbat, web_interface):
         # The web server can poll before the first fetch_config_options() has set the response lists
         # A shallow copy, so no second PredBat (log file, apps.yaml) is built; reset() replaces state rather than mutating it
         fresh_predbat = copy.copy(my_predbat)
-        for name in ("car_charging_planned_response", "car_charging_now_response"):
+        for name in ("car_charging_planned_response", "car_charging_now_response", "car_charging_now_state"):
             fresh_predbat.__dict__.pop(name, None)
         fresh_predbat.reset()
-        if fresh_predbat.car_charging_now_value("on") is not True or "yes" not in fresh_predbat.car_charging_planned_response:
+        if fresh_predbat.car_charging_now_value("on") is not True or "yes" not in fresh_predbat.car_charging_planned_response or fresh_predbat.car_charging_now_state != []:
             print("  ERROR: car charging response lists must have defaults before the first fetch")
             failed += 1
         my_predbat.manual_api.append("car_charging_soc(2)=37")
@@ -575,6 +578,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.predheat = original_predheat
         my_predbat.num_cars = original_num_cars
         my_predbat.manual_api = original_manual_api
+        my_predbat.car_charging_now_state = original_charging_state
         for name, value in original_values.items():
             setattr(my_predbat, name, value)
         for entity_id, value in original_entities.items():

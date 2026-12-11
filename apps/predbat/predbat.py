@@ -377,6 +377,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # Set from apps.yaml by get_car_charging_planned(); defaults here so the web UI can read them before the first fetch
         self.car_charging_planned_response = list(CAR_CHARGING_PLANNED_RESPONSE)
         self.car_charging_now_response = list(CAR_CHARGING_NOW_RESPONSE)
+        # Per-car charging reading from the last fetch cycle; empty until the first one, which the web UI can poll before
+        self.car_charging_now_state = []
         self.fatal_error = False
         self.components = None
         self.CONFIG_ITEMS = copy.deepcopy(CONFIG_ITEMS)
