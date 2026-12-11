@@ -1503,6 +1503,49 @@ friendly_name: Octoplus Saving Session Events
     return failed
 
 
+def test_saving_session_malformed_first_joined_event(my_predbat):
+    """
+    A malformed joined event must not abort the cycle's rate parsing: the generic joined-event
+    branch's except handler formats the raw start/end values, so a bad event FIRST in the joined
+    list is logged and skipped while the good events after it still produce their slots.
+    """
+    print("Test malformed-first joined event is logged and skipped, not fatal")
+    failed = False
+    ha = my_predbat.ha_interface
+    date_today = my_predbat.midnight_utc.strftime("%Y-%m-%d")
+    tz_offset = int(my_predbat.midnight_utc.tzinfo.utcoffset(my_predbat.midnight_utc).total_seconds() / 3600)
+    tz_offset = f"{tz_offset:02d}"
+    my_predbat.args["octopus_saving_session_octopoints_per_penny"] = 10
+    # The fixture apps.yaml points octopus_free_url at the live page - remove it so no test reaches the network
+    for key in ("octopus_free_url", "octopus_free_electricity", "octopus_free_session", "octopus_saving_session"):
+        my_predbat.args.pop(key, None)
+
+    joined_start = "{}T17:00:00+{}:00".format(date_today, tz_offset)
+    joined_end = "{}T18:00:00+{}:00".format(date_today, tz_offset)
+    good_event = {"start": joined_start, "end": joined_end, "octopoints_per_kwh": 500}
+    bad_event = {"start": "not-a-time", "end": "nope", "octopoints_per_kwh": 300}
+
+    ha.dummy_items.clear()
+    event_entity = "event.octopus_energy_a_12345678_octoplus_saving_session_event"
+    # The bad event is FIRST in the joined list on purpose: the except handler must log the raw
+    # values and carry on, not raise UnboundLocalError from try-bound names that were never bound
+    ha.dummy_items[event_entity] = {"state": "off", "joined_events": [bad_event, good_event], "available_events": []}
+    my_predbat.args["octopus_saving_session"] = event_entity
+    octopus_free_slots, octopus_saving_slots = my_predbat.fetch_octopus_sessions()
+    expected_slot = {"start": joined_start, "end": joined_end, "rate": 50.0, "state": False, "event_type": None}
+    if octopus_saving_slots != [expected_slot]:
+        print("ERROR: expecting the good slot {} to survive the malformed first event, got {}".format([expected_slot], octopus_saving_slots))
+        failed = True
+    if octopus_free_slots:
+        print("ERROR: no free session is configured, got {}".format(octopus_free_slots))
+        failed = True
+    if my_predbat.octopus_saving_joined_events != [bad_event, good_event]:
+        print("ERROR: the joined events should be kept whole, got {}".format(my_predbat.octopus_saving_joined_events))
+        failed = True
+
+    return failed
+
+
 def test_saving_session_entity_regex_power_rename(my_predbat):
     """
     Test that the octopus_saving_session/octopus_free_session apps.yaml 're:' patterns
