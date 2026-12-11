@@ -37,7 +37,8 @@ raw view is labelled on screen and is **not safe to share**: Predbat's web inter
 authentication of its own, so treat raw mode the way you already treat the Apps page.
 
 **A debug dump.** In the modern interface, open [Log](web-interface.md#log-view) and select **Download debug YAML**.
-Predbat generates the dump from the live state even with debug mode off. Both the downloaded dump and each debug history snapshot carry the full
+In the classic interface, select **Create** on the dashboard **Debug** panel.
+Predbat generates the dump from the live state even with debug mode off. The downloaded dump and every debug history snapshot each carry the full
 catalogue under a top-level `discovery:` key. This is the complete document, in the form described
 below: no passwords, keys or email addresses, but every identifier readable.
 

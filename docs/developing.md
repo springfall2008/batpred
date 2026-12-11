@@ -838,7 +838,7 @@ This is too slow for a per-commit CI gate (each hunt attempt is a full shuffled 
 
 ### Replaying a debug dump
 
-`predbat_debug_*.yaml` is a full state dump. Users download one on demand from the web interface's **Debug** panel (no switch needed), Predbat keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) also writes one every cycle.
+`predbat_debug_*.yaml` is a full state dump. Users download one on demand (no switch needed) from **Log** in the modern web interface, or the dashboard **Debug** panel in the classic one. Predbat also keeps a rolling history of them in `debug/`, and `switch.predbat_debug_enable` (developers only; never ask a user to turn it on) writes one every cycle.
 These are normally attached to bug reports. You can replay one against the code you are working on:
 
 ```bash

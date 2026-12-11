@@ -1065,9 +1065,9 @@ This is described in detail in [Manual API](manual-api.md) and is mentioned here
 In the modern web interface, open [Log](web-interface.md#log-view). In the classic interface, use the **Debug** panel on the dashboard.
 You can download all three files with debug mode off.
 
-- **Download debug YAML** saves your current Predbat configuration and state as `predbat_debug.yaml.txt`. Attach it to your GitHub issue so developers can replay your plan. Predbat removes sensitive information such as Solcast and GivEnergy Cloud API keys.
-- **Download log** saves `predbat.log`. Attach the log covering the time of the problem.
-- **Download debug history** saves an archive of [recent snapshots](#debug-history). Attach it if the problem happened earlier.
+- **Download debug YAML** (classic: **Create** `predbat_debug.yaml`) saves your current Predbat configuration and state as `predbat_debug.yaml.txt`. Attach it to your GitHub issue so developers can replay your plan. Predbat removes sensitive information such as Solcast and GivEnergy Cloud API keys.
+- **Download log** (classic: **Download** `predbat.log`) saves `predbat.log`. Attach the log covering the time of the problem.
+- **Download debug history** (classic: **Download recent**) saves an archive of [recent snapshots](#debug-history). Attach it if the problem happened earlier.
 
 **Note:** The **Create**/**Download** links on the web interface (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
 
