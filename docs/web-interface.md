@@ -48,12 +48,12 @@ If the switch is off then the charger is outside the clamp and its power was nev
 The Debug panel provides easy access to a number of files that are useful in diagnosing a problem and are usually required if you raise a [Predbat GitHub issue](https://github.com/springfall2008/batpred/issues):
 
 - **Download apps.yaml** - provides a link to download your [apps.yaml file](apps-yaml.md). This is useful to identify issues with your Predbat configuration
-- **Create predbat_debug.yaml** - turns Predbat's debug mode on and creates a Predbat debug file which contains your entire Predbat Home Assistant configuration;
+- **Create predbat_debug.yaml** - creates a Predbat debug file (downloaded as `predbat_debug.yaml.txt` so GitHub accepts it) which contains your entire Predbat Home Assistant configuration;
 all the input settings for Predbat and all Predbat's output data including the current HTML plan, the best_* entities, etc.<BR>
 This debug file enables your setup to be recreated to identify any configuration issues it may have or Predbat bugs to be re-created. Confidential information such as your Solcast API or GECloud API are redacted in the debug file.
 - **Download predbat.log** - provides a link to download the current [Predbat logfile](output-data.md#predbat-logfile) which contains progress and any error messages that occur whilst Predbat is running
 - **Download predbat_plan.html** - provides a link to download the current [Predbat HTML plan](output-data.md#viewing-the-predbat-plan)
-- **History** - a link to download every retained automatically-captured [debug history snapshot](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode to have already been turned on. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
+- **History** - a **Download recent** link that downloads the 16 most recent automatically-captured [debug history snapshots](customisation.md#debug-history) as a single gzip tarball (`predbat_debug_history.tgz.dmp` - open with `tar xzf predbat_debug_history.tgz.dmp`; the `.dmp` keeps browsers from unpacking it on download, which would push it past GitHub's attachment limit), the same as `predbat_debug.yaml` above but covering a window of earlier points in time, without needing debug mode. Individual snapshots for a specific plan time slot can also be downloaded from the **Debug** column on the plan's [History view](#plan-view).
 
 Note that GitHub does not accept .yaml file attachments. The debug file download arrives already named `predbat_debug.yaml.txt`, so it can be attached to an issue as-is, but a downloaded apps.yaml still needs renaming, e.g. to `apps.txt`, before GitHub will take it.
 
@@ -180,6 +180,11 @@ The Compare View provides access to Predbat's [Compare Energy Tariff feature](co
 
 ![image](images/web-interface-compare-view.png)
 
+### WhatIf View
+
+The WhatIf view runs Predbat's [What If annual prediction](annual-prediction.md#using-the-whatif-tab), which estimates a year of electricity costs with and without solar, a battery and Predbat's planning, so you can see what each would save.
+It does not change anything in your running Predbat. If you have set a [web login](apps-yaml.md#web-interface), WhatIf asks for it. See [the What If annual prediction page](annual-prediction.md) for how to fill in the form and read the results.
+
 ### Chat View
 
 The Chat tab gives you a conversational way to ask about your Predbat setup, backed by a large
@@ -194,8 +199,9 @@ lines and configuration - are sent to whichever provider you have configured, an
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
 [chat component's security note](components.md#security-note-chat) before enabling the feature -
-in particular, the web interface has no login of its own, so anyone who can reach it can use the
-chat and read every saved conversation.
+in particular, unless you set `web_username` and `web_password` (see
+[Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
+anyone who can reach it can use the chat and read every saved conversation.
 
 #### Finding your way around
 
@@ -204,7 +210,7 @@ conversation you are reading. Click the title to drop down the list of your save
 newest first, each showing when it was last updated and its running cost; click one to switch to
 it, or the &#10005; beside it to delete it. The pencil next to the title renames the conversation
 you are in. Deleting hides a conversation immediately, but its stored copy is not removed - it
-remains on disk until it ages out after `chat_expiry_days` of inactivity, the same as any
+remains on disk until it ages out after the chat component's `expiry_days` of inactivity, the same as any
 conversation you have not touched.
 
 Only one reply runs at a time across the whole installation - not just per conversation - so the
@@ -318,6 +324,10 @@ The Download tab gives the ability to download the logfile.
 
 Further details about the Predbat logfile and its location is [described in the output data document](output-data.md#predbat-logfile).
 
+### Plugins Menu
+
+The Plugins menu only appears when you have installed a [plugin](plugins.md) that adds its own pages; each page it registers is listed there, so most people will not see this menu.
+
 ### Settings Menu
 
 The **Settings** menu groups the views for configuring Predbat. Click it to open the list. If `apps.yaml` has an error, a warning sign shows on **Settings** as well as on **Apps**.
@@ -418,6 +428,12 @@ Both interfaces are available together. The classic interface is the default; se
 The modern interface includes the Overview, Dashboard, Plan, Charts, Compare, configuration and system pages in one responsive interface. Its **Classic interface** link returns to the original interface.
 
 Your browser remembers the interface you choose for this Predbat installation. Opening the main address uses that preference. No configuration change or restart is needed. If browser storage is unavailable, the main address uses the classic interface. Existing classic page links continue to work.
+
+### Read the Dashboard Power Flow diagram
+
+**Home** excludes EV charging in both [charger wiring configurations](car-charging.md). With `switch.predbat_car_energy_reported_load` on, the diagram connects **Car** to **Home** and deducts charging power from the measured house load. With the switch off, it connects **Car** to **Grid** and uses the measured house load unchanged.
+
+If you have a heat pump, turn on **Subtract heat pump** to exclude its power from **Home** as well.
 
 ### Configure the Overview page
 

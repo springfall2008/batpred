@@ -16,6 +16,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faRotate, faScaleBalanced } from '@fortawesome/free-solid-svg-icons'
 
 import PlanTable from '../components/PlanTable'
+import type { SocBoundaries } from '../utils/plan'
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency } from '../utils/currency'
 import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
@@ -132,7 +133,7 @@ function ComparisonChart({ data, rolling = false }: { data: CompareData, rolling
 }
 
 /** Compare configured tariffs using Predbat's stored scenario results. */
-export default function ComparePage() {
+export default function ComparePage({ socBoundaries }: { socBoundaries?: SocBoundaries } = {}) {
   const [data, setData] = useState<CompareData | null>(null)
   const [error, setError] = useState('')
   const [starting, setStarting] = useState(false)
@@ -214,7 +215,7 @@ export default function ComparePage() {
           <div className="compare-plans">{data.tariffs.map((tariff) => (
             <details id={`compare-${tariff.id}`} key={tariff.id} open={tariff.best}>
               <summary>{tariff.name}{tariff.best && <span>Best result</span>}</summary>
-              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={emptyOverrides} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} /> : <p>No detailed plan is available yet.</p>}
+              {tariff.plan ? <PlanTable plan={tariff.plan} overrides={emptyOverrides} debugEnabled={false} readOnly onOverrideSubmitted={() => {}} socBoundaries={socBoundaries} /> : <p>No detailed plan is available yet.</p>}
             </details>
           ))}</div>
         </>
