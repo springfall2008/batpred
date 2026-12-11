@@ -279,7 +279,10 @@ def run_multi_car_iog_load_slots_test(testname, my_predbat):
     my_predbat.car_charging_now_reading = lambda car_n: False
     now_ts = my_predbat.now_utc_real.timestamp()
     my_predbat.octopus_cap_runs = [[now_ts - 24 * 60 * 60, now_ts]]
-    my_predbat.octopus_cap_last = (now_ts, True)
+    # No previous reading: fetch_sensor_data_cars() records one at the real wall clock, and a previous reading at the
+    # pinned noon would bridge to it - pulling the stretch's end back to the real time in the first minute after
+    # midnight UTC, so minute 0 would no longer be idle. With none, the record starts a new stretch instead
+    my_predbat.octopus_cap_last = None
 
     # This is the real function that contained the bug - call it directly.
     # Before the fix, car_charging_soc was initialized AFTER the IOG loop, so
