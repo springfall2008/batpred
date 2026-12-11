@@ -164,9 +164,19 @@ class Inverter(BatteryCurve):
         component can be active at once, so naming whichever happened to be checked first sends
         the user to look at credentials for hardware they may not even own. Falls back to the
         active component names when the type has no display name.
+
+        The exception is when every source supplying this inverter is a local one such as GivTCP
+        REST: the type's name ("GivEnergy") then reads as its cloud, which that install is not
+        using, so the component is named instead (#6496). The sources are the component the
+        discovery coordinator bound to this slot, else every active one
+        (Components.inverter_sources_for()).
         """
         components = getattr(self.base, "components", None)
-        names = components.inverter_source_names() if components else []
+        names = components.inverter_source_names(self.id) if components else []
+        if names and components.inverter_source_local_hint(self.id):
+            # A local source (GivTCP REST) is named itself rather than by its type: "GivEnergy
+            # returned no data" reads as the cloud, which a GivTCP install is not using (#6496).
+            return ", ".join(names)
         name = INVERTER_DEF.get(self.inverter_type, {}).get("name", None)
         if name:
             return name
@@ -174,8 +184,19 @@ class Inverter(BatteryCurve):
 
     def inverter_source_hint(self):
         """
-        What the user should go and check when a configured source returns no data: the named source's credentials.
+        What the user should go and check when a configured source returns no data.
+
+        Normally that is the named source's credentials. When every source supplying this inverter
+        is a local one, such as GivTCP REST, there is no account or credentials to check, so it
+        returns that source's own local wording from COMPONENT_LIST's "inverter_hint" instead
+        (Components.inverter_source_local_hint(), #6496). The sources are the component the
+        discovery coordinator bound to this slot, else every active one.
         """
+        components = getattr(self.base, "components", None)
+        local_hint = components.inverter_source_local_hint(self.id) if components else None
+        if local_hint:
+            # A local source has no credentials or account to check, so it says what to check (#6496)
+            return local_hint
         return "check the {} credentials and that the account still has this inverter attached".format(self.inverter_source_name())
 
     def _poll_after_write(self, entity_id, matched, refresh=True, required_unit=None):
@@ -319,6 +340,37 @@ class Inverter(BatteryCurve):
             # key is genuinely unconfigured. A bare value there reads back as an entity id and is
             # then looked up as one.
             self.base.args[arg] = self.base.args[arg] + [None] * (self.id + 1 - len(self.base.args[arg]))
+
+    def window_arg_is_users(self, arg):
+        """
+        Whether a window setting in base.args is the user's to check, rather than a component's.
+
+        A component's automatic_config() binds charge_start_time and friends to entities it
+        publishes, so "in base.args" does not mean "in apps.yaml". When such an entity reports
+        nothing, telling the user to check apps.yaml sends them to a file that never named it
+        (#6496). Judged from args_from_apps_yaml, the snapshot taken before any component ran:
+        apps.yaml giving it a value makes it the user's. Presence, not equality - a re: pattern
+        there is resolved in base.args later, so the two legitimately differ. A user entry that a
+        component then overwrote still counts as the user's, which is how it was judged before.
+        A value apps.yaml did not give is the component's only when an inverter component is
+        active; with none, nothing but the user's own config can have put it there.
+
+        A list is judged by this inverter's own entry, as user_configured_entity() judges it: a
+        list naming inverter 0 only, or [None], says nothing about inverter 1, whose slot a
+        component may have bound. A single value is every inverter's while base.args still holds it
+        as one; once a component has turned the arg into a per-inverter list, it is inverter 0's
+        only, as the discovery bindings place it (slot_value()).
+        """
+        if arg not in self.base.args:
+            return False
+        raw = (getattr(self.base, "args_from_apps_yaml", None) or {}).get(arg)
+        if isinstance(raw, list):
+            raw = raw[self.id] if self.id < len(raw) else None
+        elif self.id > 0 and isinstance(self.base.args.get(arg), list):
+            raw = None
+        if raw is not None:
+            return True
+        return not self.inverter_source_active()
 
     def user_configured_entity(self, arg):
         """
@@ -1626,11 +1678,12 @@ class Inverter(BatteryCurve):
                 # real cause is upstream: a cloud account with no devices attached, revoked or
                 # rotated API credentials, or a lapsed entitlement, none of which Predbat can tell
                 # apart from here beyond naming where the data should have come from.
-                if "charge_start_time" in self.base.args:
+                if self.window_arg_is_users("charge_start_time"):
                     # A configured apps.yaml entity that has stopped reporting is the user's own
                     # setup to fix, not a component outage - the same distinction the export
                     # window makes, so the component listing does not point past a broken entity
-                    # at hardware that is fine.
+                    # at hardware that is fine. An entity a component bound itself is that
+                    # component's to answer for, so it takes the branch below (#6496).
                     source = "charge_start_time"
                     hint = "check the charge_start_time/charge_end_time entities in apps.yaml are reporting"
                 else:
@@ -1750,9 +1803,11 @@ class Inverter(BatteryCurve):
         if discharge_start is None or discharge_end is None:
             # Name the source that came back empty, as the charge window does - "discharge_start is
             # None" sends users to apps.yaml, which is the one thing that is fine here.
-            if export_source == "discharge_start_time":
+            if export_source == "discharge_start_time" and self.window_arg_is_users("discharge_start_time"):
                 hint = "check the discharge_start_time/discharge_end_time entities in apps.yaml are reporting"
             else:
+                # An entity a component bound itself is that component's to answer for (#6496)
+                export_source = self.inverter_source_name()
                 hint = self.inverter_source_hint()
             self.log("Warn: Inverter {} unable to read Export window - {} returned no data, {}, will retry next update".format(self.id, export_source, hint))
             self.base.record_status("Warn: Inverter {} unable to read Export window - {} returned no data, {}".format(self.id, export_source, hint), had_errors=True)

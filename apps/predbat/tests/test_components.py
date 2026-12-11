@@ -21,7 +21,7 @@ import components
 from components import COMPONENT_LIST, Components, load_component_class
 from component_base import ComponentBase
 from mock_base import MockBase
-from tests.test_infra import run_async
+from tests.test_infra import run_async, FakeComponentTask, FakeInverterComponent
 
 
 def _skip_warnings(base):
@@ -386,6 +386,62 @@ def test_registry_align_minute_reaches_the_component(my_predbat):
     return False
 
 
+def test_inverter_source_local_hint(my_predbat):
+    """inverter_source_local_hint() gives a hint only when every active inverter source has one (#6496).
+
+    It decides whether the "returned no data" warning says what to check on a local source, or asks
+    for the cloud credentials, which a GivTCP REST install does not have.
+    """
+    base = LoggingMockBase()
+    comps = Components(base)
+    assert comps.inverter_source_local_hint() is None, "no active source must keep the usual wording"
+    comps.components["givtcp"] = FakeInverterComponent(api_started=True, updated_recently=True)
+    comps.component_tasks["givtcp"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "GivTCP REST alone is a local source"
+    # A non-inverter component alongside must not change the answer.
+    comps.components["storage"] = FakeInverterComponent()
+    comps.component_tasks["storage"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "a non-inverter component is not a source"
+    # GE Cloud used only for an EV charger is not an inverter source either
+    comps.components["gecloud"] = FakeInverterComponent(api_started=True, updated_recently=True)
+    comps.components["gecloud"].inverter_source = False
+    comps.component_tasks["gecloud"] = FakeComponentTask()
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["givtcp"]["inverter_hint"], "an EV-charger-only GE Cloud is not an inverter source"
+    comps.components["gecloud"].inverter_source = True
+    assert comps.inverter_source_local_hint() is None, "a cloud source alongside means not all local"
+    # Before the coordinator's first automatic pass (bindings None) each inverter gets the fleet-wide answer
+    assert comps.coordinator.bindings is None
+    assert comps.inverter_source_local_hint(0) is None, "with no bindings inverter 0 falls back to the fleet-wide answer"
+    assert sorted(comps.inverter_source_names(0)) == sorted([COMPONENT_LIST["givtcp"]["name"], COMPONENT_LIST["gecloud"]["name"]]), "with no bindings every active source is named"
+    # A mixed fleet: discovery bound slot 0 to GivTCP REST and slot 1 to GE Cloud, so each inverter is judged by its own source
+    comps.coordinator.bindings = {
+        "inverters": [
+            {"slot": 0, "origin": "discovered", "source": "givtcp", "settings": {}},
+            {"slot": 1, "origin": "discovered", "source": "gecloud", "settings": {}},
+            {"slot": 2, "origin": "manual", "source": None, "settings": {}},
+        ]
+    }
+    assert comps.inverter_source_local_hint(0) == COMPONENT_LIST["givtcp"]["inverter_hint"], "inverter 0 is bound to GivTCP REST, a local source"
+    assert comps.inverter_source_names(0) == [COMPONENT_LIST["givtcp"]["name"]], "inverter 0 names only its own source"
+    assert comps.inverter_source_local_hint(1) is None, "inverter 1 is bound to GE Cloud, which has credentials to check"
+    assert comps.inverter_source_names(1) == [COMPONENT_LIST["gecloud"]["name"]], "inverter 1 names only its own source"
+    # A hand-configured slot, a slot past the bindings and the fleet-wide call keep the fleet-wide answer
+    for inverter_id in (2, 3, None):
+        assert comps.inverter_source_local_hint(inverter_id) is None, "slot {} has no bound source, so the fleet-wide answer stands".format(inverter_id)
+        assert len(comps.inverter_source_names(inverter_id)) == 2, "slot {} has no bound source, so every active source is named".format(inverter_id)
+    comps.coordinator.bindings = None
+    local = sorted(name for name, info in COMPONENT_LIST.items() if info.get("inverter_hint"))
+    # Only local sources may carry a hint: a hinted cloud component would take "check the credentials" from its users
+    local_sources = {"dummy_inverter", "gateway", "givtcp"}
+    assert set(local) <= local_sources, "only local inverter sources carry their own hint: {}".format(local)
+    # A gateway-only fleet gets the gateway's hint, not the credentials sentence
+    comps.components = {"gateway": FakeInverterComponent(api_started=True, updated_recently=True)}
+    comps.component_tasks = {"gateway": FakeComponentTask()}
+    assert comps.inverter_source_local_hint() == COMPONENT_LIST["gateway"]["inverter_hint"], "the PredBat Gateway is a local source"
+    print("✓ Test passed: inverter_source_local_hint")
+    return False
+
+
 class _RecordingComponent:
     """Fake component that just records which events it received."""
 
@@ -666,6 +722,7 @@ def test_components_all(my_predbat):
         ("gecloud_data_warns_when_actually_misconfigured", test_gecloud_data_warns_when_actually_misconfigured, "GE Cloud Data still warns once genuinely (partially) configured"),
         ("gecloud_credentials_gate", test_gecloud_credentials_gate, "GE Cloud Direct and Data start from a key or a partner token hash, still behind their enable switches"),
         ("event_dispatch_respects_configured_prefix", test_event_dispatch_respects_configured_prefix, "event dispatch matches the configured prefix, not the literal word 'predbat' (#4939)"),
+        ("inverter_source_local_hint", test_inverter_source_local_hint, "a local-only inverter source is not reported as a credentials problem (#6496)"),
         ("registry_bool_default_survives_an_empty_apps_yaml_value", test_registry_bool_default_survives_an_empty_apps_yaml_value, "a registry default applies to an absent or empty apps.yaml key, and an explicit False still opts out (#5186)"),
         ("registry_align_minute_reaches_the_component", test_registry_align_minute_reaches_the_component, "the registry's align_minute reaches the component, and only Teslemetry sets it"),
         ("required_arg_missing_leaves_component_uninitialised", test_required_arg_missing_leaves_component_uninitialised, "a component whose required argument is unset stays uninitialised, silently"),
