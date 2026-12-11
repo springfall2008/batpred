@@ -825,7 +825,7 @@ Predbat has an 'iBoost model' that, instead of exporting excess solar to the gri
 
 - **switch.predbat_iboost_smart** Whether Predbat will pick the lowest import rate slots within the forecast horizon (48 hours by default) to achieve the desired energy for each day, as specified by **input_number.predbat_iboost_max_energy**. Can be combined with the Solar and Battery modes - default False.
 
-- **input_number.predbat_iboost_smart_min_length** Sets the minimum iBoost duration in minutes. Must be a multiple of the slot duration. Increasing this slot size could increase costs, depending on tariff - default 30.
+- **input_number.predbat_iboost_smart_min_length** Sets the minimum iBoost duration in minutes, from 5 to 120 in steps of 5. It is rounded up to a whole number of plan slots (`plan_interval_minutes`), so 5 only takes effect with 5-minute slots, for example on 5-minute wholesale pricing with a resistive element that can run in short bursts. Increasing this slot size could increase costs, depending on tariff - default 30.
 
 ### iBoost modes
 
