@@ -820,6 +820,7 @@ def test_sigenergy_automatic_config(my_predbat):
     assert api.set_args.get("inverter_type") == ["SIGCLOUD", "SIGCLOUD"], "inverter_type wired"
     assert "soc_kw" in api.set_args, "soc_kw wired"
     assert "battery_power" in api.set_args, "battery_power wired"
+    assert api.set_args.get("battery_size_power_source_is_dc") == [True, True], "DC-side capacity source wired"
     assert "pv_power" in api.set_args, "pv_power wired"
     assert "grid_power" in api.set_args, "grid_power wired"
     assert "inverter_time" in api.set_args, "inverter_time wired"
@@ -6245,6 +6246,7 @@ def test_sigenergy_record_shape(my_predbat):
     assert record["flags"] == ["third_party_gen"]
     assert record["entities"]["reserve"]["access"] == "r", "SIGCLOUD has no reserve control"
     assert record["entities"]["soc_kw"]["unit"] == "kWh"
+    assert record["entities"]["battery_size_power_source_is_dc"] == {"value": True, "access": "r"}
     assert record["ratings"] == {"inverter_limit": 5000.0, "soc_max": 9.04, "export_limit": 3680, "battery_min_soc": 16.0}, record["ratings"]
     assert "Jane" not in str(report), "the system name is never reported"
     return False

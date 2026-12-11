@@ -3055,6 +3055,12 @@ APPS_SCHEMA = {
         "entries": "num_inverters",
         "description": "Optional battery power sensor per inverter, in W with the same sign as battery_power, used only to estimate battery size from charge history where it is more accurate than battery_power.",
     },
+    "battery_size_power_source_is_dc": {
+        "type": "boolean|boolean_list",
+        "entries": "num_inverters",
+        "single_value_ok": True,
+        "description": "Set true when the sensor used for battery-size estimation (battery_size_power, else battery_power) measures DC-side battery power, so inverter_loss is not applied twice. One value for all inverters or one per inverter.",
+    },
     "pv_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters", "description": "Live solar generation power sensor for each inverter or PV source, normally reported in watts."},
     "load_power": {"type": "sensor_list", "sensor_type": "float", "entries": "num_inverters", "description": "Live household demand power sensor for each inverter or meter, normally reported in watts."},
     "grid_power": {

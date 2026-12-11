@@ -217,7 +217,7 @@ def test_automatic_config_maps_control_entities():
     if s.args_set.get("num_inverters") != 2:
         print(f"ERROR: num_inverters {s.args_set.get('num_inverters')}")
         failed = True
-    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max_fallback", "battery_rate_max", "inverter_limit", "battery_min_soc"):
+    for arg in ("soc_percent", "battery_power", "grid_power", "load_power", "pv_power", "soc_max_fallback", "battery_rate_max", "inverter_limit", "battery_min_soc", "battery_size_power_source_is_dc"):
         if arg not in s.args_set:
             print(f"ERROR: sensor arg {arg} not mapped")
             failed = True
@@ -263,6 +263,9 @@ def test_automatic_config_binds_bms_power_for_size_estimate():
     if s.args_set.get("battery_power") != [s._sensor_name("INV1", "battery_power")]:
         print(f"ERROR: battery_power must stay bound to the inverter's own power, got {s.args_set.get('battery_power')}")
         failed = True
+    if s.args_set.get("battery_size_power_source_is_dc") != [True]:
+        print(f"ERROR: the BMS capacity source must be marked DC-side, got {s.args_set.get('battery_size_power_source_is_dc')}")
+        failed = True
 
     no_link = ConfigSunsynk()
     no_link.device_list = ["INV1"]
@@ -270,6 +273,9 @@ def test_automatic_config_binds_bms_power_for_size_estimate():
     run_async_local(no_link.automatic_config())
     if "battery_size_power" in no_link.args_set:
         print(f"ERROR: without a BMS link battery_size_power must be left to fall back to battery_power, got {no_link.args_set['battery_size_power']}")
+        failed = True
+    if no_link.args_set.get("battery_size_power_source_is_dc") != [True]:
+        print(f"ERROR: the fallback battery_power capacity source must be marked DC-side, got {no_link.args_set.get('battery_size_power_source_is_dc')}")
         failed = True
     # automatic_config() runs once a session, so a skipped binding must say so rather than leave the
     # estimator silently on the biased battery_power
@@ -591,7 +597,9 @@ def test_sunsynk_two_inverters_give_two_records_with_their_own_entities():
         print("ERROR: both inverters report the same data, so they bind the same settings: {} vs {}".format(sorted(first), sorted(second)))
         failed = True
     for setting in sorted(set(first) & set(second)):
-        if first[setting]["entity_id"] == second[setting]["entity_id"]:
+        first_entity_id = first[setting].get("entity_id")
+        second_entity_id = second[setting].get("entity_id")
+        if first_entity_id is not None and first_entity_id == second_entity_id:
             print("ERROR: {} is bound to the same entity {} for both inverters".format(setting, first[setting]["entity_id"]))
             failed = True
     return failed
