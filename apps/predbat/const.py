@@ -225,6 +225,9 @@ CAR_CHARGING_LIMIT_UNCAPPED = 9999.0  # Model-facing car charge limit (kWh) that
 # once the forecast covers less than CARBON_WARN_COVERAGE_HOURS of the plan (#5964)
 CARBON_FETCH_SHORT_HOURS = 47
 CARBON_WARN_COVERAGE_HOURS = 24
+# The carbon component stays healthy through refresh failures while it holds a current forecast, until they have
+# continued this long (matching the Octopus token-mint grace period)
+CARBON_UNHEALTHY_AFTER_SECONDS = 60 * 60
 DEBUG_ENABLE_MAX_HOURS = 2  # Auto-disable switch.predbat_debug_enable after this long left on, to bound the raw per-cycle debug.yaml disk writes it triggers (and the C++ kernel bypass it forces) if left on by accident - the rotating debug-history buffer covers longer-term history at a coarser interval instead
 # How far ahead a manual override may be placed. The two horizons differ on purpose: a manual
 # charge/export/freeze/demand slot is bounded by the plan, since Predbat can only act on a slot the
