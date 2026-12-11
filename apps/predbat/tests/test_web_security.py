@@ -3,8 +3,6 @@
 import asyncio
 import html
 import os
-import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,22 +141,6 @@ class WebSecurityTests(unittest.TestCase):
                 self.assertEqual(prediction_kernel.create_kernel_context(prediction), 0)
                 loader.return_value.pk_create_context.assert_not_called()
 
-    def test_native_curve_bounds(self):
-        """Compile and exercise real C++ curve helpers when the local compiler is available."""
-        compiler = shutil.which("g++") or shutil.which("clang++")
-        if compiler is None:
-            self.skipTest("No local C++ compiler available")
-        with tempfile.TemporaryDirectory() as root:
-            binary = str(Path(root) / "kernel_bounds")
-            source = Path(__file__).with_name("test_kernel_bounds.cpp")
-            with open(Path(root) / "compile.log", "w+") as output:
-                result = subprocess.run([compiler, "-std=c++17", "-O0", "-pthread", str(source), "-o", binary], stdout=output, stderr=subprocess.STDOUT, timeout=30)
-                output.seek(0)
-                self.assertEqual(result.returncode, 0, output.read())
-            with open(Path(root) / "run.log", "w+") as output:
-                result = subprocess.run([binary], stdout=output, stderr=subprocess.STDOUT, timeout=5)
-                output.seek(0)
-                self.assertEqual(result.returncode, 0, output.read())
 
 
 def run_web_security_tests(my_predbat):

@@ -575,6 +575,41 @@ def write_debug_value(key, value, stream):
     return True
 
 
+def redact_debug_value(value, secret_pattern):
+    """
+    Return value with secret_pattern matches redacted from every string inside it, dict keys included.
+
+    Containers are copied only where something inside them changed, so the large numeric series in a dump
+    are walked but never duplicated. Any other type is returned untouched, and DebugYamlDumper redacts what
+    yaml.dump writes for it.
+    """
+    kind = type(value)
+    if kind is str:
+        redacted = redact_log_line(value, secret_pattern)
+        return value if redacted == value else redacted
+    if kind is dict:
+        changed = False
+        result = {}
+        for key, item in value.items():
+            new_key = redact_debug_value(key, secret_pattern) if type(key) is str else key
+            new_item = redact_debug_value(item, secret_pattern)
+            changed = changed or new_key is not key or new_item is not item
+            result[new_key] = new_item
+        return result if changed else value
+    if kind is bool or kind is int or value is None:
+        # A secret can be written as a bare scalar (an all-digit account number); floats are skipped, as the
+        # dump holds millions of them and none is a credential
+        text = debug_yaml_scalar(value)
+        redacted = redact_log_line(text, secret_pattern)
+        return value if redacted == text else redacted
+    if kind is list or kind is tuple:
+        items = [redact_debug_value(item, secret_pattern) for item in value]
+        if any(new is not old for new, old in zip(items, value)):
+            return items if kind is list else tuple(items)
+        return value
+    return value
+
+
 def dump_debug_yaml(debug, stream, secret_pattern=None):
     """
     Write the debug dict to stream as one YAML document, one top-level key at a time.
@@ -597,6 +632,9 @@ def dump_debug_yaml(debug, stream, secret_pattern=None):
     dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1), secret_pattern=secret_pattern)
     for key in sorted(debug):
         value = debug[key]
+        if secret_pattern:
+            # The direct writer below does not go through DebugYamlDumper, so redact its strings first
+            value = redact_debug_value(value, secret_pattern)
         if not write_debug_value(key, value, stream):
             yaml.dump({key: value}, stream, Dumper=dumper)
 
