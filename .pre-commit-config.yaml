@@ -79,6 +79,12 @@ repos:
     entry: python tools/test_issue_attachment_nudge.py
     files: ^(\.github/workflows/issue-attachment-nudge\.yml|\.github/ISSUE_TEMPLATE/.*|tools/(test_)?issue_attachment_nudge\.py)$
     pass_filenames: false
+  - id: shuffle-fuzz-tests
+    name: shuffle fuzz output parser tests
+    language: python
+    entry: python tools/test_shuffle_fuzz.py
+    files: ^tools/(shuffle_fuzz\.py|test_shuffle_fuzz\.py)$
+    pass_filenames: false
   - id: coverage-floor-check-tests
     name: coverage floor checker tests
     language: python
@@ -109,8 +115,15 @@ repos:
 - repo: https://github.com/igorshubovych/markdownlint-cli
   rev: v0.37.0
   hooks:
-  - id: markdownlint-fix # Configure in .mdlrc
+  - id: markdownlint-fix # Configure in .markdownlint.jsonc
+    exclude: ^docs/ # docs/ is linted by the hook below
+  - id: markdownlint-fix
+    name: markdownlint-fix (docs, anchors checked by mkdocs build --strict)
+    files: ^docs/
     exclude: ^docs/superpowers/ # internal planning artifacts, not published docs
+    # MkDocs builds the site and makes anchors differently from markdownlint (" - " becomes "-",
+    # non-ASCII letters are dropped), so the docs-build workflow checks docs/ anchors instead
+    args: [--disable, MD051]
 - repo: https://github.com/streetsidesoftware/cspell-cli
   rev: v8.0.0
   hooks:

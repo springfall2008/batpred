@@ -29,13 +29,21 @@ nav:
     - compare.md
   - 'What If Annual Prediction': annual-prediction.md
   - 'Predbat development':
-    - todo-list.md
     - developing.md
     - random-scenarios.md
     - rest_api.md
+    - 'Writing a discovery reporter': discovery-reporters.md
     - plugins.md
     - hub-live-display.md
   - 'Predheat':
     - predheat.md
 markdown_extensions:
   - sane_lists
+# Internal design specs, plans and reports: kept in the repo, not published
+exclude_docs: |
+  superpowers/
+# Links and anchors are checked against the headings MkDocs actually generates;
+# CI runs 'mkdocs build --strict', so a broken anchor fails the build
+validation:
+  anchors: warn
+  unrecognized_links: warn

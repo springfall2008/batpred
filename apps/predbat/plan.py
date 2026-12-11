@@ -5739,6 +5739,181 @@ class Plan:
         self.plan_write_debug(debug_mode, "plan_main_first.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         return best_metric, best_cost, best_keep, best_soc_min, best_cycle, best_carbon, best_import, best_battery_value
 
+    def charge_window_before(self, start, record_charge_windows):
+        """The charge window in the record with the latest end at or before start, or -1 when there is none."""
+        found = -1
+        for window_n in range(min(record_charge_windows, len(self.charge_window_best))):
+            window_end = self.charge_window_best[window_n]["end"]
+            if window_end <= start and (found < 0 or window_end >= self.charge_window_best[found]["end"]):
+                found = window_n
+        return found
+
+    def central_gate_metric(self, charge_limit, export_window, export_limits):
+        """The plan's export_gate_metric: its central-forecast metric without metric_keep, from one nominal simulation.
+
+        The gate reads only the run's totals, so no SoC series is built. run_prediction overwrites predict_soc (left
+        empty without a series), car_charging_soc_next and the iBoost state, so they are put back as they were, as
+        run_prediction_metric does for its other scenarios.
+        """
+        saved_state = (self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full)
+        try:
+            cost, import_kwh_battery, import_kwh_house, export_kwh, _, soc, _, battery_cycle, _, final_iboost, final_carbon_g = self.run_prediction(
+                charge_limit, self.charge_window_best, export_window, export_limits, False, end_record=self.end_record, series=False
+            )
+        finally:
+            self.predict_soc, self.car_charging_soc_next, self.iboost_next, self.iboost_running, self.iboost_running_solar, self.iboost_running_full = saved_state
+        return self.export_gate_metric(self.end_record, cost, soc, final_iboost, battery_cycle, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh)
+
+    def optimise_export_with_charge(self, record_charge_windows, record_export_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, debug_mode=False):
+        """
+        Raise a charge and re-fit the export it feeds together (GH#6650).
+
+        With combine_export_slots a flat export rate leaves one export window per import rate block, as long as 17
+        hours. Its export is a full discharge from a start time optimise_export picks, so how much the charge before
+        it is worth depends on when that export starts, and the other way round. Every other pass moves one window at
+        a time: a higher charge with the export left late cannot be sold, and an earlier export without the charge
+        runs the battery flat before the evening peak, so each move alone scores worse and the plan stays short of a
+        profitable cycle. This tries the pair together: for each target export, a few higher limits on the charge
+        window before it, with the export re-optimised for each. A trial is kept when its score (the metric plus the
+        export's share of the threshold, as the detailed pass ranks exports) beats the held plan's by the threshold
+        optimise_charge_limit sets for that charge window, and the central forecast gains too, judged as optimise_export
+        gates an export: export_gate_metric, which leaves out metric_keep (#2984), plus the export's gate share (#5969).
+        The best such trial is taken.
+
+        Split export windows are short enough for the single-window passes to walk there step by step, and searching
+        pairs across all of them would cost far more, so this runs only with combine_export_slots.
+
+        Returns the plan's metric, cost, keep, cycle, carbon and import, scored afresh whenever the pass got as far as
+        scoring the plan (the swap passes before it leave the values passed in out of date).
+        """
+        if not (self.combine_export_slots and self.calculate_best_charge and self.calculate_best_export) or self.set_charge_freeze_only:
+            return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+
+        top = self.soc_max
+        if self.best_soc_max > 0:
+            top = min(top, self.best_soc_max)
+
+        held = None  # The plan as it stands, scored on the first export the move applies to
+        held_gate = None  # Its central-forecast gate metric, until a move changes it
+
+        for export_n in range(min(record_export_windows, len(self.export_window_best))):
+            if export_mode_of(self.export_limits_best[export_n]) != EXPORT_MODE_TARGET or not self.allow_this_export_window(export_n):
+                continue
+            window = self.export_window_best[export_n]
+            start_orig = window.get("start_orig", window["start"])
+            keep_start = window["start"]
+            # An export that already runs from its window's start cannot move earlier, so raising the charge alone,
+            # which the charge passes try, covers it
+            if keep_start <= start_orig:
+                continue
+            # Freeze cancels nothing, so over a car slot only a full export may be tried, which freeze-only forbids
+            # (as the detailed pass skips it)
+            no_freeze = self.export_freeze_over_car(start_orig, window["end"])
+            if no_freeze and self.set_export_freeze_only:
+                continue
+            charge_n = self.charge_window_before(start_orig, record_charge_windows)
+            if charge_n < 0 or not self.allow_this_charge_window(charge_n):
+                continue
+            charge_window = self.charge_window_best[charge_n]
+            # Another forced export between the charge and this one would sell the extra energy first (a freeze holds it)
+            if any(
+                other_n != export_n and export_mode_of(self.export_limits_best[other_n]) == EXPORT_MODE_TARGET and self.export_window_best[other_n]["end"] > charge_window["end"] and self.export_window_best[other_n]["start"] < start_orig
+                for other_n in range(min(record_export_windows, len(self.export_window_best)))
+            ):
+                continue
+            held_limit = self.charge_limit_best[charge_n]
+            # optimise_charge_limit's grid and threshold for this window: its step doubles for a window of one plan
+            # interval or less, and the improvement it asks scales with the window's length
+            window_size = charge_window["end"] - charge_window["start"]
+            soc_step = self.best_soc_step * 2 if window_size <= self.plan_interval_minutes else self.best_soc_step
+            min_improvement = self.metric_min_improvement * window_size / float(self.plan_interval_minutes)
+            # Only raise a charge the plan already makes; opening a new one is the levels pass's call
+            if held_limit <= self.reserve or (top - held_limit) < soc_step:
+                continue
+            # The running charge's target is fixed for this planner run (see optimise_charge_limit)
+            if self.charge_keep_target is not None and charge_window["start"] <= self.minutes_now < charge_window["end"]:
+                continue
+
+            if held is None:
+                held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+            held_share = self.export_threshold_penalty(self.export_limits_best[export_n], keep_start, window["end"])
+            held_score = held[0] + held_share
+            # A quarter, half, three quarters and all of the way up, on the grid counted down from the top
+            try_limits = []
+            for step in range(1, 5):
+                try_limit = dp2(top - round((top - held_limit) * (4 - step) / 4.0 / soc_step) * soc_step)
+                if try_limit > held_limit and try_limit not in try_limits:
+                    try_limits.append(try_limit)
+            trials = []
+            for try_limit in try_limits:
+                try_charge_limit = list(self.charge_limit_best)
+                try_charge_limit[charge_n] = try_limit
+                set_window_start(window, start_orig)
+                result = self.optimise_export(export_n, record_export_windows, try_charge_limit, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record, allow_freeze=not no_freeze)
+                set_window_start(window, keep_start)
+                # The plan's own metric, not the one optimise_export ranks with: that carries small nudges to off and 0%
+                n_export, n_start, _, _, _, _, _, _, _, _, n_metric = result
+                share = self.export_threshold_penalty(n_export, n_start, window["end"])
+                score = n_metric + share
+                if self.debug_enable:
+                    self.log("Joint charge/export: charge window {} at {}kWh with export window {} {} from {} scores {} (held {})".format(charge_n, dp2(try_limit), export_n, n_export, self.time_abs_str(n_start), dp2(score), dp2(held_score)))
+                if score < held_score - min_improvement:
+                    trials.append((score, try_limit, n_export, n_start))
+
+            # Best first; take the first the central forecast also pays for. One that wins only in the PV10 or PV90
+            # scenario is the bet the export gate refuses (#5969)
+            held_gate_share = self.export_gate_share(self.export_limits_best[export_n], keep_start, window["end"])
+            chosen = None
+            for score, try_limit, n_export, n_start in sorted(trials, key=lambda trial: trial[0]):
+                if held_gate is None:
+                    held_gate = self.central_gate_metric(self.charge_limit_best, self.export_window_best, self.export_limits_best)
+                try_charge_limit = list(self.charge_limit_best)
+                try_charge_limit[charge_n] = try_limit
+                try_export_window = list(self.export_window_best)
+                try_export_window[export_n] = dict(window, start=n_start, start_orig=start_orig)
+                try_export_limits = list(self.export_limits_best)
+                try_export_limits[export_n] = n_export
+                try_gate = self.central_gate_metric(try_charge_limit, try_export_window, try_export_limits) + self.export_gate_share(n_export, n_start, window["end"])
+                if try_gate < held_gate + held_gate_share - min_improvement:
+                    chosen = (score, try_limit, n_export, n_start)
+                    break
+                if self.debug_enable:
+                    self.log("Joint charge/export: charge window {} at {}kWh with export window {} refused, central forecast {} against {}".format(charge_n, dp2(try_limit), export_n, dp2(try_gate), dp2(held_gate + held_gate_share)))
+            if not chosen:
+                continue
+
+            score, try_limit, n_export, n_start = chosen
+            self.log(
+                "Joint charge/export: charge window {} {} - {} raised from {}kWh to {}kWh with export window {} {} - {} as {}, score {} was {}".format(
+                    charge_n,
+                    self.time_abs_str(charge_window["start"]),
+                    self.time_abs_str(charge_window["end"]),
+                    dp2(held_limit),
+                    dp2(try_limit),
+                    export_n,
+                    self.time_abs_str(n_start),
+                    self.time_abs_str(window["end"]),
+                    n_export,
+                    dp2(score),
+                    dp2(held_score),
+                )
+            )
+            self.charge_limit_best[charge_n] = try_limit
+            self.export_limits_best[export_n] = n_export
+            window["start_orig"] = start_orig
+            set_window_start(window, n_start)
+            # The next export is judged against the plan with this move in it
+            held = self.run_prediction_metric(self.charge_limit_best, self.charge_window_best, self.export_window_best, self.export_limits_best, end_record=self.end_record)
+            held_gate = None
+            self.plan_write_debug(debug_mode, "plan_joint_{}_{}.html".format(charge_n, export_n), self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
+
+        if held is None:
+            return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+        # held scores the plan as it now stands, and its run left predict_soc and the other nominal-run results
+        # describing it: the trials run as batches, which do not touch them, and central_gate_metric puts them back
+        best_metric, _, best_cost, best_keep, best_cycle, best_carbon, best_import, _ = held
+        return best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import
+
     def optimise_levels_pass(self, best_metric, metric_keep, debug_mode=False):
         """
         Select the charge and export price levels and create the high level plan
@@ -5941,6 +6116,10 @@ class Plan:
         self.optimise_swap_export(record_charge_windows, record_export_windows, debug_mode=debug_mode)
         self.plan_write_debug(debug_mode, "plan_swap_final.html", self.pv_forecast_minute_step, self.pv_forecast_minute10_step, self.load_minutes_step, self.load_minutes_step10, self.end_record)
         self.optimise_swap_charge(record_charge_windows, debug_mode=debug_mode)
+
+        # A long combined export and the charge before it can need to move together (GH#6650). This runs after the swaps,
+        # which can move an export out of the charge window that would otherwise keep the charge from being optimised
+        best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import = self.optimise_export_with_charge(record_charge_windows, record_export_windows, best_metric, best_cost, best_keep, best_cycle, best_carbon, best_import, debug_mode=debug_mode)
 
         # The last word on export length: the levels and swap passes can leave an export under the minimum (GH#6434)
         if self.drop_short_exports():

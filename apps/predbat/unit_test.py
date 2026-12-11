@@ -88,6 +88,7 @@ from tests.test_find_battery_size import run_find_battery_size_tests
 from tests.test_optimise_all_windows import run_optimise_all_windows_kernel_tests
 from tests.test_optimise_solar import run_optimise_solar_tests
 from tests.test_optimise_swap_charge import run_optimise_swap_charge_tests
+from tests.test_optimise_export_with_charge import run_optimise_export_with_charge_tests
 from tests.test_metric_series import run_metric_series_tests
 from tests.test_optimise_swap_export import run_optimise_swap_export_tests
 from tests.test_nordpool import run_nordpool_test
@@ -110,6 +111,7 @@ from tests.test_component_health_status import (
     test_record_status_reset_locked,
     test_record_status_after_comparison,
     test_record_status_run_state,
+    test_record_status_icon,
 )
 from tests.test_optimise_levels import run_optimise_levels_tests
 from tests.test_trim_export import run_trim_export_tests
@@ -196,6 +198,8 @@ from tests.test_web_mcp import run_web_mcp_tests
 from tests.test_web_mcp_auth import run_web_mcp_auth_tests
 from tests.test_jwt_hs256 import run_jwt_hs256_tests
 from tests.test_web_auth import run_web_auth_tests
+from tests.test_userinterface import run_userinterface_tests
+from tests.test_web import run_web_tests
 from tests.test_debug_history_client_js import test_debug_history_client_js
 from tests.test_plan_staleness_js import test_plan_staleness_js
 from tests.test_plan_totals_js import test_plan_totals_js
@@ -205,6 +209,8 @@ from tests.test_metrics_dashboard_cost_colours import test_metrics_dashboard_cos
 from tests.test_web_functions import run_web_functions_tests, run_web_logo_image_tests, run_web_dark_mode_preference_tests, run_web_internals_css_tests
 from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
+from tests.test_web_house import run_web_house_tests
+from tests.test_web_curve_data import run_web_curve_data_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
@@ -216,6 +222,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -246,7 +253,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -391,6 +398,7 @@ from tests.test_find_charge_window import test_find_charge_window
 from tests.test_fetch_pv_mid_cycle import test_fetch_pv_mid_cycle
 from tests.test_fetch_no_load_source import test_fetch_no_load_source
 from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source
+from tests.test_fetch_sensor_data import test_fetch_sensor_data
 from tests.test_set_rate_thresholds import run_set_rate_thresholds_tests
 from tests.test_random_scenarios import (
     generate_scenarios,
@@ -510,7 +518,7 @@ from tests.test_annual_export_sweep import (
 from tests.test_annual_run import test_annual_run_single, test_annual_run_fast_mode, test_annual_run_weather, test_annual_run_day_failures, test_annual_run_day_plans, test_annual_run_load_source
 from tests.test_debug_history import test_debug_history
 from tests.select_tests import choose_tests, order_longest_first
-from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, load_timings, merge_timings, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
+from tests.run_parallel import AUTO_JOBS, BLAS_THREAD_VARIABLES, Progress, load_timings, merge_timings, progress_line, resolve_jobs, run_workers, usable_cpus, worker_commands, worker_environment, worker_timings_paths, write_timings
 from utils import available_cpu_count
 from tests.test_select_tests import test_select_tests
 from tests.test_run_parallel import test_run_parallel
@@ -535,6 +543,9 @@ def run_debug_cases(my_predbat):
     ordering, and made the plan produced here differ from the one `--debug <case>` produces standalone.
     Neither is a property a golden regression test can afford. Building the instance the same way the
     standalone path does makes the two agree and makes the result independent of what ran before.
+
+    Every case replays with --redo, the supported route: a dump written since #4853 ships its PV and load
+    step arrays empty, and the older cases, which carry them, give the same plans either way.
     """
     failed = False
     print("**** Running debug case files ****")
@@ -549,7 +560,7 @@ def run_debug_cases(my_predbat):
         if basename == "random_scenarios.yaml":
             continue  # Skip the random scenarios template file
         case_predbat = create_predbat()
-        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", write_debug_dump=False)
+        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", redo=True, write_debug_dump=False)
         total_calculate_plan_time += getattr(case_predbat, "last_calculate_plan_time", 0.0)
         case_count += 1
         if test_failed:
@@ -780,6 +791,7 @@ def main():
         ("minute_array", test_minute_array, "MinuteArray class tests", False),
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
+        ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -832,6 +844,7 @@ def main():
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
+        ("fetch_sensor_data", test_fetch_sensor_data, "fetch_sensor_data behaviour tests (alerts, iBoost, change detection, rate sources, gas/carbon, load bands)", False),
         ("save_restore_options_per_engine", test_save_restore_options_are_per_engine, "Save/restore options are per engine tests", False),
         ("load_free_slot", test_load_free_slot, "Load free slot tests", False),
         ("octopus_slots_change", test_octopus_slots_change, "Octopus slots change-detection signature tests (in-progress re-clock vs genuine change)", False),
@@ -851,6 +864,7 @@ def main():
         ("record_status_reset_locked", test_record_status_reset_locked, "The start-of-run status reset waits for the status lock", False),
         ("record_status_after_comparison", test_record_status_after_comparison, "A tariff comparison warning keeps the run's state after it", False),
         ("record_status_run_state", test_record_status_run_state, "The status sensor's run_state attribute holds the run's plain state", False),
+        ("record_status_icon", test_record_status_icon, "The status sensor publishes a canonical MDI icon for each state", False),
         ("dynamic_load_car", test_dynamic_load_car_slot_cancellation, "Dynamic load car slot cancellation tests", False),
         ("dynamic_load_high", test_dynamic_load_high_load_baseline, "Dynamic load high-load baseline tests", False),
         ("dynamic_load_high_live", test_dynamic_load_high_live_confirm, "Dynamic load high load confirmed by live load tests", False),
@@ -889,6 +903,8 @@ def main():
         ("web_mcp", run_web_mcp_tests, "MCP get_log and apps.yaml redaction tests (issue #4768)", False),
         ("web_auth", run_web_auth_tests, "Web interface optional username/password login tests (issue #6103)", False),
         ("web_mcp_auth", run_web_mcp_auth_tests, "MCP OAuth registration, signing key, default secret and scope tests (issue #5847)", False),
+        ("userinterface", run_userinterface_tests, "HA event dispatch, config loading and settings save/restore tests", False),
+        ("web", run_web_tests, "web.py pure helper tests: chart maths, YAML path editing, entity filters, introspection", False),
         ("jwt_hs256", run_jwt_hs256_tests, "Standard-library HS256 JWT signer: PyJWT-compatible tokens, rejections, and MCP not loading PyJWT", False),
         ("debug_history_client_js", test_debug_history_client_js, "Debug-history client-side JS structure tests (#4438 review item 22)", False),
         ("plan_staleness_js", test_plan_staleness_js, "Plan page stale-data warning JS: per-view data and refresh interval", False),
@@ -899,6 +915,8 @@ def main():
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
+        ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),
+        ("web_curve_data", run_web_curve_data_tests, "Battery rate grid curves chart data tests", False),
         ("web_discovery", run_web_discovery_tests, "Discovery catalogue web page tests", False),
         ("web_component_config", run_web_component_config_tests, "Component editor configuration endpoint tests", False),
         ("web_components_layout", run_web_components_layout_tests, "Components page layout at phone width", False),
@@ -919,6 +937,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),
@@ -1206,6 +1225,7 @@ def main():
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),
         ("optimise_swap_charge", run_optimise_swap_charge_tests, "Optimise pairwise charge-window swap tests", False),
+        ("optimise_export_with_charge", run_optimise_export_with_charge_tests, "Joint charge/export move on combined export windows", False),
         ("metric_series", run_metric_series_tests, "run_prediction_metric skips the SoC series of its pv10 and pv90 runs", False),
         ("optimise_swap_export", run_optimise_swap_export_tests, "Optimise pairwise export-window swap tests", False),
         ("network_guard", test_network_guard, "Unit tests may not reach the network: non-local lookups and connects fail the test", False),
@@ -1483,17 +1503,31 @@ def main():
     total_time = 0
     skipped_count = 0
     timings = {}
+    # A serial run's per-test lines start as --jobs's do: the time so far, an estimate of the time left from the timings
+    # table, and [N/M], here the test's place in the run rather than its worker. A worker prints them bare, as the --jobs
+    # parent reads them from the start of the line and adds its own
+    run_names = [entry[0] for entry in tests_to_run if not (args.quick and entry[3])] if not args.worker else []
+    progress = None if args.worker else Progress(run_names, load_timings(TIMINGS_FILE))
+    run_index = 0
+
+    def say(line):
+        """Print one of the runner's per-test lines, with the progress column in front in a serial run."""
+        print(progress_line(progress.column(), run_index, len(run_names), line) if progress else line)
+
     for name, func, desc, slow in tests_to_run:
         if args.quick and slow:
             print(f"**** Skipping: {name} (slow) ****")
             skipped_count += 1
             continue
+        run_index += 1
+        if progress:
+            progress.started(name)
 
         # Show descriptive message for keyword/specific tests, simple for full suite.
         # The wall-clock stamps bracket each test so a run that stalls can be read straight
         # from the log: the elapsed figure below only appears once a test returns, so a test
         # still running (or one that hung) is identified by its unmatched start stamp.
-        print(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
+        say(f"**** Running: {name} - {desc} (start {time.strftime('%H:%M:%S')}) ****")
 
         # Each test gets a PredBat of its own, so state an earlier test left behind cannot
         # reach it. Sharing one instance across the whole run made a test that mutated it
@@ -1506,23 +1540,25 @@ def main():
         test_failed = func(my_predbat)
         elapsed = time.time() - start_time
         for attempt in network_guard.take_attempts():
-            print(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
+            say(f"**** ERROR: Test {name} tried to reach the network: {attempt} - stub the call instead ****")
             test_failed = True
         total_time += elapsed
         timings[name] = elapsed
+        if progress:
+            progress.finished(name, elapsed)
         end_stamp = time.strftime("%H:%M:%S")
 
         if test_failed:
             if args.keyword or args.test:
-                print(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** ERROR: Test {name} FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: FAILED in {elapsed:.2f}s (end {end_stamp}) ****")
             failed = True
         else:
             if args.keyword or args.test:
-                print(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** Test {name} PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
             else:
-                print(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
+                say(f"**** {name}: PASSED in {elapsed:.2f}s (end {end_stamp}) ****")
         if args.worker:
             # Asks --jobs for the next test. A failure also ends the loop below, as it ends a serial run
             print(f"**** Worker finished: {name} {'failed' if test_failed else 'passed'} ****", flush=True)
