@@ -19,7 +19,7 @@ and calculation options.
 """
 
 from predbat import THIS_VERSION
-from const import OPTIONS_TIME, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE
+from const import OPTIONS_TIME, PREDBAT_MAX_CARS, PREDBAT_MODE_OPTIONS, PREDBAT_MODE_CONTROL_CHARGEDISCHARGE
 
 # Predbat update options
 PREDBAT_UPDATE_OPTIONS = [f"{THIS_VERSION} Loading..."]
@@ -3188,9 +3188,16 @@ APPS_SCHEMA = {
         "type": "sensor|sensor_list",
         "sensor_type": "float",
         "transient_ok": True,
+        "blank_entries": True,
         "description": "Home Assistant energy entity for each EV charger, used for today's charging total on Overview.",
     },
-    "car_charging_power": {"type": "sensor|sensor_list", "sensor_type": "float", "transient_ok": True, "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load."},
+    "car_charging_power": {
+        "type": "sensor|sensor_list",
+        "sensor_type": "float",
+        "transient_ok": True,
+        "blank_entries": True,
+        "description": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load.",
+    },
     "car_charging_status": {
         "type": "sensor|sensor_list",
         "sensor_type": "string",
@@ -3200,15 +3207,22 @@ APPS_SCHEMA = {
         "description": "Home Assistant status entity for each EV charger, such as unplugged, connected or charging.",
     },
     "num_cars": {"type": "integer", "zero": True, "description": "Number of EVs or chargers Predbat should model. Car-specific lists normally require one entry per car."},
-    "car_charging_planned": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "description": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration."},
+    "car_charging_planned": {
+        "type": "sensor|sensor_list",
+        "sensor_type": "string|boolean",
+        "entries": "num_cars",
+        "blank_entries": True,
+        "description": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration.",
+    },
     "car_charging_plugged": {
         "type": "sensor|sensor_list",
         "sensor_type": "string|boolean",
         "entries": "num_cars",
+        "blank_entries": True,
         "description": "Optional sensor per car that says only whether the car is plugged in, whether or not it still wants charge. Used to reset the manual car SoC when the car is unplugged.",
     },
     "car_charging_planned_response": {"type": "string_list", "description": "State values from car_charging_planned that Predbat should interpret as a planned charging session."},
-    "car_charging_now": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "description": "Entity for each car indicating whether it is currently charging."},
+    "car_charging_now": {"type": "sensor|sensor_list", "sensor_type": "string|boolean", "entries": "num_cars", "blank_entries": True, "description": "Entity for each car indicating whether it is currently charging."},
     "car_charging_now_response": {"type": "string_list", "description": "State values from car_charging_now that Predbat should interpret as actively charging."},
     "car_charging_battery_size": {"type": "sensor", "zero": False, "sensor_type": "float", "entries": "num_cars", "description": "Usable battery capacity for each EV in kWh, supplied as a value or Home Assistant sensor."},
     "car_charging_soc": {
@@ -3335,6 +3349,12 @@ APPS_SCHEMA = {
     "hypervolt_password": {"type": "string", "empty": False, "description": "Hypervolt account password. Keep it in secrets.yaml."},
     "hypervolt_automatic": {"type": "boolean", "description": "Sets Predbat's car charging entities to the Hypervolt chargers and raises num_cars to match (default true)."},
     "hypervolt_control": {"type": "boolean", "description": "Lets Predbat stop and start each Hypervolt charger from its own car charging plan. Needs hypervolt_automatic; released by read only mode."},
+    "hypervolt_car_index": {
+        "type": "integer",
+        "min": 0,
+        "max": PREDBAT_MAX_CARS - 1,
+        "description": "Optional zero-based Predbat car index for a single Hypervolt charger. Requires hypervolt_automatic and an unclaimed car index. Omit to keep the default charger order.",
+    },
     "fox_key": {"type": "string", "empty": False, "description": "FoxESS Cloud API credential or access key."},
     "fox_automatic": {"type": "boolean", "description": "Allows Predbat to discover FoxESS Cloud devices and populate matching apps.yaml settings automatically."},
     "fox_automatic_ignore_pv": {"type": "boolean", "description": "Keeps FoxESS Cloud automatic discovery enabled but ignores its PV data when solar generation comes from another source."},

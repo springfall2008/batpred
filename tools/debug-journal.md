@@ -345,6 +345,8 @@ Grep for the named symbol rather than trusting a line number.
 
 ### Hypervolt (`hypervolt.py`)
 
+- **Explicit car assignment after charger removal.** The account list is authoritative. The positional car order and transport state can retain old IDs. Hand-back is owed to the original hardware ID, and a removed charger can only be handed back if it appears on the account again. (PR #6716)
+
 - V3 `get.session` pushes carry no `session` key, and `watt_hours` drops to 0 when charging stops (Home 3 Pro, fw 4009); `apply_session` resets `session_energy_kwh` when `watt_hours` falls, without which `car_manual_soc_track` missed charges. Since #6285 a restart mid-session publishes `unavailable`, not 0, until a `watt_hours` message arrives — a 0 there is a recorded change on a `total_increasing` sensor and the return counts as new energy (see *Minute data*).
 
 ### Charger control (`car_charger_control.py`, shared mixin)

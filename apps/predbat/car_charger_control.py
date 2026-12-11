@@ -103,7 +103,9 @@ class CarChargerControl:
     - charger_control_connected(handle): False leaves the charger alone this cycle.
     - charger_control_drifted(handle, charge): True when the charger is no longer in the
       state Predbat last set, so it is set again.
-    - charger_control_car_count(): how many cars have a plan to follow.
+    - charger_control_car_count(): how many cars have a plan to follow in positional mode.
+    - charger_control_assignments(): explicit (car index, key, handle) bindings.
+    - charger_control_plan_indices(): the car indices whose plans should be read.
     - charger_control_car_plugged(handle): False once a car is unplugged, which ends guest
       charging. Defaults to charger_control_connected().
     - charger_control_hand_to_octopus(handle, charge): let go of a charger Octopus is taking
@@ -236,6 +238,34 @@ class CarChargerControl:
     def charger_control_car_count(self):
         """How many cars have a plan to follow."""
         return self.num_cars
+
+    def charger_control_assignments(self):
+        """Return (car index, key, handle) for each charger, with None for a charger with no car."""
+        count = self.charger_control_car_count()
+        return [(car_n if car_n < count else None, key, handle) for car_n, (key, handle) in enumerate(self.charger_control_chargers())]
+
+    def charger_control_plan_indices(self):
+        """The positional plan indices, or the assigned indices for an explicitly mapped integration."""
+        return range(self.charger_control_car_count())
+
+    @staticmethod
+    def charger_config_entries(value):
+        """Copy per-car inputs, treating a legacy scalar as car 0's entry."""
+        return list(value) if isinstance(value, list) else [value]
+
+    def charger_control_assignment_conflict(self, car_n):
+        """Name a supplier dispatch or another shared controller already assigned to this car."""
+        slots = self.charger_config_entries(self.get_arg("octopus_intelligent_slot", None, indirect=False))
+        if (car_n < len(slots) and slots[car_n]) or (car_n == 0 and self.charger_control_slots_claimed()):
+            return "a supplier or charger schedule"
+        components = getattr(self.base, "components", None)
+        if not hasattr(components, "get_active"):
+            return None
+        for name in components.get_active():
+            peer = components.get_component(name)
+            if peer is not self and isinstance(peer, CarChargerControl) and any(index == car_n for index, _, _ in peer.charger_control_assignments()):
+                return name
+        return None
 
     def charger_control_octopus_drives_charger(self, car_n):
         """Does Octopus Intelligent deliver this car's dispatches by driving its charger?
@@ -422,7 +452,9 @@ class CarChargerControl:
             self.charger_control_guest_since = now
         if (now - self.charger_control_guest_since).total_seconds() >= GUEST_CHARGING_MAX_HOURS * 3600:
             return "on for {} hours".format(GUEST_CHARGING_MAX_HOURS)
-        for key, handle in self.charger_control_chargers()[: self.charger_control_car_count()]:
+        for car_n, key, handle in self.charger_control_assignments():
+            if car_n is None:
+                continue
             if not self.charger_control_car_plugged(handle):
                 if key in self.charger_control_guest_connected:
                     return "the guest's car was unplugged from {} {}".format(self.charger_control_noun, key)
@@ -580,7 +612,7 @@ class CarChargerControl:
         """
         windows = {}
         found = False
-        for car_n in range(self.charger_control_car_count()):
+        for car_n in self.charger_control_plan_indices():
             postfix = "" if car_n == 0 else "_{}".format(car_n)
             planned = self.get_state_wrapper("binary_sensor.{}_car_charging_slot{}".format(self.prefix, postfix), attribute="planned")
             if planned is None:
@@ -787,13 +819,12 @@ class CarChargerControl:
         As the active path does - a plain release would start a charge Octopus is scheduling. A charger
         past the cars, whose car cannot be asked about, is released.
         """
-        car_count = self.charger_control_car_count()
         steps = []
-        for car_n, (key, handle) in enumerate(self.charger_control_chargers()):
+        for car_n, key, handle in self.charger_control_assignments():
             if key not in self.charger_control_state or key in self.charger_control_force_holds:
                 # A force-held charger is the hold's to hand back - releasing it would undo the hold
                 continue
-            if car_n < car_count and self.charger_control_octopus_drives_charger(car_n) is True:
+            if car_n is not None and self.charger_control_octopus_drives_charger(car_n) is True:
                 steps.append(lambda key=key, handle=handle: self.charger_control_hand_over_held(key, handle))
             else:
                 steps.append(lambda key=key, handle=handle: self.charger_control_release_held(key, handle))
@@ -837,10 +868,9 @@ class CarChargerControl:
         """
         if not self.charger_control_refresh_windows(now):
             return
-        chargers = self.charger_control_chargers()
-        car_count = self.charger_control_car_count()
-        steps = [lambda key=key, handle=handle: self.charger_control_car_gone(key, handle) for key, handle in chargers[car_count:]]
-        steps += [lambda car_n=car_n, key=key, handle=handle: self.charger_control_drive_one(car_n, key, handle, now) for car_n, (key, handle) in enumerate(chargers[:car_count])]
+        assignments = self.charger_control_assignments()
+        steps = [lambda key=key, handle=handle: self.charger_control_car_gone(key, handle) for car_n, key, handle in assignments if car_n is None]
+        steps += [lambda car_n=car_n, key=key, handle=handle: self.charger_control_drive_one(car_n, key, handle, now) for car_n, key, handle in assignments if car_n is not None]
         await self.charger_control_each(steps)
 
     async def charger_control_car_gone(self, key, handle):
@@ -1005,8 +1035,8 @@ class CarChargerControl:
         if not self.charger_control_force_hold_wanted():
             return False
         soon = timedelta(minutes=FORCE_HOLD_LEAD_MINUTES + 5)
-        for car_n, (key, handle) in enumerate(self.charger_control_chargers()[: self.charger_control_car_count()]):
-            if not self.charger_control_can_force_hold(handle):
+        for car_n, _, handle in self.charger_control_assignments():
+            if car_n is None or not self.charger_control_can_force_hold(handle):
                 continue
             for start, end in self.charger_control_cancelled_windows(car_n, now):
                 if start - soon <= now < end:
@@ -1029,7 +1059,7 @@ class CarChargerControl:
                 hold_until[car_n] = end.astimezone(timezone.utc)
             self.base.car_force_hold_until = hold_until
 
-    def charger_control_publish_guest_cars(self, chargers, car_count):
+    def charger_control_publish_guest_cars(self, assignments):
         """Tell the planner which cars are on a charger of this component's with guest charging on, whose slots are never cancelled.
 
         Unlike car_force_hold_until a base without the dict is tolerated, as every charger component publishes this
@@ -1041,7 +1071,9 @@ class CarChargerControl:
             guest = dict(current)
             name = self.charger_control_log_name
             served = set()
-            for car_n, (_key, _handle) in enumerate(chargers[:car_count]):
+            for car_n, _, _ in assignments:
+                if car_n is None:
+                    continue
                 served.add(car_n)
                 if self.charger_control_guest:
                     guest[car_n] = name
@@ -1055,9 +1087,9 @@ class CarChargerControl:
 
     def charger_control_stopped(self):
         """The component is stopping: tell the planner none of its cars is a guest's any more, as only its tick would otherwise."""
-        self.charger_control_publish_guest_cars([], 0)
+        self.charger_control_publish_guest_cars([])
 
-    async def charger_control_force_hold_tick(self, now):
+    async def charger_control_force_hold_tick(self, now, *, release_only=False):
         """Start, keep and hand back the force holds for slots the plan has cancelled for an export.
 
         A hold starts FORCE_HOLD_LEAD_MINUTES before a cancelled slot, or at once for one already under
@@ -1066,19 +1098,19 @@ class CarChargerControl:
         or as soon as the switch goes off, Predbat goes read only or guest charging goes on, the charger is handed back, and the
         hand-back is repeated until the charger confirms it. A hold beyond the cars - num_cars dropped - is
         handed back too, and one on a charger no longer listed is handed back if it is listed again.
+        With release_only, use the hardware list to hand back existing holds without consulting any car's plan.
         """
-        wanted = self.charger_control_force_hold_wanted()
-        chargers = self.charger_control_chargers()
-        car_count = self.charger_control_car_count()
-        self.charger_control_publish_guest_cars(chargers, car_count)
+        wanted = not release_only and self.charger_control_force_hold_wanted()
+        assignments = [(None, key, handle) for key, handle in self.charger_control_chargers()] if release_only else self.charger_control_assignments()
+        self.charger_control_publish_guest_cars(assignments)
         if not wanted and not self.charger_control_force_holds:
             return
         # Before the steps, so a listed charger's hold on the same car sets the planner's hold back up this tick
-        listed = {key for key, _handle in chargers}
+        listed = {key for _, key, _ in assignments}
         for key in [key for key in self.charger_control_force_holds if key not in listed]:
             await self.charger_control_force_hold_unlisted(key, listed, now)
-        steps = [lambda car_n=car_n, key=key, handle=handle: self.charger_control_force_hold_one(car_n, key, handle, now, wanted) for car_n, (key, handle) in enumerate(chargers[:car_count])]
-        steps += [lambda key=key, handle=handle: self.charger_control_force_hand_back(key, handle, now) for key, handle in chargers[car_count:] if key in self.charger_control_force_holds]
+        steps = [lambda car_n=car_n, key=key, handle=handle: self.charger_control_force_hold_one(car_n, key, handle, now, wanted) for car_n, key, handle in assignments if car_n is not None]
+        steps += [lambda key=key, handle=handle: self.charger_control_force_hand_back(key, handle, now) for car_n, key, handle in assignments if car_n is None and key in self.charger_control_force_holds]
         await self.charger_control_each(steps)
 
     async def charger_control_force_hold_unlisted(self, key, listed, now):
@@ -1125,7 +1157,7 @@ class CarChargerControl:
             await self.charger_control_save()
         end = self.charger_control_force_hold_end(hold)
         # A charger that can no longer be held - a hold restored after the component's car mapping changed - is handed back
-        if wanted and now < end and self.charger_control_can_force_hold(handle):
+        if wanted and hold["car"] == car_n and now < end and self.charger_control_can_force_hold(handle):
             await self.charger_control_force_hold_keep(car_n, key, handle, hold, end, now)
         else:
             await self.charger_control_force_hand_back(key, handle, now)

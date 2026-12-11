@@ -1515,7 +1515,7 @@ Hypervolt 2.0 chargers on older firmware cannot report a car that is plugged in 
 
 #### Automatic configuration (hypervolt)
 
-With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept.
+With `hypervolt_automatic` on (the default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged**, **car_charging_power** and **car_charging_now** to the Hypervolt entities, and raises **num_cars** to the number of chargers. Chargers are taken in numeric order of their id, so the charger with the lowest id is car 0. A charger added to the account while Predbat is running becomes the next car. A **car_charging_now** you have set yourself is kept. For a single charger, set `hypervolt_car_index` to assign it to a different car for automatic setup, control and export cancellation. See the [Hypervolt car assignment example](car-charging.md#assigning-one-hypervolt-to-a-different-car).
 
 Predbat does not set **car_charging_soc**. If you want Predbat to plan to a target charge level, set it from your car's own integration.
 
@@ -1548,6 +1548,7 @@ With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a 
 | `password` | String | Yes | - | `hypervolt_password` | Your Hypervolt account password |
 | `automatic` | Boolean | No | `True` | `hypervolt_automatic` | Register the chargers with Predbat as cars |
 | `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic`; released by read only mode |
+| `hypervolt_car_index` | Integer | No | Omitted (charger order from Car 0) | `hypervolt_car_index` | Assign a single Hypervolt to a zero-based car index. Requires `hypervolt_automatic`. For example, `hypervolt_car_index: 1` uses Car 1 |
 
 ---
 

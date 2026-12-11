@@ -698,6 +698,23 @@ See [Hypervolt Charger](components.md#hypervolt-charger-hypervolt) for the entit
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
 
+### Assigning one Hypervolt to a different car
+
+For a single Hypervolt Home 3 Pro on Car 1 and a separate EDF SmartFlex car on Car 0, add this to the Predbat section of `apps.yaml`, alongside your existing Hypervolt credentials:
+
+```yaml
+  num_cars: 2
+  hypervolt_automatic: true
+  hypervolt_control: true
+  hypervolt_car_index: 1
+```
+
+The index is zero-based and must be within Predbat's supported car range. Omit it to keep the default charger order. With an explicit index, Predbat wires the Hypervolt sensors at that index, preserves other cars' entries, and uses the same index for starts, stops and holds for slots cancelled for export. Leave the assigned car's charger sensor entries empty for automatic setup. A `car_charging_now` sensor you provide for that car is kept.
+
+An explicit assignment requires one Hypervolt on the account and an unclaimed car index. Predbat logs a warning and suspends automatic Hypervolt commands if the index is invalid, another charger or supplier schedule already uses it, or more than one Hypervolt is found. While the assignment is invalid, Predbat hands back any charger it was holding and issues no commands from the plan. If a held charger no longer appears on the account, Predbat retries the hand-back when it returns. After wiring the sensors, it waits for a fresh plan before following it.
+
+Keep the EDF dispatch sensor assigned to Car 0. Enable smart charging for Car 1 and set its maximum price, target and ready time as usual. Predbat can then plan Car 1 into eligible discounted windows, including EDF dispatch windows where the tariff applies to the household. Check with EDF that charging the second car during a dispatch receives that price.
+
 ## myenergi Zappi direct integration
 
 Predbat can talk directly to your Zappi through your myenergi account. For the hub serial and API key connection, add to `apps.yaml`:
@@ -789,7 +806,7 @@ Because Predbat works from what the charger reports rather than from what it las
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. By default, the first charger follows Car 0 and subsequent chargers follow in order. A [single Hypervolt](#assigning-one-hypervolt-to-a-different-car) can use an explicit car index.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
