@@ -849,7 +849,8 @@ cd coverage
 It lists every config item that differs from its default, recalculates the plan, and writes `plan_orig.html` and
 `plan_final.json` into `coverage/`. Add `--redo` to recompute the rates, load model and Octopus slots instead of reusing the ones in the dump.
 
-Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`.
+Example dumps are kept in `coverage/cases/*.yaml`, and they are replayed as regression tests by `./run_all --test debug_cases`, each with `--redo`.
+A dump written since #4853 ships its PV and load step arrays empty, so `--redo` is the only way to replay it; the older cases carry them and give the same plans either way.
 The dumps are recorded data: the saved settings are loaded back in, but not the display attributes of config items (such as their icons).
 There is no need to update them when you change how entities are presented.
 
