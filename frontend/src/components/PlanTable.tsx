@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useRef, type CSSProperties } from 'react'
+import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
 import {
@@ -40,9 +40,42 @@ import NordPoolIcon from './NordPoolIcon'
 import type { Plan, PlanOverrides } from '../types/plan'
 import { formatMajorCurrency, resolveCurrencySymbols } from '../utils/currency'
 import { formatPlanTime, planDateKey, resolvePlanTimeZone } from '../utils/planTime'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import {
+  getEffectivePlanState,
+  hasCarHoldBeforeExport,
+  DEFAULT_SOC_BOUNDARIES,
+  getSocColour,
+  pastSlotClickOpensExplanation,
+  type SocBoundaries
+} from '../utils/plan'
 
 import './PlanTable.css'
+
+/*
+ * Below this width PlanTable.css hides the action tooltip and shows the
+ * action menu as a bottom sheet. Keep the two in step.
+ */
+const ACTION_SHEET_QUERY = '(max-width: 700px)'
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches
+  )
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') {
+      return
+    }
+
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+
+  return matches
+}
 
 type PlanTableProps = {
   plan: Plan
@@ -50,6 +83,8 @@ type PlanTableProps = {
   debugEnabled: boolean
   readOnly?: boolean
   onOverrideSubmitted: () => void
+  /** Battery colour boundaries from UI Settings; the theme defaults when absent. */
+  socBoundaries?: SocBoundaries
 }
 
 type PlanRow = Plan['rows'][number]
@@ -236,6 +271,7 @@ function RateCell({
   const override = getManualRateOverride(row.slot_minute, type, overrides)
 
   const rate = type === 'import' ? row.import_rate : row.export_rate
+  const rateColour = type === 'import' ? row.rate_color_import : row.rate_color_export
 
   const adjustedRate = type === 'import' ? row.import_rate_adjusted : row.export_rate_adjusted
 
@@ -384,8 +420,8 @@ function RateCell({
 
   return (
     <td
-      className={['plan-number', 'plan-rate-cell', type === 'import' && row.rate_color_import ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
-      style={cellColour(type === 'import' ? row.rate_color_import : undefined)}
+      className={['plan-number', 'plan-rate-cell', rateColour ? 'has-plan-cell-colour' : ''].filter(Boolean).join(' ')}
+      style={cellColour(rateColour)}
     >
       <div ref={controlRef} className="plan-rate-control">
         <button
@@ -401,10 +437,10 @@ function RateCell({
         >
           <span className="plan-rate-values">
             <span className="plan-value-with-indicator">
-              {type === 'import' && row.rate_color_import && (
+              {rateColour && (
                 <span
                   className="plan-value-indicator"
-                  style={{ backgroundColor: row.rate_color_import }}
+                  style={{ backgroundColor: rateColour }}
                   aria-hidden="true"
                 />
               )}
@@ -1291,7 +1327,8 @@ export default function PlanTable({
   overrides,
   debugEnabled,
   readOnly = false,
-  onOverrideSubmitted
+  onOverrideSubmitted,
+  socBoundaries = DEFAULT_SOC_BOUNDARIES
 }: PlanTableProps) {
   const rows = plan.rows ?? []
   const dailyCosts = (() => {
@@ -1314,6 +1351,10 @@ export default function PlanTable({
   const columnCount = 10 + (showCar ? 1 : 0) + (showIBoost ? 1 : 0) + (debugEnabled ? 1 : 0) + (showExtraLoad ? 1 : 0) + (showCarbon ? 2 : 0)
 
   const [openOverrideTime, setOpenOverrideTime] = useState<string | null>(null)
+
+  const tooltipIdPrefix = useId()
+  const actionSheetLayout = useMediaQuery(ACTION_SHEET_QUERY)
+  const lastActionPointerType = useRef('')
 
   const [savingOverrideTime, setSavingOverrideTime] = useState<string | null>(null)
 
@@ -1790,15 +1831,23 @@ export default function PlanTable({
                           ]
                             .filter(Boolean)
                             .join(' ')}
-                          aria-expanded={menuOpen}
-                          aria-haspopup={!isPast ? 'menu' : undefined}
-                          aria-disabled={isPast}
-                          onClick={() => {
-                            /*
-                             * Historical slots remain available for their
-                             * explanation tooltip but cannot be modified.
-                             */
-                            if (isPast) {
+                          /*
+                           * A past slot opens its explanation sheet only in the
+                           * sheet layout (or on a touch tap, below), so it
+                           * promises a dialog only there, and reports expanded
+                           * whenever its explanation is open. The explanation
+                           * reaches screen readers as the button's description
+                           * at any width.
+                           */
+                          aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
+                          aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
+                          aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          onPointerDown={(event) => {
+                            lastActionPointerType.current = event.pointerType
+                          }}
+                          onClick={(event) => {
+                            // Historical slots cannot be modified; a tap only shows their explanation.
+                            if (isPast && !pastSlotClickOpensExplanation(actionSheetLayout, lastActionPointerType.current, event.detail)) {
                               return
                             }
 
@@ -1816,7 +1865,7 @@ export default function PlanTable({
                                 >
                                   {getActionIcon(plannedAction)}
 
-                                  <span>{getActionLabel(plannedAction)}</span>
+                                  <span className="plan-action-label">{getActionLabel(plannedAction)}</span>
                                 </span>
                               ))}
                             </span>
@@ -1824,7 +1873,7 @@ export default function PlanTable({
                             <>
                               {getActionIcon(action)}
 
-                              <span>{getActionLabel(action)}</span>
+                              <span className="plan-action-label">{getActionLabel(action)}</span>
                             </>
                           )}
 
@@ -1862,79 +1911,88 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <span ref={constrainActionTooltip} className="plan-action-tooltip" role="tooltip">
+                        <span ref={constrainActionTooltip} id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip" role="tooltip">
                           {actionTooltip}
                         </span>
 
                         {menuOpen && (
-                          <div ref={constrainActionMenu} className="plan-action-menu" role="menu">
+                          <div
+                            ref={constrainActionMenu}
+                            className="plan-action-menu"
+                            role={isPast ? 'dialog' : 'menu'}
+                            aria-label={isPast ? `${formatDateHeading(row.time, plan.timezone)}, ${formatTime(row.time, plan.timezone)} explanation` : undefined}
+                          >
                             <div className="plan-action-menu-reason">{actionTooltip}</div>
 
-                            <div className="plan-action-menu-divider" />
-
-                            <div className="plan-action-menu-title">
-                              {formatTime(row.time, plan.timezone)} override
-                            </div>
-
-                            {OVERRIDE_OPTIONS.map((option) => {
-                              const selected = manualOverride === option.action
-
-                              return (
-                                <button
-                                  key={option.action}
-                                  type="button"
-                                  role="menuitem"
-                                  className={selected ? 'is-selected' : ''}
-                                  disabled={saving}
-                                  onClick={() => {
-                                    void setPlanOverride(row, option.action)
-                                  }}
-                                >
-                                  <FontAwesomeIcon
-                                    icon={option.icon}
-                                    className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
-                                  />
-
-                                  <span>{option.label}</span>
-
-                                  {selected && (
-                                    <FontAwesomeIcon
-                                      icon={faCheck}
-                                      className="plan-action-menu-check"
-                                    />
-                                  )}
-                                </button>
-                              )
-                            })}
-
-                            {manualOverride && (
+                            {!isPast && (
                               <>
                                 <div className="plan-action-menu-divider" />
 
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="plan-action-menu-clear"
-                                  disabled={saving}
-                                  onClick={() => {
-                                    void setPlanOverride(row, 'Clear')
-                                  }}
-                                >
-                                  <FontAwesomeIcon icon={faRotateLeft} />
+                                <div className="plan-action-menu-title">
+                                  {formatTime(row.time, plan.timezone)} override
+                                </div>
 
-                                  <span>Automatic</span>
-                                </button>
+                                {OVERRIDE_OPTIONS.map((option) => {
+                                  const selected = manualOverride === option.action
+
+                                  return (
+                                    <button
+                                      key={option.action}
+                                      type="button"
+                                      role="menuitem"
+                                      className={selected ? 'is-selected' : ''}
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride(row, option.action)
+                                      }}
+                                    >
+                                      <FontAwesomeIcon
+                                        icon={option.icon}
+                                        className={option.tone ? `plan-action-menu-icon is-${option.tone}` : 'plan-action-menu-icon'}
+                                      />
+
+                                      <span>{option.label}</span>
+
+                                      {selected && (
+                                        <FontAwesomeIcon
+                                          icon={faCheck}
+                                          className="plan-action-menu-check"
+                                        />
+                                      )}
+                                    </button>
+                                  )
+                                })}
+
+                                {manualOverride && (
+                                  <>
+                                    <div className="plan-action-menu-divider" />
+
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="plan-action-menu-clear"
+                                      disabled={saving}
+                                      onClick={() => {
+                                        void setPlanOverride(row, 'Clear')
+                                      }}
+                                    >
+                                      <FontAwesomeIcon icon={faRotateLeft} />
+
+                                      <span>Automatic</span>
+                                    </button>
+                                  </>
+                                )}
+
+                                {saving && (
+                                  <div className="plan-action-menu-status">Updating plan…</div>
+                                )}
+
+                                {overrideError && (
+                                  <div className="plan-action-menu-error" role="alert">
+                                    {overrideError}
+                                  </div>
+                                )}
                               </>
-                            )}
-
-                            {saving && (
-                              <div className="plan-action-menu-status">Updating plan…</div>
-                            )}
-
-                            {overrideError && (
-                              <div className="plan-action-menu-error" role="alert">
-                                {overrideError}
-                              </div>
                             )}
                           </div>
                         )}
@@ -2107,9 +2165,19 @@ export default function PlanTable({
                       onOverrideSubmitted={onOverrideSubmitted}
                     />
 
-                    <td className="plan-number plan-soc">
-                      {row.soc_percent}%
-                      {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
+                    <td
+                      className="plan-number plan-soc has-plan-cell-colour"
+                      style={cellColour(getSocColour(row.soc_percent, socBoundaries))}
+                    >
+                      <span className="plan-value-with-indicator">
+                        <span
+                          className="plan-value-indicator"
+                          style={{ backgroundColor: getSocColour(row.soc_percent, socBoundaries) }}
+                          aria-hidden="true"
+                        />
+                        <span>{row.soc_percent}%</span>
+                        {row.alert && <FontAwesomeIcon icon={faCloudBolt} title="Weather alert" aria-label="Weather alert" />}
+                      </span>
                     </td>
 
                     <td
