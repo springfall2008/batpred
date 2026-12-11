@@ -83,6 +83,10 @@ def _is_recorded(entity_id, recorder):
     it is named in include.entities, and any other entity is recorded unless it is named in
     exclude.entities. Note that include.entities does *not* rescue an entity that exclude.entities names
     when neither its domain nor a glob excludes it.
+
+    This copies entity_filter_4b() in Home Assistant's homeassistant/helpers/entityfilter.py, which is what
+    the recorder actually runs. The recorder documentation's rule list puts include.entities first for this
+    case, which disagrees with that code, so follow the code rather than the documentation here.
     """
     exclude = recorder.get("exclude", {}) or {}
     include = recorder.get("include", {}) or {}
