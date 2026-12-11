@@ -321,13 +321,17 @@ In `apps.yaml` configure the following lines:
 - **rates_import_octopus_url** to point to the appropriate import tariff URL on the Octopus website
 - **rates_export_octopus_url** to point to the export tariff URL
 
-e.g. (for DNO region A)
+e.g. for Flux (DNO region A):
 
 ```yaml
-  rates_import_octopus_url : "https://api.oegb-kraken.energy/v1/products/FLUX-IMPORT-23-02-14/electricity-tariffs/E-1R-FLUX-IMPORT-23-02-14-A/standard-unit-rates"
-  rates_import_octopus_url : "https://api.oegb-kraken.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-A/standard-unit-rates"
-
+  rates_import_octopus_url: "https://api.oegb-kraken.energy/v1/products/FLUX-IMPORT-23-02-14/electricity-tariffs/E-1R-FLUX-IMPORT-23-02-14-A/standard-unit-rates"
   rates_export_octopus_url: "https://api.oegb-kraken.energy/v1/products/FLUX-EXPORT-23-02-14/electricity-tariffs/E-1R-FLUX-EXPORT-23-02-14-A/standard-unit-rates"
+```
+
+or for Agile (DNO region A):
+
+```yaml
+  rates_import_octopus_url: "https://api.oegb-kraken.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-A/standard-unit-rates"
   rates_export_octopus_url: "https://api.oegb-kraken.energy/v1/products/AGILE-OUTGOING-19-05-13/electricity-tariffs/E-1R-AGILE-OUTGOING-19-05-13-A/standard-unit-rates/"
 ```
 
@@ -797,7 +801,7 @@ The National Grid provides an API to access this; you can have Predbat fetch it 
 
 NB: The postcode must be formatted as just the outward code (e.g. 'SW1') or a full postcode including a single space between the outward and inward codes (e.g. 'SW1 5NA'). The National Grid API that Predbat uses only requires the outward code part, and if it doesn't recognise your postcode, try another nearby postcode.
 
-This direct connection will also set **sensor.predbat_carbon** with the current carbon data.
+This direct connection will also set **sensor.predbat_carbon_intensity** with the current carbon data.
 
 By enabling **switch.predbat_carbon_enable** you can view Carbon Intensity [in the Predbat plan](predbat-plan-card.md).
 

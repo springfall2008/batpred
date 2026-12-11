@@ -16,6 +16,7 @@ export type PlanRow = {
   export_rate_adjust_type?: string
   rate_event_type?: 'octopus_power_down' | 'octopus_power_up' | 'octopus_happy_hour' | 'octopus_free_electricity' | 'axle_import' | 'axle_export' | 'axle_event' | 'energy_event'
   rate_color_import?: string
+  rate_color_export?: string
 
   state: string
   /**
