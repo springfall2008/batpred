@@ -1770,11 +1770,9 @@ class Fetch:
         prev_octopus_free_slots = self.octopus_free_slots.copy()
         prev_axle_sessions = self.axle_sessions.copy()
 
-        import_rates = {}
         self.rate_import_replicated = {}
         self.rate_import_saving_minutes = set()
         self.rate_import_pre_saving = {}
-        export_rates = {}
         self.rate_export_replicated = {}
         self.rate_export_saving_minutes = set()
         self.rate_export_pre_saving = {}
