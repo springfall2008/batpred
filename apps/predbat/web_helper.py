@@ -34,6 +34,8 @@ def get_page_refresh_js(refresh_seconds):
 (function () {
     let due = false;
     let checking = false;
+    let failures = 0;
+    let retryTimer = null;
     function reloadHomeAssistant() {
         // Reloading HA's page makes it open a new ingress session; reloading only this frame would reuse the dead one
         try {
@@ -59,18 +61,34 @@ def get_page_refresh_js(refresh_seconds):
         notice.appendChild(button);
         document.body.appendChild(notice);
     }
+    function scheduleCheck(delay) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(refreshWhenReachable, delay);
+    }
     function refreshWhenReachable() {
         if (!due || checking || document.hidden) {
             return;
         }
+        clearTimeout(retryTimer);
         checking = true;
-        fetch('./api/ping', {cache: 'no-store'})
-            .then(response => response.ok ? response.json() : Promise.reject(new Error('HTTP ' + response.status)))
-            .then(() => window.location.reload())
+        fetch('./api/ping', {cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined})
+            .then(response => response.json())
+            .then(data => {
+                // Predbat answers JSON even when starting or stopping (500); HA's ingress or auth errors are not JSON
+                if (!data || data.result === undefined) {
+                    throw new Error('Not a Predbat reply');
+                }
+                // replace() fetches the page with GET, so a page shown from a form POST (Compare) is not resubmitted
+                window.location.replace(window.location.href.split('#')[0]);
+            })
             .catch(() => {
                 checking = false;
-                showUnreachable();
-                setTimeout(refreshWhenReachable, 15000);
+                failures += 1;
+                // HA renews the session a moment after the tab is shown, so retry once before saying anything
+                if (failures >= 2) {
+                    showUnreachable();
+                }
+                scheduleCheck(failures >= 2 ? 15000 : 3000);
             });
     }
     setTimeout(() => {

@@ -742,7 +742,19 @@ def run_web_page_refresh_tests(my_predbat):
     if "http-equiv" in header.lower():
         print("  ERROR: a meta refresh navigates even when the HA ingress session has lapsed")
         failed += 1
-    for expected in ["}, 60000);", "fetch('./api/ping'", "document.hidden", "visibilitychange", "window.top.location.reload()"]:
+    expected_parts = [
+        "}, 60000);",
+        "fetch('./api/ping'",
+        "document.hidden",
+        "visibilitychange",
+        "window.top.location.reload()",
+        "AbortSignal.timeout(10000)",
+        "clearTimeout(retryTimer)",
+        "data.result === undefined",
+        "failures >= 2",
+        "window.location.replace(",
+    ]
+    for expected in expected_parts:
         if expected not in header:
             print(f"  ERROR: expected {expected!r} in the page refresh script")
             failed += 1
