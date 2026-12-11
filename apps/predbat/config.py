@@ -3176,7 +3176,7 @@ APPS_SCHEMA = {
     "solcast_host": {"type": "string", "empty": False, "description": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint."},
     "solcast_poll_hours": {"type": "float", "zero": False, "description": "Minimum hours between direct Solcast forecast downloads, used to stay within API request limits."},
     "solcast_sites": {"type": "string_list", "description": "Solcast rooftop site resource IDs to download and combine into the PV forecast."},
-    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant energy entity containing today's total forecast solar generation in kWh, used by Overview and forecast comparison views."},
+    "pv_forecast_today": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant sensor for today's solar forecast in kWh. Forecast comparisons use this sensor. Overview uses it only when Predbat's own forecast is unavailable."},
     # DC array size in kWp, capping how far the p90 cloud model may extrapolate above the forecast.
     # Auto-detected from the forecast_solar / open_meteo_forecast arrays; set here only for sources
     # that declare no array size, such as Solcast and the HA integrations.

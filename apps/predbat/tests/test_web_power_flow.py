@@ -409,8 +409,19 @@ def run_overview_api_tests(my_predbat, web_interface):
         if data.get("weather") != {"state": "sunny", "temperature": 17.5, "temperature_unit": "C"}:
             print("  ERROR: weather data was not returned from the standalone Overview weather setting: " f"{data.get('weather')!r}, configured={web_interface.get_arg('weather', default=None, indirect=False)!r}")
             failed += 1
-        if data.get("pv_forecast_today") != 7.95:
-            print("  ERROR: today's configured PV forecast was not returned")
+        if data.get("pv_forecast_today") != 12.12:
+            print("  ERROR: today's published PV forecast did not take precedence")
+            failed += 1
+        my_predbat.args.pop("pv_forecast_today")
+        sensor_only_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
+        if sensor_only_data.get("pv_forecast_today") != 12.12:
+            print("  ERROR: today's published PV forecast was not returned without a configured sensor")
+            failed += 1
+        my_predbat.args["pv_forecast_today"] = "sensor.configured_pv_forecast_today"
+        my_predbat.ha_interface.dummy_items["sensor.predbat_pv_today"]["state"] = "unavailable"
+        fallback_data = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)
+        if fallback_data.get("pv_forecast_today") != 7.95:
+            print("  ERROR: today's configured PV forecast was not used when the published value was unavailable")
             failed += 1
         if data.get("car", {}).get("status") != "EV Connected" or data.get("car", {}).get("soc") != 68 or data.get("car", {}).get("energy_today") != 4.2:
             print("  ERROR: EV status, state of charge or today's energy was not returned")
