@@ -79,6 +79,12 @@ repos:
     entry: python tools/test_issue_attachment_nudge.py
     files: ^(\.github/workflows/issue-attachment-nudge\.yml|\.github/ISSUE_TEMPLATE/.*|tools/(test_)?issue_attachment_nudge\.py)$
     pass_filenames: false
+  - id: shuffle-fuzz-tests
+    name: shuffle fuzz output parser tests
+    language: python
+    entry: python tools/test_shuffle_fuzz.py
+    files: ^tools/(shuffle_fuzz\.py|test_shuffle_fuzz\.py)$
+    pass_filenames: false
   - id: coverage-floor-check-tests
     name: coverage floor checker tests
     language: python
@@ -119,5 +125,6 @@ repos:
     - "@cspell/dict-en-gb"
     exclude: ^docs/superpowers/ # internal planning artifacts, not published docs
 exclude: |
+  ^apps/predbat/predbat_ui[^/]*$|
   ^\.venv/|
   \.backup$

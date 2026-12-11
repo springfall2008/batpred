@@ -26,7 +26,7 @@ import pytz
 
 from dummy_inverter import DummyInverter
 from predbat import PredBat
-from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats
+from tests.replay_forward import capture_log, plan_trace, replay_forward, trace_differences, rescan_rate_stats, outcome_summary
 from tests.test_single_debug import rescan_rate_windows, rebuild_load_pv_models
 from tests.test_infra import FIXTURE_MINUTES_NOW, TestHAInterface
 
@@ -154,6 +154,29 @@ def roundtrip(start, cycles, load_profile, pv_profile, battery, folder):
     load_profile and pv_profile are kW spread evenly across the day; with no pv_profile there is no PV forecast and the
     dummy generates no PV. battery is the dummy inverter's settings over a 50% starting SoC.
     """
+    my_predbat, yaml_path, log_path, live_lines = record_live(start, cycles, load_profile, pv_profile, battery, folder)
+    dump_at = os.environ.get("REPLAY_ROUNDTRIP_DUMP_AT")
+    replay_lines = []
+    capture_log(my_predbat, replay_lines)
+    if dump_at:
+        replay_forward(my_predbat, yaml_path, log_path, until=dump_at, quiet=True)
+        # The replay's derived state is rebuilt as a live run's is before its yaml is written
+        rescan_rate_stats(my_predbat)
+        rescan_rate_windows(my_predbat)
+        rebuild_load_pv_models(my_predbat)
+        dump_yaml(my_predbat, folder, "dump_replay")
+        replay_lines.clear()
+    replay_forward(my_predbat, yaml_path, log_path, quiet=True)
+    with open(os.path.join(folder, "replay.log"), "w") as handle:
+        handle.write("\n".join(replay_lines) + "\n")
+    return plan_trace(live_lines), plan_trace(replay_lines, replay=True)
+
+
+def record_live(start, cycles, load_profile, pv_profile, battery, folder):
+    """Run cycles of update_pred() from start against the dummy inverter, writing a debug yaml and the log into folder.
+
+    Returns (the instance, the yaml's path, the log's path, the log's lines). The arguments are roundtrip()'s.
+    """
     my_predbat = new_predbat(folder)
     config = {"soc_initial": 50, "load": load_profile, "pv_peak": 0.0}
     config.update(battery)
@@ -193,21 +216,7 @@ def roundtrip(start, cycles, load_profile, pv_profile, battery, folder):
     log_path = os.path.join(folder, "predbat.log")
     with open(log_path, "w") as handle:
         handle.write("\n".join(live_lines) + "\n")
-
-    replay_lines = []
-    capture_log(my_predbat, replay_lines)
-    if dump_at:
-        replay_forward(my_predbat, yaml_path, log_path, until=dump_at, quiet=True)
-        # The replay's derived state is rebuilt as a live run's is before its yaml is written
-        rescan_rate_stats(my_predbat)
-        rescan_rate_windows(my_predbat)
-        rebuild_load_pv_models(my_predbat)
-        dump_yaml(my_predbat, folder, "dump_replay")
-        replay_lines.clear()
-    replay_forward(my_predbat, yaml_path, log_path, quiet=True)
-    with open(os.path.join(folder, "replay.log"), "w") as handle:
-        handle.write("\n".join(replay_lines) + "\n")
-    return plan_trace(live_lines), plan_trace(replay_lines, replay=True)
+    return my_predbat, yaml_path, log_path, live_lines
 
 
 def dump_yaml(my_predbat, folder, prefix):
@@ -272,3 +281,104 @@ def run_replay_roundtrip_day_tests(my_predbat):
     start = datetime(2026, 10, 4) + timedelta(minutes=start_minute)
     cycles = int(os.environ.get("REPLAY_ROUNDTRIP_CYCLES", 24 * 12 + 1))
     return check_roundtrip("Round trip, 24 hours", start, cycles, load_profile, pv_profile, {"battery_size": 18.08, "battery_rate_max": 5500, "inverter_limit": 6000, "export_limit": 6000})
+
+
+def test_replay_pv_outcome_all_wiring():
+    """--replay_pv_outcome all replays every outcome in order, each after the first on a fresh instance, with its suffix.
+
+    The replay itself is stubbed, so this pins run_log_replays' wiring only; run_replay_pv_outcome_tests covers the
+    replays. Also checks the flag is refused without both --debug_file and --replay_log.
+    """
+    # Imported here: unit_test imports this module, so a top level import would be circular
+    from types import SimpleNamespace
+
+    from unit_test import run_log_replays
+
+    failed = 0
+    first = object()
+    made = []
+    calls = []
+
+    def new_instance():
+        """A distinct stand-in instance per outcome."""
+        made.append(object())
+        return made[-1]
+
+    def replay(instance, args, overrides, outcome, suffix):
+        """Record the call and return a summary naming the outcome."""
+        calls.append((instance, outcome, suffix))
+        return {"outcome": outcome}
+
+    args = SimpleNamespace(replay_pv_outcome="all", debug_file="d.yaml", replay_log="p.log")
+    results = run_log_replays(first, args, {}, new_instance=new_instance, replay=replay)
+    if [call[1] for call in calls] != ["actual", "pv10", "pv50", "pv90"] or [call[2] for call in calls] != ["actual", "pv10", "pv50", "pv90"]:
+        print("ERROR: all should replay actual, pv10, pv50, pv90 in order, each with its own suffix, got {}".format([(call[1], call[2]) for call in calls]))
+        failed += 1
+    if calls[0][0] is not first or [call[0] for call in calls[1:]] != made or len(made) != 3:
+        print("ERROR: the first outcome should use the instance given and each later one a fresh instance")
+        failed += 1
+    if [name for name, _ in results] != ["actual", "pv10", "pv50", "pv90"]:
+        print("ERROR: all should return a summary per outcome, got {}".format(results))
+        failed += 1
+    calls.clear()
+    run_log_replays(first, SimpleNamespace(replay_pv_outcome="pv50", debug_file="d.yaml", replay_log="p.log"), {}, new_instance=new_instance, replay=replay)
+    if calls != [(first, "pv50", None)]:
+        print("ERROR: a single outcome should replay once on the instance given, with no suffix, got {}".format(calls))
+        failed += 1
+    for missing in ({"debug_file": None, "replay_log": "p.log"}, {"debug_file": "d.yaml", "replay_log": None}):
+        try:
+            run_log_replays(first, SimpleNamespace(replay_pv_outcome="all", **missing), {}, new_instance=new_instance, replay=replay)
+            print("ERROR: --replay_pv_outcome without {} should be refused".format(" and ".join(name for name, value in missing.items() if not value)))
+            failed += 1
+        except ValueError:
+            pass
+    return failed
+
+
+def run_replay_pv_outcome_tests(my_predbat):
+    """A closed-loop replay of an hour of midday PV, once per forecast case: the PV fed in follows the yaml's forecast.
+
+    The harness forecast's p50 is exactly what the dummy generated, with p10 at 0.6 and p90 at 1.2 times it. PV steps
+    from 2 kW to 4 kW half way through the hour, so each run's PV so far pins the gaps to the right minutes. More PV
+    must leave more in the battery for no more cost. Each case replays on a fresh instance, as --replay_pv_outcome all
+    does.
+    """
+    # Half-hourly kW: 2 kW from 11:00, 4 kW from 11:30 to 16:00, against a flat 0.5 kW load, so the 10 kWh battery
+    # charges but does not fill in the hour
+    pv_profile = [0.0] * 22 + [2.0] + [4.0] * 9 + [0.0] * 16
+    failed = 0
+    with tempfile.TemporaryDirectory() as folder:
+        _, yaml_path, log_path, _ = record_live(datetime(2026, 6, 21, 11, 0), 13, [0.5], pv_profile, {"battery_size": 10}, folder)
+        try:
+            replay_forward(new_predbat(folder), yaml_path, log_path, quiet=True, pv_outcome="pv10")
+            print("ERROR: a PV outcome without simulate should be refused")
+            failed += 1
+        except ValueError:
+            pass
+        results, pv_at = {}, {}
+        for outcome in ("pv10", "pv50", "pv90"):
+            replayer = new_predbat(folder)
+            rows = replay_forward(replayer, yaml_path, log_path, quiet=True, simulate=True, pv_outcome=outcome)
+            results[outcome] = outcome_summary(replayer, rows)
+            pv_at[outcome] = [row["pv_kwh"] for row in rows]
+    failed += test_replay_pv_outcome_all_wiring()
+    pv10, pv50, pv90 = results["pv10"], results["pv50"], results["pv90"]
+    print("PV outcome replay: " + ", ".join("{} PV {} kWh end SoC {} kWh cost {}p after end value {}p".format(name, summary["pv_kwh"], summary["end_soc_kwh"], summary["cost_p"], summary["cost_less_end_value_p"]) for name, summary in results.items()))
+    # The yaml is taken at 11:00 and the runs follow every 5 minutes, so by the 6th run (11:30) PV50 has fed half an
+    # hour at 2 kW, and by the 12th (12:00) another half hour at 4 kW. A gap read a step early or late misses by 0.17 kWh
+    for run, when, expected in ((6, "11:30", 1.0), (12, "12:00", 3.0)):
+        got = pv_at["pv50"][run - 1] if len(pv_at["pv50"]) >= run else None
+        if got is None or abs(got - expected) > 0.02:
+            print("ERROR: by {} the PV50 outcome had fed {} kWh, expected {} kWh".format(when, got, expected))
+            failed += 1
+    for name, summary, ratio in (("PV10", pv10, 0.6), ("PV90", pv90, 1.2)):
+        if not math.isclose(summary["pv_kwh"], pv50["pv_kwh"] * ratio, rel_tol=0.01):
+            print("ERROR: the {} outcome fed {} kWh, expected {} times PV50's {} kWh".format(name, summary["pv_kwh"], ratio, pv50["pv_kwh"]))
+            failed += 1
+    if not pv10["end_soc_kwh"] < pv50["end_soc_kwh"] < pv90["end_soc_kwh"]:
+        print("ERROR: more PV should leave more in the battery, got end SoC {} / {} / {} kWh for PV10 / PV50 / PV90".format(pv10["end_soc_kwh"], pv50["end_soc_kwh"], pv90["end_soc_kwh"]))
+        failed += 1
+    if not pv10["cost_less_end_value_p"] >= pv50["cost_less_end_value_p"] >= pv90["cost_less_end_value_p"]:
+        print("ERROR: more PV should not cost more, got {} / {} / {}p for PV10 / PV50 / PV90".format(pv10["cost_less_end_value_p"], pv50["cost_less_end_value_p"], pv90["cost_less_end_value_p"]))
+        failed += 1
+    return failed

@@ -63,6 +63,13 @@ RUNNING_LINE = re.compile(r"^\*\*\*\* Running: (\S+)")
 RESULT_TIME = re.compile(r"(?:PASSED|FAILED) in ([0-9.]+)s")
 
 
+def progress_line(column, index, count, line):
+    """Return line as the console shows it in a run: column (Progress.column(), the time so far and the time left) and
+    [index/count] in front. --jobs counts its workers there, a serial run its tests.
+    """
+    return "{} [{}/{}] {}".format(column, index, count, line.rstrip())
+
+
 def format_duration(seconds):
     """Return seconds as minutes:seconds, such as 1:05."""
     seconds = max(0, int(round(seconds)))
@@ -316,7 +323,7 @@ def _serve(index, count, process, queue, log_path, lock, out, ran, finished, pro
                     progress.finished(current[0], float(result.group(1)))
                     current[0] = None
                 with lock:
-                    out("{} [{}/{}] {}".format(progress.column(), index, count, line.rstrip()))
+                    out(progress_line(progress.column(), index, count, line))
             match = WORKER_FINISHED.match(line)
             if match:
                 if match.group(2) == "passed":

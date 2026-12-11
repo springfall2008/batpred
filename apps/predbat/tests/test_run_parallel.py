@@ -35,6 +35,7 @@ from tests.run_parallel import (
     make_worker_dir,
     merge_timings,
     repeat_command,
+    progress_line,
     run_workers,
     tracked_entries,
     worker_commands,
@@ -91,6 +92,9 @@ def test_run_parallel(my_predbat):
             worker_timings_paths(worker_commands("unit_test.py", 2, log_dir, ["--plot"])),
             [os.path.join(log_dir, "timings_1.json"), os.path.join(log_dir, "timings_2.json")],
         )
+
+        # Both runners put the progress column and [N/M] in front of a line in the same way
+        check("progress_line puts the time column and [N/M] in front", progress_line(" 0:19 ~3:56 left", 71, 525, "**** str2time: PASSED in 0.00s ****\n"), " 0:19 ~3:56 left [71/525] **** str2time: PASSED in 0.00s ****")
 
         # Every test runs once, between the workers, and only the runner's own lines reach the console
         lines = []

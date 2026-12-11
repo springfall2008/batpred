@@ -22,6 +22,7 @@ allinone
 alphaess
 am2
 anker
+ANMF
 annualform
 Anson
 antiphase
@@ -84,12 +85,14 @@ boostable
 Bottlecap
 brickatius
 britkat1980
+bunx
 bwignore
 byok
 cadata
 calcsize
 calib
 callees
+calvind
 Cantarell
 casefolded
 cbat
@@ -101,6 +104,7 @@ ceyyyy
 CGNAT
 Chae
 Chaf
+charg
 chargedischarge
 chargeenergytotal
 chargefreeze
@@ -108,6 +112,7 @@ chargehold
 chargelater
 chargelimit
 chargepower
+chartjs
 CHECKCODE
 chg
 Chrg
@@ -141,6 +146,7 @@ creds
 crosscharge
 ctrdis
 ctypes
+cubone
 customauthorizer
 customisation
 Customise
@@ -174,6 +180,7 @@ denorm
 derate
 derated
 derating
+describedby
 dess
 desync
 desynced
@@ -239,6 +246,7 @@ enlm
 ENOTFOUND
 enph
 enphase
+enphasecloud
 enphaseenergy
 Enpower
 entityfilter
@@ -258,6 +266,7 @@ euids
 EVAC
 evc
 EVDC
+evenodd
 evergen
 evilspringfall
 evse
@@ -313,7 +322,9 @@ getall
 getattr
 getframe
 getmembers
+getpid
 getrusage
+gettempdir
 Ginlong
 githubusercontent
 gitnexus
@@ -333,6 +344,7 @@ gridconsumptionpower
 gridspec
 Groq
 growatt
+growattcloud
 growattsph
 guoxia
 guoxiatech
@@ -371,11 +383,15 @@ hvac
 hypervolt
 iboost
 idag
+IDAT
 idef
 idetails
 idxs
+IEND
 iess
 iflux
+IHDR
+IIBBBBB
 importlimit
 importtime
 inday
@@ -392,6 +408,7 @@ inva
 invb
 invbatpower
 invname
+invopop
 iot
 IPPROTO
 isinstance
@@ -410,6 +427,7 @@ kaiming
 keepalive
 kellerza
 keydb
+keymap
 khtml
 killall
 Kiritimati
@@ -437,6 +455,8 @@ libfaketime
 libyaml
 LIFEPO
 linebreak
+linecap
+linejoin
 linestyle
 Liskov
 lmt
@@ -470,6 +490,7 @@ mdlrc
 measurand
 measurands
 memray
+metacharacters
 metafail
 Meteo
 Meteoalarm
@@ -551,6 +572,8 @@ notgithub
 notsn
 nrgheat
 numpy
+nums
+Nunito
 OCPP
 octo
 octoplus
@@ -580,10 +603,13 @@ overfitting
 oversizing
 overvoltage
 ownerapi
+oxlint
 pac
 packettypes
 paho
 parseable
+partlycloudy
+pathlib
 pava
 pbat
 pbgw
@@ -599,10 +625,12 @@ peterhaban
 pgrid
 photovoltaics
 pipefail
+PIPESTATUS
 pitem
 pkwh
 plenticore
 pload
+plotly
 plugncharge
 pmeter
 poinv
@@ -663,6 +691,7 @@ rarr
 reactivepower
 readback
 readbacks
+realpath
 reasoncodes
 rebooked
 recp
@@ -715,6 +744,8 @@ setstate
 SFMB
 sg05lp1
 sharex
+shiki
+shikijs
 showlegend
 SIGALRM
 sigcloud
@@ -772,6 +803,7 @@ suback
 subclassing
 submessage
 substep
+subvalue
 sunspec
 sunsynk
 supabase
@@ -818,6 +850,7 @@ tmrw
 tobytes
 tojson
 topbar
+TOTL
 tottime
 tracemalloc
 trapezoidally
@@ -825,6 +858,7 @@ trapz
 Trefor
 treforsiphone
 treforsouthwell
+TRGT
 triggerable
 trydan
 tunables
@@ -880,6 +914,7 @@ varh
 VECLIB
 venv
 Victron
+VIEWBOX
 Viridis
 visibilitychange
 vvwwxxabcdefyyzzuu
@@ -908,6 +943,7 @@ xaxistooltip
 xlabel
 xlim
 xload
+Xmark
 xrtkq
 xtest
 xticks
@@ -929,3 +965,4 @@ zcat
 zeroline
 zigbee
 zoneinfo
+ümlaut

@@ -205,6 +205,87 @@ def test_build_takeover():
     return 0
 
 
+def _account_rec(serial, account_id, entities=None):
+    """A cloud record for serial whose account_ids name account_id (an Enphase site, a SolaX plant), its entities named by the account."""
+    record = _rec(serial, entities or {"charge_rate": _rw("number.predbat_cloud_{}_charge_rate".format(account_id))})
+    record["account_ids"] = {"site_id": account_id}
+    return record
+
+
+def test_build_takeover_by_account_id():
+    """A manual slot naming a record's account id (and no serial) is taken over, warned as an account id, and stays so across passes."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    record = _account_rec("122530006866", "4815162")
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([record])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == ["Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    results, args = _passes(apps, [_src([record])])
+    for again, warnings, _ in results:
+        assert _layout(again) == [("discovered", "gecloud:122530006866", 0)], _layout(again)
+    assert args["num_inverters"] == 1 and args["inverter_type"] == ["GEC"], args
+    print("PASS: takeover by account id")
+    return 0
+
+
+def test_build_account_id_shared_by_two_records_does_not_match():
+    """An account id two records share names neither device, so the manual slot that names it is left alone."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    records = [_account_rec("aa1111aa11", "4815162", {"charge_rate": _rw("number.a_rate")}), _account_rec("bb2222bb22", "4815162", {"charge_rate": _rw("number.b_rate")})]
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src(records)], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:aa1111aa11", 1), ("discovered", "gecloud:bb2222bb22", 2)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: a shared account id does not match")
+    return 0
+
+
+def test_build_short_account_id_does_not_match():
+    """An account id shorter than MIN_SERIAL_LENGTH is too likely to occur by chance and never matches."""
+    apps = _manual_apps("number.predbat_cloud_12345_charge_rate", types=["CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "12345")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    print("PASS: a short account id does not match")
+    return 0
+
+
+def test_build_two_account_id_slots_one_device():
+    """Two manual slots both name the device by its account id (a saved cloud copy twice): slot 0 is taken over, slot 1 cleared, naming the account id."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.predbat_cloud_4815162_charge_rate", types=["CloudType", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names account id 4815162, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: two account id slots are one device")
+    return 0
+
+
+def test_build_account_id_inside_a_longer_number_does_not_match():
+    """An account id must stand alone in an entity id: inside another device's longer number (a 10-digit serial) it names nothing.
+
+    Without that, site 220712 took over a Sunsynk slot whose serial 2207120345 contains it, and then cleared the real slot.
+    """
+    apps = _manual_apps("number.ss_2207120345_charge_limit", "number.predbat_cloud_220712_charge_rate", types=["SunsynkHA", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "220712")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    assert w == ["Inverter slot 1: gecloud account id 220712 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    print("PASS: an account id inside a longer number does not match")
+    return 0
+
+
+def test_build_account_id_and_serial_slots_one_device():
+    """Two manual slots name the device, slot 0 by account id and slot 1 by serial: the lowest is taken over and the other cleared."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.local_122530006866_charge_rate", types=["CloudType", "Local"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names 122530006866, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: account id and serial slots are one device")
+    return 0
+
+
 def test_build_gateway_two_manual_slots():
     """A gateway record claiming the batteries in manual slots 0 and 1 takes slot 0 and clears slot 1, and stays that way once replayed."""
     apps = _manual_apps("number.givtcp_ce1111g111_charge_rate", "number.givtcp_ce2222g222_charge_rate")
@@ -1847,6 +1928,12 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_nothing()
     failures += test_build_manual_plus_discovered()
     failures += test_build_takeover()
+    failures += test_build_takeover_by_account_id()
+    failures += test_build_account_id_shared_by_two_records_does_not_match()
+    failures += test_build_short_account_id_does_not_match()
+    failures += test_build_account_id_and_serial_slots_one_device()
+    failures += test_build_account_id_inside_a_longer_number_does_not_match()
+    failures += test_build_two_account_id_slots_one_device()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()
