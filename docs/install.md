@@ -320,12 +320,12 @@ Predbat needs to know what your electricity import and export rates are to optim
 These rates are configured in Predbat's `apps.yaml` configuration file. Follow the instructions in the [Energy Rates](energy-rates.md) document.
 
 **Note:** that if you are using the Octopus integration the 'sensor.octopus_xxx' and 'event.octopus_xxx' entities must have a similar pattern of
-names for Predbat to work correctly - see the [FAQ's](faq.md#error---metric_octopus_import-not-set-correctly-or-no-energy-rates-can-be-read) if they are not.
+names for Predbat to work correctly - see the [FAQ's](faq.md#error-metric_octopus_import-not-set-correctly-in-appsyaml-or-no-energy-rates-can-be-read) if they are not.
 
 ## Configuring Predbat
 
 You will need to use a file editor (either the File editor or Studio Code Server app) to edit the `apps.yaml` file in Home Assistant
-to configure Predbat - see [Configuring apps.yaml](apps-yaml.md#Basics).
+to configure Predbat - see [Configuring apps.yaml](apps-yaml.md#basics).
 
 When Predbat starts up initially it will perform a sanity check of itself and the configuration and confirm the right files are present.
 You will see this check in the log, should it fail a warning will be issued and **predbat.status** will also reflect the warning.
@@ -365,7 +365,7 @@ By now you should have successfully installed and configured Predbat and the oth
 
 You have checked the [Predbat log file](output-data.md#predbat-logfile) doesn't have any errors (there is a lot of output in the logfile, this is normal).
 
-You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#appsyaml-view),
+You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#apps-view),
 and are ready to start Predbat generating your plan.
 
 You may initially want to set **select.predbat_mode** to *Monitor* to see how Predbat operates, e.g. by studying the [Predbat Plan](predbat-plan-card.md).

@@ -103,7 +103,7 @@ especially if you have a small battery. If you set it to zero then Predbat may n
 - Make sure your inverter max AC rate has been set correctly
 - If you have an EV that you charge then you will want some sort of car charging sensor or use the basic car charging hold feature or your load predictions may be unreliable - see
 [Car charging](car-charging.md)
-- Do you have a solar diverter? If so maybe you want to try using the [iBoost model settings](customisation.md#iboost-model-solar-diverter-options).
+- Do you have a solar diverter? If so maybe you want to try using the [iBoost model settings](customisation.md#iboost).
 - Perhaps set up the calibration chart and let it run for 24 hours to see how things line up
 - If your export slots are too small compared to expected check your inverter_limit is set correctly (see below)
 
@@ -359,12 +359,12 @@ If you are using the Octopus integration to provide your rates to Predbat then t
 
 - Check that the Octopus integration is working and that **event.octopus_energy_electricity_METER_NUMBER_current_day_rates**
 and **sensor.octopus_electricity_energy_METER_NUMBER_current_rate** are both populated by the integration.
-- Ensure that you have followed the [Octopus Integration Installation instructions](install.md#octopus-energy), including enabling the Octopus Integration events.
+- Ensure that you have followed the [Octopus Integration Installation instructions](energy-rates.md#octopus-energy-home-assistant-integration), including enabling the Octopus Integration events.
 - If you have been using an older version of the Octopus integration and have upgraded to version 9 or above, then you may find that your energy sensors are named **sensor.electricity_METER_NUMBER_current_rate**
 (i.e. no 'octopus_energy_' prefix) but the 'event' entities have the 'octopus_energy' prefix.<BR>
 If the 'event' and 'sensor' entities are not consistently named then Predbat will not be able to find the event entities if the sensor names don't match what's expected.<BR>
 To fix this, uninstall the Octopus integration, reboot Home Assistant,
-delete all the old Octopus sensors, and [re-install the Octopus Integration](install.md#octopus-energy).
+delete all the old Octopus sensors, and [re-install the Octopus Integration](energy-rates.md#octopus-energy-home-assistant-integration).
 
 ## Warn: No solar data has been configured
 

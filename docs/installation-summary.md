@@ -12,7 +12,7 @@ see the [video guides](video-guides.md) section for those and other videos
     - [Configure Predbat to call Solcast](install.md#predbat-direct-solcast-method) for the Solar forecast, or
     - [Install and configure the Solcast integration](install.md#solcast-home-assistant-integration-method), and check that you see the Solcast data in Home Assistant
 6. Follow the [Energy Rates](energy-rates.md) instructions to tell Predbat what your import and export energy rates are.
-If you use Octopus Energy then this includes installing the Octopus Energy integration (if you haven't already) - [Octopus Energy](energy-rates.md#octopus-energy-integration)
+If you use Octopus Energy then this includes installing the Octopus Energy integration (if you haven't already) - [Octopus Energy](energy-rates.md#octopus-energy-home-assistant-integration)
 7. Edit Predbat's `apps.yaml` configuration file to match your system - [apps.yaml settings](apps-yaml.md)<BR>
 The apps.yaml file will be in either the directory `/app_configs/6adb4f0d_predbat` or `/config/appdaemon/apps/batpred/config/` depending on which Predbat install method you used.
     - Inverter settings match the names in GivTCP - should be automatic (but if you have 2 names you will have to edit apps.yaml)
@@ -22,7 +22,7 @@ The apps.yaml file will be in either the directory `/app_configs/6adb4f0d_predba
     - That the Solcast integration (if being used) is matching the configuration correctly - should be automatic
     - If you have an electric car you have set up the [Car Charging](car-charging.md) configuration
 8. Start Predbat planning:
-    - Check that there are no [errors in apps.yaml](web-interface.md#appsyaml-view)
+    - Check that there are no [errors in apps.yaml](web-interface.md#apps-view)
     - Comment out or delete the ['template: True' line in apps.yaml](apps-yaml.md#basics). Until you do, Predbat does not produce a plan and **predbat.status** shows 'Error: Template Configuration'
     - Start with **select.predbat_mode** set to 'Monitor' but remember to change it later to enable Predbat to control your inverter
 9. Add the Predbat entities to your dashboard - [Output data](output-data.md)
