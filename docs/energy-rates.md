@@ -353,6 +353,16 @@ Look through that page to find the right URL for usage charges in your DNO area
 
 (For area A)
 
+Some tariffs have a day rate and a night rate rather than standard unit rates. These include current Intelligent Octopus Go products (`IOG-SMB-...`) and Economy 7 (`E-2R-...` tariff codes). Their `standard-unit-rates` URL returns no results.
+You should still configure the `standard-unit-rates` URL. When it returns no results, Predbat reads the `day-unit-rates` and `night-unit-rates` beside it and applies the night rate in a fixed off-peak window, which it picks from the tariff code:
+
+- Intelligent Octopus Go: 23:30-05:30 local time.
+- GO: 00:30-05:30 local time.
+- Economy 7: 00:30-07:30 UTC.
+
+An unrecognised tariff code gets the GO window, and Predbat logs a warning. `octopus_night_times` does not change this window: it applies only to the Octopus Direct component.
+If your meter's off-peak hours differ from these windows, set your rates with `rates_import` instead (see [Rate Bands to manually configure Energy Rates](#rate-bands-to-manually-configure-energy-rates)).
+
 Configuring the Octopus rates URL is an expert feature as Octopus change the available products from time to time, so for most users, the Octopus Direct or Octopus Energy integration are simpler solutions.
 
 ## Kraken integration for EDF or Eon.Next
