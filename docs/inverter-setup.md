@@ -239,7 +239,7 @@ Notes:
 
 - The EMS balances the inverters itself, so leave Predbat's inverter balancing off: **switch.predbat_balance_inverters_enable** is off by default, don't turn it on
 - GE Local's house load (**load_today** / **load_power**) is worked out from the EMS power readings, so it only has data from the day you installed the integration. Wait a day or two before relying on Predbat's plan
-- The `GEE` inverter type also sets an EMS discharge slot for Eco mode. If Predbat's log warns that it is unable to read the idle start/end time, uncomment **idle_start_time** and **idle_end_time** in the template and point them at the EMS discharge slot 1 start and end entities
+- Predbat does not use the EMS discharge slots with the `GEE` inverter type: it has no idle window, so Predbat neither reads nor writes them. Don't add **idle_start_time** or **idle_end_time** to the template, as Predbat replaces them with its own internal entities
 - If a battery reports more capacity than it can use (e.g. an older battery with 80% depth of discharge), set its **battery_scaling** entry to 0.8
 - GE Local's generated config leaves **reserve** and the charge and discharge rates out, as the EMS controller itself has no register for them. The template sets them on each inverter instead, which is how they have been tested
 - If you are moving from GivTCP, GE Local's documentation describes a script to migrate your long-term statistics
@@ -3115,7 +3115,7 @@ sequence:
     data:
       option: VPP Off
     target:
-      entity_id: select.solax_inverter_remotecontrol_timeout_next_motion_mode_1_9
+      entity_id: select.solax_remotecontrol_timeout_next_motion_mode_1_9
   - action: select.select_option
     data:
       option: "{{ mode if mode is defined else Disabled }}"

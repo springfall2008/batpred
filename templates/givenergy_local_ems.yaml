@@ -113,15 +113,6 @@ pred_bat:
   discharge_end_time:
     - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
     - time.{area}_givenergy_{ems_serial}_ems_export_slot_1_end
-  # The GEE type also sets an EMS discharge (idle) slot for Eco mode. If the
-  # log warns "unable to read idle start/end time", point these at the EMS
-  # discharge slot 1 start and end entities
-  #idle_start_time:
-  #  - time.{area}_givenergy_{ems_serial}_ems_discharge_slot_1_start
-  #  - time.{area}_givenergy_{ems_serial}_ems_discharge_slot_1_start
-  #idle_end_time:
-  #  - time.{area}_givenergy_{ems_serial}_ems_discharge_slot_1_end
-  #  - time.{area}_givenergy_{ems_serial}_ems_discharge_slot_1_end
 
   # ─── Per-inverter controls (write) ────────────────────────────────────────
   # Set each inverter's own charge and discharge rates to their maximum in the

@@ -19,6 +19,7 @@ needed with a second meter, so it is listed separately.
 """
 
 import os
+import re
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 INVERTER_SETUP = os.path.join(REPO_ROOT, "docs", "inverter-setup.md")
@@ -56,6 +57,18 @@ def _mode8_entity_list(text):
     return None
 
 
+def _mode8_automation_entities(text):
+    """Return the entity_id targets of the Mode 8 automation, the last code block before the Mode 8 entity list."""
+    end = text.find(MODE8_LIST_HEADER)
+    if end < 0:
+        return None
+    fences = [match.start() for match in re.finditer(r"^```", text[:end], re.MULTILINE)]
+    if len(fences) < 2:
+        return None
+    block = text[fences[-2] : fences[-1]]
+    return re.findall(r"entity_id:\s*([a-z_]+\.[a-z0-9_]+)", block)
+
+
 def test_docs_solax_mode8(my_predbat):
     """Check the Solax Mode 8 docs and template tell users to keep the Mode 8 trigger's sensors enabled."""
     failed = False
@@ -78,6 +91,16 @@ def test_docs_solax_mode8(my_predbat):
         for sensor in MODE8_SENSORS:
             if sensor not in entities:
                 print("ERROR: docs/inverter-setup.md Mode 8 entity list is missing {}".format(sensor))
+                failed = True
+    # The automation must target the entities the list tells users to enable, so the two can't drift apart
+    automation_entities = _mode8_automation_entities(docs_text)
+    if not automation_entities:
+        print("ERROR: docs/inverter-setup.md has no Mode 8 automation before the entity list")
+        failed = True
+    elif entities:
+        for entity in automation_entities:
+            if entity not in entities:
+                print("ERROR: docs/inverter-setup.md Mode 8 automation targets {}, which the Mode 8 entity list does not name".format(entity))
                 failed = True
     if "is a required input to the Mode 8 trigger" not in docs_text:
         print("ERROR: docs/inverter-setup.md does not explain the House Load Alt Mode 8 dependency")
