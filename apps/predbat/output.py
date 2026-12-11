@@ -1503,7 +1503,9 @@ class Output:
         # One scenario per line - &#10; is a line break inside a title attribute
         return ' title="' + "&#10;".join("{} {}%".format(label, value) for label, value in socs) + '"'
 
-    def publish_html_plan(self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False, curtail_control=False):
+    def publish_html_plan(
+        self, pv_forecast_minute_step, pv_forecast_minute_step10, load_minutes_step, load_minutes_step10, end_record, publish=True, prediction=None, car_hold_minutes=None, status_warnings=None, show_scenarios=False, curtail_control=False
+    ):
         """
         Publish the current plan in HTML format
 
