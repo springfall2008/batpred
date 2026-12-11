@@ -475,7 +475,7 @@ There is a single login with no different levels of access.
 - If only one of the two is set then every protected page is refused until you set the other.
 - Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.
 - The `/api/ping`, `/api/status`, `/api/state` (read), `/api/log`, `/api/entities` and `/metrics` data endpoints are not protected, nor is the `/images` route.
-- Without a login (or Home Assistant ingress) those data endpoints, the Entities page and entity charts only show the entities Predbat publishes or reads, never the rest of Home Assistant, and `/api/service` can only change those entities.
+- Without a login (or Home Assistant ingress) those data endpoints, the Entities page and entity charts only show the entities Predbat publishes or that `apps.yaml` points it at, never the rest of Home Assistant, and `/api/service` and the entity page can only change those entities.
 - With or without a login, a change a browser sends on behalf of another site is refused.
 - The `/api/login` request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.
 - Pages added by plugins are only protected for changes (POST), not for viewing.

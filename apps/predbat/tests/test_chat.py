@@ -1849,8 +1849,10 @@ def test_busy_rejects_a_second_turn(my_predbat):
 def test_search_source_runs_off_the_loop(my_predbat):
     """search_source is dispatched to a worker thread, so a slow scan cannot stall the loop.
 
-    read_source stays inline because it is bounded work, but search_source scans several files.
-    A fast heartbeat coroutine races a slow synchronous replacement for
+    read_source stays inline because it is bounded work, but search_source compiles and runs a
+    model-supplied regular expression, and Python's re engine backtracks with no timeout - a
+    pathological pattern must not be able to freeze the component's only event loop. This is
+    proved, not assumed: a fast heartbeat coroutine races a slow synchronous replacement for
     search_source on the same loop. If the dispatch ever ran the search inline instead of via
     run_in_executor, the heartbeat would stall for the whole 0.3s the search takes.
     """

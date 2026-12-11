@@ -1195,7 +1195,9 @@ def test_web_entity_control_handlers(my_predbat):
                 print(f"  ERROR: html_entity({query}) returned no HTML")
                 failed = True
 
-        # html_entity_post always redirects back to the entity page, whatever the domain
+        # html_entity_post always redirects back to the entity page, whatever the domain. These entities are not
+        # Predbat's, so the request is logged in here; test_web_security covers the refusal without a login
+        web_iface.web_request_trusted = lambda request: True
         for form in (
             {"entity_id": "switch.task6_sw", "value": "on", "days": "7"},
             {"entity_id": "input_number.task6_n", "value": "abc", "days": "7"},

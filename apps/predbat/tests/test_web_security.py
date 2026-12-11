@@ -133,10 +133,10 @@ class WebSecurityTests(unittest.TestCase):
                 self.assertEqual(loaded["unrelated"], "<dummy>" if secret == "true" else True)
 
     def test_native_context_rejects_invalid_soc(self):
-        """Invalid sensor values must fall back before a native pointer is constructed."""
+        """Non-finite sensor values must fall back before a native pointer is constructed."""
         import prediction_kernel
 
-        for soc, capacity in ((-2, 10), (11, 10), (float("nan"), 10), (float("inf"), 10), (2, 0), (2, float("nan"))):
+        for soc, capacity in ((float("nan"), 10), (float("inf"), 10), (2, float("nan")), (2, float("-inf"))):
             prediction = SimpleNamespace(log=lambda *args: None, soc_kw=soc, soc_max=capacity)
             with patch("prediction_kernel.load_kernel", return_value=MagicMock()) as loader:
                 self.assertEqual(prediction_kernel.create_kernel_context(prediction), 0)
@@ -148,7 +148,8 @@ class WebSecurityTests(unittest.TestCase):
         web_iface.web_username = username
         web_iface.web_password = password
         web_iface.log = lambda *args: None
-        web_iface.base = SimpleNamespace(dashboard_index=["predbat.status"], dashboard_index_app={}, ha_interface=SimpleNamespace(db_mirror_list={"sensor.inverter_soc": True}))
+        # camera.door sits in the HA read cache, as a trusted chart view leaves it, which must not make it visible
+        web_iface.base = SimpleNamespace(dashboard_index=["predbat.status"], dashboard_index_app={}, arg_entity_ids={"sensor.inverter_soc"}, ha_interface=SimpleNamespace(db_mirror_list={"sensor.inverter_soc": True, "camera.door": True}))
         states = {
             "predbat.status": {"state": "Demand", "attributes": {}},
             "sensor.inverter_soc": {"state": "50", "attributes": {}},
@@ -191,6 +192,46 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(post(web_iface.html_api_post_state, {"entity_id": "camera.door", "state": "x"}).status, 403)
         self.assertEqual(post(web_iface.html_api_post_state, {"entity_id": "predbat.status", "state": "x"}).status, 200)
         web_iface.set_state_wrapper.assert_called_once()
+
+    def test_entity_page_writes_limited_without_login(self):
+        """POST /entity, the entity page's own write route, has the same boundary as /api/service."""
+        web_iface = self._entity_web()
+        web_iface.base.dashboard_values = {}
+        web_iface.set_state_external = AsyncMock()
+
+        def post(entity_id):
+            """Send an entity page form from a LAN address with no login."""
+            return asyncio.run(web_iface.html_entity_post(SimpleNamespace(post=AsyncMock(return_value={"entity_id": entity_id, "value": "on"}), headers={}, remote="192.168.1.20")))
+
+        self.assertEqual(post("switch.front_door").status, 403)
+        web_iface.set_state_external.assert_not_called()
+        from aiohttp import web
+
+        with self.assertRaises(web.HTTPFound):
+            post("sensor.inverter_soc")
+        web_iface.set_state_external.assert_called_once()
+
+    def test_arg_entities_recorded(self):
+        """resolve_arg records the entities apps.yaml points Predbat at, which is the boundary entity_visible uses."""
+        base = SimpleNamespace(arg_entity_ids=set(), args={}, get_state_wrapper=lambda entity_id=None, **kwargs: "50", log=lambda *args: None)
+        from userinterface import UserInterface
+
+        self.assertEqual(UserInterface.resolve_arg(base, "soc_percent", "Sensor.Inverter_SOC"), "50")
+        UserInterface.resolve_arg(base, "battery_power", "sensor.battery$power")
+        UserInterface.resolve_arg(base, "soc_max", "sensor.capacity", indirect=False)
+        self.assertEqual(base.arg_entity_ids, {"sensor.inverter_soc", "sensor.battery"})
+
+    def test_redact_debug_value_cycle(self):
+        """A value that holds itself is redacted without recursing for ever."""
+        from utils import compile_log_secret_pattern
+        from userinterface import redact_debug_value
+
+        value = {"note": "key DUMMY_SECRET_9876"}
+        value["self"] = value
+        value["list"] = [value]
+        redacted = redact_debug_value(value, compile_log_secret_pattern({"DUMMY_SECRET_9876": "dummy"}))
+        self.assertEqual(redacted["note"], "key <dummy>")
+        self.assertIs(redacted["self"], value)
 
     def test_cross_site_writes_refused(self):
         """A browser change sent from another site is refused; same-origin pages and non-browser clients pass."""

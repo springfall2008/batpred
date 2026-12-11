@@ -1878,8 +1878,12 @@ class ChatAgent(ComponentBase):
             return await read_docs(self.storage, arguments.get("section"), offset=arguments.get("offset", 0), session_factory=self.http_session)
         # read_source is bounded work on this loop, which is fine: the component loop's only
         # other job is a five-second tick, and the web server is a different loop in a different
-        # thread. A source search scans multiple files, so run its bounded literal matching on a
-        # worker thread to keep file I/O off the component loop.
+        # thread. search_source is different - it runs a MODEL-SUPPLIED regular expression, and
+        # Python's re engine backtracks with no timeout, so a pattern like (.*)*x can hang inside
+        # a single search() call that no elapsed-time check can interrupt. Run it on a worker
+        # thread so a pathological pattern burns that thread rather than killing the component's
+        # only event loop: the component stays alive, other turns still run, and this turn dies on
+        # its own deadline. Containment, not latency.
         #
         # Never pass `root` to either function. It is deliberately absent from both tool schemas -
         # a model that could set it would point the search at /config and walk straight past the

@@ -840,21 +840,26 @@ class WebInterface(ComponentBase):
             return True
         return self.web_auth_enabled() and self.web_auth_valid(request)
 
-    def entity_visible(self, request, entity_id):
+    def visible_entity_ids(self, request):
         """
-        Return True when this request may read or change entity_id.
+        Return None when this request may reach every entity, otherwise the set of entity ids it may read or change.
 
         Predbat mirrors every Home Assistant entity, including people's locations and camera access tokens, so an
-        untrusted request only reaches the entities Predbat publishes itself or reads for its own work.
+        untrusted request only reaches the entities Predbat publishes itself or that apps.yaml tells it to read.
+        HAInterface.db_mirror_list is not used: get_state() adds whatever it is asked for, a trusted web view included.
         """
         if self.web_request_trusted(request):
-            return True
-        entity_id = str(entity_id).lower()
-        if entity_id in (getattr(self.base, "dashboard_index", None) or []) or entity_id in (getattr(self.base, "dashboard_index_app", None) or {}):
-            return True
-        ha_interface = getattr(self.base, "ha_interface", None)
-        # Checked before any get_state() call for the entity, as get_state() itself adds to db_mirror_list
-        return entity_id in (getattr(ha_interface, "db_mirror_list", None) or {})
+            return None
+        base = self.base
+        visible = {str(entity_id).lower() for entity_id in (getattr(base, "dashboard_index", None) or [])}
+        visible.update(str(entity_id).lower() for entity_id in (getattr(base, "dashboard_index_app", None) or {}))
+        visible.update(getattr(base, "arg_entity_ids", None) or ())
+        return visible
+
+    def entity_visible(self, request, entity_id):
+        """Return True when this request may read or change entity_id."""
+        visible = self.visible_entity_ids(request)
+        return visible is None or str(entity_id).lower() in visible
 
     @web.middleware
     async def cross_site_middleware(self, request, handler):
@@ -1860,7 +1865,8 @@ class WebInterface(ComponentBase):
         try:
             show_all = request.query.get("all", "0") == "1"
             if show_all:
-                entity_list = [entity for entity in self.get_all_entity_list_data() if self.entity_visible(request, entity["id"])]
+                visible = self.visible_entity_ids(request)
+                entity_list = [entity for entity in self.get_all_entity_list_data() if visible is None or str(entity["id"]).lower() in visible]
             else:
                 entity_list = self.get_entity_list_data()
             return web.json_response(entity_list)
@@ -2221,6 +2227,8 @@ class WebInterface(ComponentBase):
             entity_id = postdata.get("entity_id", "")
             new_value = postdata.get("value", "")
             days = postdata.get("days", "7")
+            if entity_id and not self.entity_visible(request, entity_id):
+                return web.Response(status=403, text="Entity not available without a login")
             attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
 
             if entity_id:
@@ -3369,7 +3377,8 @@ chart.render();
             text = json.dumps(state_data.get(args["entity_id"], {}) if self.entity_visible(request, args["entity_id"]) else {})
             return web.Response(content_type="application/json", text=text)
         else:
-            text = json.dumps({entity_id: state for entity_id, state in state_data.items() if self.entity_visible(request, entity_id)})
+            visible = self.visible_entity_ids(request)
+            text = json.dumps({entity_id: state for entity_id, state in state_data.items() if visible is None or entity_id.lower() in visible})
             return web.Response(content_type="application/json", text=text)
 
     async def html_api_post_service(self, request):
