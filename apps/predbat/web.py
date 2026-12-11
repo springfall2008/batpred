@@ -773,6 +773,8 @@ WEB_AUTH_PROTECTED_PREFIXES = (
 )
 # POST /api/login only hands a token to a reverse proxy as a cookie and checks nothing, so it needs no login
 WEB_AUTH_EXEMPT_PATHS = ("/api/login",)
+# Home Assistant's Supervisor proxies ingress from this address, and HA has already authenticated the user
+HA_INGRESS_PROXY_ADDRESS = "172.30.32.2"
 
 
 class WebInterface(ComponentBase):
@@ -831,6 +833,35 @@ class WebInterface(ComponentBase):
         username_ok = secrets.compare_digest(username.encode(), self.web_username.encode())
         password_ok = secrets.compare_digest(password.encode(), self.web_password.encode())
         return username_ok and password_ok
+
+    def web_request_trusted(self, request):
+        """Return True for a request that may see and change any Home Assistant entity: a valid login, or HA ingress."""
+        if getattr(request, "remote", None) == HA_INGRESS_PROXY_ADDRESS:
+            return True
+        return self.web_auth_enabled() and self.web_auth_valid(request)
+
+    def entity_visible(self, request, entity_id):
+        """
+        Return True when this request may read or change entity_id.
+
+        Predbat mirrors every Home Assistant entity, including people's locations and camera access tokens, so an
+        untrusted request only reaches the entities Predbat publishes itself or reads for its own work.
+        """
+        if self.web_request_trusted(request):
+            return True
+        entity_id = str(entity_id).lower()
+        if entity_id in (getattr(self.base, "dashboard_index", None) or []) or entity_id in (getattr(self.base, "dashboard_index_app", None) or {}):
+            return True
+        ha_interface = getattr(self.base, "ha_interface", None)
+        # Checked before any get_state() call for the entity, as get_state() itself adds to db_mirror_list
+        return entity_id in (getattr(ha_interface, "db_mirror_list", None) or {})
+
+    @web.middleware
+    async def cross_site_middleware(self, request, handler):
+        """Refuse changes a browser sends on behalf of another site (cross-site request forgery), with or without a login."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return web.Response(status=403, text="Cross-site request refused")
+        return await handler(request)
 
     @web.middleware
     async def auth_middleware(self, request, handler):
@@ -1084,11 +1115,11 @@ class WebInterface(ComponentBase):
     async def start(self):
         # Start the web server
         if self.web_auth_enabled():
-            app = web.Application(middlewares=[self.auth_middleware])
+            app = web.Application(middlewares=[self.cross_site_middleware, self.auth_middleware])
             if not (self.web_username and self.web_password):
                 self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
         else:
-            app = web.Application()
+            app = web.Application(middlewares=[self.cross_site_middleware])
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
@@ -1829,7 +1860,7 @@ class WebInterface(ComponentBase):
         try:
             show_all = request.query.get("all", "0") == "1"
             if show_all:
-                entity_list = self.get_all_entity_list_data()
+                entity_list = [entity for entity in self.get_all_entity_list_data() if self.entity_visible(request, entity["id"])]
             else:
                 entity_list = self.get_entity_list_data()
             return web.json_response(entity_list)
@@ -1918,7 +1949,7 @@ class WebInterface(ComponentBase):
         # Each entity can have multiple attributes (comma-separated)
         entity_selections = []
         for i, entity_id in enumerate(entity_ids):
-            if entity_id:
+            if entity_id and self.entity_visible(request, entity_id):
                 attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
                 # Parse comma-separated attributes
                 if attr_string:
@@ -3031,6 +3062,8 @@ chart.render();
         entity_id = json_data.get("entity_id", None)
         state = json_data.get("state", None)
         attributes = json_data.get("attributes", {})
+        if entity_id and not self.entity_visible(request, entity_id):
+            return web.json_response({"result": "error", "error": "Entity not available through this API"}, status=403)
         if entity_id:
             self.set_state_wrapper(entity_id, state, attributes=attributes)
             return web.Response(content_type="application/json", text='{"result": "ok"}')
@@ -3333,10 +3366,10 @@ chart.render();
         args = request.query
         state_data = self.get_state_wrapper()
         if "entity_id" in args:
-            text = json.dumps(state_data.get(args["entity_id"], {}))
+            text = json.dumps(state_data.get(args["entity_id"], {}) if self.entity_visible(request, args["entity_id"]) else {})
             return web.Response(content_type="application/json", text=text)
         else:
-            text = json.dumps(state_data)
+            text = json.dumps({entity_id: state for entity_id, state in state_data.items() if self.entity_visible(request, entity_id)})
             return web.Response(content_type="application/json", text=text)
 
     async def html_api_post_service(self, request):
@@ -3346,6 +3379,12 @@ chart.render();
         json_data = await request.json()
         service = json_data.get("service", None)
         service_data = json_data.get("data", {})
+        if service and not self.web_request_trusted(request):
+            # Without a login, only services aimed at entities Predbat publishes or reads, never the rest of the house
+            entity_ids = service_data.get("entity_id") if isinstance(service_data, dict) else None
+            entity_ids = [entity_ids] if isinstance(entity_ids, str) else entity_ids
+            if not entity_ids or not isinstance(entity_ids, list) or not all(self.entity_visible(request, entity_id) for entity_id in entity_ids):
+                return web.json_response({"result": "error", "error": "Service calls without a login must target Predbat's own entities"}, status=403)
         if service:
             result = self.base.call_service_wrapper(service, **service_data)
             return web.Response(content_type="application/json", text=json.dumps(result))

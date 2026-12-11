@@ -286,6 +286,20 @@ def run_test_web_if(my_predbat):
 
         time.sleep(0.1)
 
+        # Without a login the write APIs only reach Predbat's own entities, so register the ones used below
+        for entity_id in ("sensor.predbat_status", "switch.predbat_active"):
+            if entity_id not in my_predbat.dashboard_index:
+                my_predbat.dashboard_index.append(entity_id)
+        for endpoint, data in (("/api/state", {"entity_id": "lock.front_door", "state": "unlocked"}), ("/api/service", {"service": "lock/unlock", "data": {"entity_id": "lock.front_door"}})):
+            res = http_post(base_url + endpoint, json=data)
+            if res.status_code != 403:
+                print("ERROR: {} should refuse a non-Predbat entity without a login, got {} - {}".format(endpoint, res.status_code, res.text))
+                failed = 1
+        res = http_post(base_url + "/api/service", json={"service": "switch/turn_on", "data": {"entity_id": "switch.predbat_active"}}, headers={"Sec-Fetch-Site": "cross-site"})
+        if res.status_code != 403:
+            print("ERROR: /api/service should refuse a cross-site browser request, got {} - {}".format(res.status_code, res.text))
+            failed = 1
+
         # Test /api/state POST
         print("Test POST /api/state")
         address = base_url + "/api/state"
