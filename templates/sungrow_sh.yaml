@@ -53,7 +53,6 @@ pred_bat:
     name: "Sungrow SH"
     has_rest_api: false
     has_mqtt_api: false
-    has_service_api: true
     output_charge_control: "power"
     charge_control_immediate: false
     current_dp: 1

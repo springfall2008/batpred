@@ -4,8 +4,8 @@
 # Uses the official INDEVOLT Home Assistant integration, which exposes
 # indevolt.charge / indevolt.discharge service calls rather than the
 # GivEnergy-style time-window + target-SoC control model. It is therefore
-# configured as a custom inverter (inverter_type: MINE) with
-# has_service_api: True.
+# configured as a custom inverter (inverter_type: MINE) controlled through
+# Predbat's Service API (the charge/discharge services defined below).
 #
 # Replace every <PLACEHOLDER> with your own values. Entity names shown in
 # comments are the Dutch localisation of the integration - yours will differ
@@ -81,7 +81,6 @@ pred_bat:
     name: "Indevolt"
     has_rest_api: false
     has_mqtt_api: false
-    has_service_api: true
     output_charge_control: "power"
     charge_control_immediate: true
     has_charge_enable_time: false
@@ -94,7 +93,6 @@ pred_bat:
     soc_units: "%"
     num_load_entities: 1
     has_ge_inverter_mode: false
-    has_fox_inverter_mode: false
     time_button_press: false
     clock_time_format: "%Y-%m-%d %H:%M:%S"
     write_and_poll_sleep: 2

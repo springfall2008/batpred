@@ -63,7 +63,6 @@ pred_bat:
     name: "SolaX Gen2 Hybrid"
     has_rest_api: false
     has_mqtt_api: false
-    has_service_api: false
     # Gen2 takes charge and discharge rates as a battery current in Amps
     output_charge_control: "current"
     charge_control_immediate: false

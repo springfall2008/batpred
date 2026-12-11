@@ -61,8 +61,8 @@ pred_bat:
   inverter_type:
     - 'GEE'
     - 'GEE'
-  # The EMS balances the inverters itself, so keep Predbat's balancing off
-  balance_inverters_seconds: 0
+  # The EMS balances the inverters itself, so leave Predbat's inverter
+  # balancing off (switch.predbat_balance_inverters_enable, off by default)
 
   # ─── Power sensors (read) ─────────────────────────────────────────────────
   # The EMS reports for the whole plant, so the second inverter gets 0

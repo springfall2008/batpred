@@ -13,8 +13,9 @@ Keep the Solax Gen4+ Mode 8 setup docs naming the sensors the Mode 8 trigger dep
 
 The Solax Modbus integration treats House Load Alt as a required input to its Mode 8 trigger and
 sets the power control mode back to Disabled when it is invalid, cancelling every Predbat command.
-House Load Alt ships disabled and can be left disabled (with Meter 2) after an integration update,
-so the docs entity list and the template must tell users to keep both enabled.
+House Load Alt ships disabled and can be left disabled after an integration update, so the docs entity
+list must include it and explain the dependency and its log message. Meter 2 Measured Power is only
+needed with a second meter, so it is listed separately.
 """
 
 import os
@@ -78,8 +79,11 @@ def test_docs_solax_mode8(my_predbat):
             if sensor not in entities:
                 print("ERROR: docs/inverter-setup.md Mode 8 entity list is missing {}".format(sensor))
                 failed = True
-    if "House Load Alt" not in docs_text and "as a required input" not in docs_text:
-        print("ERROR: docs/inverter-setup.md does not explain the House Load Alt Mode 8 dependency and its log message")
+    if "is a required input to the Mode 8 trigger" not in docs_text:
+        print("ERROR: docs/inverter-setup.md does not explain the House Load Alt Mode 8 dependency")
+        failed = True
+    if "powercontrolmode8_trigger because a required control input is invalid" not in docs_text:
+        print("ERROR: docs/inverter-setup.md does not quote the Mode 8 trigger's House Load Alt log message")
         failed = True
 
     with open(SOLAX_TEMPLATE, "r", encoding="utf-8") as handle:

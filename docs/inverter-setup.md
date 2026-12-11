@@ -232,7 +232,7 @@ The individual inverters must be set up so that they never override a command fr
 
 Notes:
 
-- The EMS balances the inverters itself, so `balance_inverters_seconds` is 0 and Predbat's inverter balancing switches should stay off
+- The EMS balances the inverters itself, so leave Predbat's inverter balancing off: **switch.predbat_balance_inverters_enable** is off by default, don't turn it on
 - GE Local's house load (**load_today** / **load_power**) is worked out from the EMS power readings, so it only has data from the day you installed the integration. Wait a day or two before relying on Predbat's plan
 - The `GEE` inverter type also sets an EMS discharge slot for Eco mode. If Predbat's log warns that it is unable to read the idle start/end time, uncomment **idle_start_time** and **idle_end_time** in the template and point them at the EMS discharge slot 1 start and end entities
 - If a battery reports more capacity than it can use (e.g. an older battery with 80% depth of discharge), set its **battery_scaling** entry to 0.8
@@ -1061,7 +1061,6 @@ Without EMS controls, Predbat can still charge the battery from the grid at a se
     name: "GoodWe operation mode"
     has_rest_api: false
     has_mqtt_api: false
-    has_service_api: true
     output_charge_control: "power"
     charge_control_immediate: false
     current_dp: 1
@@ -3142,9 +3141,13 @@ max: 10
 
     - sensor.solax_meter_2_measured_power
 
-      Starting with version 2026.10.01 of the Solax Modbus integration, House Load Alt (`sensor.solax_house_load_alt`) is a required input to the Mode 8 trigger: unless it's enabled, Predbat's commands sent to the inverter will be ignored. If you have a second power meter, the 'Meter 2 Measured Power' sensor (`sensor.solax_meter_2_measured_power`) is also required, as this is one of the inputs House Load Alt is calculated from if you have multiple power meters.
+      Starting with version 2026.10.01 of the Solax Modbus integration, House Load Alt (`sensor.solax_house_load_alt`) is a required input to the Mode 8 trigger: unless it's enabled, Predbat's commands sent to the inverter will be ignored. The Home Assistant log then shows `SolaX: stopping powercontrolmode8_trigger because a required control input is invalid: ['house_load_alt']` (see [issue #6059](https://github.com/springfall2008/batpred/issues/6059)). If you have a second power meter, the 'Meter 2 Measured Power' sensor (`sensor.solax_meter_2_measured_power`) is also required, as this is one of the inputs House Load Alt is calculated from if you have multiple power meters.
 
       As with the other entities, the prefix may differ on your system (e.g. `sensor.solax_inverter_house_load_alt`). Please note some of these entities may have very different names if the integration was first added on newer versions of Home Assistant due to changes in the way HA generates entity IDs.
+
+- From version 2026.12.1 of the Solax Modbus integration, all of the remote control entities used by the Mode 1 and Mode 8 scripts are in a child device called 'Remote Control Auto', which makes the entity IDs easier to find.
+Make sure all the entities in this child device are enabled. The entity IDs are unchanged, so an existing setup doesn't need changing.
+If you can't see the child device on 2026.12.1 or newer it may have been disabled: check that the 'Remote Control Functionality (VPP)' option is enabled in the Solax integration's device configuration.
 
 - Predbat needs a 'Todays House Load' sensor.
 The Solax integration version 2026.01.2 and newer can provide this for you by enabling the "Enable Dashboard Virtual Device" option in the Home Assistant device configuration. This will provide a sensor called "Home Consumption Energy" (`sensor.solax_energy_dashboard_solax_home_consumption_power`) which can be used for this purpose.
