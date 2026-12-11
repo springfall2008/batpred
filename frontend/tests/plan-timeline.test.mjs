@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../src/components/PlanVisual.tsx', import.meta.url), 'utf8')
 const currencySource = readFileSync(new URL('../src/utils/currency.ts', import.meta.url), 'utf8')
 const planSource = readFileSync(new URL('../src/utils/plan.ts', import.meta.url), 'utf8')
+const iconSource = readFileSync(new URL('../src/components/planActionIcon.tsx', import.meta.url), 'utf8')
 
 function compile(value) {
   return ts.transpileModule(value, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText
@@ -20,6 +21,9 @@ vm.runInNewContext(compile(currencySource), { module: currencyModule, exports: c
 const planModule = { exports: {} }
 vm.runInNewContext(compile(planSource), { module: planModule, exports: planModule.exports })
 
+const iconModule = { exports: {} }
+vm.runInNewContext(compile(iconSource), { module: iconModule, exports: iconModule.exports, require })
+
 const module = { exports: {} }
 vm.runInNewContext(compile(source.replace(/function (buildTimelineEvents|buildSocPoints|inferSlotDuration)\(/g, 'export function $1(')), {
   module,
@@ -28,6 +32,7 @@ vm.runInNewContext(compile(source.replace(/function (buildTimelineEvents|buildSo
     if (specifier.endsWith('.css')) return {}
     if (specifier.endsWith('/utils/currency')) return currencyModule.exports
     if (specifier.endsWith('/utils/plan')) return planModule.exports
+    if (specifier === './planActionIcon') return iconModule.exports
     return require(specifier)
   }
 })

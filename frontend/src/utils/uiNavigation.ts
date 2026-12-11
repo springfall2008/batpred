@@ -1,0 +1,47 @@
+import type { MouseEvent } from 'react'
+
+
+/** Resolve the active page consistently for path and query URLs. */
+export function resolvePage(pathname: string, search: string): string {
+  const pathPage = pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
+  return pathPage === 'plugin' ? 'plugin' : new URLSearchParams(search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+}
+
+const fastPages = new Set(['dash', 'plan', 'charts'])
+
+/** Keep navigation between the read-only plan pages in the client, leaving editors to normal navigation. */
+export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const link = (event.target as Element).closest('a')
+  if (!link || link.target || link.hasAttribute('download')) return
+  const current = new URL(window.location.href)
+  const target = new URL(link.href, current)
+  const base = current.pathname.match(/^(.*\/ui)(?:\/|$)/)?.[1]
+  if (!base || target.origin !== current.origin || !target.pathname.startsWith(`${base}/`) || target.hash) return
+  const currentPage = resolvePage(current.pathname, current.search)
+  const targetPage = resolvePage(target.pathname, target.search)
+  if (!fastPages.has(currentPage) || !fastPages.has(targetPage)) return
+  event.preventDefault()
+  if (target.href === current.href) return
+  window.history.pushState(null, '', target.href)
+  // A top-layout dropdown is uncontrolled and used to be reset by the page load.
+  link.closest('details[name]')?.removeAttribute('open')
+  window.dispatchEvent(new PopStateEvent('popstate'))
+  window.scrollTo(0, 0)
+  document.getElementById('main-content')?.focus({ preventScroll: true })
+}
+
+const chunkReloadKey = 'predbat-chunk-reload'
+
+/** Reload once when a lazy page fails to load, such as a chunk from an older build after an update. */
+export function reloadOnChunkError<T>(load: () => Promise<T>): () => Promise<T> {
+  return () => load().then(module => {
+    window.sessionStorage.removeItem(chunkReloadKey)
+    return module
+  }, error => {
+    if (window.sessionStorage.getItem(chunkReloadKey)) throw error
+    window.sessionStorage.setItem(chunkReloadKey, '1')
+    window.location.reload()
+    return new Promise<T>(() => {})
+  })
+}

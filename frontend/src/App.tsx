@@ -8,13 +8,14 @@ import PowerFlow from './components/PowerFlow'
 import DebugPanel from './components/DebugPanel'
 import MetricsPanel from './components/MetricsPanel'
 import PlanPage from './pages/PlanPage'
-import ChartsPage from './pages/ChartsPage'
 import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
+import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
+const ChartsPage = lazy(reloadOnChunkError(() => import('./pages/ChartsPage')))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const LogPage = lazy(() => import('./pages/LogPage'))
 const ComponentsPage = lazy(() => import('./pages/ComponentsPage'))
@@ -44,9 +45,13 @@ type ApiSource = 'plan' | 'status' | 'powerFlow'
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
 function App() {
   const themeSettings = useThemeSettings()
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const [, setNavigationRevision] = useState(0)
+  useEffect(() => {
+    const update = () => setNavigationRevision((revision) => revision + 1)
+    window.addEventListener('popstate', update)
+    return () => window.removeEventListener('popstate', update)
+  }, [])
+  const currentPage = resolvePage(window.location.pathname, window.location.search)
 
   const API_FAILURE_THRESHOLD = 2
 
@@ -536,7 +541,7 @@ function App() {
             version={statusData?.version ?? ''}
           />
           <div className="app-content">
-            <main id="main-content" tabIndex={-1}>
+            <main id="main-content" tabIndex={-1} onClick={navigatePlanPage}>
               <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
                 {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
               </Suspense>
@@ -603,7 +608,7 @@ function App() {
         />
 
         <div className="app-content">
-          <main id="main-content" tabIndex={-1} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
+          <main id="main-content" tabIndex={-1} onClick={navigatePlanPage} className={currentPage === 'plan' || currentPage === 'charts' || currentPage === 'overview' ? undefined : 'dashboard-main'}>
             {currentPage === 'dash' && <h1 className="visually-hidden">Predbat Dashboard</h1>}
 
             {currentPage === 'plan' ? (
@@ -634,7 +639,9 @@ function App() {
                 <div className="page-loading">Live readings are unavailable. Waiting for Predbat to complete a power refresh.</div>
               )
             ) : currentPage === 'charts' ? (
-              <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+              <Suspense fallback={<div className="page-loading">Loading charts…</div>}>
+                <ChartsPage plan={planData.plan} loadMlEnabled={statusData.load_ml_enabled} predheatEnabled={statusData.predheat_enabled === true} onLoadingChange={setChartLoading} />
+              </Suspense>
             ) : (
               <>
                 {apiWarning && (

@@ -11,6 +11,11 @@ export type ChartWindow = {
   end: number
 }
 
+/** Return the last value at or before a timestamp. */
+export function latestValueAt(points: ChartPoint[], at: number): number | null {
+  return points.reduce<number | null>((latest, point) => point.x <= at ? point.y : latest, null)
+}
+
 /** Convert Predbat's timestamp-keyed data to sorted Chart.js points. */
 export function toChartPoints(series: TimestampSeries): ChartPoint[] {
   return Object.entries(series)

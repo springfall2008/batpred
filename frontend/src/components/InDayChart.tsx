@@ -1,3 +1,4 @@
+import { useThemeRevision } from '../hooks/useThemeRevision'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -15,8 +16,8 @@ import {
 
 import type { InDayChartData, InDayChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
-import { toChartPoints, type ChartPoint } from '../utils/batteryChart'
-import { finalValue, getInDayWindow, latestValueAt } from '../utils/inDayChart'
+import { latestValueAt, toChartPoints, type ChartPoint } from '../utils/batteryChart'
+import { finalValue, getInDayWindow } from '../utils/inDayChart'
 
 import './BatteryChart.css'
 
@@ -129,7 +130,7 @@ function makeInDayOverlayPlugin(now: number, nowColour: string): Plugin<'line'> 
 export default function InDayChart({ data }: InDayChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [showAdjustment, setShowAdjustment] = useState(false)
-  const [themeRevision, setThemeRevision] = useState(0)
+  const themeRevision = useThemeRevision()
   const generatedAt = Date.parse(data.generated_at)
   const actualAll = useMemo(() => toChartPoints(data.series.actual), [data.series.actual])
   const actualPoints = useMemo(
@@ -149,11 +150,6 @@ export default function InDayChart({ data }: InDayChartProps) {
   const currentAdjustment = latestValueAt(adjustmentPoints, generatedAt)
   const adjustmentAvailable = adjustmentPoints.length > 0
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => setThemeRevision((revision) => revision + 1))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
 
   useEffect(() => {
     if (!canvasRef.current) {

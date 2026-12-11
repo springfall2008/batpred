@@ -19,6 +19,7 @@ function loadComponent(name, stored = null) {
     require(specifier) {
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useStoredState')) return { useStoredState: (key, fallback) => [stored ?? fallback, () => {}] }
+      if (specifier.endsWith('/useThemeRevision')) return { useThemeRevision: () => 0 }
       if (specifier === 'chart.js') return { Chart: { register() {} } }
       if (specifier.endsWith('/batteryChart')) return { getChartWindow: () => ({ start: 0, end: 1 }) }
       if (specifier.includes('/utils/')) return {}

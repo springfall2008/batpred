@@ -51,6 +51,7 @@ import batLogoDark from '../assets/bat_logo_dark.png'
 
 import './AppNavigation.css'
 import { getNextThemePreference, readThemePreference, resolveTheme, type ThemePreference } from './theme'
+import { navigatePlanPage, resolvePage } from '../utils/uiNavigation'
 
 type AppNavigationProps = {
   collapsed: boolean
@@ -357,9 +358,7 @@ export default function AppNavigation({
   const themeLabel = theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'
   const nextThemeLabel = nextTheme === 'light' ? 'Light' : nextTheme === 'dark' ? 'Dark' : 'Auto'
 
-  const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  // Matches App: a plugin page's own ?page= must not override the /ui/plugin path.
-  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  const currentPage = resolvePage(window.location.pathname, window.location.search)
   const currentPluginHref = currentPage === 'plugin' ? './plugin?id=' + encodeURIComponent(new URLSearchParams(window.location.search).get('id') ?? '') : null
   const groups = withPluginPages(navigationGroups, pluginPages)
   const planStatusLabel = planStatus === 'calculating' ? 'Predbat is calculating' : planStatus === 'ready' ? 'Plan generated' : planStatus === 'stale' ? 'Showing a cached plan' : 'Plan status unavailable'
@@ -486,7 +485,7 @@ export default function AppNavigation({
           </button>
         </div>
 
-        <nav className="navigation-menu">
+        <nav className="navigation-menu" onClick={navigatePlanPage}>
           <div className="navigation-horizontal-shortcuts">
             {horizontalShortcuts.map((item) => {
               const active = item.href === `./${currentPage}` || item.href.endsWith(`?page=${currentPage}`)
