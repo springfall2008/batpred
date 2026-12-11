@@ -10,11 +10,13 @@
 # fmt: on
 
 from utils import dp4
+import asyncio
 import numpy as np
 from datetime import datetime, timezone, timedelta
 import tempfile
 import os
 from dateutil import parser
+from unittest.mock import patch
 
 from load_predictor import LoadPredictor, OUTPUT_STEPS, HIDDEN_SIZES, TOTAL_FEATURES, STEP_MINUTES, CHUNK_MINUTES, relu, huber_loss
 
@@ -71,6 +73,7 @@ def test_load_ml(my_predbat=None):
         ("component_run_data_merge", _test_component_run_data_merge, "LoadMLComponent run() data fetch, save and merge across two runs"),
         ("component_retrain_interval", _test_component_retrain_interval, "YAML retraining interval, boundaries, startup and prediction cadence"),
         ("component_init_predictor_last_train_time", _test_component_init_predictor_sets_last_train_time, "LoadMLComponent _init_predictor sets last_train_time from embedded training_timestamp"),
+        ("printable_model_path_in_logs", _test_printable_model_path_in_logs, "ML model save and load log the printable config path, not the sandboxed real one"),
         ("nan_inf_robustness", _test_nan_inf_robustness, "LoadPredictor handles NaN, Inf, and None across input channels without NaN loss"),
         ("database_zero_preservation", _test_database_zero_preservation, "Database save/load preserves 0.0 values across roundtrip"),
         ("database_iboost_prep_mismatch", _test_database_iboost_prep_mismatch, "Database is discarded when its iBoost subtraction differs from the current config"),
@@ -3721,6 +3724,93 @@ def _test_component_init_predictor_sets_last_train_time():
 
         assert component2.last_train_time is None, "last_train_time should remain None when model has no embedded timestamp (triggers safe retrain)"
         assert component2.model_valid is True, "Model without timestamp should still be considered valid by is_valid()"
+
+
+def _test_printable_model_path_in_logs():
+    """Test that the model path logged is the printable config_root_p while the real config_root is the one used for file access."""
+    from load_ml_component import LoadMLComponent
+
+    class MockBase:
+        """Minimal base required by ComponentBase and LoadMLComponent.initialize."""
+
+        def __init__(self, config_root, config_root_p):
+            self.prefix = "predbat"
+            self.config_root = config_root
+            self.config_root_p = config_root_p
+            self.now_utc = datetime.now(timezone.utc)
+            self.midnight_utc = self.now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+            self.minutes_now = (self.now_utc - self.midnight_utc).seconds // 60
+            self.local_tz = timezone.utc
+            self.args = {}
+            self.log_messages = []
+
+        def log(self, msg):
+            self.log_messages.append(msg)
+
+        def get_arg(self, key, default=None, indirect=True, combine=False, attribute=None, index=None, domain=None, can_override=True, required_unit=None):
+            return {"load_today": ["sensor.load_today"], "load_power": None, "car_charging_energy": None, "load_scaling": 1.0, "car_charging_energy_scale": 1.0}.get(key, default)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        printable_root = "/addon_configs/abc_predbat"
+        model_path = os.path.join(tmpdir, "predbat_ml_model.npz")
+        printable_path = os.path.join(printable_root, "predbat_ml_model.npz")
+
+        now_utc = datetime.now(timezone.utc)
+        load_data = _create_synthetic_load_data(n_days=7, now_utc=now_utc)
+        predictor = LoadPredictor(learning_rate=0.01)
+        predictor.train(load_data, now_utc, is_initial=True, epochs=2, time_decay_days=7)
+        predictor.validation_mae = 0.1
+
+        # Saving logs the printable path but writes to the real one
+        logged = []
+        predictor.log = logged.append
+        assert predictor.save(model_path, printable_path), "Model save should succeed"
+        assert os.path.exists(model_path), "Model should be written to the real path"
+        assert any("Model saved to {}".format(printable_path) in line for line in logged), "Save should log the printable path, got {}".format(logged)
+        assert not any(model_path in line for line in logged), "Save should not log the real path"
+
+        # Without a printable path the real one is logged, as before
+        logged.clear()
+        assert predictor.save(model_path)
+        assert any("Model saved to {}".format(model_path) in line for line in logged), "Save without a printable path should log the real path"
+
+        # The component loads from the real path but logs the printable one
+        base = MockBase(config_root=tmpdir, config_root_p=printable_root)
+        component = LoadMLComponent(base, load_ml_enable=True)
+        assert component.model_filepath == model_path, "Component should open the real path"
+        assert component.model_filepath_p == printable_path, "Component should hold the printable path"
+        assert component.model_valid, "Model should have loaded from the real path"
+        assert any("Model loaded from {}".format(printable_path) in line for line in base.log_messages), "Load should log the printable path, got {}".format(base.log_messages)
+        assert not any(model_path in line for line in base.log_messages), "Load should not log the real path"
+
+        # Saving the history database writes to the real path but logs the printable one
+        history_path = os.path.join(tmpdir, "predbat_ml_history.npz")
+        printable_history_path = os.path.join(printable_root, "predbat_ml_history.npz")
+        base.log_messages.clear()
+        component.load_ml_database_days = 7
+        component.load_data = load_data
+        component.load_data_age_days = 7
+        asyncio.run(component.save_database_history())
+        assert os.path.exists(history_path), "History should be written to the real path"
+        assert any("of history to {}".format(printable_history_path) in line for line in base.log_messages), "History save should log the printable path, got {}".format(base.log_messages)
+        assert not any(history_path in line for line in base.log_messages), "History save should not log the real path"
+
+        # A history file that cannot be read logs the printable path in the error text
+        base.log_messages.clear()
+        with patch("numpy.load", side_effect=PermissionError(13, "Permission denied", history_path)):
+            asyncio.run(component.load_database_history())
+        assert any(printable_history_path in line for line in base.log_messages), "History load error should log the printable path, got {}".format(base.log_messages)
+        assert not any(history_path in line for line in base.log_messages), "History load error should not log the real path"
+
+        # Model save and load errors also embed the path in the exception text
+        logged.clear()
+        with patch("numpy.savez", side_effect=OSError(28, "No space left on device", model_path)):
+            assert not predictor.save(model_path, printable_path), "Save should fail"
+        with patch("numpy.load", side_effect=PermissionError(13, "Permission denied", model_path)):
+            assert not predictor.load(model_path, printable_path), "Load should fail"
+        for prefix in ("Failed to save model", "Failed to load model"):
+            assert any(prefix in line and printable_path in line for line in logged), "{} should log the printable path, got {}".format(prefix, logged)
+        assert not any(model_path in line for line in logged), "Errors should not log the real path"
 
 
 def _test_nan_inf_robustness():
