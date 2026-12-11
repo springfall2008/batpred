@@ -26,3 +26,13 @@ export function latestValueAt(points: ChartPoint[], at: number): number | null {
 export function finalValue(points: ChartPoint[]): number | null {
   return points.length ? points[points.length - 1].y : null
 }
+
+/**
+ * Format predbat.load_inday_adjustment for display.
+ *
+ * The value is a multiplier published in percent (100% means no change, 57% means the
+ * remaining load forecast is scaled down to 57%), so it is shown unsigned (#6583).
+ */
+export function formatAdjustmentFactor(value: number | null): string {
+  return value === null ? '—' : `${value.toFixed(0)}%`
+}
