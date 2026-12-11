@@ -11,6 +11,7 @@
 """Tests for named additional house load forecasts."""
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import additional_load as additional_load_module
 from tests.test_infra import run_async
@@ -32,6 +33,7 @@ def configure_additional_load_test(my_predbat):
     my_predbat.house_load_additional_forecast_today = {}
     my_predbat.house_load_additional_flexible_selections = {}
     my_predbat.house_load_additional_selected_forecast_adjust = {}
+    my_predbat.prediction = SimpleNamespace(pv_forecast_minute90_step={}, load_minutes_step90={}, car_charging_slots=[], car_cancel=None)
     if "load_forecast_delta_api" in my_predbat.config_index:
         my_predbat.config_index["load_forecast_delta_api"]["value"] = "off"
 
@@ -542,11 +544,11 @@ def test_additional_load_flexible_api_reselects_before_suggested_start(my_predba
     class FakePrediction:
         """Fake prediction scores 12:00 as cheapest regardless of the previous suggestion."""
 
-        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=None):
+        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
             """Store load step data."""
             self.load_step = load_step
 
-        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record):
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record, series=True):
             """Return a metric based on when the injected load appears."""
             first_load_minute = None
             for minute, load in self.load_step.items():
@@ -911,11 +913,11 @@ def test_additional_load_flexible_prediction_metric_selection(my_predbat):
     class FakePrediction:
         """Fake prediction makes raw cost prefer 00:00 while full metric prefers 01:00."""
 
-        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=None):
+        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
             """Store load step data."""
             self.load_step = load_step
 
-        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record):
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record, series=True):
             """Return raw cost and encode the selected load start in soc."""
             cost = 1000.0
             first_load_minute = None
@@ -926,7 +928,7 @@ def test_additional_load_flexible_prediction_metric_selection(my_predbat):
                 cost = abs(first_load_minute - 24 * 60)
             return (cost, 0, 0, 0, 0, first_load_minute or 0, 0, 0, 0, 0, 0, {}, [], [], False, False, False)
 
-    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh):
+    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh, soc90=None, cost90=None, final_iboost90=0.0):
         """Score 01:00 as the best full metric even though raw cost prefers midnight."""
         return (abs(soc - 25 * 60), 0)
 
@@ -947,6 +949,77 @@ def test_additional_load_flexible_prediction_metric_selection(my_predbat):
         failed = 1
     if not load_step:
         print("ERROR: Flexible prediction metric should include selected load in returned plan step data")
+        failed = 1
+    return failed
+
+
+def test_additional_load_flexible_prediction_uses_pv90_and_car_cancel(my_predbat):
+    """Test candidate ranking uses PV90 and the active plan's car-cancellation context."""
+    from unit_test import create_predbat
+
+    failed = 0
+    base = create_predbat()
+    configure_additional_load_test(base)
+    set_additional_load_test_clock(base, 10 * 60)
+    base.forecast_minutes = 2 * 60
+    base.args["house_load_additional_forecast"] = [
+        {"name": "dishwasher", "mode": "flexible", "start_time": "10:00", "end_time": "11:30", "duration": 0.5, "energy": 0.3},
+    ]
+    base.house_load_additional_forecast_adjust, base.house_load_additional_forecasts = base.fetch_additional_load_forecast()
+    base.charge_limit_best = []
+    base.charge_window_best = []
+    base.export_window_best = []
+    base.export_limits_best = []
+    base.end_record = base.forecast_minutes
+    base.pv_metric90_weight = 0.15
+
+    pv90_step = {0: 9.0}
+    car_slots = [{"start": 10 * 60, "end": 10 * 60 + 30}]
+    car_cancel = object()
+    base.prediction = SimpleNamespace(pv_forecast_minute90_step=pv90_step, load_minutes_step90={}, car_charging_slots=car_slots, car_cancel=car_cancel)
+    prediction_contexts = []
+    metric_cost90 = []
+    original_prediction = additional_load_module.Prediction
+    original_compute_metric = base.compute_metric
+
+    class FakePrediction:
+        """Expose the PV90 candidate series and prediction context to deterministic scoring."""
+
+        def __init__(self, base_arg, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
+            """Record the scenario arrays and active car context."""
+            self.load_minutes_step90 = load_minutes_step90
+            prediction_contexts.append((pv_forecast_minute90_step, car_charging_slots, car_cancel))
+
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, series=True):
+            """Make PV90 prefer the candidate beginning 30 minutes from now."""
+            cost = 0.0
+            if pv_scenario == additional_load_module.PV_SCENARIO_PV90:
+                starts = [minute for minute, value in self.load_minutes_step90.items() if value > 0]
+                cost = abs(min(starts) - 30) if starts else 1000.0
+            return (cost, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}, [], [], False, False, False)
+
+    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh, soc90=None, cost90=None, final_iboost90=0.0):
+        """Rank candidates solely by the PV90 cost and record that it was supplied."""
+        metric_cost90.append(cost90)
+        return (cost90, 0)
+
+    try:
+        additional_load_module.Prediction = FakePrediction
+        base.compute_metric = fake_compute_metric
+        selected, _, _ = base.select_flexible_additional_loads({}, {}, {}, {})
+    finally:
+        additional_load_module.Prediction = original_prediction
+        base.compute_metric = original_compute_metric
+
+    forecast = base.house_load_additional_forecasts.get("dishwasher", {})
+    if not selected or "T10:30:00" not in forecast.get("suggested_start", ""):
+        print("ERROR: PV90 candidate metric should select 10:30, got {}".format(forecast))
+        failed = 1
+    if not metric_cost90 or any(cost90 is None for cost90 in metric_cost90):
+        print("ERROR: Every flexible candidate metric should include PV90, got {}".format(metric_cost90))
+        failed = 1
+    if not prediction_contexts or any(context != (pv90_step, car_slots, car_cancel) for context in prediction_contexts):
+        print("ERROR: Flexible candidates should retain PV90 and car-cancellation context, got {}".format(prediction_contexts))
         failed = 1
     return failed
 
@@ -1009,15 +1082,15 @@ def test_additional_load_flexible_max_hours_caps_search(my_predbat):
     class FakePrediction:
         """Trivial prediction returning a constant cost for every candidate."""
 
-        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=None):
+        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
             """Record the shared kernel static cache."""
             prediction_caches.append(kernel_static_cache)
 
-        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record):
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record, series=True):
             """Return a constant zero-cost prediction tuple."""
             return (0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}, [], [], False, False, False)
 
-    def fake_compute_metric(*args):
+    def fake_compute_metric(*args, **kwargs):
         """Score every candidate identically."""
         return (0.0, 0)
 
@@ -1215,11 +1288,11 @@ def test_additional_load_flexible_unchanged_selection_not_marked_changed(my_pred
     class FakePrediction:
         """Fake prediction scores the existing 01:00 selection as cheapest."""
 
-        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=None):
+        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
             """Store load step data."""
             self.load_step = load_step
 
-        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record):
+        def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv10, end_record, series=True):
             """Return raw cost and encode the selected load start in soc."""
             first_load_minute = None
             for minute, load in self.load_step.items():
@@ -1228,7 +1301,7 @@ def test_additional_load_flexible_unchanged_selection_not_marked_changed(my_pred
             metric = abs(first_load_minute - 25 * 60) if first_load_minute is not None else 1000.0
             return (metric, 0, 0, 0, 0, first_load_minute or 0, 0, 0, 0, 0, 0, {}, [], [], False, False, False)
 
-    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh):
+    def fake_compute_metric(end_record, soc, soc10, cost, cost10, final_iboost, final_iboost10, battery_cycle, metric_keep, final_carbon_g, import_kwh_battery, import_kwh_house, export_kwh, soc90=None, cost90=None, final_iboost90=0.0):
         """Score the existing 01:00 selection as the best full metric."""
         return (abs(soc - 25 * 60), 0)
 
@@ -1858,7 +1931,7 @@ def test_flexible_reselection_replaces_previous_energy(my_predbat):
     class FakePrediction:
         """Expose candidate load data to the deterministic scoring function."""
 
-        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=None):
+        def __init__(self, base, pv_step, pv10_step, load_step, load10_step, pv_forecast_minute90_step=None, load_minutes_step90=None, kernel_static_cache=None, car_charging_slots=None, car_cancel=None):
             """Remember the nominal candidate series."""
             self.load_step = load_step
 
@@ -2009,6 +2082,7 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_flexible_api_omitted_start_is_frozen,
         test_additional_load_flexible_yaml_omitted_start_rolls,
         test_additional_load_flexible_prediction_metric_selection,
+        test_additional_load_flexible_prediction_uses_pv90_and_car_cancel,
         test_additional_load_flexible_candidate_energy_conserved,
         test_additional_load_flexible_max_hours_caps_search,
         test_additional_load_flexible_selection_skips_fast_plan_cycle,
