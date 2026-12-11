@@ -482,19 +482,15 @@ The value is in currency minor unit (pence, cents, etc) per slot of export time.
 
 **input_number.predbat_metric_min_improvement_plan** (_expert mode_) sets the minimum cost improvement in currency minor unit (pence, cents, etc) that a newly computed Predbat plan has to have over the current plan for that new plan to be adopted.
 Every 10 minutes (by default) Predbat will re-calculate and optimise the full plan and calculate the cost of that new plan. The new plan cost will be compared to the current plan cost (`predbat.metric`) and the new plan adopted if it is better by the metric_min_improvement_plan amount.
-The default value is 2.0p which means that a new plan normally has to be worth 2p more than the current Predbat plan for Predbat to adopt it.
+The default value is 2.0p which means that a new plan normally has to be worth 2p more than the current Predbat plan for Predbat to adopt it, which stops the plan flipping back and forth between options that are almost equally good.
 Within that 2p, a new plan that costs no more than the current one is still adopted if it splits its charge and export into fewer separate slots, so this setting limits how often the plan changes rather than stopping small changes altogether.
 Also, on the first plan after a car starts charging in an Octopus Intelligent dispatch, a new plan that scores better and costs no more is adopted even if it is less than 2p better.
-Set to 0p to disable this feature (so Predbat adopts the newly evaluated plan unless it is worse), or increase the value if you want Predbat to have more stability in the adopted plan. However, be careful of setting this to too high a value as Predbat can retain an older plan that is no longer optimal for your battery SoC, house load prediction, etc.
+Set to 0p to disable this feature (so Predbat adopts the newly evaluated plan unless it is worse), or increase the value if you want Predbat to have more stability in the adopted plan. However, be careful of setting this to too high a value as Predbat can retain an older plan that is no longer optimal for your battery SoC, house load prediction, etc. The range is -50 to 250.
 
 **input_number.predbat_metric_min_improvement_swap** (_expert mode_) Sets the minimum improvement in cost to swap an export slot to a later time in the day.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
-
-**input_number.predbat_metric_min_improvement_plan** (_expert mode_) Predbat recalculates the plan every few minutes, and this sets how much better (in pence, on the plan metric) a newly calculated plan has to be before it replaces the plan already in place.
-The default is 2p, which stops the plan flipping back and forth between options that are almost equally good. A new plan whose metric is no worse and that has fewer separate charge and export blocks is still taken even if it is less than this much better.
-Lower it (for example to 0p) if you want Predbat to always switch to the best plan it finds; raise it if your plan changes more often than you would like. The range is -50p to 250p.
 
 **input_number.predbat_rate_low_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future import rates in the plan
 and determine the import rate threshold below which a slot will be considered to be a potential charging slot.<BR>
@@ -606,6 +602,7 @@ not a rate calculated to spread the export evenly across the whole window or to 
 
 While the export rate is reduced, the battery can only supply the house up to that lower rate, so if the house load goes above it the rest is imported from the grid.
 This setting is off by default.
+
 **switch.predbat_set_reserve_enable** (_expert_mode_) When turned On (the default) the battery reserve setting is used to hold the battery charge level
 once it has been reached or to protect against discharging beyond the set limit.
 

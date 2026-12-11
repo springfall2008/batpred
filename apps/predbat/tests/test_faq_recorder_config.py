@@ -36,11 +36,13 @@ PREFIX = "predbat"
 # handing them to minute_data_import_export()
 INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX)]
 
-# First argument of a history call, i.e. the entity being asked for. Both readers count:
+# First argument of a history call, i.e. the entity being asked for. All three readers count:
 # get_history_with_now_attrs() wraps get_history_wrapper() but is written as its own call, so
 # scanning only the inner name silently misses every chart that uses the wrapper - which is how
-# predbat.soc_kw_best came to be read without being recorded.
-HISTORY_CALL_RE = re.compile(r"get_history_(?:wrapper|with_now_attrs)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
+# predbat.soc_kw_best came to be read without being recorded. load_previous_value_from_ha() falls
+# back to the history when the current state is unavailable, which is how the running totals
+# (savings_total_*, cost_total_car, carbon_total) survive a restart.
+HISTORY_CALL_RE = re.compile(r"(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
 # Predbat's own entities, written as self.prefix + ".name" / "sensor." + self.prefix + "_name"
 OWN_DOMAIN_RE = re.compile(r'self\.prefix\s*\+\s*"\.([a-z0-9_]+)"')
 OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+)"')
