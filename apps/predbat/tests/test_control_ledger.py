@@ -1791,14 +1791,12 @@ def test_dummy_entities_are_kept_out_of_the_ledger():
         """One plan cycle: begin_cycle, then the real write helper writes 05:30:00."""
         ledger.begin_cycle()
         stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
-        stub.base.prefix = "predbat"
         stub.log = stub.base.log
         stub.write_and_poll_value("idle_start_time", entity_id, "05:30:00")
 
     # The dummy exists from Inverter set-up onwards, exactly as create_entity() leaves it.
     ledger = ControlLedger()
     stub = _stub_inverter([None, "00:00:00"], ledger=ledger)
-    stub.base.prefix = "predbat"
     stub.inverter_type = "SK"
     if stub.create_entity("idle_start_time", "00:00:00") != dummy:
         print("ERROR: create_entity() resolved a different entity id than the test assumes")
@@ -1847,17 +1845,25 @@ def test_dummy_entities_are_kept_out_of_the_ledger():
     for reads, generation in (([50.0, 90.0], 1000.0), ([20.0, 90.0], 2000.0)):
         ledger.begin_cycle()
         stub.base = _ScriptedBase(reads, ledger=ledger, generation=generation)
-        stub.base.prefix = "predbat"
         stub.log = stub.base.log
         stub.write_and_poll_value("charge_limit", "sensor.solaredge_i1_ac_charge_limit", 90.0)
     if len(ledger.events) != 1:
         print(f"ERROR: an integration sensor changed outside Predbat produced {len(ledger.events)} events, expected 1")
         failed = True
 
+    # A sensor that only shares Predbat's prefix (not <prefix>_<type>_<id>_<name>) is not a dummy and
+    # stays in the ledger.
+    ledger = ControlLedger()
+    stub = _stub_inverter(["00:00:00"], ledger=ledger)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 1000.0)
+    write(stub, ledger, "sensor.predbat_idle_start_time", ["00:00:00", "05:30:00"], 2000.0)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a prefix-sharing non-dummy sensor produced {len(ledger.events)} events, expected 1")
+        failed = True
+
     # The switch helper takes the same route - this is the "Predbat set off, now on" report.
     ledger = ControlLedger()
     stub = _stub_inverter([None], ledger=ledger)
-    stub.base.prefix = "predbat"
     stub.inverter_type = "SK"
     switch_dummy = stub.create_entity("scheduled_discharge_enable", "on")
     for cycle_generation in (1000.0, 2000.0):
@@ -1866,6 +1872,16 @@ def test_dummy_entities_are_kept_out_of_the_ledger():
         stub.write_and_poll_switch("scheduled_discharge_enable", switch_dummy, False)
     if ledger.records or ledger.events:
         print(f"ERROR: switch writes to a dummy reached the ledger: records {list(ledger.records)}, events {ledger.events}")
+        failed = True
+
+    # Control: a real switch changed outside Predbat is still reported through the switch helper.
+    ledger = ControlLedger()
+    for cycle_generation in (1000.0, 2000.0):
+        ledger.begin_cycle()
+        stub.base = _ScriptedBase(["on", "off"], ledger=ledger, generation=cycle_generation)
+        stub.write_and_poll_switch("scheduled_discharge_enable", "switch.inverter_discharge_enable", False)
+    if len(ledger.events) != 1:
+        print(f"ERROR: a real switch changed outside Predbat produced {len(ledger.events)} events, expected 1")
         failed = True
 
     # The option helper only ever writes select/time entities itself (a sensor is handed to
