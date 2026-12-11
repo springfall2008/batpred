@@ -231,6 +231,8 @@ async def test_octopus_refresh_token(my_predbat):
 
     # KT-CT-1138: three concurrent callers and a later one post once between them
     api = OctopusAPI(my_predbat, key="rejected-test-key", account_id="test-account-5b", automatic=False)
+    api.api_started = True
+    api.account_data = {"account": "test-account-5b"}
     api.graphql_token = None
     api.save_octopus_cache = AsyncMock()
     session = create_graphql_session([graphql_error("Invalid data.", "KT-CT-1138"), token_body])
@@ -246,6 +248,9 @@ async def test_octopus_refresh_token(my_predbat):
     elif api.rejected_token_mint_key != "rejected-test-key" or api.token_mint_backoff.active():
         print("ERROR: KT-CT-1138 should latch the key without starting the rate-limit/edge backoff")
         failed = True
+    elif api.is_alive() or api.health_message() != "API key rejected by Octopus. Update the Octopus API key":
+        print("ERROR: A rejected key should make the component unhealthy and explain how to recover, even with cached account data")
+        failed = True
     else:
         # A replacement key is allowed to mint straight away
         api.api_key = "replacement-test-key"
@@ -253,8 +258,11 @@ async def test_octopus_refresh_token(my_predbat):
         if result != new_token or session.post.call_count != 2:
             print(f"ERROR: Expected the replacement key to mint, got {result} after {session.post.call_count} posts")
             failed = True
+        elif not api.is_alive() or api.health_message() is not None:
+            print("ERROR: A replacement key should restore component health")
+            failed = True
         else:
-            print("PASS: KT-CT-1138 latches the rejected key across concurrent and later callers; a new key mints")
+            print("PASS: KT-CT-1138 latches the rejected key, reports it as unhealthy, and clears the warning for a replacement key")
 
     # KT-CT-1139 (bad/expired JWT), an unknown GraphQL error, and an error with no code: each posts again next time
     for label, body in (

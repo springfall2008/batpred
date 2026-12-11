@@ -1122,16 +1122,24 @@ class OctopusAPI(ComponentBase):
         )
 
     def is_alive(self):
-        """Report unhealthy once the token mint has been refused for a while, however much cached or public data is still arriving."""
+        """Report unhealthy if Octopus rejected the configured key or if token mint backoff persists."""
         return bool(self.api_started and self.account_data) and not self.token_mint_failing()
 
+    def token_mint_key_rejected(self):
+        """Return whether Octopus rejected the API key currently configured."""
+        return self.rejected_token_mint_key is not None and self.rejected_token_mint_key == self.api_key
+
     def token_mint_failing(self):
-        """Return True when the token mint has been refused continuously for OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS."""
+        """Return whether the key was rejected or transient token mint failures have lasted too long."""
+        if self.token_mint_key_rejected():
+            return True
         started_at = self.token_mint_backoff.started_at
         return started_at is not None and (datetime.now(timezone.utc) - started_at).total_seconds() >= OCTOPUS_MINT_UNHEALTHY_AFTER_SECONDS
 
     def health_message(self):
         """Say why Octopus is unhealthy, so the run status names the refused sign-in rather than just the component."""
+        if self.token_mint_key_rejected():
+            return "API key rejected by Octopus. Update the Octopus API key"
         if not self.token_mint_failing():
             return None
         hours = (datetime.now(timezone.utc) - self.token_mint_backoff.started_at).total_seconds() / 3600
@@ -2930,7 +2938,7 @@ class OctopusAPI(ComponentBase):
     async def async_refresh_token(self):
         """Serialize token refresh so waiting callers observe a credential rejection."""
         async with self.token_mint_lock:
-            if self.rejected_token_mint_key == self.api_key:
+            if self.token_mint_key_rejected():
                 return None
             return await self._async_refresh_token()
 
