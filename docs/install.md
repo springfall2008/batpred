@@ -345,7 +345,7 @@ and another page to display Predbat's charging and discharging plan for your bat
 
 The [Output Data](output-data.md) section describes these points in more detail including using the auto-generated `predbat_dashboard.yaml` dashboard file.
 
-The Home Assistant entity **predbat.status** contains details of what status Predbat is currently in (e.g. Idle, Charging, Error).
+The Home Assistant entity **predbat.status** contains details of what status Predbat is currently in (e.g. Demand, Charging, Exporting, Error).
 Detailed progress messages and error logging are written to the [Predbat logfile](output-data.md#predbat-logfile) which you can view within Home Assistant using a [file editor](#editing-configuration-files-in-home-assistant).
 
 The [Predbat Configuration Guide](configuration-guide.md) gives an overview of the main Predbat configuration items and
@@ -365,7 +365,7 @@ By now you should have successfully installed and configured Predbat and the oth
 
 You have checked the [Predbat log file](output-data.md#predbat-logfile) doesn't have any errors (there is a lot of output in the logfile, this is normal).
 
-You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#appsyaml-view), created some [dashboard pages to control and monitor Predbat](output-data.md#displaying-output-data),
+You have [configured Predbat's control entities](customisation.md), [checked for apps.yaml errors](web-interface.md#appsyaml-view),
 and are ready to start Predbat generating your plan.
 
 You may initially want to set **select.predbat_mode** to *Monitor* to see how Predbat operates, e.g. by studying the [Predbat Plan](predbat-plan-card.md).
@@ -374,6 +374,9 @@ NB: In *Monitor* mode Predbat will *NOT* plan any battery charge or discharge ac
 it will report on the predicted battery charge level based on the current inverter charge & discharge settings, predicted house load and predicted solar generation.
 
 In order to enable Predbat to start generating your plan you must delete the 'template: True' line in `apps.yaml` once you are happy with your configuration.
+Until you do, Predbat does not produce a plan and **predbat.status** shows 'Error: Template Configuration'.
+Dashboards, the [Predbat Plan card](predbat-plan-card.md) and [charts](creating-charts.md) stay empty until then, so create your
+[dashboard pages to control and monitor Predbat](output-data.md#displaying-output-data) once the line is removed.
 
 Predbat will automatically run, analyse your house load, battery status, solar prediction, etc and produce a plan based on the current battery settings.
 
@@ -511,7 +514,7 @@ select all the contents of the template `apps.yaml` file, and paste in the conte
     - Click START, and tick 'Start on boot'
 
 11. If you are using the [Predbat automatic monitor](output-data.md#predbat-error-monitor) then you will need to enable the predbat_running binary sensor and change the automation,
-replacing the AppDaemon app id (a0d7b954_appdaemon) with 'a06adb4f0d_predbat', and 'binary_sensor.appdaemon_running' with 'binary_sensor.predbat_running'.
+replacing the AppDaemon app id (a0d7b954_appdaemon) with '6adb4f0d_predbat', and 'binary_sensor.appdaemon_running' with 'binary_sensor.predbat_running'.
 
 And that's it.
 
