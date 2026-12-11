@@ -48,7 +48,7 @@ pred_bat:
   #  - 'http://homeassistant.local:6346'
 
   # Set this to False to configure the inverter in this file yourself instead - Predbat still publishes
-  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml/ for the settings.
+  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml-inverter/ for the settings.
   #givtcp_automatic: False
 
   # The daily energy totals are configured from GivTCP as well. Only set one of these to use a different

@@ -146,7 +146,7 @@ You will need your API key for the next steps:
 
 Predbat can obtain the solar forecast directly from Solcast and the Solcast integration described below is not required.
 
-First, get your API key from the Solcast website, then as described in the [Solcast apps.yaml documentation](apps-yaml.md#solcast-solar-forecast),
+First, get your API key from the Solcast website, then as described in the [Solcast apps.yaml documentation](apps-yaml-forecasts.md#solcast-solar-forecast),
 uncomment the Solcast cloud interface settings in `apps.yaml` and set the API key correctly:
 
 ```yaml
@@ -193,7 +193,7 @@ source and fall back to Forecast.solar only if Open-Meteo returns no data. Your 
 `forecast_solar` per-array settings (postcode, latitude, longitude, azimuth, declination, kwp,
 efficiency) are reused unchanged, but `forecast_solar_max_age` is not — the refresh interval instead
 comes from `open_meteo_forecast_max_age` while this flag is set. See the
-[Using Open-Meteo as the primary source](apps-yaml.md#using-open-meteo-as-the-primary-source) section
+[Using Open-Meteo as the primary source](apps-yaml-forecasts.md#using-open-meteo-as-the-primary-source) section
 of the apps.yaml documentation for details.
 
 or you can set longitude and latitude if you are not in the UK or postcode does not work:

@@ -284,7 +284,7 @@ Monitors weather alert feeds (MeteoAlarm) for severe weather warnings that might
 
 ### Configuration example
 
-See the [Weather Alert](apps-yaml.md#weather-alert-system) for more details
+See the [Weather Alert](apps-yaml-advanced.md#weather-alert-system) for more details
 
 ---
 

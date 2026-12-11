@@ -109,7 +109,7 @@ especially if you have a small battery. If you set it to zero then Predbat may n
 
 ## In the power flow diagram my grid power is flowing in the wrong direction
 
-To reverse the direction of your [grid power entity](apps-yaml.md#power-data) in the Predbat web console, you may need to set '**grid_power_invert** to true if your **grid_power** is positive when importing.
+To reverse the direction of your [grid power entity](apps-yaml-inverter.md#power-data) in the Predbat web console, you may need to set '**grid_power_invert** to true if your **grid_power** is positive when importing.
 
 ## In the power flow diagram the grid always shows 0W even though I'm clearly exporting (or importing)
 
@@ -145,7 +145,7 @@ Before the #5855 fix, this fill also added the power sensor's energy on top of t
 
 ## I have a second solar array that Predbat doesn't manage as an inverter - how do I include its generation?
 
-The [Power Data](apps-yaml.md#power-data) **pv_power**/**pv_today** lists take one entry per inverter Predbat is actually configured to manage (`num_inverters`) - you can't just add an extra line for a second array that has no corresponding managed inverter (e.g. a separate FIT-metered string, or a second hybrid system Predbat isn't controlling), Predbat will still only look for as many sensors as it has inverters defined.
+The [Power Data](apps-yaml-inverter.md#power-data) **pv_power**/**pv_today** lists take one entry per inverter Predbat is actually configured to manage (`num_inverters`) - you can't just add an extra line for a second array that has no corresponding managed inverter (e.g. a separate FIT-metered string, or a second hybrid system Predbat isn't controlling), Predbat will still only look for as many sensors as it has inverters defined.
 
 Instead, create a template sensor in Home Assistant that adds the extra array's generation into the same total, and point your managed inverter's **pv_power**/**pv_today** entry at that combined sensor instead of the raw inverter sensor. For example, combining a managed inverter's PV power with a separate FIT array's:
 
@@ -390,7 +390,7 @@ It's recommended that you don't include the Solcast forecast within your GivEner
 
 ## Warn: Cannot find battery charge rate grid
 
-If you get one of these messages in the logfile then Predbat is trying to learn the battery charge (or discharge) [rate grid](apps-yaml.md#battery-rate-grids) but does not have access to the required history information in Home Assistant:
+If you get one of these messages in the logfile then Predbat is trying to learn the battery charge (or discharge) [rate grid](apps-yaml-advanced.md#battery-rate-grids) but does not have access to the required history information in Home Assistant:
 
 - "Warn: Inverter 0 Cannot find battery charge rate grid (settings missing), soc_kw, charge_rate not set in apps.yaml" - the settings listed are not configured in `apps.yaml`
 - "Warn: Inverter 0 Cannot find battery charge rate grid (missing history), no history found for battery_power (sensor.givtcp_xxxx_battery_power) - check the entity name in apps.yaml and that Home Assistant is recording its history" - the settings are configured,
@@ -398,7 +398,7 @@ but the entities listed in brackets returned no history. It is followed by a "Se
 
 **Note:** In Read Only mode Predbat does not charge or export, so no new evidence for the rate grids is gathered; the `apps.yaml` curves (or what was learned earlier) are used meanwhile.
 
-[The battery rate grids](apps-yaml.md#battery-rate-grids) are described in the `apps.yaml` document.
+[The battery rate grids](apps-yaml-advanced.md#battery-rate-grids) are described in the `apps.yaml` document.
 
 One cause of the "settings missing" message appearing in the logfile is that you are controlling a GivEnergy inverter through GivTCP's REST API
 with `givtcp_automatic: false` but have not set the following entities in `apps.yaml` that Predbat needs to obtain history from to create the battery charge curve
@@ -444,7 +444,7 @@ There are several potential causes of this problem:
 - Check that the inverter time is correctly set, especially that it is set to GMT (even if it's summertime).
 In the GivEnergy portal, go to My Inverters / Remote Control (cog symbol) / click SEND next to 'Set Date and Time'
 - Check that the [timezone in apps.yaml](apps-yaml.md#basics) is correctly set for your location (e.g. Europe/London)
-- Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml.md#rest-interface-inverter-control)
+- Finally, check how often your inverter integration is polling your inverter for new data. For [GivTCP the Self Run Loop Timer](apps-yaml-inverter.md#rest-interface-inverter-control)
 is recommended to be set to a value of between 20 and 60 seconds.
 
 If you have checked the above and keep getting “time is skewed” warnings then it means Home Assistant/Predbat isn’t getting the same time from the inverter as it is expecting.

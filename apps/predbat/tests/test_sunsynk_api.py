@@ -634,7 +634,7 @@ def test_grid_power_sign_matches_the_live_export_sample():
     that can distinguish the two signs: pac -1939 W while PV 2708 W served a 117 W load and
     charged the battery at 544 W - a 2047 W surplus whose magnitude matches - with the day's
     counters reading 0.0 kWh imported against 2.8 kWh exported. Sunsynk reports export as
-    NEGATIVE, Predbat wants it positive (docs/apps-yaml.md), so this must publish +1939.
+    NEGATIVE, Predbat wants it positive (docs/apps-yaml-inverter.md), so this must publish +1939.
 
     Deliberately a high-power sample. Readings taken near the balance point say nothing:
     the same inverter read pac +19 W and +20 W against a computed surplus of ~0 W earlier

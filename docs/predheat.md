@@ -235,7 +235,7 @@ IMPORTANT: The weather compensation curve must have a low value of -20 degrees C
 
 ### Link Predheat to Predbat
 
-Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Predheat load forecast](apps-yaml.md#load-forecast):
+Add a **load_forecast** entry in `apps.yaml` to configure Predbat to use the [Predheat load forecast](apps-yaml-forecasts.md#load-forecast):
 
 ```yaml
   load_forecast:
