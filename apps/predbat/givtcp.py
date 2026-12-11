@@ -528,6 +528,13 @@ GIVTCP_INVERTER_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # The GEE row's behaviour, as GE Cloud states it for its EMS
 GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
+# Inverter controls an EMS has no register for, which the GivTCP template binds to a battery inverter's entity. Discovery
+# clears them (allow_automatic_config's reset_settings) when an EMS is configured, so Predbat does not write that
+# inverter behind the EMS, as GE Cloud clears them for its EMS (GE_CLOUD_RESET_SETTINGS). reset_settings covers every
+# endpoint of the source, but a GE inverter's record binds each whenever its GivTCP reports it, so beside an EMS only a
+# GE inverter lacking the control loses the user's own value for it.
+GIVTCP_EMS_RESET_SETTINGS = ("charge_limit_enable", "discharge_target_soc")
+
 # The control an EMS endpoint publishes for each Predbat setting, and where GivTCP reports its value. The charge window
 # and target are the EMS charge slot 1 and the export window the export slot 1 - as GE Cloud binds an EMS. The EMS
 # discharge slot 1 is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
@@ -1189,7 +1196,8 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
             skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False):
+        reset_settings = GIVTCP_EMS_RESET_SETTINGS if any(self.rest[n].is_ems() for n in discovered) else ()
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False, reset_settings=reset_settings):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:

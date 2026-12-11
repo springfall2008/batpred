@@ -4173,10 +4173,23 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     component.rest[0].read_data = AsyncMock(return_value=_ems_blob())
     component.rest[1].read_data = AsyncMock(return_value=_ac3_blob("CE0000G001"))
     component.rest[2].read_data = AsyncMock(return_value=_ac3_blob("CE0000G002"))
+    # The shipped GivTCP template binds these to the battery inverter's own entities
+    template = {
+        "charge_limit_enable": ["switch.givtcp_ce0000g001_enable_charge_target"],
+        "discharge_target_soc": ["number.givtcp_ce0000g001_battery_discharge_target_soc"],
+        "reserve": ["number.givtcp_ce0000g001_battery_power_reserve"],
+    }
+    base.args_from_apps_yaml = copy.deepcopy(template)
+    base.args.update(copy.deepcopy(template))
 
     assert run_async(component.run(seconds=0, first=True)) is True
     assert base.args["num_inverters"] == 1, base.args.get("num_inverters")
     assert base.args["inverter_type"] == ["GEE"], base.args.get("inverter_type")
+    # The EMS has no charge-target enable or discharge target, so those are cleared rather than left writing the
+    # inverter behind it; the reserve, which the docs ask the user to set, keeps the user's value
+    for setting in ("charge_limit_enable", "discharge_target_soc"):
+        assert not base.args.get(setting), "{} still bound behind the EMS: {}".format(setting, base.args.get(setting))
+    assert base.args.get("reserve") == template["reserve"], base.args.get("reserve")
     expected = {
         "charge_start_time": "select.predbat_givtcp_0_charge_start_time",
         "charge_end_time": "select.predbat_givtcp_0_charge_end_time",
