@@ -11,11 +11,29 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const source = fs.readFileSync(new URL('../src/utils/powerFlow.ts', import.meta.url), 'utf8')
 const module = { exports: {} }
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module, exports: module.exports })
-const { resolvePowerFlow, getFlowDuration, gridToCarPath } = module.exports
+const { resolvePowerFlow, getFlowDuration, gridToCarPath, pathEndPoint } = module.exports
 
 test('outside-clamp overview route uses the configured grid and car points', () => {
-  assert.equal(gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }), 'M 1430 480 L 1430 970 L 792 970 L 792 870')
-  assert.equal(gridToCarPath({ x: 1400, y: 480 }, { x: 800, y: 1150 }), 'M 1400 480 L 1400 1050 L 800 1050 L 800 1150')
+  assert.equal(gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }, { x: 1200, y: 700 }), 'M 1430 480 L 1470 480 L 1470 970 L 792 970 L 792 870')
+  assert.equal(gridToCarPath({ x: 1400, y: 480 }, { x: 800, y: 1150 }, { x: 1200, y: 700 }), 'M 1400 480 L 1440 480 L 1440 1050 L 800 1050 L 800 1150')
+  // Grid left of the battery steps left instead, and the step stays inside the diagram
+  assert.equal(gridToCarPath({ x: 30, y: 480 }, { x: 792, y: 870 }, { x: 1200, y: 700 }), 'M 30 480 L 10 480 L 10 970 L 792 970 L 792 870')
+})
+
+test('outside-clamp route never runs along the grid-to-battery wire below the grid point', () => {
+  // Default image: grid (1430,480) runs straight down to its bend (1430,700) before turning to the battery
+  const d = gridToCarPath({ x: 1430, y: 480 }, { x: 792, y: 870 }, { x: 1165, y: 745 })
+  const points = d.match(/-?\d+(?:\.\d+)?/g).map(Number)
+  for (let i = 2; i + 3 < points.length; i += 2) {
+    const vertical = points[i] === points[i + 2]
+    assert.ok(!(vertical && points[i] === 1430), `segment ${i / 2} runs down x=1430: ${d}`)
+  }
+})
+
+test('car end point comes from the resolved car path', () => {
+  const end = pathEndPoint('M 1180 690 L 792 705 L 800 900')
+  assert.deepEqual([end.x, end.y], [800, 900])
+  assert.equal(pathEndPoint(''), undefined)
 })
 const data = {
   load_power: 1600, house_power: 1100, pv_power: 3000, battery_power: 1000, grid_power: 400,

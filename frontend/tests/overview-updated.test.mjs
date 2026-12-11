@@ -136,3 +136,8 @@ test('successful polling uses the backend snapshot time rather than the request 
   await appModule.exports.fetchPowerFlow()
   assert.equal(updatedAt, null)
 })
+
+test('multi-car EV card waits for per-car rows before leaving the single-car view', () => {
+  // An empty cars list (before the first fetch) must keep the single-car view, not an empty multi-car card
+  assert.match(source, /plan\.num_cars > 1 && powerFlow\.car\.cars\?\.length \?/)
+})

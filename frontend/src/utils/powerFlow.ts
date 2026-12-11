@@ -25,9 +25,17 @@ export function resolvePowerFlow(data: PowerFlowData, subtractDevices: boolean) 
 }
 
 /** Route the outside-clamp charger below the car, clear of the battery connection. */
-export function gridToCarPath(grid: { x: number; y: number }, carEnd: { x: number; y: number }) {
+export function gridToCarPath(grid: { x: number; y: number }, carEnd: { x: number; y: number }, battery: { x: number; y: number }) {
   const bendY = carEnd.y <= 1100 ? carEnd.y + 100 : carEnd.y - 100
-  return `M ${grid.x} ${grid.y} L ${grid.x} ${bendY} L ${carEnd.x} ${bendY} L ${carEnd.x} ${carEnd.y}`
+  // Step sideways, away from the battery, before running down so the line never shares the grid-to-battery wire
+  const sideX = Math.min(1490, Math.max(10, grid.x + (grid.x >= battery.x ? 40 : -40)))
+  return `M ${grid.x} ${grid.y} L ${sideX} ${grid.y} L ${sideX} ${bendY} L ${carEnd.x} ${bendY} L ${carEnd.x} ${carEnd.y}`
+}
+
+/** The last point of an SVG path made of M/L commands, or undefined when it has none. */
+export function pathEndPoint(d: string) {
+  const numbers = d.match(/-?\d+(?:\.\d+)?/g)
+  return numbers && numbers.length >= 2 ? { x: Number(numbers[numbers.length - 2]), y: Number(numbers[numbers.length - 1]) } : undefined
 }
 
 /** Cap particle speed while making higher power visibly faster. */

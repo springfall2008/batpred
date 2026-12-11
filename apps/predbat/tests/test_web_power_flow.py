@@ -488,6 +488,30 @@ def run_overview_api_tests(my_predbat, web_interface):
         if overridden_cars[2]["soc"] != 37:
             print(f"  ERROR: car SOC override without a sensor was not shown: {overridden_cars!r}")
             failed += 1
+        # Overrides are read once per request, without get_arg's per-read override note
+        logged = []
+        original_log = my_predbat.log
+        my_predbat.log = lambda message, *args, **kwargs: logged.append(str(message))
+        try:
+            asyncio.run(web_interface.html_api_power_flow(None))
+        finally:
+            my_predbat.log = original_log
+        if any("API Overridden" in line for line in logged):
+            print(f"  ERROR: polling the power flow logged override notes: {logged!r}")
+            failed += 1
+        # A {..} in a name is text, not a template, and must not shift later names
+        my_predbat.args["car_names"] = ["Van {old}", "", "Tesla"]
+        braced_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["name"] for car in braced_cars] != ["Van {old}", None, "Tesla"]:
+            print(f"  ERROR: car names with braces moved to other cars: {braced_cars!r}")
+            failed += 1
+        # A configured but missing status entity falls back to car_charging_planned for the single-car status
+        my_predbat.args["car_charging_status"] = ["sensor.car_status_missing"]
+        my_predbat.args["car_charging_planned"] = ["sensor.car_now_2"]
+        fallback_status = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["status"]
+        if fallback_status != "on":
+            print(f"  ERROR: missing status entity did not fall back to car_charging_planned: {fallback_status!r}")
+            failed += 1
         if data.get("ashp") != {"power": 1250.0, "status": "heating", "energy_today": 5.6, "internal_temperature": 20.4}:
             print("  ERROR: the complete ASHP configuration was not returned with converted power and indoor temperature")
             failed += 1

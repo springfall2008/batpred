@@ -36,7 +36,7 @@ import { formatCarName, formatCarStatus, formatOverviewStatus, formatWeatherStat
 
 import { formatMetricAge } from '../utils/metrics'
 
-import { gridToCarPath } from '../utils/powerFlow'
+import { gridToCarPath, pathEndPoint } from '../utils/powerFlow'
 import './OverviewPage.css'
 
 type OverviewPageProps = {
@@ -105,7 +105,7 @@ const ENERGY_FLOW_PATHS = {
   batteryToGrid: 'M 1165 745 L 1290 900 L 1430 1080',
   gridToBattery: 'M 1430 1080 L 1290 900 L 1165 745',
   toCar: 'M 1165 745 L 980 760 L 790 705',
-  gridToCar: 'M 1430 480 L 1430 970 L 792 970 L 792 870',
+  gridToCar: 'M 1430 480 L 1470 480 L 1470 970 L 792 970 L 792 870',
 } as const
 
 const GRID_POINT = { x: 1430, y: 1080 } as const
@@ -424,10 +424,11 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
         batteryToHome: customPositions ? path([customPositions.homeStart, customPositions.homeBend, customPositions.homeEnd]) : cssPath('--overview-flow-battery-to-home-path', ENERGY_FLOW_PATHS.batteryToHome),
         batteryToGrid: `M ${gridBattery.x} ${gridBattery.y} L ${gridBend.x} ${gridBend.y} L ${nextGridPoint.x} ${nextGridPoint.y}`,
         gridToBattery: `M ${nextGridPoint.x} ${nextGridPoint.y} L ${gridBend.x} ${gridBend.y} L ${gridBattery.x} ${gridBattery.y}`,
-        toCar: customPositions ? path([customPositions.carStart, customPositions.carBend, customPositions.carEnd]) : cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar),
-        gridToCar: gridToCarPath(nextGridPoint, customPositions?.carEnd ?? { x: 792, y: 870 })
+        toCar: customPositions ? path([customPositions.carStart, customPositions.carBend, customPositions.carEnd]) : cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar)
       }
-      setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPaths) ? current : nextFlowPaths)
+      const carEnd = pathEndPoint(nextFlowPaths.toCar) ?? { x: 792, y: 870 }
+      const nextFlowPathsWithGridCar = { ...nextFlowPaths, gridToCar: gridToCarPath(nextGridPoint, carEnd, gridBattery) }
+      setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPathsWithGridCar) ? current : nextFlowPathsWithGridCar)
       setGridPoint((current) => current.x === nextGridPoint.x && current.y === nextGridPoint.y ? current : nextGridPoint)
     }
 
@@ -497,7 +498,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
 
           {hasCar && (
             <OverviewCard className="overview-card-ev" connector="car" icon={faCar} title={plan.num_cars > 1 ? 'EV Chargers (total)' : 'EV Charger'} main={formatPower(powerFlow.car.power)} mainTone={getOverviewPowerTone(powerFlow.car.power, powerFlow.car.charging ? 'is-charge' : '')}>
-              {plan.num_cars > 1 && powerFlow.car.cars ? (
+              {plan.num_cars > 1 && powerFlow.car.cars?.length ? (
                 <>
                   <Detail label="Combined energy" value={formatEnergy(powerFlow.car.energy_today)} />
                   {powerFlow.car.cars.map((car, index) => (

@@ -476,7 +476,7 @@ pred_bat:
 
 With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
 
-Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on:
+Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on. The Overview counts from 1 while Predbat's car entities count from 0, so `Car 2` is car 1 (for example `predbat.car_soc_1` and `car_charging_soc(1)`). For example:
 
 ```yaml
 pred_bat:

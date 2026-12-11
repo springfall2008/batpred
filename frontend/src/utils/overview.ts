@@ -150,7 +150,7 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   return null
 }
 
-/** Use the configured display name or the car's one-based position. */
+/** Use the configured display name or the car's one-based position (entities count from 0, so Car 1 is car 0). */
 export function formatCarName(name: string | null | undefined, index: number): string {
   return name?.trim() || `Car ${index + 1}`
 }

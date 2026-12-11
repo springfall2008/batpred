@@ -3208,12 +3208,15 @@ chart.render();
 
             pv_forecast_today = _optional_float(self.get_arg("pv_forecast_today", default=None, required_unit="kWh"))
 
-            car_status_values = self.get_arg("car_charging_status", default=None)
-            if not car_status_values:
-                car_status_values = self.get_arg("car_charging_planned", default=None)
-            if not isinstance(car_status_values, list):
-                car_status_values = [car_status_values] if car_status_values else []
-            car_status = next((str(value) for value in car_status_values if value not in (None, "unknown", "unavailable")), None)
+            missing_values = (None, "unknown", "unavailable", "")
+
+            def _readings(values):
+                """Readings as a list, without missing entities or unavailable states."""
+                return [value for value in (values if isinstance(values, list) else [values]) if value not in missing_values]
+
+            # A configured but missing status entity must still fall back to car_charging_planned
+            car_status_values = _readings(self.get_arg("car_charging_status", default=None)) or _readings(self.get_arg("car_charging_planned", default=None))
+            car_status = str(car_status_values[0]) if car_status_values else None
 
             car_soc = _optional_float(self.get_arg("car_charging_soc", default=None, index=0))
 
@@ -3223,7 +3226,8 @@ chart.render();
             status_values = self.get_arg("car_charging_status", default=None)
             planned_values = self.get_arg("car_charging_planned", default=None)
             charging_entities = self.get_arg("car_charging_now", default=None, indirect=False)
-            car_names = self.get_arg("car_names", default=[], indirect=False)
+            # Raw list: resolving would format {..} in a name and drop that entry, shifting later names
+            car_names = self.base.args.get("car_names", [])
             if not isinstance(car_socs, list):
                 car_socs = [car_socs]
             if not isinstance(status_values, list):
@@ -3234,16 +3238,22 @@ chart.render();
                 car_names = [car_names]
             if not isinstance(charging_entities, list):
                 charging_entities = [charging_entities]
-            soc_override_indices = {entry.get("index") if entry.get("index") is not None else 0 for entry in self.base.get_manual_api("car_charging_soc")}
+            # Read overrides once here: get_arg logs a note for every overridden read, and this endpoint is polled
+            soc_overrides = {}
+            for entry in self.base.get_manual_api("car_charging_soc"):
+                soc_overrides.setdefault(entry.get("index") if entry.get("index") is not None else 0, entry.get("value"))
             cars = []
             for index in range(self.base.num_cars):
                 # A status sensor is shown as it reads; car_charging_planned means what its response list says
                 status = status_values[index] if index < len(status_values) else None
-                if status in (None, "unknown", "unavailable", ""):
+                if status in missing_values:
                     planned = planned_values[index] if index < len(planned_values) else None
-                    status = None if planned in (None, "unknown", "unavailable", "") else ("Planned" if str(planned).lower() in self.base.car_charging_planned_response else "Not planned")
+                    status = None if planned in missing_values else ("Planned" if str(planned).lower() in self.base.car_charging_planned_response else "Not planned")
                 name = car_names[index].strip() if index < len(car_names) and isinstance(car_names[index], str) else ""
-                soc = self.get_arg("car_charging_soc", default=None, index=index) if index < len(car_socs) or index in soc_override_indices else None
+                if index in soc_overrides:
+                    soc = soc_overrides[index]
+                else:
+                    soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
                 charging = None
                 if index < len(charging_entities) and charging_entities[index] is not None:
                     reading = self.base.resolve_arg("car_charging_now", charging_entities[index], default=None, required_unit="W")
