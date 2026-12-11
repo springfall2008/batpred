@@ -1548,6 +1548,7 @@ With **car_charging_cancel_for_export** on, Predbat holds a Hypervolt off for a 
 | `password` | String | Yes | - | `hypervolt_password` | Your Hypervolt account password |
 | `automatic` | Boolean | No | `True` | `hypervolt_automatic` | Register the chargers with Predbat as cars |
 | `hypervolt_control` | Boolean | No | `False` | `hypervolt_control` | Let Predbat stop and start the chargers from its own plan. Requires `hypervolt_automatic`; released by read only mode |
+| `hypervolt_car_index` | Integer | No | Omitted (charger order from Car 0) | `hypervolt_car_index` | Assign a single Hypervolt to a zero-based car index. Requires `hypervolt_automatic`. For example, `hypervolt_car_index: 1` uses Car 1 |
 
 ---
 

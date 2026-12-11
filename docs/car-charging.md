@@ -709,9 +709,9 @@ For a single Hypervolt Home 3 Pro on Car 1 and a separate EDF SmartFlex car on C
   hypervolt_car_index: 1
 ```
 
-The index is zero-based, from 0 to 7. Omit it to keep the default charger order. With an explicit index, Predbat wires the Hypervolt sensors at that index, preserves other cars' entries, and uses the same index for starts, stops and holds for slots cancelled for export. Leave the assigned car's charger sensor entries empty for automatic setup. A `car_charging_now` sensor you provide for that car is kept.
+The index is zero-based and must be within Predbat's supported car range. Omit it to keep the default charger order. With an explicit index, Predbat wires the Hypervolt sensors at that index, preserves other cars' entries, and uses the same index for starts, stops and holds for slots cancelled for export. Leave the assigned car's charger sensor entries empty for automatic setup. A `car_charging_now` sensor you provide for that car is kept.
 
-An explicit assignment requires one Hypervolt on the account and an unclaimed car index. Predbat logs a warning and suspends automatic Hypervolt commands if the index is invalid, another charger or supplier schedule already uses it, or more than one Hypervolt is found. Predbat leaves the charger in its current state while the assignment is invalid. After wiring the sensors, it waits for a fresh plan before commanding the charger.
+An explicit assignment requires one Hypervolt on the account and an unclaimed car index. Predbat logs a warning and suspends automatic Hypervolt commands if the index is invalid, another charger or supplier schedule already uses it, or more than one Hypervolt is found. While the assignment is invalid, Predbat hands back any charger it was holding and issues no commands from the plan. If a held charger no longer appears on the account, Predbat retries the hand-back when it returns. After wiring the sensors, it waits for a fresh plan before following it.
 
 Keep the EDF dispatch sensor assigned to Car 0. Enable smart charging for Car 1 and set its maximum price, target and ready time as usual. Predbat can then plan Car 1 into eligible discounted windows, including EDF dispatch windows where the tariff applies to the household. Check with EDF that charging the second car during a dispatch receives that price.
 

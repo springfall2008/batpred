@@ -1192,6 +1192,11 @@ class _StubTransport:
         """Record a connect."""
         self._record("connect", charger_id)
 
+    async def disconnect(self, charger_id):
+        """Discard the cached charger when it leaves the account."""
+        self._record("disconnect", charger_id)
+        self.chargers.pop(charger_id, None)
+
     async def reconnect_all(self):
         """Record a reconnect of every charger."""
         self._record("reconnect_all")
@@ -1748,7 +1753,6 @@ def test_explicit_car_rejects_unsafe_assignments():
         component = _control_component({0: PLAN_INSIDE, 1: PLAN_INSIDE}, chargers, **options)
         component.base.args.update(args)
         component.base.args["car_charging_cancel_for_export"] = True
-        component.released_by_predbat.add(V3_ID)
         before = dict(component.base.args)
         component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_INSIDE, "cancelled_for_export": PLAN_INSIDE})
         _publish_fresh_hypervolt_plan(component)
@@ -1794,16 +1798,132 @@ def test_explicit_car_cancellation_and_reassignment():
 
 
 def test_explicit_car_late_dispatch_conflict():
-    """If EDF later claims Car 1, suspend automatic commands even with a fresh plan and a held charger."""
-    component = _control_component({1: PLAN_INSIDE}, [_charger(release_state="released", pilot_status="B")], hypervolt_car_index=1)
+    """Hand back a Predbat stop on conflict, retrying a failed release even after the conflict clears."""
+    charger = _charger(release_state="default", pilot_status="C")
+    storage = _Storage()
+    component = _control_component({1: PLAN_OUTSIDE}, [charger], storage=storage, hypervolt_car_index=1)
     run_async(component.control_tick(CONTROL_NOW))
     _publish_fresh_hypervolt_plan(component)
-    component.released_by_predbat.add(V3_ID)
-    component.base.args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch", "binary_sensor.edf_second_dispatch"]
-    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=5)))
-    assert _requests(component) == []
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    assert component.released_by_predbat == {V3_ID}
+    charger.release_state = "released"
+
+    args = component.base.args
+    args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch", "binary_sensor.edf_second_dispatch"]
+    component.transport.calls.clear()
+    component.transport.errors["request"] = HypervoltApiError("temporary failure")
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
     assert component.charger_control_assignments() == []
+    assert component.released_by_predbat == {V3_ID}
     assert _logged(component, "car 1 is already assigned")
+
+    # The old stop is still owed when the conflict disappears, even before the replacement plan is ready.
+    args["octopus_intelligent_slot"].pop()
+    component.transport.calls.clear()
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert component.released_by_predbat == set()
+    assert storage.data[(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)]["released"] == []
+    charger.release_state = "default"
+    component.transport.calls.clear()
+    run_async(component.control_tick(now))
+    assert _requests(component) == []
+
+
+def test_suspended_hypervolt_hands_back_restored_export_hold():
+    """Invalid startup releases an owned hold, leaves a manual stop alone and starts no new hold."""
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    for previous_state in ("default", "released"):
+        storage = _Storage()
+        document_key = (HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)
+        hold = {"car": 1, "end": (now + datetime.timedelta(minutes=15)).isoformat(), "saved": {"release_state": previous_state}, "stopped": True}
+        storage.data[document_key] = {"control_enabled": True, "released": [], "force_holds": {V3_ID: hold}}
+        held = _charger(release_state="released", pilot_status="C")
+        other = _charger(OTHER_ID, release_state="default", pilot_status="C")
+        component = _control_component({1: PLAN_OUTSIDE}, [held, other], storage=storage, hypervolt_car_index=1)
+        component.base.args["car_charging_cancel_for_export"] = True
+        component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_OUTSIDE, "cancelled_for_export": PLAN_INSIDE})
+        run_async(component.control_tick(now))
+        if previous_state == "default":
+            assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+            assert V3_ID in component.charger_control_force_holds
+            assert 1 in component.base.car_force_hold_until
+            held.release_state = "default"
+            component.transport.calls.clear()
+            run_async(component.control_tick(now))
+        assert _requests(component) == []
+        assert component.charger_control_force_holds == {}
+        assert component.base.car_force_hold_until == {}
+        assert "force_holds" not in storage.data[document_key]
+        assert component.charger_control_assignments() == []
+
+
+def test_explicit_car_recovers_when_second_charger_is_removed():
+    """A successful account list supersedes old IDs and an API failure preserves the last good list."""
+    chargers = [_charger(release_state="default", pilot_status="C"), _charger(OTHER_ID)]
+    component = _control_component({1: PLAN_OUTSIDE}, chargers, hypervolt_car_index=1)
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.charger_control_assignments() == []
+    component.transport.listed.remove(OTHER_ID)
+    run_async(component.refresh_charger_list(CHARGER_LIST_SECONDS, False))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert component.car_order == [V3_ID, OTHER_ID]
+    assert ("disconnect", OTHER_ID) in component.transport.calls
+    assert [key for _, key, _ in component.charger_control_assignments()] == [V3_ID]
+    assert _requests(component) == []
+
+    component.transport.errors["list_chargers"] = HypervoltApiError("unavailable")
+    component.transport.listed.clear()
+    run_async(component.refresh_charger_list(CHARGER_LIST_SECONDS * 2, False))
+    assert component.listed_charger_ids == {V3_ID}
+    _publish_fresh_hypervolt_plan(component)
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=5)))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+
+
+def test_explicit_car_replacement_and_rediscovery():
+    """Replace only the previous automatic bindings and hand back an old stop if its hardware returns."""
+    old = _charger(release_state="default", pilot_status="C")
+    new = _charger(OTHER_ID, release_state="default", pilot_status="C")
+    storage = _Storage()
+    component = _control_component({1: PLAN_OUTSIDE}, [old], storage=storage, hypervolt_car_index=1)
+    car_zero = "sensor.other_car_energy"
+    component.base.args["car_charging_energy"] = car_zero
+    run_async(component.control_tick(CONTROL_NOW))
+    _publish_fresh_hypervolt_plan(component)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    old.release_state = "released"
+
+    component.transport.calls.clear()
+    component.transport.listed.clear()
+    run_async(component.refresh_charger_list(CHARGER_LIST_SECONDS, False))
+    run_async(component.control_tick(now))
+    assert component.charger_control_assignments() == []
+    assert component.released_by_predbat == {V3_ID}
+    assert _requests(component) == []
+
+    component.transport.chargers[OTHER_ID] = new
+    component.transport.listed[:] = [OTHER_ID]
+    run_async(component.refresh_charger_list(CHARGER_LIST_SECONDS * 2, False))
+    run_async(component.control_tick(now))
+    assert [key for _, key, _ in component.charger_control_assignments()] == [OTHER_ID]
+    assert component.base.args["car_charging_energy"] == [car_zero, f"sensor.predbat_hypervolt_{OTHER_ID}_session_energy"]
+    assert component.base.args["car_charging_planned"] == [None, f"binary_sensor.predbat_hypervolt_{OTHER_ID}_connected"]
+    assert _requests(component) == [], "The replacement waits for a plan built with its own bindings"
+
+    # The old hardware returns, still stopped. Its ID owns the release and both chargers stay out of the plan.
+    component.transport.chargers[V3_ID] = old
+    component.transport.listed.append(V3_ID)
+    run_async(component.refresh_charger_list(CHARGER_LIST_SECONDS * 3, False))
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert component.charger_control_assignments() == []
+    assert component.released_by_predbat == set()
 
 
 def test_explicit_zero_and_guest_assignment():
@@ -2794,6 +2914,9 @@ def test_hypervolt(my_predbat=None):
     test_explicit_car_rejects_unsafe_assignments()
     test_explicit_car_cancellation_and_reassignment()
     test_explicit_car_late_dispatch_conflict()
+    test_suspended_hypervolt_hands_back_restored_export_hold()
+    test_explicit_car_recovers_when_second_charger_is_removed()
+    test_explicit_car_replacement_and_rediscovery()
     test_explicit_zero_and_guest_assignment()
     test_explicit_car_conflicts_with_another_controller()
     if my_predbat is not None:

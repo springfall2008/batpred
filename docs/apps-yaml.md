@@ -2585,6 +2585,7 @@ whether you are within an Octopus Energy "smart charge" slot
 - **hypervolt_password** - Password for the above Hypervolt account
 - **hypervolt_automatic** - Register the Hypervolt chargers with Predbat as cars (default `True`)
 - **hypervolt_control** - Let Predbat stop and start the Hypervolt chargers from its own car charging plan (default `False`)
+- **hypervolt_car_index** - Optional zero-based car index for a single Hypervolt with `hypervolt_automatic` enabled. Omit it to use charger order, starting at Car 0. For example, `hypervolt_car_index: 1` assigns Hypervolt to Car 1.
 
 ## myenergi Integration
 

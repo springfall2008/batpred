@@ -1089,7 +1089,7 @@ class CarChargerControl:
         """The component is stopping: tell the planner none of its cars is a guest's any more, as only its tick would otherwise."""
         self.charger_control_publish_guest_cars([])
 
-    async def charger_control_force_hold_tick(self, now):
+    async def charger_control_force_hold_tick(self, now, *, release_only=False):
         """Start, keep and hand back the force holds for slots the plan has cancelled for an export.
 
         A hold starts FORCE_HOLD_LEAD_MINUTES before a cancelled slot, or at once for one already under
@@ -1098,9 +1098,10 @@ class CarChargerControl:
         or as soon as the switch goes off, Predbat goes read only or guest charging goes on, the charger is handed back, and the
         hand-back is repeated until the charger confirms it. A hold beyond the cars - num_cars dropped - is
         handed back too, and one on a charger no longer listed is handed back if it is listed again.
+        With release_only, use the hardware list to hand back existing holds without consulting any car's plan.
         """
-        wanted = self.charger_control_force_hold_wanted()
-        assignments = self.charger_control_assignments()
+        wanted = not release_only and self.charger_control_force_hold_wanted()
+        assignments = [(None, key, handle) for key, handle in self.charger_control_chargers()] if release_only else self.charger_control_assignments()
         self.charger_control_publish_guest_cars(assignments)
         if not wanted and not self.charger_control_force_holds:
             return
