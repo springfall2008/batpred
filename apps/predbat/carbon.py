@@ -88,7 +88,7 @@ class CarbonAPI(ComponentBase):
                                             # Store using string of TIME_FORMAT_HA
                                             collected_data.append({"from": from_time.strftime(TIME_FORMAT_HA), "to": to_time.strftime(TIME_FORMAT_HA), "intensity": intensity})
                                         else:
-                                            raise ValueError("Invalid carbon forecast point")
+                                            self.log("Warn: Carbon API: Skipping invalid carbon forecast point {}".format(point))
                                 else:
                                     self.log("Warn: Carbon API: No data points found in response for postcode {} and date {}".format(postcode, date_from))
                             else:  # Carbon API returns 200 but no data if the postcode or date can't be found
