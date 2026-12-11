@@ -4264,7 +4264,9 @@ Sets the number of seconds between polls of inverter settings.
 ### rate_step_percent_of_capacity
 
 Optional, defaults to 0. Set it when the inverter stores its charge and discharge rates in steps of this percentage of nominal battery capacity (the built-in GivEnergy `GE` type uses 1).
-Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle. A read-back above the rate written still has to be within 5% of the rate ceiling, so this suits an inverter that rounds its rates down.
+Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle.
+A capped forced export (the rate Predbat lowers as the battery nears its export target) is written as a whole step at or below the cap, and any read-back up to the cap itself is accepted, so it works whether the inverter rounds its rates down or to the nearest step.
+Any other rate read-back above the rate written still has to be within 5% of the rate ceiling. An inverter that rounds to the nearest step can read back up to half a step over, so if its rate ceiling is below about 10% of its battery capacity in watts, Predbat may re-write those rates every cycle.
 
 ### reserve_above_soc_charges_from_grid
 
