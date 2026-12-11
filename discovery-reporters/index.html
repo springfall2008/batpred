@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" >
+<head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <link rel="shortcut icon" href="../img/favicon.ico" />
+    <title>Writing a discovery reporter - Predbat Documentation</title>
+    <link rel="stylesheet" href="../css/theme.css" />
+    <link rel="stylesheet" href="../css/theme_extra.css" />
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" />
+    
+      <script>
+        // Current page data
+        var mkdocs_page_name = "Writing a discovery reporter";
+        var mkdocs_page_input_path = "discovery-reporters.md";
+        var mkdocs_page_url = null;
+      </script>
+    
+    <!--[if lt IE 9]>
+      <script src="../js/html5shiv.min.js"></script>
+    <![endif]-->
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+      <script>hljs.highlightAll();</script> 
+</head>
+
+<body class="wy-body-for-nav" role="document">
+
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side stickynav">
+    <div class="wy-side-scroll">
+      <div class="wy-side-nav-search">
+          <a href=".." class="icon icon-home"> Predbat Documentation
+        </a><div role="search">
+  <form id ="rtd-search-form" class="wy-form" action="../search.html" method="get">
+      <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" title="Type search term here" />
+  </form>
+</div>
+      </div>
+
+      <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="..">Introduction</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../what-does-predbat-do/">What does Predbat do?</a>
+                </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../caution/">Words of caution</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Installing & configuring Predbat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../installation-summary/">Install summary</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../install/">Install details</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../inverter-setup/">Inverter setup</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../apps-yaml/">apps.yaml settings</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../energy-rates/">Energy rates</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../components/">Predbat Components</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../discovery-catalogue/">Discovery Catalogue</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../load-ml/">ML Load Prediction</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../car-charging/">Car charging</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../configuration-guide/">Configuration guide</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../customisation/">Customisation</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../video-guides/">Video Guides</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../faq/">FAQ</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../devices/">Support 3rd party devices/integrations</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../manual-api/">Manual API</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Viewing Predbat data</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../output-data/">Output data</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../web-interface/">Web Interface</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../predbat-plan-card/">Predbat Plan card</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../creating-charts/">Creating the charts</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../compare/">Comparing Energy Tariffs</a>
+                  </li>
+              </ul>
+              <ul>
+                <li class="toctree-l1"><a class="reference internal" href="../annual-prediction/">What If Annual Prediction</a>
+                </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predbat development</span></p>
+              <ul class="current">
+                  <li class="toctree-l1"><a class="reference internal" href="../developing/">Developing on Predbat</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../random-scenarios/">Random Scenario Benchmarking</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../rest_api/">Predbat REST API</a>
+                  </li>
+                  <li class="toctree-l1 current"><a class="reference internal current" href="#">Writing a discovery reporter</a>
+    <ul class="current">
+    <li class="toctree-l2"><a class="reference internal" href="#the-report-schema">The report schema</a>
+        <ul>
+    <li class="toctree-l3"><a class="reference internal" href="#the-container-model-and-why-it-is-typed">The container model, and why it is typed</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#inverter-records-and-inverter-definitions">Inverter records and inverter definitions</a>
+    </li>
+    <li class="toctree-l3"><a class="reference internal" href="#writing-a-reporter">Writing a reporter</a>
+    </li>
+        </ul>
+    </li>
+    </ul>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../plugins/">Plugins</a>
+                  </li>
+                  <li class="toctree-l1"><a class="reference internal" href="../hub-live-display/">Optional measured Hub display feed</a>
+                  </li>
+              </ul>
+              <p class="caption"><span class="caption-text">Predheat</span></p>
+              <ul>
+                  <li class="toctree-l1"><a class="reference internal" href="../predheat/">Predheat</a>
+                  </li>
+              </ul>
+      </div>
+    </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+      <nav class="wy-nav-top" role="navigation" aria-label="Mobile navigation menu">
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="..">Predbat Documentation</a>
+        
+      </nav>
+      <div class="wy-nav-content">
+        <div class="rst-content"><div role="navigation" aria-label="breadcrumbs navigation">
+  <ul class="wy-breadcrumbs">
+    <li><a href=".." class="icon icon-home" aria-label="Docs"></a></li>
+          <li class="breadcrumb-item">Predbat development</li>
+      <li class="breadcrumb-item active">Writing a discovery reporter</li>
+    <li class="wy-breadcrumbs-aside">
+    </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+            <div class="section" itemprop="articleBody">
+              
+                <h1 id="writing-a-discovery-reporter">Writing a discovery reporter</h1>
+<p>This page is for developers adding discovery to a component. What the
+<a href="../discovery-catalogue/">discovery catalogue</a> is, and how to read it, is on its own page.</p>
+<h2 id="the-report-schema">The report schema</h2>
+<p>A component describes what it found by implementing <code>build_discovery()</code>, returning a plain dict:</p>
+<pre><code class="language-python">def build_discovery(self):
+    return {
+        &quot;automatic&quot;: self.automatic,   # whether THIS component wired apps.yaml to what it found
+        &quot;inverters&quot;: [...],            # any section keys you have records for - omit the rest
+    }
+</code></pre>
+<p>and reporting it - typically once per <code>run()</code> cycle - via the base class helper:</p>
+<pre><code class="language-python">self.report_discovery(report)
+</code></pre>
+<p>which routes to <code>Coordinator.report(component_name, report)</code> if a coordinator is running, and is a
+safe no-op otherwise (the standalone CLI harnesses have no registry at all). The coordinator
+validates the report - see the container model below - keyed on <code>component_name</code>
+(<code>ComponentBase</code> sets this to your registry key automatically), and a later <code>report()</code> call for the
+same component fully replaces its previous one; there is no need to compute a diff yourself.</p>
+<p>A record needs a <code>device_id</code> (a string, unique within your component - anything else is dropped
+with a warning) plus whichever <em>structural</em> fields that section defines (<code>inverter_type</code>,
+<code>direction</code>, <code>serves_cars</code>, ...) and <em>containers</em> you have facts for.</p>
+<h3 id="the-container-model-and-why-it-is-typed">The container model, and why it is typed</h3>
+<p>Rather than trying to name every field a future reporter might need, the schema instead defines a
+small set of <strong>containers</strong>, each declaring the <em>type</em> of value it accepts:</p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th>Accepts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hardware_ids</code></td>
+<td>Short strings</td>
+</tr>
+<tr>
+<td><code>info</code></td>
+<td>Short strings, no <code>@</code></td>
+</tr>
+<tr>
+<td><code>ratings</code></td>
+<td>Numbers and booleans, keyed by Predbat's setting name where one exists (<code>inverter_limit</code>, <code>export_limit</code>, <code>import_limit</code>, <code>battery_rate_max</code>, <code>soc_max</code>, <code>battery_min_soc</code>)</td>
+</tr>
+<tr>
+<td><code>coverage</code></td>
+<td>A number/boolean, or a list of lowercase tokens</td>
+</tr>
+<tr>
+<td><code>entities</code></td>
+<td>An entity descriptor: <code>access</code> (<code>rw</code> or <code>r</code>, required), exactly one of <code>entity_id</code> or a fixed <code>value</code>, and typed fields such as <code>domain</code>, <code>unit</code>, <code>format</code>, <code>min</code>/<code>max</code>, <code>invert</code></td>
+</tr>
+<tr>
+<td><code>extra_entities</code></td>
+<td>Inverter records only. For a summed setting (<code>load_today</code>, <code>import_today</code>, <code>export_today</code>, <code>pv_today</code>, <code>pv_power</code>), a list of entity descriptors, each with an <code>entity_id</code>: more entities to count in that setting wherever the inverter is configured, beside the one <code>entities</code> binds. Fox uses it for a third-party generator the inverter meters. A list with any entry that does not fit is dropped whole</td>
+</tr>
+<tr>
+<td><code>capabilities</code></td>
+<td><code>true</code>/<code>false</code> for the seven behaviour keys of an inverter definition (<code>support_charge_freeze</code>, <code>support_discharge_freeze</code>, <code>support_feedin_first</code>, <code>can_span_midnight</code>, <code>charge_discharge_with_rate</code>, <code>charge_control_immediate</code>, <code>target_soc_used_for_discharge</code>) and the optional <code>reserve_above_soc_charges_from_grid</code>, <code>reserve_full_only_above_80</code> and <code>reserve_via_discharge_rate</code>; and a positive whole number of minutes for <code>min_export_minutes</code></td>
+</tr>
+<tr>
+<td><code>account_ids</code></td>
+<td>Any scalar: an identifier that names your account or site rather than hardware (an MPAN, an account number, a site id)</td>
+</tr>
+<tr>
+<td><code>functions</code> / <code>flags</code> / <code>effects</code></td>
+<td>Lists of short lowercase tokens</td>
+</tr>
+</tbody>
+</table>
+<p>A value that does not fit its container's declared type is silently <strong>dropped</strong>, not coerced and
+not raised as an error - a string offered to <code>ratings</code>, or free text over 64 characters offered to
+<code>info</code>, simply never reaches the assembled catalogue. The one key typed differently inside its container is
+<code>min_export_minutes</code> in <code>capabilities</code>: it takes a positive whole number, and <code>true</code>/<code>false</code> or any other value is
+dropped the same way. This is the actual safety property the design
+rests on: it does not depend on enumerating every dangerous field name a component might one day
+introduce, because a container that only accepts numbers structurally cannot carry a name, an
+address or a pasted credential, however the schema grows. Choose whichever container matches the
+<em>kind</em> of fact you are reporting, not the one that happens to accept the value you have.</p>
+<h3 id="inverter-records-and-inverter-definitions">Inverter records and inverter definitions</h3>
+<p>An inverter record holds enough to rebuild that inverter's definition - the per-type table
+(<code>INVERTER_DEF</code>) that tells Predbat how to drive it. <code>capabilities</code> carries its behaviour; whether it
+has a reserve, a target SoC, charge/discharge enable switches, idle times or a timed pause follows
+from which settings <code>entities</code> binds to a writable (<code>rw</code>) entity; and protocol detail such as the time
+format or whether the charge rate is set in watts or amps is read from those entities' descriptors.
+A setting Predbat replaces with a placeholder for this inverter type - the Solis Modbus (<code>GS</code>) type's
+<code>reserve</code>, say - is left out of <code>entities</code>.</p>
+<p>The structural field <code>hybrid</code> says whether the inverter is a hybrid: <code>true</code> (PV on its own DC inputs),
+<code>false</code> (AC coupled, or a battery-only unit), or left out when the component cannot tell. It must be a
+bool - anything else is dropped with a warning - and <code>false</code> is a fact, kept like any other value. It
+feeds the <code>inverter_hybrid</code> rule (see <a href="../discovery-catalogue/#the-hybrid-setting">The hybrid setting</a>); pass it to
+<code>inverter_record(..., hybrid=...)</code>. See the <a href="https://github.com/springfall2008/batpred/blob/main/docs/superpowers/specs/2026-09-24-discovery-inverter-record-vocabulary-design.md">design</a>.</p>
+<p>The structural field <code>connection</code> says how the component reaches the device: <code>local</code> (its own
+connection on your network) or <code>cloud</code> (a vendor's cloud API). Every inverter record Predbat drives
+must carry it; any other value is dropped with a warning. When two components report the same inverter,
+discovery configures it from one of them and prefers the local one (see the <a href="https://github.com/springfall2008/batpred/blob/main/docs/superpowers/specs/2026-12-04-givtcp-discovery-automatic-config-design.md">design</a>). Pass it to
+<code>inverter_record(..., connection=...)</code>; it is a constant per component:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th><code>connection</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GivTCP, Gateway</td>
+<td><code>local</code></td>
+</tr>
+<tr>
+<td>AlphaESS, Deye, Enphase, Fox, GE Cloud, Growatt, Hanchu, Sigenergy, Solis, SolaX, Sunsynk, Teslemetry</td>
+<td><code>cloud</code></td>
+</tr>
+</tbody>
+</table>
+<p>The structural field <code>online</code> says whether the component currently holds fresh data for the device: its
+last read succeeded and the data is no more than 10 minutes old. It must be a bool, and is left out by a
+component that does not say. GivTCP and GE Cloud report it.</p>
+<h3 id="writing-a-reporter">Writing a reporter</h3>
+<p>A component reports by defining <strong><code>build_discovery()</code></strong>, returning its report dict - or <code>None</code> when
+it has not discovered enough to describe yet (no serial, no account) - and calling
+<strong><code>self.refresh_discovery()</code></strong> once per <code>run()</code> cycle, unconditionally. That is the whole contract.
+<code>ComponentBase.refresh_discovery()</code> owns the reporting loop itself, and with it three rules the
+first five reporters each had to remember, and between them got wrong more than once:</p>
+<ul>
+<li><strong>A report is rebuilt and compared in full on every call</strong>, never keyed on a hand-maintained
+  snapshot of whatever <code>build_discovery()</code> reads. Such a key has to be kept in step with the build
+  by hand, and when it drifts the report freezes in its first, incomplete state for the life of the
+  process. Comparing the built report cannot drift, and needs no completeness check either: a
+  report that fills in later simply differs from the stored one and replaces it. Builds are dict
+  work over data already in hand, so rebuilding to compare costs nothing measurable, and nothing is
+  filed unless something actually moved.</li>
+<li><strong>The marker only advances after a report is filed</strong>, never on the failure path, so a transient
+  failure is retried next cycle. This is why the call must sit <em>outside</em> any one-shot <code>if first:</code>
+  gate: <code>first</code> flips to False forever the instant <code>run()</code> returns True, so a single failed cycle
+  inside it could never be retried.</li>
+<li><strong>A failure is caught and logged, never raised.</strong> An observer must not be able to degrade the
+  health of the component it observes - an exception escaping <code>run()</code> withholds the success
+  timestamp and eventually pushes a healthy component toward unhealthy. It is logged only, never
+  through <code>non_fatal_error_occurred()</code>, which would set <code>had_errors</code> and suppress <code>record_status()</code>.</li>
+</ul>
+<p>Two rules remain yours to follow:</p>
+<ol>
+<li>
+<p><strong>Report only entities that actually exist in the state store, never every entry in a static
+   table.</strong> An entity spec describes what a component <em>can</em> publish, not what it <em>has</em> published on
+   this particular install with this particular firmware version. Pass your descriptors through
+   <code>self.discovery_entities(descriptors)</code>, which keeps only those Home Assistant has actually seen -
+   claiming an entity exists that Home Assistant has never seen is worse than omitting it.</p>
+</li>
+<li>
+<p><strong>Never invent a record to resolve a cross-link - a dangling one is fine.</strong> A device can point at
+   another with a cross-link field (<code>measures_meter</code>, <code>charged_by</code>, ...) without the thing on the
+   other end existing as a record in its own right. GE Cloud's CT-clamp cross-link is the clearest
+   example: a battery can report which meter serial its own clamp measures without a <code>meters</code>
+   section record ever being fabricated for that clamp, because a CT clamp is not itself a billing
+   supply point. Resolving a dangling cross-link against a genuine record reported by another
+   component is exactly what <code>observations</code> is for - it is not this reporter's job to guess one into
+   existence.</p>
+</li>
+</ol>
+<p>For the <code>inverters</code> section, build each record with <code>inverter_record()</code> from <code>coordinator.py</code>
+rather than assembling the dict by hand. It takes the section's fields as keyword-only parameters and
+omits whatever is unset or empty, so a reporter can pass everything it gathered without writing
+its own <code>if info: record["info"] = info</code> ladder. A mistyped field name is a <code>TypeError</code> at the
+call site rather than a key silently dropped from a user's dump.</p>
+<p>For <code>chargers</code> and <code>cars</code>, use <code>charger_record()</code> and <code>car_record()</code> the same way. A charger with
+no vehicle data at all can use <code>charger_with_stub_car()</code>, which returns the charger and its stub
+car already cross-linked (<code>serves_cars</code> / <code>charged_by</code>).</p>
+              
+            </div>
+          </div><footer>
+    <div class="rst-footer-buttons" role="navigation" aria-label="Footer Navigation">
+        <a href="../rest_api/" class="btn btn-neutral float-left" title="Predbat REST API"><span class="icon icon-circle-arrow-left"></span> Previous</a>
+        <a href="../plugins/" class="btn btn-neutral float-right" title="Plugins">Next <span class="icon icon-circle-arrow-right"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <!-- Copyright etc -->
+  </div>
+
+  Built with <a href="https://www.mkdocs.org/">MkDocs</a> using a <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a> provided by <a href="https://readthedocs.org">Read the Docs</a>.
+</footer>
+          
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <div class="rst-versions" role="note" aria-label="Versions">
+  <span class="rst-current-version" data-toggle="rst-current-version">
+    
+    
+      <span><a href="../rest_api/" style="color: #fcfcfc">&laquo; Previous</a></span>
+    
+    
+      <span><a href="../plugins/" style="color: #fcfcfc">Next &raquo;</a></span>
+    
+  </span>
+</div>
+    <script src="../js/jquery-3.6.0.min.js"></script>
+    <script>var base_url = "..";</script>
+    <script src="../js/theme_extra.js"></script>
+    <script src="../js/theme.js"></script>
+      <script src="../search/main.js"></script>
+    <script>
+        jQuery(function () {
+            SphinxRtdTheme.Navigation.enable(true);
+        });
+    </script>
+
+</body>
+</html>
