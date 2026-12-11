@@ -530,7 +530,7 @@ GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
 # The control an EMS endpoint publishes for each Predbat setting, and where GivTCP reports its value. The charge window
 # and target are the EMS charge slot 1 and the export window the export slot 1 - as GE Cloud binds an EMS. The EMS
-# discharge slot 1 is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
+# discharge slot 1's window is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
 # named for what it drives (discharge_* -> export_*) keeps the entity's name true to the slot it writes. The reserve is
 # the EMS discharge slot 1's target, the floor the EMS discharges the batteries to, as GE Cloud binds it (#6694).
 GIVTCP_EMS_CONTROL_SETTINGS = {
@@ -854,7 +854,7 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
             attributes.pop("max", None)
         return attributes
 
-    def _reserve_attributes(self, n):
+    def _reserve_attributes(self, n, index=None):
         """
         The published attributes of endpoint n's reserve. Inverter clamps its reserve target to this entity's min/max
         (GH#4826) so it never asks for a value the device silently clamps and confirms, which would leave
@@ -867,9 +867,12 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         battery_min_soc is how a user states their battery goes lower (set_reserve_min allows 0), so it lowers the
         advertised minimum. It never raises it: keeping a target above a policy floor is Inverter's own reserve_percent
         job, and duplicating that here would put the same rule in two places that can disagree.
+
+        index is the Predbat inverter slot battery_min_soc is read at: n, as before discovery, for an inverter; an EMS's
+        own slot (_ems_slot()), and no lowering until it has one.
         """
         attributes = self._attributes(n, "reserve")
-        battery_min_soc = self.get_arg("battery_min_soc", default=None, index=n)
+        battery_min_soc = self.get_arg("battery_min_soc", default=None, index=index if index is not None else n)
         if battery_min_soc is not None:
             try:
                 attributes["min"] = min(attributes["min"], int(float(battery_min_soc)))
@@ -889,7 +892,7 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
                     continue
                 published = self.published_discovery.setdefault(n, set())
 
-                # A GivEnergy EMS reports a different shape from an inverter, and has none of its controls (#6497)
+                # A GivEnergy EMS reports a different shape from an inverter, and has only some of its controls (#6497)
                 if rest.is_ems():
                     await self._publish_ems(n, rest, published)
                     continue
@@ -1097,10 +1100,13 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         if target_soc is not None:
             self.dashboard_item(self._entity_id("number", n, "charge_limit"), state=target_soc, attributes=self._attributes(n, "charge_limit"), app="givtcp")
         reserve = rest.ems_reserve()
-        if reserve is not None:
-            self.dashboard_item(self._entity_id("number", n, "reserve"), state=reserve, attributes=self._reserve_attributes(n), app="givtcp")
+        if reserve is not None and rest.ems_reserve_writable:
+            slot = self._ems_slot(n)
+            attributes = self._reserve_attributes(n, index=slot) if slot is not None else self._attributes(n, "reserve")
+            self.dashboard_item(self._entity_id("number", n, "reserve"), state=reserve, attributes=attributes, app="givtcp")
+        rate_max = self._ems_rate_max(n)
         for control in GIVTCP_EMS_HELD_RATES:
-            self._publish_ems_rate(n, control)
+            self._publish_ems_rate(n, control, rate_max)
 
         self._publish_identity(n, rest)
 
@@ -1586,30 +1592,40 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
             entities["battery_temperature_history"] = dict(entities["battery_temperature"])
         return entities
 
+    def _ems_slot(self, n):
+        """
+        EMS endpoint n's Predbat inverter slot, or None before discovery has given it one (or when discovery does not
+        configure it). The REST endpoint index is not a slot: the battery inverters' own endpoints may come first.
+        """
+        return self.discovery_slot_map().get(self._device_id(n))
+
     def _ems_rate_max(self, n):
         """
         The rate cap in W of EMS endpoint n's held charge and discharge rates: the user's battery_rate_max at its slot,
         or None when none is set or the EMS has no slot. The EMS reports none, and Inverter reads the charge rate's max
         as the battery's.
         """
-        slot = self.discovery_slot_map().get(self._device_id(n))
+        slot = self._ems_slot(n)
         if slot is None:
-            # Not configured yet, or not by discovery: the REST endpoint index is not a Predbat inverter slot
             return None
-        rate_max = self.get_arg("battery_rate_max", default=None, index=slot)
+        rate_max = self.get_arg("battery_rate_max", default=None, index=slot, required_unit="W")
         try:
             return float(rate_max) if rate_max is not None and float(rate_max) > 0 else None
         except (TypeError, ValueError):
             return None
 
-    def _publish_ems_rate(self, n, control):
+    def _publish_ems_rate(self, n, control, rate_max):
         """
-        Publish EMS endpoint n's held charge_rate or discharge_rate: what Predbat last wrote, capped by the rate max
-        (_ems_rate_max(), GIVTCP_EMS_DEFAULT_RATE_W without one), or the cap before any write.
+        Publish EMS endpoint n's held charge_rate or discharge_rate: what Predbat last wrote, or rate_max (_ems_rate_max())
+        before any write. Capped by rate_max when there is one; without one (the EMS has no slot yet, or no
+        battery_rate_max is set) it starts at GIVTCP_EMS_DEFAULT_RATE_W and nothing is capped, so a write made before the
+        slot is known is not read back as failed.
         """
-        rate_max = self._ems_rate_max(n)
-        cap = rate_max or GIVTCP_EMS_DEFAULT_RATE_W
-        state = min(self.ems_held.get(n, {}).get(control, cap), cap)
+        held = self.ems_held.get(n, {}).get(control)
+        if rate_max:
+            state = rate_max if held is None else min(held, rate_max)
+        else:
+            state = GIVTCP_EMS_DEFAULT_RATE_W if held is None else held
         self.dashboard_item(self._entity_id("number", n, control), state=state, attributes=self._rate_attributes(n, control, rate_max), app="givtcp")
 
     def _ems_record_entities(self, n):
@@ -1908,9 +1924,9 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
                 if control in GIVTCP_EMS_HELD_RATES:
                     # Held here, not sent: the EMS has no such register (GIVTCP_EMS_HELD_RATES)
                     self.ems_held.setdefault(n, {})[control] = float(value)
-                    self._publish_ems_rate(n, control)
+                    self._publish_ems_rate(n, control, self._ems_rate_max(n))
                     return
-                # An EMS has only its own windows and charge target (#6497); anything else is an inverter's control
+                # Otherwise an EMS has only its own windows, charge target and reserve (#6497); anything else is an inverter's control
                 if control not in GIVTCP_EMS_CONTROL_SETTINGS.values():
                     self.log("Warn: GivTCP: write event for {} - endpoint {} is a GivEnergy EMS, which has no such control".format(entity_id, n))
                     return

@@ -4056,13 +4056,25 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
         else:
             assert state == value, "{} is {}, expected {}".format(entity, state, value)
 
-    # The reserve is the EMS discharge slot 1's target (7 in the capture), its minimum lowered by battery_min_soc as an
-    # inverter's is
+    # The reserve is the EMS discharge slot 1's target (7 in the capture). Its minimum is lowered by battery_min_soc as an
+    # inverter's is, but read at the EMS's Predbat slot, so only once discovery has given it one
     reserve = base.entities["number.predbat_givtcp_0_reserve"]
     assert reserve["state"] == 7.0 and reserve["attributes"]["min"] == 4, reserve
     base.args["battery_min_soc"] = 0
     run_async(component.publish_data())
+    assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 4, "no slot yet, so no battery_min_soc"
+    slot_map = component.discovery_slot_map
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.publish_data())
     assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 0, base.entities["number.predbat_givtcp_0_reserve"]
+    component.discovery_slot_map = slot_map
+    # GivTCP before 3.6.12 cannot write the EMS discharge target, so no reserve is published (and none bound)
+    base2, older = _rest_from_fixture(EMS_FIXTURE)
+    older.rest[0].inverter.rest_data["Stats"]["GivTCP_Version"] = "3.6.11"
+    _mark_discovered(older)
+    older.ems_load_state[0] = _settled_ems_load_state()
+    run_async(older.publish_data())
+    assert "number.predbat_givtcp_0_reserve" not in base2.entities, "a reserve published for a GivTCP that cannot write it"
     # The rates are held by the component, starting at the cap: with no battery_rate_max, no max attribute, so
     # Inverter falls back to its own default
     for control in GIVTCP_EMS_HELD_RATES:
@@ -4288,8 +4300,13 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
         assert not getattr(rest, name).called, "{} called for an EMS".format(name)
     # The rate the EMS lacks is held and published back, so Predbat's write-and-poll sees it land; above the cap it is capped
     assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 1500.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    # Before a cap is known nothing is capped, so the write reads back as made; with one, a write above it is capped
     run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 9999))
-    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == GIVTCP_EMS_DEFAULT_RATE_W, base.entities["number.predbat_givtcp_0_charge_rate"]
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 9999.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    base.args["battery_rate_max"] = 6000  # MockBase.get_arg ignores index, so a scalar
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 9999))
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 6000.0, base.entities["number.predbat_givtcp_0_charge_rate"]
     assert "select.predbat_givtcp_0_inverter_mode" not in base.entities, "an inverter control the EMS lacks is still refused"
 
     # After a restart nothing has been read: is_ems() cannot tell, so an inverter write would reach the EMS

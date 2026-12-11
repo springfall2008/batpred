@@ -32,6 +32,7 @@ sleeps, so the component awaits them on its own event loop instead of parking ea
 executor thread.
 """
 
+import re
 import asyncio
 from datetime import datetime
 
@@ -127,6 +128,16 @@ class GivTCPRest:
         if not rest_data:
             return "Unknown"
         return rest_data.get("Stats", {}).get("GivTCP_Version", "Unknown")
+
+    @property
+    def ems_reserve_writable(self):
+        """
+        Whether GivTCP can write an EMS's discharge slot 1 target, its reserve: /setDischargeTarget writes the EMS's own
+        target from GivTCP 3.6.12 (checked against write.py's slotTargetSOC() at that tag). False when the version is
+        older or unreadable.
+        """
+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", self.givtcp_version)
+        return bool(match) and tuple(int(part) for part in match.groups()) >= (3, 6, 12)
 
     @property
     def rest_v3(self):
@@ -1104,6 +1115,7 @@ class GivTCPRest:
         target = int(target)
         url = inverter.rest_api + "/setDischargeTarget"
         data = {"dischargeToPercent": target, "slot": 1}
+        what = "EMS reserve (discharge target slot 1)" if ems else "export target slot 1"
         result = None
 
         for retry in range(INVERTER_MAX_RETRY_REST):
@@ -1120,17 +1132,19 @@ class GivTCPRest:
             # of.
             await self.sleep(1)
             inverter.rest_data = await self.run_all(inverter.rest_data)
+            # On an EMS, GivTCP's setDischargeTarget() caches EMS_Discharge_Target_SOC_<slot> straight after the write
+            # (write.py), unlike the EMS charge target, which goes with the slot write and is not cached
             result = to_int(inverter.rest_data.get("Control", {}).get("EMS_Discharge_Target_SOC_1" if ems else "Discharge_Target_SOC_1", None))
             if result != target and not ems:
                 result = to_int(inverter.rest_data.get("raw", {}).get("invertor", {}).get("discharge_target_soc_1", None))
             if result == target:
                 inverter.count_register_writes += 1
-                self.base.log("GivTCP: Inverter {} Set export target slot 1 {} via REST successful after retry {}".format(inverter.id, data, retry))
+                self.base.log("GivTCP: Inverter {} Set {} {} via REST successful after retry {}".format(inverter.id, what, data, retry))
                 return True
             await self.sleep(2)
 
-        self.base.log("Warn: GivTCP: Inverter {} Set export target slot 1 {} via REST failed got {}".format(inverter.id, data, result))
-        self.base.record_status("Warn: Inverter {} REST failed to setExportTarget got {}".format(inverter.id, result), had_errors=True)
+        self.base.log("Warn: GivTCP: Inverter {} Set {} {} via REST failed got {}".format(inverter.id, what, data, result))
+        self.base.record_status("Warn: Inverter {} REST failed to {} got {}".format(inverter.id, "set the EMS reserve" if ems else "setExportTarget", result), had_errors=True)
         return False
 
     async def set_discharge_slot1(self, start, finish):
