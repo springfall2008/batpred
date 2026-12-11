@@ -36,6 +36,26 @@ function render(updatedAt, now) {
   }))
 }
 
+test('Overview routes the charging car from the configured side of the clamp', () => {
+  let carPath
+  function findCarPath(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === 'path' && node.attributes.properties.some(property =>
+      ts.isJsxAttribute(property) && property.name.getText(tree) === 'className' && property.initializer?.getText(tree).includes('overview-flow-car')
+    )) carPath = node
+    ts.forEachChild(node, findCarPath)
+  }
+  findCarPath(tree)
+  assert.ok(carPath, 'Overview must render the charging car path')
+  const component = { exports: {} }
+  vm.runInNewContext(compile(`export function CarPath({ powerFlow, flowPaths }) { return (${carPath.getText(tree)}); }`), {
+    module: component, exports: component.exports, require
+  })
+  const paths = { toCar: 'M 1 2 L 3 4', gridToCar: 'M 5 6 L 7 8' }
+  const renderPath = inside_clamp => renderToStaticMarkup(React.createElement(component.exports.CarPath, { powerFlow: { car: { inside_clamp } }, flowPaths: paths }))
+  assert.match(renderPath(true), /d="M 1 2 L 3 4"/)
+  assert.match(renderPath(false), /d="M 5 6 L 7 8"/)
+})
+
 test('Overview page shows the age of their last successful refresh', () => {
   const updatedAt = Date.parse('2026-10-22T10:00:00Z')
   assert.match(render(updatedAt, updatedAt + 20_000), /Updated 20s ago/)
