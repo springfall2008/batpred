@@ -6729,9 +6729,11 @@ class Plan:
             options = []
             runs = day_runs(day_start_minutes, day_end_minutes)
             joins = []
-            # With nothing booked that day the maximum is less than a whole window, so the longest run it allows is
-            # the best there is, even if shorter than the minimum
-            if length >= self.iboost_smart_min_length or not runs:
+            # When the day's whole maximum is less than one window no run can reach the minimum, so the longest run it
+            # allows is the best there is. Energy already used today does not count: what it leaves is placed like any
+            # other leftover, or dropped
+            window_kwh = iboost_power * sum(end - start for _, start, end in best["pieces"]) / 60
+            if length >= self.iboost_smart_min_length or iboost_max < window_kwh:
                 joins.append(remainder_slots(best["start"], length, day_start_minutes, day_end_minutes, best))
             for run_start, run_end in runs:
                 joins.append(remainder_slots(run_end, length, day_start_minutes, day_end_minutes))

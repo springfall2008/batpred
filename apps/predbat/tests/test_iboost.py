@@ -222,18 +222,23 @@ def run_iboost_smart_remainder_test(my_predbat):
     # One cheap slot with a dear neighbour after it and none before
     slot_then_slot = {(0, 30): 5.0, (300, 330): 6.0, (30, 60): 25.0}
 
-    # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh)
+    # (label, plan interval, rates, maximum kWh, min length, import rate threshold, expected runs, expected kWh, used today, smart)
     cases = [
-        ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0),
-        ("the #6528 settings: 15 minute slots, 30 minute minimum", 15, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0),
-        ("runs alone when the minimum allows", 30, hour_then_slot, 4, 0, 9999, [(0, 60), (300, 320)], 4.0),
-        ("trims when the neighbour is over the threshold", 30, hour_then_slot, 4, 30, 10, [(0, 50), (300, 330)], 4.0),
-        ("joins the cheaper of two neighbours", 30, two_neighbours, 2, 30, 9999, [(110, 150)], 2.0),
-        ("dropped when no choice keeps the minimum", 30, slot_then_slot, 2, 30, 10, [(0, 30)], 1.5),
-        ("a maximum smaller than a window still runs", 30, hour_then_slot, 2, 60, 9999, [(0, 40)], 2.0),
+        ("books the cheaper free window and trims a run", 30, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
+        ("the #6528 settings: 15 minute slots, 30 minute minimum", 15, hour_then_slot, 4, 30, 9999, [(0, 50), (300, 330)], 4.0, 0, True),
+        ("runs alone when the minimum allows", 30, hour_then_slot, 4, 0, 9999, [(0, 60), (300, 320)], 4.0, 0, True),
+        ("trims when the neighbour is over the threshold", 30, hour_then_slot, 4, 30, 10, [(0, 50), (300, 330)], 4.0, 0, True),
+        ("joins the cheaper of two neighbours", 30, two_neighbours, 2, 30, 9999, [(110, 150)], 2.0, 0, True),
+        ("dropped when no choice keeps the minimum", 30, slot_then_slot, 2, 30, 10, [(0, 30)], 1.5, 0, True),
+        ("a maximum smaller than a window still runs", 30, hour_then_slot, 2, 60, 9999, [(0, 40)], 2.0, 0, True),
+        ("energy used today leaves less than a window: dropped, not a short run", 15, hour_then_slot, 3.6, 30, 9999, [], 0, 2.4, True),
+        ("energy used today: the leftover is placed as usual", 15, hour_then_slot, 4.6, 30, 9999, [(0, 50), (300, 330)], 4.0, 0.6, True),
+        ("without smart the earliest choice is taken", 30, hour_then_slot, 4, 30, 9999, [(0, 80)], 4.0, 0, False),
     ]
     try:
-        for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh in cases:
+        for label, interval, rates, max_energy, min_length, threshold, expect_runs, expect_kwh, used_today, smart in cases:
+            my_predbat.iboost_today = used_today
+            my_predbat.iboost_smart = smart
             my_predbat.plan_interval_minutes = interval
             my_predbat.rate_import = {minute: 20.0 for minute in range(0, 48 * 60)}
             for (start, end), rate in rates.items():
