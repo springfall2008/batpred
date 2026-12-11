@@ -2548,6 +2548,7 @@ set **switch.predbat_car_energy_reported_load** to Off in Home Assistant. Predba
 Details of configuring `apps.yaml` for EV charging are described in [Configure apps.yaml for your car charging](car-charging.md#configure-appsyaml-for-your-car-charging), and a list of these configuration items is included below for completeness:
 
 - **num_cars** number of cars you want Predbat to plan for
+- **car_names** - Optional display names for cars in the modern Overview EV card, in the same order as other car settings. Empty or missing names use numbered labels counting from `Car 1`; Predbat's car entities count from 0, so `Car 2` is car 1.
 - **car_charging_exclusive** for multiple EV's to indicate if they can be charged independently or not
 - **car_charging_plan_enable** - Set to False to stop Predbat planning car charging (see [car charging documentation](car-charging.md#turning-off-predbats-car-planning))
 - **car_energy_reported_load** - Set to False if your EV charger is wired outside the inverter's CT clamp (see [car charging documentation](car-charging.md#filtering-car-charging-energy-from-house-load))

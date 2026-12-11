@@ -150,13 +150,19 @@ export function getOverviewWeatherEffect(state: string | null): OverviewWeatherE
   return null
 }
 
+/** Use the configured display name or the car's one-based position (entities count from 0, so Car 1 is car 0). */
+export function formatCarName(name: string | null | undefined, index: number): string {
+  return name?.trim() || `Car ${index + 1}`
+}
+
 /** Convert common charger states into the three labels used by the Overview card. */
 export function formatCarStatus(status: string | null, charging: boolean): string {
   if (charging) return 'Charging'
   if (!status || ['unknown', 'unavailable', 'none'].includes(status.trim().toLowerCase())) return 'Unavailable'
 
   const normalised = status.trim().toLowerCase()
-  if (normalised.includes('unplug') || normalised.includes('disconnect')) return 'Unplugged'
+  if (normalised.includes('unplug') || normalised.includes('disconnect') || /\bnot[\s_-]+(?:connected|plugged)/.test(normalised)) return 'Unplugged'
+  if (/\bnot[\s_-]+charging\b/.test(normalised)) return 'Not charging'
   if (normalised.includes('charg')) return 'Charging'
   if (normalised.includes('connect') || normalised.includes('plug') || normalised.includes('waiting') || normalised.includes('paused')) return 'Connected'
 
