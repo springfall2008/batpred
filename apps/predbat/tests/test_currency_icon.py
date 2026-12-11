@@ -295,7 +295,8 @@ def test_currency_icon_plan_entities(my_predbat):
     state = snapshot_scenario_state(my_predbat)
     saved_icon = my_predbat.currency_icon
     saved_symbols = my_predbat.currency_symbols
-    saved_prediction = my_predbat.prediction
+    had_prediction = hasattr(my_predbat, "prediction")
+    saved_prediction = getattr(my_predbat, "prediction", None)
     try:
         reset_inverter(my_predbat)
         reset_rates(my_predbat, 20.0, 5.0)
@@ -318,7 +319,10 @@ def test_currency_icon_plan_entities(my_predbat):
     finally:
         my_predbat.currency_icon = saved_icon
         my_predbat.currency_symbols = saved_symbols
-        my_predbat.prediction = saved_prediction
+        if had_prediction:
+            my_predbat.prediction = saved_prediction
+        else:
+            del my_predbat.prediction
         restore_scenario_state(my_predbat, state)
 
     print("✓ Test passed: plan money sensors carry the currency icon")
