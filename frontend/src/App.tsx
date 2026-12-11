@@ -39,6 +39,18 @@ import type { PowerFlowData } from './types/powerFlow'
 import './App.css'
 import { snapshotState } from './utils/dataFreshness'
 
+/*
+ * Under HA ingress, reloading HA's page opens a new ingress session;
+ * reloading only Predbat's frame would reuse the expired one.
+ */
+function reloadHomeAssistant() {
+  try {
+    window.top!.location.reload()
+  } catch {
+    window.location.reload()
+  }
+}
+
 type ApiSource = 'plan' | 'status' | 'powerFlow'
 
 /** Coordinates dashboard polling and refreshes the plan after a calculation completes. */
@@ -465,9 +477,22 @@ function App() {
       })
     }, 5000)
 
+    /*
+     * Browsers throttle timers in hidden tabs, so poll at once when the
+     * tab comes back rather than showing stale data until the next tick.
+     */
+    function refreshOnVisible() {
+      if (!document.hidden) {
+        Promise.allSettled([fetchPlan(), fetchStatus(), fetchPowerFlow()])
+      }
+    }
+
+    document.addEventListener('visibilitychange', refreshOnVisible)
+
     return () => {
       cancelled = true
 
+      document.removeEventListener('visibilitychange', refreshOnVisible)
       window.clearInterval(statusTimer)
       window.clearInterval(planTimer)
       window.clearInterval(powerFlowTimer)
@@ -639,7 +664,11 @@ function App() {
               <>
                 {apiWarning && (
                   <div className="api-error-notice" role="alert">
-                    {apiWarning}
+                    <span>{apiWarning}</span>
+                    {/* Reload HA's page, not this frame, so an expired ingress session is replaced (batpred#6713) */}
+                    <button type="button" onClick={reloadHomeAssistant}>
+                      Reload
+                    </button>
                   </div>
                 )}
 
