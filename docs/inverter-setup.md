@@ -198,7 +198,8 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
 - As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
-- On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads the inverter settings hourly and will warn in the log, and in the Predbat status, if it finds a slot 1 window set to anything else.
+- On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads the inverter settings hourly; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59.
+- Predbat leaves the EMS's own discharge slot 1 at 00:00-23:59 too: it controls the EMS through its charge and export slots, its rates and its reserve, and does not use the discharge slot as an idle window.
 - Predbat works out **load_today** for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see [EMS house load](components.md#ems-house-load-gecloud). If you would still rather use your own sensor, you can [override the GE Cloud load data](apps-yaml.md) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to `true` in `apps.yaml`.
 
 ## GivEnergy Octopus Cloud Direct - No Home Assistant
@@ -4195,7 +4196,7 @@ Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco o
 
 ### has_idle_time
 
-When True, the inverter has an idle time register which must be set to the start and end times for Eco mode (GivEnergy EMS).  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls.
+When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59.
 
 ### has_time_window
 
