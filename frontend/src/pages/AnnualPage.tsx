@@ -1,4 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
+
+import { useHostThemeChange } from '../hooks/useHostThemeChange'
+import { styleEmbeddedDocument } from '../utils/embeddedPage'
 
 import './AnnualPage.css'
 import embeddedStyles from './AnnualEmbedded.css?inline'
@@ -8,31 +11,11 @@ export default function AnnualPage() {
   const frameRef = useRef<HTMLIFrameElement>(null)
 
   function styleEmbeddedPage() {
-    const document = frameRef.current?.contentDocument
-    if (!document) return
-
-    document.querySelector('.menu-bar')?.remove()
-    document.documentElement.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
-    document.body.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
-
-    const theme = getComputedStyle(window.document.documentElement)
-    for (const name of ['--color-bg', '--color-surface', '--color-text', '--color-text-muted', '--color-border', '--color-charge', '--color-danger', '--focus-ring']) {
-      document.documentElement.style.setProperty(name, theme.getPropertyValue(name))
-    }
-
-    if (!document.getElementById('modern-annual-frame-style')) {
-      const style = document.createElement('style')
-      style.id = 'modern-annual-frame-style'
-      style.textContent = embeddedStyles
-      document.head.append(style)
-    }
+    const frameDocument = frameRef.current?.contentDocument
+    if (frameDocument) styleEmbeddedDocument(frameDocument, 'modern-annual-frame-style', embeddedStyles)
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(styleEmbeddedPage)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'style'] })
-    return () => observer.disconnect()
-  }, [])
+  useHostThemeChange(styleEmbeddedPage)
 
   return (
     <section className="annual-page">

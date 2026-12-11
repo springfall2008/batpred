@@ -1,4 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
+
+import { useHostThemeChange } from '../hooks/useHostThemeChange'
+import { styleEmbeddedDocument } from '../utils/embeddedPage'
 
 import './ChatPage.css'
 
@@ -7,30 +10,17 @@ export default function ChatPage() {
   const frameRef = useRef<HTMLIFrameElement>(null)
 
   function styleEmbeddedPage() {
-    const document = frameRef.current?.contentDocument
-    if (!document) return
-
-    document.querySelector('.menu-bar')?.remove()
-    document.querySelectorAll<HTMLAnchorElement>('a[href="./log"], a[href="./components"]').forEach((link) => {
+    const frameDocument = frameRef.current?.contentDocument
+    if (!frameDocument) return
+    // Chat links to pages the modern shell also has; open those in the shell.
+    frameDocument.querySelectorAll<HTMLAnchorElement>('a[href="./log"], a[href="./components"]').forEach((link) => {
       link.setAttribute('href', link.getAttribute('href')!.replace('./', './ui/'))
       link.target = '_parent'
     })
-    document.documentElement.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
-    document.body.classList.toggle('dark-mode', window.document.documentElement.dataset.theme === 'dark')
-
-    if (!document.getElementById('modern-chat-frame-style')) {
-      const style = document.createElement('style')
-      style.id = 'modern-chat-frame-style'
-      style.textContent = 'body { height: 100vh !important; margin: 0 !important; padding-top: 0 !important; border: 0 !important; }'
-      document.head.append(style)
-    }
+    styleEmbeddedDocument(frameDocument, 'modern-chat-frame-style', 'body { height: 100vh !important; margin: 0 !important; padding-top: 0 !important; border: 0 !important; }')
   }
 
-  useEffect(() => {
-    const observer = new MutationObserver(styleEmbeddedPage)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
-  }, [])
+  useHostThemeChange(styleEmbeddedPage)
 
   return (
     <section className="chat-page">
