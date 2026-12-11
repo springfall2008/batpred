@@ -207,6 +207,7 @@ def make_chat_page(web_interface):
 # debug_history_count reaches 500 since #5070 and the archive is built in memory, so this is the
 # point where a single download stops being practical - not a limit on what is retained on disk.
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
+BROWSE_PREVIEW_MAX_BYTES = 1024 * 1024  # Browse page: larger files are offered as a download rather than rendered (matches the modern UI)
 
 
 # Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
@@ -8018,10 +8019,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 if os.path.commonpath([base_dir, file_abs_path]) != base_dir:
                     raise PermissionError("Access denied")
 
-                if os.path.isfile(file_abs_path):
+                if os.path.isfile(file_abs_path) and os.path.getsize(file_abs_path) > BROWSE_PREVIEW_MAX_BYTES:
+                    # Rendering a multi-MB log into the page ties up the handler and freezes the browser
+                    size_mb = os.path.getsize(file_abs_path) / (1024 * 1024)
+                    download_url = "./download?path={}&file={}".format(urllib.parse.quote(current_path), urllib.parse.quote(view_file))
+                    text += f'<div class="error">{html_module.escape(view_file)} is {size_mb:.1f} MB, too large to preview. <a href="{download_url}" download>Download it</a> instead.</div>\n'
+                elif os.path.isfile(file_abs_path):
                     # Read file content
                     with open(file_abs_path, "r", encoding="utf-8", errors="replace") as f:
                         content = f.read()
+                    if "\0" in content:
+                        # errors="replace" never raises, so report binary content through the existing handler
+                        raise UnicodeDecodeError("utf-8", b"\0", 0, 1, "binary file")
 
                     # Escape HTML content
                     content = html_module.escape(content)
