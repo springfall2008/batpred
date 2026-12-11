@@ -4173,7 +4173,7 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     component.rest[0].read_data = AsyncMock(return_value=_ems_blob())
     component.rest[1].read_data = AsyncMock(return_value=_ac3_blob("CE0000G001"))
     component.rest[2].read_data = AsyncMock(return_value=_ac3_blob("CE0000G002"))
-    # The shipped GivTCP template binds these to the battery inverter's own entities
+    # An apps.yaml from the GivTCP template before #6651 binds these to the battery inverter's own entities
     template = {
         "charge_limit_enable": ["switch.givtcp_ce0000g001_enable_charge_target"],
         "discharge_target_soc": ["number.givtcp_ce0000g001_battery_discharge_target_soc"],

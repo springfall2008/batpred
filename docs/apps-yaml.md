@@ -2167,7 +2167,8 @@ EMS shares the work between the batteries.
   Predbat keeps what you set for the EMS's inverter. Each of **reserve**, **charge_rate** and **discharge_rate** must be an
   entity Predbat can write: without one, or with a fixed number, Predbat logs a warning every time it tries to change it (the
   rates at the start of each charge or export, the reserve whenever it changes) and reports that run as having errors.
-  Predbat clears **charge_limit_enable** and **discharge_target_soc** for an EMS, as the EMS has neither.
+  With `givtcp_automatic` on (the default), Predbat clears **charge_limit_enable** and **discharge_target_soc** for an EMS, as
+  the EMS has neither.
 - Leave each battery inverter's own slot 1 covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so that it never
   overrides the EMS.
 

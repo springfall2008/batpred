@@ -528,7 +528,8 @@ GIVTCP_INVERTER_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # The GEE row's behaviour, as GE Cloud states it for its EMS
 GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
-# Inverter controls an EMS has no register for, which the GivTCP template binds to a battery inverter's entity. Discovery
+# Inverter controls an EMS has no register for, which an apps.yaml from the GivTCP template before #6651 binds to a battery
+# inverter's entity. Discovery
 # clears them (allow_automatic_config's reset_settings) when an EMS is configured, so Predbat does not write that
 # inverter behind the EMS, as GE Cloud clears them for its EMS (GE_CLOUD_RESET_SETTINGS). reset_settings covers every
 # endpoint of the source, but a GE inverter's record binds each whenever its GivTCP reports it, so beside an EMS only a
