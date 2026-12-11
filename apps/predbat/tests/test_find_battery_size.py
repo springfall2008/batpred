@@ -2212,7 +2212,8 @@ def test_find_battery_size_power_measurement_side(my_predbat):
 
     try:
         expected_schema = {"type": "boolean|boolean_list", "entries": "num_inverters", "single_value_ok": True}
-        if APPS_SCHEMA.get("battery_size_power_source_is_dc") != expected_schema:
+        actual_schema = {k: v for k, v in (APPS_SCHEMA.get("battery_size_power_source_is_dc") or {}).items() if k != "description"}
+        if actual_schema != expected_schema:
             print("ERROR: battery_size_power_source_is_dc schema is {}, expected {}".format(APPS_SCHEMA.get("battery_size_power_source_is_dc"), expected_schema))
             failed = True
 
