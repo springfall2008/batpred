@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { useHostThemeChange } from '../hooks/useHostThemeChange'
 import { CONFIG_GROUPS, configGroup } from '../utils/configGroups'
+import { APPS_CONTROL_IDS, styleEmbeddedDocument } from '../utils/embeddedPage'
 
 import './AppsPage.css'
 
@@ -425,26 +427,16 @@ export default function AppsPage() {
     const frameDocument = frameRef.current?.contentDocument
     if (!frameDocument) return
 
-    frameDocument.querySelector('.menu-bar')?.remove()
-    const dark = document.documentElement.dataset.theme === 'dark'
-    frameDocument.documentElement.classList.toggle('dark-mode', dark)
-    frameDocument.body.classList.toggle('dark-mode', dark)
+    styleEmbeddedDocument(frameDocument, 'modern-apps-frame-style', FRAME_STYLES)
 
-    if (!frameDocument.getElementById('modern-apps-frame-style')) {
-      const style = frameDocument.createElement('style')
-      style.id = 'modern-apps-frame-style'
-      style.textContent = FRAME_STYLES
-      frameDocument.head.append(style)
-    }
-
-    const saveControls = frameDocument.getElementById('saveControls')
+    const saveControls = frameDocument.getElementById(APPS_CONTROL_IDS.controls)
     saveObserverRef.current?.disconnect()
     if (saveControls) {
       // Keep the header controls in sync while the legacy editor owns staging and saving.
       const syncSaveControls = () => setSaveState({
-        text: frameDocument.getElementById('changeCount')?.textContent ?? 'No unsaved changes',
-        saveDisabled: (frameDocument.getElementById('saveAllButton') as HTMLButtonElement | null)?.disabled ?? true,
-        discardDisabled: (frameDocument.getElementById('discardAllButton') as HTMLButtonElement | null)?.disabled ?? true,
+        text: frameDocument.getElementById(APPS_CONTROL_IDS.count)?.textContent ?? 'No unsaved changes',
+        saveDisabled: (frameDocument.getElementById(APPS_CONTROL_IDS.save) as HTMLButtonElement | null)?.disabled ?? true,
+        discardDisabled: (frameDocument.getElementById(APPS_CONTROL_IDS.discard) as HTMLButtonElement | null)?.disabled ?? true,
       })
       syncSaveControls()
       saveObserverRef.current = new MutationObserver(syncSaveControls)
@@ -625,11 +617,8 @@ export default function AppsPage() {
     return () => { active = false }
   }, [])
 
-  useEffect(() => {
-    const observer = new MutationObserver(styleEmbeddedPage)
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => { observer.disconnect(); saveObserverRef.current?.disconnect() }
-  }, [])
+  useHostThemeChange(styleEmbeddedPage)
+  useEffect(() => () => saveObserverRef.current?.disconnect(), [])
 
   return (
     <section className="apps-page">
@@ -640,8 +629,8 @@ export default function AppsPage() {
         </div>
         <div className="apps-page-actions" aria-label="Pending changes">
           <span role="status">{saveState.text}</span>
-          <button type="button" disabled={saveState.saveDisabled} onClick={() => frameRef.current?.contentDocument?.getElementById('saveAllButton')?.click()}>Save changes</button>
-          <button type="button" disabled={saveState.discardDisabled} onClick={() => frameRef.current?.contentDocument?.getElementById('discardAllButton')?.click()}>Discard changes</button>
+          <button type="button" disabled={saveState.saveDisabled} onClick={() => frameRef.current?.contentDocument?.getElementById(APPS_CONTROL_IDS.save)?.click()}>Save changes</button>
+          <button type="button" disabled={saveState.discardDisabled} onClick={() => frameRef.current?.contentDocument?.getElementById(APPS_CONTROL_IDS.discard)?.click()}>Discard changes</button>
         </div>
       </header>
       <iframe ref={frameRef} className="apps-frame" src="../apps" title="Predbat apps.yaml settings" onLoad={styleEmbeddedPage} />
