@@ -157,6 +157,8 @@ test('charger and Predbat states are expanded into readable labels', () => {
   assert.equal(formatCarStatus('EV connected', false), 'Connected')
   assert.equal(formatCarStatus('disconnected', false), 'Unplugged')
   assert.equal(formatCarStatus('not_charging', false), 'Not charging')
+  assert.equal(formatCarStatus('not_connected', false), 'Unplugged')
+  assert.equal(formatCarStatus('Not plugged in', false), 'Unplugged')
   assert.equal(formatCarStatus('Connected', true), 'Charging')
   assert.equal(formatCarStatus('waiting_for_charge', true), 'Charging')
   assert.equal(formatOverviewAction('Hold for car'), 'Hold for Car')

@@ -30,9 +30,20 @@ test('outside-clamp route never runs along the grid-to-battery wire below the gr
   }
 })
 
+test('outside-clamp route keeps clear of a custom grid wire', () => {
+  // Grid wire leaves right then down at x=1440: stepping right would run on it, so step left; battery low at y=1000
+  const d = gridToCarPath({ x: 1400, y: 480 }, { x: 792, y: 870 }, { x: 1200, y: 1000 }, { x: 1440, y: 480 })
+  assert.equal(d, 'M 1400 480 L 1360 480 L 1360 1100 L 792 1100 L 792 870')
+})
+
 test('car end point comes from the resolved car path', () => {
   const end = pathEndPoint('M 1180 690 L 792 705 L 800 900')
   assert.deepEqual([end.x, end.y], [800, 900])
+  const decimal = pathEndPoint('M 1180,690 L 792.5 .5')
+  assert.deepEqual([decimal.x, decimal.y], [792.5, 0.5])
+  // Other commands (V, H, relative) fall back to the caller's default rather than a wrong point
+  assert.equal(pathEndPoint('M 1180 690 L 792 705 V 870'), undefined)
+  assert.equal(pathEndPoint('M 1180 690 l 0 165'), undefined)
   assert.equal(pathEndPoint(''), undefined)
 })
 const data = {

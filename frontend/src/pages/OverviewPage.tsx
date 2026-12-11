@@ -427,7 +427,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
         toCar: customPositions ? path([customPositions.carStart, customPositions.carBend, customPositions.carEnd]) : cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar)
       }
       const carEnd = pathEndPoint(nextFlowPaths.toCar) ?? { x: 792, y: 870 }
-      const nextFlowPathsWithGridCar = { ...nextFlowPaths, gridToCar: gridToCarPath(nextGridPoint, carEnd, gridBattery) }
+      const nextFlowPathsWithGridCar = { ...nextFlowPaths, gridToCar: gridToCarPath(nextGridPoint, carEnd, gridBattery, gridBend) }
       setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPathsWithGridCar) ? current : nextFlowPathsWithGridCar)
       setGridPoint((current) => current.x === nextGridPoint.x && current.y === nextGridPoint.y ? current : nextGridPoint)
     }

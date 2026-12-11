@@ -161,7 +161,7 @@ export function formatCarStatus(status: string | null, charging: boolean): strin
   if (!status || ['unknown', 'unavailable', 'none'].includes(status.trim().toLowerCase())) return 'Unavailable'
 
   const normalised = status.trim().toLowerCase()
-  if (normalised.includes('unplug') || normalised.includes('disconnect')) return 'Unplugged'
+  if (normalised.includes('unplug') || normalised.includes('disconnect') || /\bnot[\s_-]+(?:connected|plugged)/.test(normalised)) return 'Unplugged'
   if (/\bnot[\s_-]+charging\b/.test(normalised)) return 'Not charging'
   if (normalised.includes('charg')) return 'Charging'
   if (normalised.includes('connect') || normalised.includes('plug') || normalised.includes('waiting') || normalised.includes('paused')) return 'Connected'

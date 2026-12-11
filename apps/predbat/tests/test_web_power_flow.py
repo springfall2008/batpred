@@ -9,6 +9,7 @@
 # pylint: disable=attribute-defined-outside-init
 
 import asyncio
+import copy
 import json
 import math
 import re
@@ -478,7 +479,10 @@ def run_overview_api_tests(my_predbat, web_interface):
             print(f"  ERROR: omitted names should retain their car positions: {named_cars!r}")
             failed += 1
         # The web server can poll before the first fetch_config_options() has set the response lists
-        fresh_predbat = type(my_predbat)()
+        # A shallow copy, so no second PredBat (log file, apps.yaml) is built; reset() replaces state rather than mutating it
+        fresh_predbat = copy.copy(my_predbat)
+        for name in ("car_charging_planned_response", "car_charging_now_response"):
+            fresh_predbat.__dict__.pop(name, None)
         fresh_predbat.reset()
         if fresh_predbat.car_charging_now_value("on") is not True or "yes" not in fresh_predbat.car_charging_planned_response:
             print("  ERROR: car charging response lists must have defaults before the first fetch")
@@ -488,7 +492,8 @@ def run_overview_api_tests(my_predbat, web_interface):
         if overridden_cars[2]["soc"] != 37:
             print(f"  ERROR: car SOC override without a sensor was not shown: {overridden_cars!r}")
             failed += 1
-        # Overrides are read once per request, without get_arg's per-read override note
+        # Overrides are read once per request, without get_arg's per-read override note, for car 0 too
+        my_predbat.manual_api.append("car_charging_soc=55")
         logged = []
         original_log = my_predbat.log
         my_predbat.log = lambda message, *args, **kwargs: logged.append(str(message))
@@ -498,6 +503,22 @@ def run_overview_api_tests(my_predbat, web_interface):
             my_predbat.log = original_log
         if any("API Overridden" in line for line in logged):
             print(f"  ERROR: polling the power flow logged override notes: {logged!r}")
+            failed += 1
+        override_soc = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]
+        if override_soc["soc"] != 55 or override_soc["cars"][0]["soc"] != 55:
+            print(f"  ERROR: car 0 SOC override was not shown: {override_soc!r}")
+            failed += 1
+        my_predbat.manual_api.remove("car_charging_soc=55")
+        # A car whose SOC Predbat tracks shows the tracked level the plan uses, not the sensor
+        original_tracking = {name: getattr(my_predbat, name, None) for name in ("car_charging_manual_soc", "car_charging_soc", "car_charging_battery_size")}
+        my_predbat.car_charging_manual_soc = [False, True, False]
+        my_predbat.car_charging_soc = [0.0, 30.0, 0.0]
+        my_predbat.car_charging_battery_size = [100.0, 60.0, 100.0]
+        tracked_soc = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"][1]["soc"]
+        for name, value in original_tracking.items():
+            setattr(my_predbat, name, value)
+        if tracked_soc != 50:
+            print(f"  ERROR: tracked car SOC was not shown: {tracked_soc!r}")
             failed += 1
         # A {..} in a name is text, not a template, and must not shift later names
         my_predbat.args["car_names"] = ["Van {old}", "", "Tesla"]
@@ -509,7 +530,7 @@ def run_overview_api_tests(my_predbat, web_interface):
         my_predbat.args["car_charging_status"] = ["sensor.car_status_missing"]
         my_predbat.args["car_charging_planned"] = ["sensor.car_now_2"]
         fallback_status = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["status"]
-        if fallback_status != "on":
+        if fallback_status != "Planned":
             print(f"  ERROR: missing status entity did not fall back to car_charging_planned: {fallback_status!r}")
             failed += 1
         if data.get("ashp") != {"power": 1250.0, "status": "heating", "energy_today": 5.6, "internal_temperature": 20.4}:

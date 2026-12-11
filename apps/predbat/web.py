@@ -3214,11 +3214,18 @@ chart.render();
                 """Readings as a list, without missing entities or unavailable states."""
                 return [value for value in (values if isinstance(values, list) else [values]) if value not in missing_values]
 
-            # A configured but missing status entity must still fall back to car_charging_planned
-            car_status_values = _readings(self.get_arg("car_charging_status", default=None)) or _readings(self.get_arg("car_charging_planned", default=None))
-            car_status = str(car_status_values[0]) if car_status_values else None
+            def _planned_label(value):
+                """
+                A yes/no car_charging_planned reading (a binary sensor or True/False) is labelled by car_charging_planned_response;
+                a descriptive charger state such as "EV Connected" says more as it reads, so it is kept.
+                """
+                if isinstance(value, bool) or str(value).strip().lower() in ("on", "off", "true", "false", "yes", "no", "enable", "disable"):
+                    return "Planned" if str(value).strip().lower() in self.base.car_charging_planned_response else "Not planned"
+                return value
 
-            car_soc = _optional_float(self.get_arg("car_charging_soc", default=None, index=0))
+            # A configured but missing status entity must still fall back to car_charging_planned
+            car_status_values = _readings(self.get_arg("car_charging_status", default=None)) or [_planned_label(value) for value in _readings(self.get_arg("car_charging_planned", default=None))]
+            car_status = str(car_status_values[0]) if car_status_values else None
 
             # Status and SOC are indexed by car; charger power and energy may be
             # shared by several cars, so keep those as combined readings.
@@ -3242,15 +3249,22 @@ chart.render();
             soc_overrides = {}
             for entry in self.base.get_manual_api("car_charging_soc"):
                 soc_overrides.setdefault(entry.get("index") if entry.get("index") is not None else 0, entry.get("value"))
+            # Set by the fetch cycle, so absent before the first one
+            manual_soc = getattr(self.base, "car_charging_manual_soc", [])
+            tracked_kwh = getattr(self.base, "car_charging_soc", [])
+            battery_sizes = getattr(self.base, "car_charging_battery_size", [])
             cars = []
             for index in range(self.base.num_cars):
                 # A status sensor is shown as it reads; car_charging_planned means what its response list says
                 status = status_values[index] if index < len(status_values) else None
                 if status in missing_values:
                     planned = planned_values[index] if index < len(planned_values) else None
-                    status = None if planned in missing_values else ("Planned" if str(planned).lower() in self.base.car_charging_planned_response else "Not planned")
+                    status = None if planned in missing_values else _planned_label(planned)
                 name = car_names[index].strip() if index < len(car_names) and isinstance(car_names[index], str) else ""
-                if index in soc_overrides:
+                if index < len(manual_soc) and manual_soc[index] and index < len(tracked_kwh) and index < len(battery_sizes) and battery_sizes[index]:
+                    # Predbat tracks this car's SOC itself, so show the level the plan uses
+                    soc = tracked_kwh[index] / battery_sizes[index] * 100
+                elif index in soc_overrides:
                     soc = soc_overrides[index]
                 else:
                     soc = self.get_arg("car_charging_soc", default=None, index=index, can_override=False) if index < len(car_socs) else None
@@ -3259,6 +3273,8 @@ chart.render();
                     reading = self.base.resolve_arg("car_charging_now", charging_entities[index], default=None, required_unit="W")
                     charging = self.base.car_charging_now_value(reading)
                 cars.append({"name": name or None, "status": str(status) if status is not None else None, "soc": _optional_float(soc), "charging": charging})
+            # Before the first fetch num_cars is 0, so read car 0 directly, still without get_arg's per-poll override note
+            car_soc = cars[0]["soc"] if cars else _optional_float(soc_overrides.get(0, self.get_arg("car_charging_soc", default=None, index=0, can_override=False)))
 
             car_energy_values = self.get_arg("car_charging_energy", default=[])
             if not isinstance(car_energy_values, list):
