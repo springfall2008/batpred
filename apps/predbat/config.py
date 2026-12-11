@@ -3458,6 +3458,8 @@ APPS_SCHEMA = {
     "metric_octopus_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus import cost or consumption data used for metric comparisons."},
     "metric_octopus_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Octopus export income or energy data used for metric comparisons."},
     "metric_standing_charge": {"type": "sensor|float", "sensor_type": "float", "transient_ok": True, "description": "Current daily electricity standing-charge entity, included in Predbat cost totals and comparisons."},
+    "metric_spot_import": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate import cost used for metric comparisons."},
+    "metric_spot_export": {"type": "sensor", "sensor_type": "float", "description": "Home Assistant entity containing Spot rate export cost used for metric comparisons."},
     "octopus_api_key": {"type": "string", "empty": False, "description": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data."},
     "octopus_api_account": {"type": "string", "empty": False, "description": "Octopus Energy account number associated with the configured API key."},
     "rates_import": {"type": "dict_list", "description": "Manual import-tariff periods. Each item defines a rate and its start and end time."},
