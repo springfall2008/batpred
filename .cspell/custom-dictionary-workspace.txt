@@ -10,6 +10,7 @@ afci
 afewyards
 agentic
 agilepredict
+aifs
 AIO
 AIO's
 aiofiles
@@ -213,6 +214,7 @@ Dykstra
 Dykstra's
 eauth
 echargingpile
+ecmwf
 ECONNRESET
 ecosmart
 Eddi
@@ -360,6 +362,7 @@ hanchu
 hanchuess
 hanres
 HAOS
+harmonie
 harvi
 hasattr
 haspopup
@@ -431,6 +434,7 @@ keymap
 khtml
 killall
 Kiritimati
+knmi
 kopt
 Kostal
 kostalplenticore
@@ -873,6 +877,7 @@ udfff
 ufeff
 ufffe
 uffff
+ukmo
 unasserted
 uncalibrated
 uncancellable

@@ -14,6 +14,7 @@ from datetime import datetime
 from unittest.mock import patch
 
 from solcast import pvwatts_cell_temperature
+from solar_model import merge_open_meteo_models
 from tests.test_solcast import create_test_solar_api
 from tests.test_infra import run_async
 
@@ -756,6 +757,143 @@ def test_download_open_meteo_data_azimuth_zero_south(my_predbat):
     return failed
 
 
+def test_merge_open_meteo_models(my_predbat):
+    """
+    merge_open_meteo_models averages suffixed per-model columns hour by hour, skips None, and leaves bare keys alone.
+    """
+    print("  - test_merge_open_meteo_models")
+    failed = False
+    hourly = {
+        "time": ["2025-06-15T12:00", "2025-06-15T13:00"],
+        "global_tilted_irradiance_ecmwf_ifs025": [400.0, None],
+        "global_tilted_irradiance_icon_seamless": [600.0, 300.0],
+        "temperature_2m": [20.0, 21.0],
+    }
+    merged = merge_open_meteo_models(hourly, ["global_tilted_irradiance", "temperature_2m", "wind_speed_10m"])
+    if merged.get("global_tilted_irradiance") != [500.0, 300.0]:
+        print("ERROR: expected averaged GTI [500.0, 300.0], got {}".format(merged.get("global_tilted_irradiance")))
+        failed = True
+    if merged.get("temperature_2m") != [20.0, 21.0]:
+        print("ERROR: bare temperature_2m should be left untouched, got {}".format(merged.get("temperature_2m")))
+        failed = True
+    if "wind_speed_10m" in merged:
+        print("ERROR: wind_speed_10m has no columns and should stay absent")
+        failed = True
+    return failed
+
+
+def test_download_open_meteo_data_models_averaged(my_predbat):
+    """
+    With models set, download_open_meteo_data requests them and averages the per-model columns into P50.
+    """
+    print("  - test_download_open_meteo_data_models_averaged")
+    failed = False
+
+    test_api = create_test_solar_api()
+    try:
+        test_api.solar.open_meteo_forecast = [{"latitude": 51.5, "longitude": -0.1, "declination": 35, "azimuth": 180, "kwp": 4.0, "efficiency": 1.0, "models": ["ecmwf_ifs025", "icon_seamless"]}]
+        test_api.solar.open_meteo_forecast_max_age = 1.0
+        times = ["2025-06-15T12:00", "2025-06-15T13:00"]
+        forecast_response = {
+            "hourly": {
+                "time": times,
+                "global_tilted_irradiance_ecmwf_ifs025": [400.0, 400.0],
+                "global_tilted_irradiance_icon_seamless": [600.0, 600.0],
+                "temperature_2m_ecmwf_ifs025": [20.0, 20.0],
+                "temperature_2m_icon_seamless": [30.0, 30.0],
+                "wind_speed_10m_ecmwf_ifs025": [1.0, 1.0],
+                "wind_speed_10m_icon_seamless": [3.0, 3.0],
+            }
+        }
+        test_api.set_mock_response("api.open-meteo.com", forecast_response)
+        test_api.set_mock_response("ensemble-api.open-meteo.com", _make_ensemble_response(times=times, members={"global_tilted_irradiance_member01": [500.0, 500.0]}))
+
+        def create_mock_session(*args, **kwargs):
+            return test_api.mock_aiohttp_session()
+
+        with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+            sorted_data, _ = run_async(test_api.solar.download_open_meteo_data())
+
+        forecast_calls = [r for r in test_api.request_log if "api.open-meteo.com/v1/forecast" in r["url"]]
+        if not forecast_calls or "models=ecmwf_ifs025,icon_seamless" not in forecast_calls[0]["url"]:
+            print("ERROR: expected models=ecmwf_ifs025,icon_seamless in the forecast URL, got {}".format([r["url"] for r in forecast_calls]))
+            failed = True
+        if not sorted_data:
+            print("ERROR: No data returned")
+            failed = True
+        else:
+            t_cell = pvwatts_cell_temperature(500.0, 25.0, 2.0)
+            eta_temp = max(0.5, min(1.1, 1.0 - 0.004 * (t_cell - 25.0)))
+            expected_pv50 = round(0.5 * 4.0 * eta_temp, 4)
+            pv50 = sorted_data[0].get("pv_estimate", 0)
+            if abs(pv50 - expected_pv50) > 0.001:
+                print(f"ERROR: pv_estimate from the model mean: expected {expected_pv50}, got {pv50}")
+                failed = True
+    finally:
+        test_api.cleanup()
+
+    return failed
+
+
+def test_download_open_meteo_data_models_string_form(my_predbat):
+    """
+    models given as a comma-separated string (with the spacing people write in YAML) is trimmed before it goes in the URL;
+    a blank string sends no models parameter, and a list item containing a comma is split the same way.
+    """
+    print("  - test_download_open_meteo_data_models_string_form")
+    failed = False
+    times = ["2025-06-15T12:00", "2025-06-15T13:00"]
+    forecast_response = {
+        "hourly": {
+            "time": times,
+            "global_tilted_irradiance_ecmwf_ifs025": [400.0, 400.0],
+            "global_tilted_irradiance_icon_seamless": [600.0, 600.0],
+            "temperature_2m_ecmwf_ifs025": [20.0, 20.0],
+            "temperature_2m_icon_seamless": [30.0, 30.0],
+            "wind_speed_10m_ecmwf_ifs025": [1.0, 1.0],
+            "wind_speed_10m_icon_seamless": [3.0, 3.0],
+        }
+    }
+    cases = [
+        ("ecmwf_ifs025, icon_seamless", "models=ecmwf_ifs025,icon_seamless"),
+        (" ecmwf_ifs025 ,icon_seamless ,", "models=ecmwf_ifs025,icon_seamless"),
+        (["ecmwf_ifs025, icon_seamless"], "models=ecmwf_ifs025,icon_seamless"),
+        ("   ", None),
+    ]
+
+    def create_mock_session(*args, **kwargs):
+        return test_api.mock_aiohttp_session()
+
+    for models, expected in cases:
+        test_api = create_test_solar_api()
+        try:
+            test_api.solar.open_meteo_forecast = [{"latitude": 51.5, "longitude": -0.1, "declination": 35, "azimuth": 180, "kwp": 4.0, "efficiency": 1.0, "models": models}]
+            test_api.solar.open_meteo_forecast_max_age = 1.0
+            test_api.set_mock_response("api.open-meteo.com", forecast_response)
+            test_api.set_mock_response("ensemble-api.open-meteo.com", _make_ensemble_response(times=times, members={"global_tilted_irradiance_member01": [500.0, 500.0]}))
+            with patch("solcast.aiohttp.ClientSession", side_effect=create_mock_session):
+                run_async(test_api.solar.download_open_meteo_data())
+            forecast_calls = [r for r in test_api.request_log if "api.open-meteo.com/v1/forecast" in r["url"]]
+            if not forecast_calls:
+                print("ERROR: no forecast request made for models={!r}".format(models))
+                failed = True
+                continue
+            url = forecast_calls[0]["url"]
+            if " " in url or "%20" in url:
+                print("ERROR: forecast URL contains a space for models={!r}: {}".format(models, url))
+                failed = True
+            if expected and expected not in url:
+                print("ERROR: expected {} in the forecast URL for models={!r}, got {}".format(expected, models, url))
+                failed = True
+            if expected is None and "models=" in url:
+                print("ERROR: blank models={!r} should send no models parameter, got {}".format(models, url))
+                failed = True
+        finally:
+            test_api.cleanup()
+
+    return failed
+
+
 # ============================================================================
 # Test runner
 # ============================================================================
@@ -780,5 +918,8 @@ def run_open_meteo_tests(my_predbat):
     failed |= test_fetch_pv_forecast_open_meteo(my_predbat)
     failed |= test_fetch_pv_forecast_open_meteo_not_selected_when_forecast_solar_configured(my_predbat)
     failed |= test_download_open_meteo_data_azimuth_zero_south(my_predbat)
+    failed |= test_merge_open_meteo_models(my_predbat)
+    failed |= test_download_open_meteo_data_models_averaged(my_predbat)
+    failed |= test_download_open_meteo_data_models_string_form(my_predbat)
 
     return failed
