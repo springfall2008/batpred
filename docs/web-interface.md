@@ -33,6 +33,12 @@ You can optionally require a login for the pages that change settings by setting
 
 A number of different views of Predbat are available and you can change your view using the top menu bar.
 
+Some views reload themselves to stay current: Config, Discovery and Components every minute, and Plan, Charts, Apps and Compare every 5 minutes.
+They only reload while the browser tab is visible, and first check that Predbat answers.
+If it doesn't (usually because the Home Assistant session ended while the tab was in the background), the page stays as it is and shows **Predbat could not be reached** with a **Reload** button.
+Click **Reload** to reload the whole Home Assistant page, which starts a new session; the page also reloads by itself once Predbat answers again.
+The modern interface shows the same **Reload** button on its warning when it can't refresh its data.
+
 ### Dash View
 
 The initial view is the Dash view which gives a summary of Predbat's status and mode, some easy-to-access debug options (see below), a power flow diagram showing power flowing in and out of your home, a text summary of Predbat's plan, and then all the output entities that Predbat creates.
