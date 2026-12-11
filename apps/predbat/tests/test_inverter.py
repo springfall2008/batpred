@@ -2013,8 +2013,6 @@ def test_export_cap_rate_step(test_name, ha, inv, prev_rate, rate, inverter_capa
     """
     failed = False
     print("Test: {}".format(test_name))
-    inv.rest_data = None
-    inv.rest_api = None
     entity = "number.discharge_rate"
     saved = (inv.inv_rate_step_percent_of_capacity, inv.nominal_capacity, inv.battery_rate_max_discharge, inv.inv_output_charge_control, inv.rest_data, inv.rest_api)
     saved_percent = inv.base.args.pop("discharge_rate_percent", None)
@@ -2036,6 +2034,8 @@ def test_export_cap_rate_step(test_name, ha, inv, prev_rate, rate, inverter_capa
         return call_service(service, **kwargs)
 
     try:
+        inv.rest_data = None
+        inv.rest_api = None
         inv.inv_rate_step_percent_of_capacity = 1
         inv.nominal_capacity = nominal_capacity
         inv.battery_rate_max_discharge = 3000 / MINUTE_WATT
