@@ -84,6 +84,8 @@ Use the Edit tool for that, not a shell command. Tool parameters carry newlines 
 
 The body must open with a line disclosing it is automated, then list, per candidate, what you folded in, rewrote or dropped **and why** — that list is what makes the PR reviewable in a couple of minutes instead of requiring a full re-read of the diff. Name every existing entry you corrected separately, with the merge that invalidated it.
 
+Never put a closing keyword (fix, fixes, fixed, close, closes, closed, resolve, resolves, resolved) directly before an issue or PR reference, in the PR body or in your commit message. GitHub closes whatever it points at when this PR merges: "#6301 (fix #4756)" in #6452's body closed the unmerged PR #4756. Write "#6301, the fix proposed in #4756" instead. The daemon puts any such reference in backticks as a backstop, which also removes its link.
+
 If you leave the placeholder alone the PR still opens, with a stub body pointing at the run log, so the work is never lost — but the review is far harder. Write the body.
 
 Do not merge it. A human merge is the review gate on this file.
