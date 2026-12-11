@@ -26,6 +26,7 @@ class MockCarbonAPI(CarbonAPI):
         self.postcode = "BS16 1AB"
         self.automatic = False
         self.last_fetch_error = None
+        self.failing_since = None
         self.api_started = True
         self.failures_total = 0
         self.last_updated_timestamp = None
@@ -1242,15 +1243,26 @@ def _test_refresh_health(my_predbat=None):
         assert run_async(api.run(900, False)) is False
         timeout = factory.call_args.kwargs["timeout"]
         assert (timeout.total, timeout.connect, timeout.sock_read) == (30, 10, 20)
-    assert api.failures_total == 1 and not api.is_alive()
+    # Within the grace period a held current forecast keeps the component healthy; the error stays visible
+    assert api.failures_total == 1 and api.is_alive() and api.health_message() is None
     assert api.last_updated_timestamp is None
-    assert "TimeoutError" in api.health_message()
+    assert "TimeoutError" in api.last_fetch_error
+    assert "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"]
+    # A second failure keeps the original start of the failure streak
+    first_failure = api.failing_since
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(1800, False)) is False
+    assert api.failing_since == first_failure and api.failures_total == 2 and api.is_alive()
+    # After an hour of continuous failure the component reports unhealthy even with a current forecast
+    api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
+    assert not api.is_alive()
+    assert "Refresh failing for 1.0h" in api.health_message() and "TimeoutError" in api.health_message(), api.health_message()
     assert any("total timeout=30s" in line and "TimeoutError" in line for line in api.log_messages)
     assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
     response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
         assert run_async(api.run(1800, False)) is True
-    assert api.is_alive() and api.last_fetch_error is None
+    assert api.is_alive() and api.last_fetch_error is None and api.failing_since is None and api.health_message() is None
     updated = api.last_updated_timestamp
     with patch("carbon.aiohttp.ClientSession") as factory:
         assert run_async(api.fetch_carbon_data()) is True
@@ -1265,7 +1277,9 @@ def _test_refresh_health(my_predbat=None):
     response = create_aiohttp_mock_response(status=200, json_data={"data": {"data": [{"from": "invalid"}]}})
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
         assert run_async(api.fetch_carbon_data()) is False
-    assert api.last_updated_timestamp is None and not api.is_alive()
+    # No current forecast held, so a failure is unhealthy straight away without waiting for the grace period
+    assert api.last_updated_timestamp is None and not api.is_alive() and api.failing_since is not None
+    assert "No usable forecast" in api.health_message()
     return 0
 
 
@@ -1285,8 +1299,11 @@ def _test_failure_details(my_predbat=None):
         with patch("carbon.aiohttp.ClientSession", return_value=session):
             assert run_async(api.run(900, False)) is False
         assert api.failures_total == 1 and api.last_updated_timestamp == updated
-        assert expected in api.health_message(), api.health_message()
+        assert expected in api.last_fetch_error, api.last_fetch_error
+        assert api.is_alive() and api.failing_since is not None
+        api.failing_since = datetime.now(timezone.utc) - timedelta(hours=1)
         assert not api.is_alive()
+        assert expected in api.health_message(), api.health_message()
         if expected == "TimeoutError":
             assert any("read=20s" in line for line in api.log_messages)
     return 0

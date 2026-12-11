@@ -19,7 +19,7 @@ from utils import strptime_aware
 import asyncio
 import sys
 import aiohttp
-from const import TIME_FORMAT_HA, CARBON_FETCH_SHORT_HOURS
+from const import TIME_FORMAT_HA, CARBON_FETCH_SHORT_HOURS, CARBON_UNHEALTHY_AFTER_SECONDS
 from component_base import ComponentBase
 from mock_base import MockBase as SharedMockBase
 from predbat_metrics import record_api_call
@@ -33,6 +33,7 @@ class CarbonAPI(ComponentBase):
         self.postcode = postcode
         self.automatic = automatic
         self.last_fetch_error = None
+        self.failing_since = None
         self.failures_total = 0
         self.last_updated_timestamp = None
         self.carbon_data_points = []
@@ -110,6 +111,7 @@ class CarbonAPI(ComponentBase):
             record_api_call("carbon", False, "connection_error")
         if collected_data:
             self.last_fetch_error = None
+            self.failing_since = None
             record_api_call("carbon")
             self.update_success_timestamp()
             self.last_updated_timestamp = self.last_updated_time()
@@ -127,18 +129,37 @@ class CarbonAPI(ComponentBase):
         if self.last_fetch_error is None:
             record_api_call("carbon", False, "decode_error")
         self.failures_total += 1
+        if self.failing_since is None:
+            self.failing_since = datetime.now(timezone.utc)
         self.last_fetch_error = self.last_fetch_error or "No usable forecast returned (see Carbon API log)"
         self.log("Warn: Carbon API: Refresh failed; retaining previous forecast from {}".format(self.last_updated_timestamp))
         return False
 
-    def is_alive(self):
-        """Report refresh failures and expired forecasts even while the worker is running."""
+    def has_current_forecast(self):
+        """Return True when a held forecast point covers the current time."""
         now = datetime.now(timezone.utc)
-        return self.api_started and self.last_fetch_error is None and any(strptime_aware(point["from"], TIME_FORMAT_HA) <= now < strptime_aware(point["to"], TIME_FORMAT_HA) for point in self.carbon_data_points)
+        return any(strptime_aware(point["from"], TIME_FORMAT_HA) <= now < strptime_aware(point["to"], TIME_FORMAT_HA) for point in self.carbon_data_points)
+
+    def refresh_failing_too_long(self):
+        """Return True when refreshes have failed continuously for CARBON_UNHEALTHY_AFTER_SECONDS."""
+        return self.failing_since is not None and (datetime.now(timezone.utc) - self.failing_since).total_seconds() >= CARBON_UNHEALTHY_AFTER_SECONDS
+
+    def is_alive(self):
+        """
+        Healthy while a current forecast is held, so a short API outage only shows in the log and refresh_error.
+
+        Unhealthy once the held forecast no longer covers now, or refreshes have failed for an hour.
+        """
+        return self.api_started and self.has_current_forecast() and not self.refresh_failing_too_long()
 
     def health_message(self):
-        """Explain a failed refresh or missing current forecast in the run status."""
-        return self.last_fetch_error or "No current carbon forecast"
+        """Explain a long-running refresh failure or a missing current forecast in the run status."""
+        if self.refresh_failing_too_long():
+            hours = (datetime.now(timezone.utc) - self.failing_since).total_seconds() / 3600.0
+            return "Refresh failing for {:.1f}h: {}".format(hours, self.last_fetch_error)
+        if not self.has_current_forecast():
+            return self.last_fetch_error or "No current carbon forecast"
+        return None
 
     def publish_carbon_data(self):
         """
