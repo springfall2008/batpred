@@ -28,7 +28,7 @@ PREDBAT_SAVE_RESTORE = ["save current", "restore default"]
 # Icons for currency-valued config items, keyed by the primary currency symbol
 # (currency_symbols[0] in apps.yaml). CONFIG_ITEMS declare mdi:currency-usd as the placeholder.
 CURRENCY_ICON_PLACEHOLDER = "mdi:currency-usd"
-CURRENCY_ICON_DEFAULT = "mdi:cash"  # generic icon for symbols not listed below. At present no MDI currency symbols for Danish, Norwegian or Swedish Crown so they will all get the default
+CURRENCY_ICON_DEFAULT = "mdi:cash"  # generic icon for symbols not listed below. At present there are no MDI currency icons for the Danish or Norwegian krone or the Swedish krona, so they all get the default
 CURRENCY_ICONS = {
     "£": "mdi:currency-gbp",
     "$": "mdi:currency-usd",

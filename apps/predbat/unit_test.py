@@ -386,6 +386,7 @@ from tests.test_currency_icon import (
     test_currency_icon_reaches_ha,
     test_predbat_currency_icon_attribute,
     test_currency_icon_end_to_end,
+    test_currency_icon_plan_entities,
 )
 from tests.test_predbat_metrics_data_age import test_data_age_metrics_round_trip
 from tests.test_predbat_metrics_noop import test_predbat_metrics_noop
@@ -1085,6 +1086,7 @@ def main():
         ("currency_icon_ha", test_currency_icon_reaches_ha, "Currency icon reaches HA entity tests", False),
         ("currency_icon_attr", test_predbat_currency_icon_attribute, "Currency icon attribute tests", False),
         ("currency_icon_e2e", test_currency_icon_end_to_end, "Currency icon set from apps.yaml currency_symbols reaches HA and output entities", False),
+        ("currency_icon_plan", test_currency_icon_plan_entities, "Currency icon on the plan money sensors (metric, best/best10/base10_metric)", False),
         ("validate_config", test_validate_config, "APPS_SCHEMA validator tests (string types, sensor boolean states)", False),
         ("apps_schema_descriptions", run_apps_schema_descriptions_tests, "APPS_SCHEMA descriptions and added-key validation", False),
         ("get_arg_missing_index", test_get_arg_missing_index_uses_default_quietly, "get_arg missing (out-of-range index) vs malformed numeric coercion tests", False),

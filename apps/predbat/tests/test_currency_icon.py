@@ -279,3 +279,47 @@ def test_currency_icon_end_to_end(my_predbat):
 
     print("✓ Test passed: currency icon wired end to end")
     return False
+
+
+def test_currency_icon_plan_entities(my_predbat):
+    """
+    The plan's money sensors (predbat.metric, best_metric, best10_metric and base10_metric, published by
+    run_prediction() in plan.py) carry the currency icon, so reverting any of them to mdi:currency-usd fails.
+    """
+    from tests.test_infra import reset_inverter, reset_rates
+    from tests.test_kernel_parity import snapshot_scenario_state, restore_scenario_state, make_step_data
+    from prediction import Prediction
+    from const import PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10
+
+    print("**** Running currency icon plan entities test ****")
+    state = snapshot_scenario_state(my_predbat)
+    saved_icon = my_predbat.currency_icon
+    saved_symbols = my_predbat.currency_symbols
+    saved_prediction = my_predbat.prediction
+    try:
+        reset_inverter(my_predbat)
+        reset_rates(my_predbat, 20.0, 5.0)
+        pv_step, _, load_step, _ = make_step_data(my_predbat, pv_kw=0.0, load_kw=0.5)
+        my_predbat.load_minutes_step = load_step
+        my_predbat.load_minutes_step10 = load_step
+        my_predbat.pv_forecast_minute_step = pv_step
+        my_predbat.pv_forecast_minute10_step = pv_step
+        my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+        my_predbat.currency_icon = "mdi:currency-eur"
+        my_predbat.currency_symbols = ["€", "c"]
+
+        entities = {"base": "metric", "best": "best_metric", "best10": "best10_metric", "base10": "base10_metric"}
+        for save, name in entities.items():
+            my_predbat.run_prediction([], [], [], [], PV_SCENARIO_PV10 if save in ("best10", "base10") else PV_SCENARIO_NOMINAL, end_record=my_predbat.forecast_minutes, save=save)
+            attributes = my_predbat.dashboard_values.get(my_predbat.prefix + "." + name, {}).get("attributes", {})
+            assert attributes.get("icon") == "mdi:currency-eur", "predbat.{} icon should be mdi:currency-eur, got {!r}".format(name, attributes.get("icon"))
+            assert attributes.get("unit_of_measurement") == "c", "predbat.{} unit should be c, got {!r}".format(name, attributes.get("unit_of_measurement"))
+            print("✓ predbat.{} published with the euro icon and minor unit".format(name))
+    finally:
+        my_predbat.currency_icon = saved_icon
+        my_predbat.currency_symbols = saved_symbols
+        my_predbat.prediction = saved_prediction
+        restore_scenario_state(my_predbat, state)
+
+    print("✓ Test passed: plan money sensors carry the currency icon")
+    return False
