@@ -851,6 +851,22 @@ class WebInterface(ComponentBase):
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
 
+    def register_plugin_endpoint_routes(self, app):
+        """Register each plugin endpoint once at its canonical route."""
+        for endpoint in self.registered_endpoints:
+            path = endpoint["path"]
+            method = endpoint["method"]
+            handler = endpoint["handler"]
+
+            if method == "GET":
+                app.router.add_get(path, handler)
+            elif method == "POST":
+                app.router.add_post(path, handler)
+            else:
+                continue
+
+            self.log(f"Added registered endpoint: {method} {path}")
+
     def register_page(self, page_id, title, path, icon=None, handler=None):
         """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
         if not isinstance(path, str) or not path or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
@@ -901,14 +917,33 @@ class WebInterface(ComponentBase):
 
         return fragment, None
 
+    def web_root_from_request(self, request):
+        """Return the browser-visible Predbat root, including a reverse-proxy prefix."""
+        # Home Assistant currently sends both headers with the same value. Prefer its
+        # ingress-specific header, while supporting the standard header for other proxies
+        # and for newer Home Assistant releases.
+        for header in ("X-Ingress-Path", "X-Forwarded-Prefix"):
+            prefix = request.headers.get(header, "").strip()
+            if not prefix:
+                continue
+            parts = [part for part in prefix.split("/") if part]
+            if prefix.startswith("/") and not prefix.startswith("//") and not any(ord(char) < 32 or char in ("?", "#", chr(92)) for char in prefix) and all(part not in (".", "..") for part in parts):
+                return "/" + "/".join(parts) + "/" if parts else "/"
+        return "/"
+
     async def html_plugin_page(self, request, page):
-        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        """Render a plugin fragment with an ingress-aware API helper in the classic shell."""
         fragment, error = await self.plugin_page_fragment(request, page)
         if error is not None:
             return error
 
+        web_root = self.web_root_from_request(request)
+        header = self.get_header(page["title"], web_root=web_root)
+        bootstrap = "<script>window.predbat={base:" + json.dumps(web_root) + ",api:function(route){return this.base+'api/'+String(route).replace(/^\\/+/, '');}};</script>"
+        header = header.replace("</head>", bootstrap + "</head>", 1)
+
         return web.Response(
-            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            text=header + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
             content_type="text/html",
         )
 
@@ -1176,14 +1211,9 @@ class WebInterface(ComponentBase):
         for page in self.registered_pages.values():
             app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
-        # Register any dynamically registered endpoints
-        for endpoint in self.registered_endpoints:
-            if endpoint["method"] == "GET":
-                app.router.add_get(endpoint["path"], endpoint["handler"])
-            elif endpoint["method"] == "POST":
-                app.router.add_post(endpoint["path"], endpoint["handler"])
-            # Add more methods as needed
-            self.log(f"Added registered endpoint: {endpoint['method']} {endpoint['path']}")
+        # Register plugin endpoints once at their canonical API paths. Plugin fragments
+        # use the predbat.api() helper to address these routes from either shell.
+        self.register_plugin_endpoint_routes(app)
 
         runner = web.AppRunner(app)
         await runner.setup()
@@ -2317,14 +2347,19 @@ class WebInterface(ComponentBase):
         results = self.base.dashboard_values.get(entity, {}).get("attributes", {}).get("results", {})
         return results
 
-    def get_header(self, title, refresh=0, codemirror=False):
+    def get_header(self, title, refresh=0, codemirror=False, web_root=None):
         calculating = self.get_arg("active", False)
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(
+        header = web_helper.get_header_html(
             title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values())
         )
+        if web_root:
+            # Re-anchor shared navigation and image assets without changing page-local
+            # query strings or fragment links.
+            header = re.sub(r"""((?:href|src)=["'])\./""", lambda match: match.group(1) + web_root, header)
+        return header
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """

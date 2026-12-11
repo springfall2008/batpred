@@ -23,6 +23,78 @@ def make_web():
     return web
 
 
+def test_plugin_endpoints_are_registered_once_at_the_canonical_route():
+    web = make_web()
+
+    async def handler(request):
+        return aiohttp_web.Response(text="ok")
+
+    web.register_endpoint("/api/tariff_savings", handler, "GET")
+    web.register_endpoint("/api/example/run", handler, "POST")
+    web.register_endpoint("/metrics", handler, "GET")
+
+    class Router:
+        def __init__(self):
+            self.routes = []
+
+        def add_get(self, path, route_handler):
+            self.routes.append(("GET", path, route_handler))
+
+        def add_post(self, path, route_handler):
+            self.routes.append(("POST", path, route_handler))
+
+    app = type("App", (), {"router": Router()})()
+    web.register_plugin_endpoint_routes(app)
+
+    assert [(method, path) for method, path, _ in app.router.routes] == [
+        ("GET", "/api/tariff_savings"),
+        ("POST", "/api/example/run"),
+        ("GET", "/metrics"),
+    ]
+    assert all(route_handler is handler for _, _, route_handler in app.router.routes)
+
+
+def test_auth_rules_only_apply_to_the_canonical_api_route():
+    web = make_web()
+    protected = type("Request", (), {"path": "/api/apps_yaml", "method": "GET"})()
+    exempt = type("Request", (), {"path": "/api/login", "method": "GET"})()
+    write = type("Request", (), {"path": "/api/tariff_savings", "method": "POST"})()
+    assert web.web_auth_required(protected) is True
+    assert web.web_auth_required(exempt) is False
+    assert web.web_auth_required(write) is True
+
+
+def test_classic_plugin_page_bootstraps_ingress_aware_api_helper_without_base_tag():
+    web = make_web()
+
+    async def page_handler(request):
+        return "<section>content</section>"
+
+    web.web_root_from_request = lambda request: "/api/hassio_ingress/abc123/"
+    web.get_header = lambda title, web_root=None: ('<!doctype html><html><head></head><body><a href="' + web_root + 'plan">' '<img src="' + web_root + 'images/logo.svg"><a href="?page=2">')
+    page = {"title": "Example", "path": "/plugin/example", "handler": page_handler}
+    request = type("Request", (), {"headers": {}})()
+    response = asyncio.run(web.html_plugin_page(request, page))
+    assert response.status == 200
+    assert 'window.predbat={base:"/api/hassio_ingress/abc123/",api:function(route)' in response.text
+    assert "<base " not in response.text
+    assert 'href="/api/hassio_ingress/abc123/plan"' in response.text
+    assert 'src="/api/hassio_ingress/abc123/images/logo.svg"' in response.text
+    assert 'href="?page=2"' in response.text
+
+
+def test_web_root_from_request_handles_ingress_forwarded_prefix_and_direct_access():
+    web = make_web()
+    request = type("Request", (), {"headers": {"X-Ingress-Path": "/api/hassio_ingress/token"}})()
+    assert web.web_root_from_request(request) == "/api/hassio_ingress/token/"
+    request.headers = {"X-Forwarded-Prefix": "/proxy/predbat"}
+    assert web.web_root_from_request(request) == "/proxy/predbat/"
+    request.headers = {"X-Ingress-Path": "/../outside"}
+    assert web.web_root_from_request(request) == "/"
+    request.headers = {}
+    assert web.web_root_from_request(request) == "/"
+
+
 def test_register_plugin_page_stores_namespaced_fragment_handler():
     web = make_web()
 
@@ -163,12 +235,16 @@ def test_plugin_page_fragment_uses_predbat_page_shell():
     async def page_handler(request):
         return "<section><h1>Plugin content</h1></section>"
 
-    web.get_header = lambda title: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
+    web.web_root_from_request = lambda request: "/"
+    web.get_header = lambda title, web_root=None: "<!doctype html><html><head></head><body><nav>Predbat</nav>"
     page = {"id": "example_page", "title": "Example Plugin Page", "path": "/plugin/example_page", "icon": None, "handler": page_handler}
+    request = type("Request", (), {"headers": {}})()
 
-    response = asyncio.run(web.html_plugin_page(None, page))
+    response = asyncio.run(web.html_plugin_page(request, page))
 
     assert response.content_type == "text/html"
+    assert 'window.predbat={base:"/",api:function(route)' in response.text
+    assert "<base " not in response.text
     assert "<nav>Predbat</nav>" in response.text
     assert '<main class="plugin-page-content"><section><h1>Plugin content</h1></section></main>' in response.text
     assert response.text.endswith("</body></html>")

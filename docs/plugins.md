@@ -116,10 +116,15 @@ serves both interfaces and the same fragment rules apply.
   parameter of the plugin's own. The modern interface uses `id` to choose the
   plugin page, so do not use `id` for anything else.
 - **Scripts** in the fragment are run in document order, as on the classic page.
-- **Relative URLs:** `/plugin/<path>` with a single-segment path and
-  `/ui/plugin` both sit one level below Predbat's root, so a link such as
-  `../api/example_page` reaches the same endpoint from either page. Avoid
-  multi-segment page paths if the fragment uses relative links.
+- **API URLs:** Predbat provides `window.predbat` before the fragment's scripts
+  run. Use `fetch(predbat.api("example_page"))` (or
+  `fetch(predbat.api("example_page?period=week"))`) for API requests. The helper
+  includes the Home Assistant ingress or standard forwarded prefix where one is in use. Do not use
+  `./api/...`, `../api/...`, or hard-code `/api/...`: those forms either resolve
+  relative to the current shell or bypass the ingress prefix.
+- **Page-local navigation:** relative links such as `?page=2` and fragment links
+  such as `#details` are fine; Predbat does not change the document base URL.
+  Use `predbat.api()` only for API requests.
 - **Styling:** the modern interface does not load the classic stylesheet or the
   Material Design Icons font. The menu shows a generic plugin icon, and a
   fragment that relies on classic CSS classes or `mdi` icons should bring its
