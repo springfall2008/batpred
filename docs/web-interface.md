@@ -452,21 +452,6 @@ pred_bat:
 
 Add the EV entries only when Predbat's supported charger integrations haven't configured them automatically. Use one list item per car, in the same order for every setting:
 
-With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
-
-Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on:
-
-```yaml
-pred_bat:
-  num_cars: 3
-  car_names:
-    - 'Family car'
-    - ''
-    - 'Work car'
-```
-
-The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
-
 ```yaml
 pred_bat:
   # Tell Predbat how many cars the lists below describe.
@@ -488,6 +473,21 @@ pred_bat:
   car_charging_energy:
     - sensor.your_ev_charger_energy_today
 ```
+
+With more than one car, the EV card lists the available status and state of charge for each car. Charger power and energy are shown as combined values; the house image continues to show one representative car. When a per-car `car_charging_now` entity is configured, its reading identifies that car as charging. The card does not assign shared charger power to an individual car.
+
+Optional `car_names` can make the entries easier to recognise. Leave an entry empty or omit trailing entries to use `Car 1`, `Car 2`, and so on:
+
+```yaml
+pred_bat:
+  num_cars: 3
+  car_names:
+    - 'Family car'
+    - ''
+    - 'Work car'
+```
+
+The other car-specific lists must follow the same order as the names. See [multiple electric cars](car-charging.md#multiple-electric-cars) for the planning settings.
 
 To add an ASHP to overview, enable the card explicitly and provide a daily energy entity if one is available:
 

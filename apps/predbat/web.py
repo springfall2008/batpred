@@ -3220,11 +3220,14 @@ chart.render();
             # Status and SOC are indexed by car; charger power and energy may be
             # shared by several cars, so keep those as combined readings.
             car_socs = self.get_arg("car_charging_soc", default=None)
+            status_values = self.get_arg("car_charging_status", default=None)
             planned_values = self.get_arg("car_charging_planned", default=None)
             charging_entities = self.get_arg("car_charging_now", default=None, indirect=False)
             car_names = self.get_arg("car_names", default=[], indirect=False)
             if not isinstance(car_socs, list):
                 car_socs = [car_socs]
+            if not isinstance(status_values, list):
+                status_values = [status_values]
             if not isinstance(planned_values, list):
                 planned_values = [planned_values]
             if not isinstance(car_names, list):
@@ -3234,13 +3237,11 @@ chart.render();
             soc_override_indices = {entry.get("index") if entry.get("index") is not None else 0 for entry in self.base.get_manual_api("car_charging_soc")}
             cars = []
             for index in range(self.base.num_cars):
-                status = car_status_values[index] if index < len(car_status_values) else None
+                # A status sensor is shown as it reads; car_charging_planned means what its response list says
+                status = status_values[index] if index < len(status_values) else None
                 if status in (None, "unknown", "unavailable", ""):
-                    status = planned_values[index] if index < len(planned_values) else None
-                if status in (None, "unknown", "unavailable", ""):
-                    status = None
-                if isinstance(status, bool) or (isinstance(status, str) and status.lower() in ("on", "off", "true", "false")):
-                    status = "Planned" if str(status).lower() in ("true", "on") else "Not planned"
+                    planned = planned_values[index] if index < len(planned_values) else None
+                    status = None if planned in (None, "unknown", "unavailable", "") else ("Planned" if str(planned).lower() in self.base.car_charging_planned_response else "Not planned")
                 name = car_names[index].strip() if index < len(car_names) and isinstance(car_names[index], str) else ""
                 soc = self.get_arg("car_charging_soc", default=None, index=index) if index < len(car_socs) or index in soc_override_indices else None
                 charging = None

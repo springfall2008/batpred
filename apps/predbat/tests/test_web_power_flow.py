@@ -440,6 +440,15 @@ def run_overview_api_tests(my_predbat, web_interface):
         if [car["status"] for car in missing_status] != ["Not planned", "unplugged"]:
             print(f"  ERROR: missing first status shifted another car's status: {missing_status!r}")
             failed += 1
+        # A status sensor reading off is shown as it reads; a planned reading uses car_charging_planned_response
+        my_predbat.ha_interface.dummy_items["sensor.car_status"] = {"state": "off"}
+        my_predbat.args["car_charging_status"] = ["sensor.car_status"]
+        my_predbat.args["car_charging_planned"] = [True, "yes"]
+        mixed_status = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
+        if [car["status"] for car in mixed_status] != ["off", "Planned"]:
+            print(f"  ERROR: status sensor or car_charging_planned response was mislabelled: {mixed_status!r}")
+            failed += 1
+        my_predbat.args["car_charging_status"] = ["sensor.car_status", "sensor.car_status_2"]
         my_predbat.ha_interface.dummy_items["sensor.car_status"] = {"state": "EV Connected"}
         my_predbat.args["car_charging_planned"] = ["sensor.car_status"]
         my_predbat.ha_interface.dummy_items["sensor.car_now_2"] = {"state": 1.5, "unit_of_measurement": "kW"}
@@ -467,6 +476,12 @@ def run_overview_api_tests(my_predbat, web_interface):
         named_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
         if [car["name"] for car in named_cars] != ["Family car", None, None]:
             print(f"  ERROR: omitted names should retain their car positions: {named_cars!r}")
+            failed += 1
+        # The web server can poll before the first fetch_config_options() has set the response lists
+        fresh_predbat = type(my_predbat)()
+        fresh_predbat.reset()
+        if fresh_predbat.car_charging_now_value("on") is not True or "yes" not in fresh_predbat.car_charging_planned_response:
+            print("  ERROR: car charging response lists must have defaults before the first fetch")
             failed += 1
         my_predbat.manual_api.append("car_charging_soc(2)=37")
         overridden_cars = json.loads(asyncio.run(web_interface.html_api_power_flow(None)).text)["car"]["cars"]
