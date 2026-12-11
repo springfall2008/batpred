@@ -13,8 +13,9 @@ function render(states, fetch, props = {}) {
   let index = 0
   const updates = []
   let effect
+  let deps
   const module = { exports: {} }
-  const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback) { effect = callback } }
+  const react = { useState(initial) { const slot = index++; return [states[slot] ?? initial, (value) => { updates[slot] = value }] }, useEffect(callback, effectDeps) { effect = callback; deps = effectDeps } }
   vm.runInNewContext(compiled, { module, exports: module.exports, fetch, AbortController, encodeURIComponent, require(name) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return require(name)
@@ -23,7 +24,7 @@ function render(states, fetch, props = {}) {
     return { __esModule: true, default: () => null }
   } })
   const tree = module.exports.default({ plan: { rows: [] }, yesterday: { rows: [] }, historyDays: ['2026-12-03', '2026-12-05'], historyDayEvents: { '2026-12-05': ['Free electricity'] }, baseline: null, overrides: {}, socBoundaries: {}, onOverrideSubmitted() {}, ...props })
-  return { tree, effect, updates }
+  return { tree, effect, deps, updates }
 }
 
 function find(node, predicate) {
@@ -94,4 +95,25 @@ test('aborted history requests cannot replace a newer selection', async () => {
   await settle()
   assert.equal(page.updates[2], undefined)
   assert.equal(page.updates[3], undefined)
+})
+
+test('a loaded day stays on screen while it reloads or if the reload fails', () => {
+  const loaded = { rows: [], id: 'loaded' }
+  for (const status of ['loading', 'error']) {
+    const page = render(['yesterday', '2026-12-05', { day: '2026-12-05', plan: loaded }, status], () => { throw new Error('unexpected fetch') })
+    assert.ok(find(page.tree, (node) => node.props?.plan?.id === 'loaded'))
+    assert.equal(find(page.tree, (node) => node.props?.role === 'status'), null)
+  }
+  const other = render(['yesterday', '2026-12-03', { day: '2026-12-05', plan: loaded }, 'loading'], () => { throw new Error('unexpected fetch') })
+  assert.ok(find(other.tree, (node) => node.props?.role === 'status'))
+})
+
+test('the history day reloads when Predbat rebuilds the days, not on every plan refresh', () => {
+  const states = ['yesterday', '2026-12-05']
+  const first = render(states, () => {}, { historyDays: ['2026-12-03', '2026-12-05'] })
+  const refreshed = render(states, () => {}, { historyDays: ['2026-12-03', '2026-12-05'] })
+  const rebuilt = render(states, () => {}, { historyDays: ['2026-12-04', '2026-12-05'] })
+  assert.ok(first.deps.every((dep) => dep === null || typeof dep !== 'object'))
+  assert.deepEqual([...refreshed.deps], [...first.deps])
+  assert.notDeepEqual([...rebuilt.deps], [...first.deps])
 })
