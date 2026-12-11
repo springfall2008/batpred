@@ -88,6 +88,7 @@ from tests.test_find_battery_size import run_find_battery_size_tests
 from tests.test_optimise_all_windows import run_optimise_all_windows_kernel_tests
 from tests.test_optimise_solar import run_optimise_solar_tests
 from tests.test_optimise_swap_charge import run_optimise_swap_charge_tests
+from tests.test_optimise_export_with_charge import run_optimise_export_with_charge_tests
 from tests.test_metric_series import run_metric_series_tests
 from tests.test_optimise_swap_export import run_optimise_swap_export_tests
 from tests.test_nordpool import run_nordpool_test
@@ -221,6 +222,7 @@ from tests.test_web_entity_unit_resolution import run_web_entity_unit_resolution
 from tests.test_web_attributes_history import run_web_attributes_history_tests
 from tests.test_web_annual import (
     test_web_annual,
+    test_web_annual_compare_page,
     test_web_annual_error_isolation,
     test_web_annual_fast_mode,
     test_web_annual_form,
@@ -251,7 +253,7 @@ from tests.test_manual_soc_max import run_test_manual_soc_max
 from tests.test_manual_times import run_test_manual_times
 from tests.test_manual_select import run_test_manual_select
 from tests.test_minute_array import test_minute_array
-from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward
+from tests.test_minute_data import test_minute_data, test_minute_data_load, test_minute_data_no_smoothing_backwards, test_minute_data_no_smoothing_forward, test_minute_data_held_counter
 from tests.test_minute_data_import_export import test_minute_data_import_export
 from tests.test_minute_data_local_midnight import test_minute_data_local_midnight
 from tests.test_faq_recorder_config import test_faq_recorder_config
@@ -397,6 +399,7 @@ from tests.test_find_charge_window import test_find_charge_window
 from tests.test_fetch_pv_mid_cycle import test_fetch_pv_mid_cycle
 from tests.test_fetch_no_load_source import test_fetch_no_load_source
 from tests.test_fetch_ge_cloud_load_source import test_fetch_ge_cloud_load_source
+from tests.test_fetch_sensor_data import test_fetch_sensor_data
 from tests.test_set_rate_thresholds import run_set_rate_thresholds_tests
 from tests.test_random_scenarios import (
     generate_scenarios,
@@ -541,6 +544,9 @@ def run_debug_cases(my_predbat):
     ordering, and made the plan produced here differ from the one `--debug <case>` produces standalone.
     Neither is a property a golden regression test can afford. Building the instance the same way the
     standalone path does makes the two agree and makes the result independent of what ran before.
+
+    Every case replays with --redo, the supported route: a dump written since #4853 ships its PV and load
+    step arrays empty, and the older cases, which carry them, give the same plans either way.
     """
     failed = False
     print("**** Running debug case files ****")
@@ -555,7 +561,7 @@ def run_debug_cases(my_predbat):
         if basename == "random_scenarios.yaml":
             continue  # Skip the random scenarios template file
         case_predbat = create_predbat()
-        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", write_debug_dump=False)
+        test_failed = run_single_debug(basename, case_predbat, filename, pathname + "/" + basename + ".expected.json", redo=True, write_debug_dump=False)
         total_calculate_plan_time += getattr(case_predbat, "last_calculate_plan_time", 0.0)
         case_count += 1
         if test_failed:
@@ -786,6 +792,7 @@ def main():
         ("minute_array", test_minute_array, "MinuteArray class tests", False),
         ("minute_data", test_minute_data, "Minute data tests", False),
         ("minute_data_load", test_minute_data_load, "Minute data load tests", False),
+        ("minute_data_held_counter", test_minute_data_held_counter, "Minute data rates a held counter's rise from its last change", False),
         ("minute_data_import_export", test_minute_data_import_export, "Minute data import/export tests", False),
         ("minute_data_local_midnight", test_minute_data_local_midnight, "Minute data daily reset at local midnight", False),
         ("faq_recorder_config", test_faq_recorder_config, "FAQ recorder filter example matches the entities Predbat reads history for", False),
@@ -843,6 +850,7 @@ def main():
         ("fetch_tariffs", test_fetch_tariffs, "Fetch tariffs tests", False),
         ("fetch_url_cached", test_fetch_url_cached, "Fetch URL cached tests", False),
         ("fetch_config_options", test_fetch_config_options, "Fetch config options tests", False),
+        ("fetch_sensor_data", test_fetch_sensor_data, "fetch_sensor_data behaviour tests (alerts, iBoost, change detection, rate sources, gas/carbon, load bands)", False),
         ("save_restore_options_per_engine", test_save_restore_options_are_per_engine, "Save/restore options are per engine tests", False),
         ("load_free_slot", test_load_free_slot, "Load free slot tests", False),
         ("octopus_slots_change", test_octopus_slots_change, "Octopus slots change-detection signature tests (in-progress re-clock vs genuine change)", False),
@@ -935,6 +943,7 @@ def main():
         ("web_annual_post_numeric_coercion", test_web_annual_post_numeric_coercion, "Annual web tab posted-form numeric coercion tests", False),
         ("web_annual_plan_route", test_web_annual_plan_route, "Annual web tab captured-plan route tests", False),
         ("web_annual_pages", test_web_annual_pages, "Annual web tab config/viewer/compare page split and nav tests", False),
+        ("web_annual_compare_page", test_web_annual_compare_page, "Annual web tab compare page handler tests", False),
         ("web_history_table", run_web_history_table_tests, "Web /entity history table bucketing tests", False),
         ("web_pv_calibration_chart", run_web_pv_calibration_chart_tests, "PV Calibration page: status table, slot and day evidence charts", False),
         ("web_charts", run_web_charts_tests, "Web chart rendering tests (percent/special-character units)", False),
@@ -1222,6 +1231,7 @@ def main():
         ("optimise_solar", run_optimise_solar_tests, "Optimise export more solar tests", False),
         ("optimise_windows_kernel", run_optimise_all_windows_kernel_tests, "Optimise all windows tests with the C++ kernel", False),
         ("optimise_swap_charge", run_optimise_swap_charge_tests, "Optimise pairwise charge-window swap tests", False),
+        ("optimise_export_with_charge", run_optimise_export_with_charge_tests, "Joint charge/export move on combined export windows", False),
         ("metric_series", run_metric_series_tests, "run_prediction_metric skips the SoC series of its pv10 and pv90 runs", False),
         ("optimise_swap_export", run_optimise_swap_export_tests, "Optimise pairwise export-window swap tests", False),
         ("network_guard", test_network_guard, "Unit tests may not reach the network: non-local lookups and connects fail the test", False),
