@@ -578,6 +578,99 @@ def run_web_power_flow_tests(my_predbat):
         failed += 1
 
     # -------------------------------------------------------------------------
+    # #6587: a charger sensor using the battery sign convention (negative while charging) made
+    # the new power flow card show the car as idle, the Overview card show its magnitude and the
+    # House figure grow by it. Predbat's convention is positive while charging, so a negative
+    # reading is clamped at zero, once for every consumer, and warned about once per incident.
+    print("Test: a negative car charging power is clamped to zero and warned about once")
+    logged = []
+    original_log = my_predbat.log
+    my_predbat.log = lambda message, *args, **kwargs: logged.append(message)
+    try:
+        my_predbat.car_charging_power_negative_warned = set()
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": -6.68, "unit_of_measurement": "kW"}
+        my_predbat.args["car_charging_power"] = "sensor.car_charger_negative"
+        my_predbat.update_car_charging_power()
+        warnings = [message for message in logged if message.startswith("Warn: car_charging_power reads negative")]
+        if my_predbat.car_charging_power != 0:
+            print(f"  ERROR: expected a negative reading to be clamped to 0 W, got {my_predbat.car_charging_power}")
+            failed += 1
+        if not my_predbat.car_charging_power_configured:
+            print("  ERROR: a wrongly-signed charger is still a configured charger")
+            failed += 1
+        if len(warnings) != 1 or "sensor.car_charger_negative (-6680 W)" not in warnings[0]:
+            print(f"  ERROR: expected one warning naming the sensor and its reading, got {warnings}")
+            failed += 1
+
+        logged.clear()
+        my_predbat.update_car_charging_power()
+        if any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
+            print("  ERROR: the warning should not repeat every cycle while the sensor stays negative")
+            failed += 1
+
+        print("Test: a negative charger does not cancel out a positive one")
+        my_predbat.args["car_charging_power"] = ["sensor.car_charger_power", "sensor.car_charger_negative"]
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 3200:
+            print(f"  ERROR: expected the positive charger's 3200 W alone, got {my_predbat.car_charging_power}")
+            failed += 1
+
+        print("Test: a second negative charger is reported while the first is still flagged")
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative_2"] = {"state": -3000, "unit_of_measurement": "W"}
+        logged.clear()
+        my_predbat.args["car_charging_power"] = ["sensor.car_charger_negative", "sensor.car_charger_negative_2"]
+        my_predbat.update_car_charging_power()
+        warnings = [message for message in logged if message.startswith("Warn: car_charging_power reads negative")]
+        if len(warnings) != 1 or "sensor.car_charger_negative_2" not in warnings[0] or "sensor.car_charger_negative (" in warnings[0]:
+            print(f"  ERROR: expected one warning naming only the newly negative charger, got {warnings}")
+            failed += 1
+
+        # A wrongly-signed sensor reads 0 between charges, so an idle reading must not re-arm the
+        # warning or it would come back at every charging session for the same unfixed sensor
+        print("Test: an idle reading does not re-arm the warning")
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": 0, "unit_of_measurement": "kW"}
+        my_predbat.args["car_charging_power"] = "sensor.car_charger_negative"
+        my_predbat.update_car_charging_power()
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": -6.68, "unit_of_measurement": "kW"}
+        logged.clear()
+        my_predbat.update_car_charging_power()
+        if any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
+            print("  ERROR: an idle 0 W reading should not re-arm the warning for an unfixed sensor")
+            failed += 1
+
+        print("Test: a positive charging reading re-arms the warning for that sensor")
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": 6.68, "unit_of_measurement": "kW"}
+        my_predbat.update_car_charging_power()
+        if "sensor.car_charger_negative" in my_predbat.car_charging_power_negative_warned:
+            print("  ERROR: a positive charging reading shows the sensor is fixed, so its warning should re-arm")
+            failed += 1
+        my_predbat.ha_interface.dummy_items["sensor.car_charger_negative"] = {"state": -6.68, "unit_of_measurement": "kW"}
+        logged.clear()
+        my_predbat.update_car_charging_power()
+        if not any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
+            print("  ERROR: a charger that goes negative again after being fixed should be warned about again")
+            failed += 1
+
+        print("Test: a small negative reading within the noise floor is clamped without a warning")
+        my_predbat.car_charging_power_negative_warned = set()
+        logged.clear()
+        set_power_sensor(my_predbat, "sensor.car_charger_noise", -5)
+        my_predbat.args["car_charging_power"] = "sensor.car_charger_noise"
+        my_predbat.update_car_charging_power()
+        if my_predbat.car_charging_power != 0:
+            print(f"  ERROR: expected -5 W to be clamped to 0 W, got {my_predbat.car_charging_power}")
+            failed += 1
+        if any(message.startswith("Warn: car_charging_power reads negative") for message in logged):
+            print("  ERROR: a reading within the noise floor should not be warned about")
+            failed += 1
+    finally:
+        my_predbat.log = original_log
+        my_predbat.car_charging_power_negative_warned = set()
+        my_predbat.args.pop("car_charging_power", None)
+        for entity_id in ("sensor.car_charger_negative", "sensor.car_charger_negative_2", "sensor.car_charger_noise"):
+            my_predbat.ha_interface.dummy_items.pop(entity_id, None)
+
+    # -------------------------------------------------------------------------
     print("Test: an unavailable sensor reads as zero rather than breaking the total")
     my_predbat.ha_interface.dummy_items["sensor.car_charger_offline"] = {"state": "unavailable", "unit_of_measurement": "W"}
     my_predbat.args["car_charging_power"] = ["sensor.car_charger_power", "sensor.car_charger_offline"]

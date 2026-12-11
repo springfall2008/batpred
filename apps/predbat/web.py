@@ -1384,7 +1384,7 @@ class WebInterface(ComponentBase):
             """.format(source=car_source, source_id=car_source.lower(), path=car_path)
             if car_charging:
                 # Calculate animation speed based on power flow - faster for higher power
-                car_speed = max(0.5, min(3.0, 2.0 - (abs(car_power) / 3000)))
+                car_speed = max(0.5, min(3.0, 2.0 - (max(0, car_power) / 3000)))
 
                 html += """
                 <!-- {source} to Car Arrow -->

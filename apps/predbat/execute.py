@@ -19,6 +19,7 @@ from datetime import timedelta, datetime
 from functools import partial
 from const import (
     MINUTE_WATT,
+    CAR_CHARGING_POWER_NEGATIVE_W,
     RUN_EVERY,
     INVERTER_QUICK_UPDATE_SECONDS,
     EXPORT_LIMIT_IDLE,
@@ -2120,6 +2121,7 @@ class Execute:
             return
 
         car_charging_power = 0.0
+        negative_sensors = []
         for sensor in sensors:
             # Resolved one entity at a time rather than by index, as auto_config() leaves a None
             # in place of a list entry whose regular expression found nothing and an index-based
@@ -2130,9 +2132,33 @@ class Execute:
             # leave the whole run flagged with errors - which is normal for a charger, not a fault.
             value = self.resolve_arg("car_charging_power", sensor, default=None, required_unit="W")
             try:
-                car_charging_power += float(value)
+                value = float(value)
             except (ValueError, TypeError):
-                pass
+                continue
+            # Predbat's convention is positive while the car charges, as its own charger
+            # integrations report. Some sensors use the battery convention instead (negative while
+            # charging, #6587), and every consumer would read that differently: the new power flow
+            # card clamps it to idle, the Overview card shows its magnitude and the House figure
+            # grows by it. Clamp each charger at zero here, so all of them agree and a wrongly-signed
+            # charger cannot cancel out another one, and warn so the sensor gets fixed. Discharging
+            # a car into the house (V2H) is not modelled; it would need its own setting.
+            # Warned once per sensor rather than every cycle. A wrongly-signed sensor still reads 0
+            # whenever the car is idle, so only a genuine positive charging reading re-arms it -
+            # proof the sensor has been fixed - and a fixed sensor that later breaks is reported again.
+            if value <= -CAR_CHARGING_POWER_NEGATIVE_W:
+                if sensor not in self.car_charging_power_negative_warned:
+                    negative_sensors.append("{} ({} W)".format(sensor, dp0(value)))
+                    self.car_charging_power_negative_warned.add(sensor)
+            elif value >= CAR_CHARGING_POWER_NEGATIVE_W:
+                self.car_charging_power_negative_warned.discard(sensor)
+            car_charging_power += max(0.0, value)
+
+        if negative_sensors:
+            self.log(
+                "Warn: car_charging_power reads negative for {}. Predbat expects the charger power to be positive while the car is charging, so the negative reading is treated as zero; point car_charging_power at a sensor (or a template) that reads positive while charging".format(
+                    ", ".join(negative_sensors)
+                )
+            )
 
         # Published together, after every sensor has been read, so the web server - which runs in
         # its own thread and reads the pair independently - can never see a car declared but its
