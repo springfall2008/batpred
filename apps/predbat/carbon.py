@@ -232,8 +232,10 @@ class CarbonAPI(ComponentBase):
         # loop and never raises.
         self.refresh_discovery()
 
-        # A failed first fetch still starts the component, so Predbat's startup doesn't wait on it; is_alive() reports the failure
-        return success or first
+        # A failed refresh is only an error for the run once the grace period is over or no current forecast is held,
+        # so a brief outage doesn't flag the cycle's status. A failed first fetch still starts the component, so
+        # Predbat's startup doesn't wait on it; is_alive() reports the failure either way.
+        return success or first or self.is_alive()
 
 
 class MockBase(SharedMockBase):  # pragma: no cover

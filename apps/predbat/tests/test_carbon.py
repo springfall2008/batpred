@@ -439,6 +439,16 @@ def _test_fetch_carbon_data_cache_skip(my_predbat=None):
             print(f"ERROR: Expected 0 API calls (cache), got {mock_session_class.call_count}")
             return 1
 
+    # A recent fetch whose points have all ended is refetched rather than served from the cache
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=1)
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=3), 2)
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)) as mock_session_class:
+        run_async(api.fetch_carbon_data())
+        if mock_session_class.call_count != 1:
+            print(f"ERROR: Expected an API call for an expired forecast, got {mock_session_class.call_count}")
+            return 1
+
     print("  ✓ Cache skip working correctly")
     return 0
 
@@ -1243,7 +1253,8 @@ def _test_refresh_health(my_predbat=None):
     previous = list(api.carbon_data_points)
     session = create_aiohttp_mock_session(exception=asyncio.TimeoutError())
     with patch("carbon.aiohttp.ClientSession", return_value=session) as factory:
-        assert run_async(api.run(900, False)) is False
+        # Inside the grace period a failed refresh doesn't fail the run, so the cycle's status isn't flagged
+        assert run_async(api.run(900, False)) is True
         timeout = factory.call_args.kwargs["timeout"]
         assert (timeout.total, timeout.connect, timeout.sock_read) == (30, 10, 20)
     # Within the grace period a held current forecast keeps the component healthy; the error stays visible
@@ -1254,11 +1265,13 @@ def _test_refresh_health(my_predbat=None):
     # A second failure keeps the original start of the failure streak
     first_failure = api.failing_since
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
-        assert run_async(api.run(1800, False)) is False
+        assert run_async(api.run(1800, False)) is True
     assert api.failing_since == first_failure and api.failures_total == 2 and api.is_alive()
     # After an hour of continuous failure the component reports unhealthy even with a current forecast
     api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
     assert not api.is_alive()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(2700, False)) is False, "after the grace period a failed refresh fails the run"
     assert "Refresh failing for 1.0h" in api.health_message() and "TimeoutError" in api.health_message(), api.health_message()
     assert any("total timeout=30s" in line and "TimeoutError" in line for line in api.log_messages)
     assert api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["forecast"] == previous
@@ -1301,7 +1314,7 @@ def _test_failure_details(my_predbat=None):
         updated = datetime.now(timezone.utc) - timedelta(hours=5)
         api.last_updated_timestamp = updated
         with patch("carbon.aiohttp.ClientSession", return_value=session):
-            assert run_async(api.run(900, False)) is False
+            assert run_async(api.run(900, False)) is True
         assert api.failures_total == 1 and api.last_updated_timestamp == updated
         assert expected in api.last_fetch_error, api.last_fetch_error
         assert api.is_alive() and api.failing_since is not None
@@ -1334,7 +1347,7 @@ def _test_grace_heartbeat(my_predbat=None):
     api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=5), 48)
     api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
     with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
-        assert run_async(api.run(900, False)) is False
+        assert run_async(api.run(900, False)) is True
     assert api.is_alive() and api.last_updated_time() is not None
     api._last_updated_time = None
     assert run_async(api.run(960, False)) is True
