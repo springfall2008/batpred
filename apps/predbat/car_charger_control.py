@@ -17,7 +17,7 @@ import threading
 
 from component_base import writes
 from const import FORCE_HOLD_LEAD_MINUTES
-from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware
+from utils import parse_car_plan_windows, in_car_plan_window, strptime_aware, intelligent_device_is_charger_explicit, is_entity_id
 
 
 def parse_dispatch_time(value):
@@ -46,6 +46,10 @@ GUEST_CHARGING_MAX_HOURS = 12
 # say) is treated as cannot tell - warned about once, and a charger Predbat holds is handed back
 OCTOPUS_DISCOVERY_WAIT_MINUTES = 15
 
+# How long an Intelligent device's last stated answer (charger or car) is kept once it stops saying. Long enough
+# to ride out an HA restart or an integration reload; past it, a device that has gone for good (the integration
+# removed, say) is cannot tell again, so the charger's control setting decides once more
+OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES = 30
 
 # A hand-back still not confirmed this long after a force hold's end is warned about - it goes on being retried
 FORCE_HOLD_SAFETY_MINUTES = 15
@@ -197,6 +201,10 @@ class CarChargerControl:
         # car_n -> when that car began waiting for Octopus or Kraken discovery. Kept per car, so one car whose
         # driver is known cannot keep restarting the clock of another still waiting
         self.charger_control_discovery_since = {}
+        # car_n -> (dispatch sensor, charge target, what that car's Intelligent device last said it is, when it said it),
+        # so an entity that drops out for a while (an HA restart, an integration reload) does not swing the charger
+        # between Octopus and Predbat. Kept only for OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES and for the same entities
+        self.charger_control_device_said = {}
         self.charger_control_switch_prefix = switch_prefix
         # Guest charging: deliberately not persisted, so a restart puts Predbat back in charge
         self.charger_control_guest = False
@@ -247,9 +255,11 @@ class CarChargerControl:
         see charger_control_octopus_drives_car() for what Predbat does then. None: the car is on
         Octopus Intelligent but which device Octopus drives cannot be told, or not yet.
 
-        Read from the car's own wired dispatch sensor rather than from any one component:
-        the Octopus and Kraken components both publish the device's is_charger on it, and
-        reading it there cannot pair a car with some other car's device.
+        Read from the car's own wired entities rather than from any one component: the Octopus
+        and Kraken components both publish the device's is_charger on its dispatch sensor, and
+        reading it there cannot pair a car with some other car's device. The Octopus Energy
+        integration's device_type is read from the car's octopus_charge_limit entity instead,
+        which is only the same device as its dispatch sensor if the two are wired in the same order.
         """
         slot = self.charger_control_dispatch_sensor(car_n)
         if not slot:
@@ -258,7 +268,7 @@ class CarChargerControl:
         if car_n == 0 and self.charger_control_slots_claimed():
             # Another charger component (Ohme) supplies car 0's Intelligent slots from the charger itself
             return True
-        return self.charger_control_dispatch_is_charger(slot)
+        return self.charger_control_dispatch_is_charger(car_n, slot)
 
     def charger_control_slots_claimed(self):
         """Has another charger component (Ohme) claimed car 0's Intelligent car wiring.
@@ -271,19 +281,54 @@ class CarChargerControl:
         owner = getattr(self.base, "car_slot_owner", None)
         return bool(owner and owner != "octopus")
 
-    def charger_control_dispatch_is_charger(self, slot):
-        """What a dispatch sensor says about whether its Intelligent device is the charger: True, False or None.
+    def charger_control_dispatch_is_charger(self, car_n, slot):
+        """What car car_n's Intelligent device says it is: the charger (True), the car (False), or nothing (None).
 
-        None for a sensor that does not say - not published yet, one that never does (the Octopus
-        Energy HA integration, an Ohme slot sensor), or one that has lost its value, which is not
-        the same as "not the charger".
+        Read from is_charger on its dispatch sensor (Predbat's Octopus and Kraken components), or
+        device_type on the charge target entity wired as its octopus_charge_limit (the Octopus
+        Energy integration). Only what is stated: guessing from which size the integration fills
+        in would, when wrong, hand the charger to the wrong party. None for a device that has not
+        said - not published yet, an older integration, an Ohme slot sensor - which is not the same
+        as "not the charger".
+
+        A device that has said and then loses its value (unknown, unavailable, its attributes gone
+        while HA restarts) keeps its last answer for up to OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES, so the
+        charger is not handed between Octopus and Predbat each time. The answer is dropped sooner if
+        the car's dispatch sensor or charge target is wired to a different entity, as it was another
+        device's. Past that it is cannot tell, so a device gone for good (the integration removed)
+        leaves the charger's control setting to decide again. Not saved: after a Predbat restart it
+        is cannot tell until the device says again.
         """
-        is_charger = self.get_state_wrapper(slot, attribute="is_charger")
-        if is_charger is None:
+        target = self.charger_control_charge_target(car_n)
+        target_attribute = None
+        if target:
+            target_attribute = lambda name: self.get_state_wrapper(target, attribute=name)
+        said = intelligent_device_is_charger_explicit(lambda name: self.get_state_wrapper(slot, attribute=name), target_attribute)
+        now = datetime.now()
+        if said is not None:
+            self.charger_control_device_said[car_n] = (slot, target, said, now)
+            return said
+        last = self.charger_control_device_said.get(car_n)
+        if last is None:
             return None
-        if isinstance(is_charger, str) and is_charger.strip().lower() in ("unknown", "unavailable", "none", ""):
+        last_slot, last_target, last_said, last_when = last
+        if last_slot != slot or last_target != target or (now - last_when).total_seconds() >= OCTOPUS_DEVICE_ANSWER_KEEP_MINUTES * 60:
+            self.charger_control_device_said.pop(car_n, None)
             return None
-        return parse_control_setting(is_charger)
+        return last_said
+
+    def charger_control_charge_target(self, car_n):
+        """The Intelligent charge target entity wired to this car as octopus_charge_limit, or None for a number or nothing."""
+        targets = self.get_arg("octopus_charge_limit", None, indirect=False)
+        if targets is not None and not isinstance(targets, list):
+            targets = [targets]
+        if not targets or car_n >= len(targets):
+            return None
+        target = targets[car_n]
+        # An apps.yaml default whose regex matched nothing (yet) is still its literal "re:" string - not an entity
+        if not is_entity_id(target) or target.startswith("re:"):
+            return None
+        return target
 
     def charger_control_octopus_drives_car(self, car_n):
         """Does Octopus Intelligent deliver this car's dispatches by driving the car itself?
@@ -298,7 +343,7 @@ class CarChargerControl:
             return False
         if car_n == 0 and self.charger_control_slots_claimed():
             return False
-        return self.charger_control_dispatch_is_charger(slot) is False
+        return self.charger_control_dispatch_is_charger(car_n, slot) is False
 
     def charger_control_octopus_discovering(self):
         """Is the Octopus or Kraken component still to wire its Intelligent devices into the car slots?
@@ -342,6 +387,15 @@ class CarChargerControl:
         noun = self.charger_control_noun
         if why == "octopus":
             self.log("Info: {}: Octopus Intelligent drives car {}'s {}, leaving it to Octopus".format(name, car_n, noun))
+        elif why == "car" and self.charger_control_config is True:
+            # Before the Octopus Energy integration said which device it is, control: true was how its users had
+            # Predbat drive a charger Octopus does not - so say plainly that the setting is not what decides now
+            setting = self.charger_control_setting or "the {} control setting".format(noun)
+            self.log(
+                "Warn: {}: Octopus Intelligent drives car {} itself, so Predbat leaves its {} alone even though {} is true - in expert mode, turn on switch.{}_octopus_intelligent_charger_follows_car for Predbat to drive the {} to the dispatches".format(
+                    name, car_n, noun, setting, self.prefix, noun
+                )
+            )
         elif why == "car":
             self.log(
                 "Info: {}: Octopus Intelligent drives car {} itself, leaving its {} alone - in expert mode, turn on switch.{}_octopus_intelligent_charger_follows_car for Predbat to drive the {} to the dispatches".format(
@@ -360,7 +414,7 @@ class CarChargerControl:
         else:
             setting = self.charger_control_setting or "the {} control setting".format(noun)
             self.log(
-                "Warn: {}: cannot tell whether Octopus Intelligent drives car {}'s {} - its dispatch sensor does not say - so Predbat is leaving the {} alone. Set {}: true in apps.yaml if the {} is not the Octopus device".format(
+                "Warn: {}: cannot tell whether Octopus Intelligent drives car {}'s {} - neither its dispatch sensor nor its octopus_charge_limit entity says - so Predbat is leaving the {} alone. Set {}: true in apps.yaml if the {} is not the Octopus device".format(
                     name, car_n, noun, noun, setting, noun
                 )
             )
