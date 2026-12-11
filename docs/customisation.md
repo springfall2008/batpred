@@ -139,6 +139,8 @@ _TIP:_ Make sure you set the losses correctly, they are decimal percentages, so 
 
 **switch.predbat_inverter_hybrid** Set to On (the default) if you have a hybrid inverter so no inverter losses will be applied for DC charging from Solar generation.
 You should set it to Off if you have an AC-coupled battery and inverter losses will be applied when the battery is charging from solar.
+With an inverter component's automatic configuration on (for example `ge_cloud_automatic`, `givtcp_automatic`, `solis_automatic` or `alphaess_automatic`), Predbat's discovery may set this switch for you from what the inverter reports - see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting).
+With an automatic inverter component - which includes GivTCP REST, on by default - discovery sets the switch and a value set by hand is put back on the next changed report and after every restart; set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
 NB: This switch only applies when Predbat is modelling solar charging.
 All grid charging (regardless of inverter type) has to undergo an AC to DC conversion so the inverter_loss % will be included in Predbat's model when charging from the grid.
 
@@ -183,7 +185,7 @@ The export rate used here is your tariff's own rate looking forward from the end
 A saving session paying well above your tariff does not count towards it - a one-off event says nothing about whether your surplus can be sold in general,
 and letting it count would switch the discount off for a whole plan on a system that in fact cannot export at all.
 
-**input_number.metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
+**input_number.predbat_metric_self_sufficiency** (_expert mode_) A price in pence per kWh used to skew the calculations towards self-sufficiency. Defaults to 0.0p/kWh.
 Effectively saying to Predbat to account for imports at a higher price than reality in the calculation and thus selecting plans with less import.
 If you want to be as self-sufficient as possible then set this to the difference between your lowest import rate and the highest export rate to take exports that require additional import appear unprofitable.
 This setting will not impact the real calculated costs and is only used for plan selection. Values of 5-10p may be worth trying if you prefer to avoid importing even if it saves you money.
@@ -209,8 +211,8 @@ forced exports are assumed to stop where the expected plan's exports end, rather
 The three load scalings are each applied to your historical load directly; they do not multiply each other. So if you raise `load_scaling` above its default,
 consider raising `load_scaling90` (and `load_scaling10`) with it, to keep the gap between the scenarios about what the defaults give. With the defaults the
 optimistic load is about 86% of the expected one (0.9 against 1.05). With `load_scaling` at 1.2 the same ratio means a `load_scaling90` of about 1.03, whereas
-leaving it at 0.9, or the 0.7 it used to default to, makes the optimistic evening far quieter than the expected one. At 15% weight that can be enough for
-the plan to export in the evening on the strength of the optimistic case, and then import at the peak rate in the expected one (issues #5566, #5943).
+leaving it at 0.9, or the 0.7 it used to default to, makes the optimistic evening far quieter than the expected one. At 15% weight that can be enough to make
+an evening export deeper or longer than the expected case alone justifies, with the extra imported back at the peak rate in the expected case (issues #5566, #5943).
 
 ### Scaling options
 
@@ -310,6 +312,7 @@ the possibility of a better-than-forecast day makes Predbat somewhat less willin
 than the central forecast predicts.
 It does not plan a forced export on that chance alone: an export must also pay in the central forecast (see `metric_min_improvement_export`).
 If `pv_metric10_weight` and `pv_metric90_weight` together exceed 1.0 they are scaled back proportionally so the central scenario is never given a negative weighting.
+If your system clips on bright days, read [Systems that clip](#systems-that-clip) before raising this weight.
 
 **switch.predbat_metric_pv_calibration_enable** When turned On (the default), Predbat will use your historical solar generation data to calibrate your PV production estimates on a slot duration (default 30 minute) basis.<BR>
 This can be useful to adjust for your systems real performance.<BR>
@@ -363,7 +366,8 @@ These are described in detail in [Car Charging](car-charging.md) and are listed 
 - **switch.predbat_car_charging_plan_smart** - allows Predbat to allocate car charging slots to the cheapest times rather than all low-rate slots in time order (default On)
 - **input_number.predbat_car_charging_plan_max_price** - maximum price per kWh to pay when charging your car
 - **switch.predbat_car_charging_from_battery** - when On, allows the car to drain the home battery when charging; when Off (the default), Predbat holds the battery while the car charges
-- **switch.predbat_car_charging_cancel_for_export** - when On, lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back (default Off), see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export)
+- **switch.predbat_car_charging_cancel_for_export** - when On, lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back (default Off), see [Cancelling a car slot for an export](car-charging.md#cancelling-a-car-slot-for-an-export). A charger Predbat does not control must be held off by your own automation on **binary_sensor.predbat_car_charging_cancelled**, see [Holding the charger off](car-charging.md#holding-the-charger-off)
+- **input_number.predbat_car_charging_cancel_export_rate** - the lowest export rate, in pence per kWh, at which a car slot may be cancelled; above 0 the car's energy is counted as bought back at about the car slots' own price (default 0, which keeps the peak-rate buy-back), see [Cancelling for a high export rate](car-charging.md#cancelling-for-a-high-export-rate)
 - **switch.predbat_car_charging_manual_soc** - ignore the **car_charging_soc** car SoC sensor set in `apps.yaml` and use the manual SoC instead (car 0)
 - **switch.predbat_car_charging_manual_soc_1/2/3** - ignore the **car_charging_soc** car SoC sensor for cars 1/2/3
 - **input_number.predbat_car_charging_manual_soc_kwh** - manually maintained car SoC in kWh (car 0), used when the switch above is on, or when **car_charging_soc** is not set for the car and its charger has energy and plugged-in (**car_charging_plugged**) sensors. Otherwise, with a car SoC sensor, it shows the sensor's reading
@@ -407,6 +411,9 @@ By default with this option On the latest export slots of the same value will be
 
 This alternative plan is only kept if it does not increase the overall plan metric by more than **input_number.predbat_export_more_solar_threshold** (_expert mode_, default 1p), otherwise the original plan is restored. This lets you favour exporting solar over storing it when doing so is roughly cost-neutral. The feature relies on **switch.predbat_set_export_freeze** being enabled (and your inverter supporting export/discharge freeze); it is an optimiser-only setting and uses the existing Freeze Export execution behaviour. If you turn this on when it cannot have any effect - **switch.predbat_set_export_freeze** is off, your inverter does not support freeze export, or **select.predbat_mode** is not _Control charge & discharge_ - Predbat will log a warning saying so.
 
+**switch.predbat_plan_daily_cost** (Reset plan cost at midnight) When turned On, the **Total** column of the plan table in the modern web interface shows the estimated cost since midnight of each day,
+starting again from zero at each midnight, instead of one running total from midnight today. It only changes how the cost is displayed; the plan itself is unchanged. Off by default.
+
 ## Battery margins and metrics options
 
 The money thresholds below are in your minor currency unit, with defaults and ranges chosen in pence.
@@ -433,7 +440,7 @@ If you set this to a non-zero value you will need to use the low rate threshold 
 **input_number.predbat_best_soc_max** (_expert mode_) sets the maximum charge level (in kWh) for charging during each slot.
 A value of 0kWh (the default) disables this feature. Be careful setting this feature on as it will constrain charging in the Predbat plan and may result in charging or grid usage in expensive rate periods.
 
-**input_number.combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
+**input_number.predbat_combine_rate_threshold** (_expert mode_) sets a threshold (in pence) to combine charge or export slots into a single larger average rate slot.
 The default is 0p which disables this feature and all rate changes result in a new slot.
 The exception is a manual override slot (for example a manual charge or export): it is always kept as one whole slot, even when the rate changes inside it, and is planned at the slot's average rate.
 
@@ -473,6 +480,10 @@ The value is in pence per slot of export time.
 The default for this setting is -0.25p, meaning that export will be moved later even if it costs up to an extra 0.25p on the plan.
 The advantage of having late exports means that you are less likely to run out of battery earlier in the day.
 Values of between -1p and 0p would be recommended.
+
+**input_number.predbat_metric_min_improvement_plan** (_expert mode_) Predbat recalculates the plan every few minutes, and this sets how much better (in pence, on the plan metric) a newly calculated plan has to be before it replaces the plan already in place.
+The default is 2p, which stops the plan flipping back and forth between options that are almost equally good. A new plan whose metric is no worse and that has fewer separate charge and export blocks is still taken even if it is less than this much better.
+Lower it (for example to 0p) if you want Predbat to always switch to the best plan it finds; raise it if your plan changes more often than you would like. The range is -50p to 250p.
 
 **input_number.predbat_rate_low_threshold** (_expert mode_) When set to 0 (the default) Predbat will automatically look at the future import rates in the plan
 and determine the import rate threshold below which a slot will be considered to be a potential charging slot.<BR>
@@ -538,7 +549,7 @@ Set the list of [devices to notify](apps-yaml.md#notify_devices) in `apps.yaml`.
 
 | Switch | Default | Controls |
 | ------- | ------- | -------- |
-| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Idle, Charging, Exporting) |
+| **switch.predbat_set_status_notify** | On | Notifications when Predbat operational status changes (e.g. Demand, Charging, Exporting) |
 | **switch.predbat_set_inverter_notify** | Off | Notifications when inverter settings are changed (e.g. charge/discharge rates, reserve levels, time windows) |
 | **switch.predbat_set_event_notify** | On | Notifications for energy market events (e.g. Octopus Saving Sessions joined, Axle VPP events scheduled) |
 | **switch.predbat_set_system_notify** | On | Notifications for system events (e.g. auto-restart service, software updates, settings save/restore) |
@@ -563,7 +574,7 @@ The YouTube video [low power charging and charging curve](https://youtu.be/L2vY_
 explains how the low-power charging works and shows how Predbat automatically creates it.
 
 **input_number.predbat_charge_low_power_margin** (requires **switch.predbat_set_charge_low_power** to be turned On) Controls how many minutes before the completion time to target finishing charging,
-this defaults to 10 but can be changed between 0 and 30.
+this defaults to 10 but can be changed between 0 and 60.
 
 **input_number.predbat_low_power_pv_threshold_w** (requires **switch.predbat_set_charge_low_power** to be turned On) The average forecast solar power, in Watts,
 above which a charge window (or the daylight portion of one split at dawn) is considered bright enough to abandon low-power charging for. This is an absolute
@@ -576,6 +587,9 @@ window with solar forecast above the threshold above charges at the full rate ra
 exported and bought back later. Turn it Off if you want low-power charging to apply during daylight anyway - worthwhile when the import in that window is free or
 very cheap, since the solar the throttled rate spills then costs nothing to replace. Be aware that on a sunny day this can export or clip a significant amount of
 solar, so leave it On unless you specifically want the slow charge.
+
+**switch.predbat_set_export_low_power** Enables low-power exporting. When it is On, Predbat can plan a forced export at 70%, 50% or 30% of the battery's maximum
+discharge rate as well as at full rate, and uses the lower rate where it still reaches the planned export target, spreading the same export over a longer time. Off by default.
 
 **switch.predbat_set_reserve_enable** (_expert_mode_) When turned On (the default) the battery reserve setting is used to hold the battery charge level
 once it has been reached or to protect against discharging beyond the set limit.
@@ -612,11 +626,11 @@ With no `battery_min_soc` set and no minimum on the reserve register, the `min` 
 Note that the **input_number.predbat_set_reserve_min**'s are used by Predbat to stop the battery SoC dropping below the specified level but are not used in planning battery charging.
 i.e. if you change a reserve min to a level higher than the current battery SoC then Predbat will not plan charging activity to increase the SoC to that level; you should set [manual charges](#manual-control) to increase the SoC level.
 
-**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default) the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
+**switch.predbat_inverter_soc_reset**  (_expert mode_) When set to On (the default), and **switch.predbat_inverter_hybrid** is Off, the target SoC for the inverter(s) will be reset to 100% when a charge slot is not active,
 this can be used to workaround some firmware issues where the SoC target is used for solar charging as well as grid charging.
 When disabled the SoC target % will not be changed after a charge slot.
 
-**input_number.inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
+**input_number.predbat_inverter_limit_override** When non-zero sets the maximum rate (in Watts) to set the battery charge or discharge rate to when in operation.
 Useful to workaround bad installs that trip the fuse/breaker when operating at full power.
 A value of 0 applies no limit.
 
@@ -694,10 +708,99 @@ If your forecast source publishes no PV90% data, Predbat falls back to the older
 
 You can disable this feature (_expert mode only_) using **switch.predbat_metric_cloud_enable**.
 
+On a system whose solar can exceed its inverter or export limit, the raised steps are what produce most of the clipping in the plan; see [Systems that clip](#systems-that-clip).
+
 By default Predbat tries to model changes in your household load by modulating the historical data on a 5-minute interval up and down while retaining the same predicted total.
 The amount of modulation depends on the standard deviation of your load predictions over the coming period (currently 4 hours).
 
-You can disable this feature (_expert mode only_) using **switch.metric_load_divergence_enable**.
+You can disable this feature (_expert mode only_) using **switch.predbat_metric_load_divergence_enable**.
+
+## Systems that clip
+
+If your array can produce more than your inverter can pass, or more than you are allowed to export, some solar is lost on bright days unless the battery has room for it.
+Predbat models this, but there is no setting that removes the problem, and the settings that look like a fix for clipping change the rest of the plan too.
+
+Some clipping cannot be avoided at all, however the plan is set:
+
+- solar beyond the limit (what the inverter can pass, or the export limit plus the house load) and the fastest the battery can charge, which slows as the battery nears full;
+- a battery too small to hold the solar above the limit across the clipping window, even starting the window at its reserve;
+- on an AC-coupled system, the solar inverter's own clipping (`pv_ac_limit`), which the battery never sees.
+
+The rest of this section is about the clipping that room in the battery, or extra load, can save.
+
+### Where Predbat's clipping estimate comes from
+
+Predbat works out clipping from your limits and the solar forecast:
+
+- On a **hybrid** inverter, solar beyond `inverter_limit` can still charge the battery on the DC side. In normal running, solar is lost only when the battery is full, or already charging at its
+  maximum rate, while the inverter's AC output is at its limit. Solar beyond the export limit and the house load is lost in the same way. During Freeze Export most inverters stop charging
+  the battery, so solar beyond the export or inverter limit is lost even with room in the battery (see [inverter_can_charge_during_export](apps-yaml.md#inverter_can_charge_during_export)).
+- On an **AC-coupled** system, room in the battery only helps with solar beyond the export limit and the house load, and only as fast as the battery inverter can charge.
+
+Check the inputs first, as most surprises come from them:
+
+- `inverter_limit` and `export_limit` must be known to Predbat: set them in [apps.yaml](apps-yaml.md#inverter_limit) unless your integration supplies them.
+- Predbat can only see clipping in a forecast that is not already clipped at the inverter rating, so give it the unclipped Solcast forecast (see [Solar Forecast Install](install.md#solar-forecast-install)).
+- If your export limit curtails your solar, turn PV calibration off (see **switch.predbat_metric_pv_calibration_enable** in [Solar PV adjustment options](#solar-pv-adjustment-options)).
+  Otherwise the curtailed generation lowers the forecast, and the plan stops expecting the clipping.
+- The PV90% scenario's raised steps (below) are capped at your DC array size plus 20%. Predbat cannot detect the array size from Solcast, or from any forecast read from Home Assistant sensors,
+  so in those cases set **pv_array_kwp** in [apps.yaml](apps-yaml.md#pv_array_kwp) to the DC array size, not the inverter rating. Without it the PV90% scenario can overstate clipping.
+
+The forecast arrives as half-hour (or hourly) averages, which smooth out the short peaks.
+The [cloud model](#cloud-coverage-and-load-variance) raises and lowers each 5-minute step while keeping the half-hour total, so its raised steps go over the limit and the plan expects some clipping on
+days when the half-hour forecast fits underneath it. Turning **switch.predbat_metric_cloud_enable** (_expert mode_) off makes the plan expect less clipping; it does not make the inverter clip less.
+
+With **switch.predbat_plan_debug** on, the **Clip kWh** column of the [plan](predbat-plan-card.md) shows the clipping Predbat expects in each slot of the expected scenario, after the battery has taken what it can.
+
+**predbat.clip_exposure** (see [Clipping exposure data](output-data.md#clipping-exposure-data)) shows the clipping before the plan acts on it: how much solar between now and midnight
+is over the limit in the pessimistic, expected and optimistic forecasts, how much of that the battery could save if it had room, and how much is lost whatever the battery does.
+It works from the forecast alone, so it does not change when the plan does, and needs no debug setting.
+
+### Making room is a trade-off
+
+Making room in the battery before a bright spell means exporting, or not charging, earlier in the day. That room is refilled by the clipped solar only if the clipping is as large as forecast,
+and the cloud model's figure is an estimate. Whether making room pays depends on what happens when it is not:
+
+- **Solar after the clipping.** If the clipping is smaller than forecast, the rest of the room has to come from spare solar after the clipping ends. In summer the afternoon usually has plenty.
+  On short winter days the sun sets soon after the midday peak, so there may be an hour or less of spare solar, and the shortfall is bought back from the grid in the evening.
+- **A dull day.** If the solar does not come, the room you made is not refilled at all.
+- **Export rates later in the day.** If your export rate is higher in the late afternoon or evening, being full for that window can be worth more than the solar clipped at midday. Predbat values these
+  when it prices each plan, so some clipping in the plan can be the right answer.
+
+The `refill` attributes of **predbat.clip_exposure** show the first of these for today: how much spare solar each scenario has after the clipping window, over how many hours,
+and the best export rate after it. Comparing the PV10 figures with the PV50 ones shows how much room is likely to be refilled if the day turns out duller than expected.
+
+### Using load instead of battery room
+
+If it is the export limit that clips, extra load in the house during the clipping window uses solar that would otherwise be lost: charging a car, or heating water with a solar diverter
+(see [iBoost](#iboost)). The load must be one the inverter sees, inside its CT clamp. That costs nothing in the battery and avoids the trade-offs above.
+It cannot help when the inverter itself clips, because the house load is supplied from the inverter's AC output, so more load just means less export.
+Predbat's plan may not show this exactly: with the iBoost solar-excess option, the **Clip kWh** column is not reduced by what the diverter takes (**switch.predbat_iboost_solar_excess**).
+
+### A bigger battery
+
+More battery capacity saves more of the clipping that room in the battery can save. Whether it pays for itself depends on how many days clip
+across a year and on what else the extra capacity earns, such as storing cheap overnight import for the evening, so judge it over a year rather than on one bright day.
+The [What If annual prediction](annual-prediction.md) plans sample days across a year with the Predbat planner, and can compare battery sizes, solar, inverter and export limits, and tariffs.
+It works from hourly solar figures without the cloud model, so on a system that clips it understates the clipping and the share of it a bigger battery recovers: treat that part of its answer as a lower bound.
+
+### pv_metric90_weight on a system that clips
+
+Raising `pv_metric90_weight` (_expert mode_, see [Scaling and weight options](#scaling-and-weight-options)) gives more weight to a sunnier day when Predbat compares plans.
+Mostly this makes it charge less from the grid, leaving more room for solar. Predbat only picks a forced export that also pays in the expected forecast, so the weight mostly makes an existing export
+deeper or longer rather than adding one. The weight also changes every other decision:
+
+- The weight applies to the whole plan, not just the hours around clipping. Predbat plans on solar refilling the battery, so on a day that turns out average or dull it can end the day with less in
+  the battery, and import more in the evening, than it would with the default settings.
+- If `pv_metric10_weight` and `pv_metric90_weight` add up to 1.0 or more, the expected scenario gets no weight in the score Predbat uses to compare plans; above 1.0 both are scaled back to total 1.0.
+  With the default `pv_metric10_weight` of 0.15, that happens at any `pv_metric90_weight` of 0.85 or more. For example, 0.15 and 1.0 become 13% pessimistic and 87% optimistic.
+- The optimistic scenario also has a quieter house (`load_scaling90`); after dark its load is the only input that differs from the expected one. A higher weight can therefore make an evening
+  export deeper or longer than the expected forecast alone would justify. The extra earns its export rate for certain; if the evening load turns out as forecast, which is the likelier case,
+  it is replaced from the grid at the import rate. Whether that is worth the risk depends on your rates: when the export rate is close to the import rate it costs little if it goes wrong,
+  and when import is much dearer than export it does not (see [Expected, pessimistic and optimistic scenarios](#expected-pessimistic-and-optimistic-scenarios)).
+
+The defaults are a compromise: some clipping on the brightest days in exchange for not being caught short on ordinary ones. Change them only after looking at the clipping across several days,
+not on the strength of one.
 
 ## iBoost
 
@@ -958,49 +1061,27 @@ This is described in detail in [Manual API](manual-api.md) and is mentioned here
 
 ## Debug
 
-**switch.predbat_debug_enable** When turned On will create lots of debugging information to aid diagnosis of Predbat issues. By default this is turned Off and its recommended that its only switched on when debug logs are requested. With the switch on:
+### Sending debug information with a bug report
 
-- Firstly Predbat prints lots of extra debug information in the Predbat logfile which means the logfile will fill and swap to a new file more rapidly
-- Secondly Predbat will create a debug output file 'debug/predbat_debug_HH_MM_SS.yaml' in a subfolder of the Predbat installation directory.
-This file contains a full export of your current Predbat config and is extremely useful to enable recreating your setup to diagnose issues. Any sensitive information such as Solcast or GivEnergy Cloud API keys are automatically removed.
+When you raise an issue, attach these files. None of them need any debug switch turned on:
 
-Predbat automatically turns this switch back Off after 2 hours if it's still on, to bound the raw disk writes it triggers if left on by accident - if you need a longer debug session than that, you'll need to turn it back On again.
+- **`predbat_debug.yaml`** - a full export of your current Predbat configuration and state, which lets the developers replay your plan exactly. Download it with **Create** on the web interface's **Debug** panel. It downloads as `predbat_debug.yaml.txt` so that GitHub accepts it as an attachment. Any sensitive information, such as Solcast or GivEnergy Cloud API keys, is removed automatically.
+- **`predbat.log`** - download it from the **Debug** panel or the **Log** page.
+- **Debug history** - if the problem happened earlier, the recent snapshots Predbat keeps automatically (see [Debug history](#debug-history) below).
 
-**Note:** The **Create**/**Download** links on the web interface's **Debug** panel (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
+**Note:** The **Create**/**Download** links on the web interface (including `predbat_debug.yaml`, `predbat.log`, and the debug history archive) only work from a web browser. The HA Companion app's built-in browser does not save files when you tap them - it just displays the raw content on screen instead. If you're on the Companion app, browse to the `debug/` folder under your Predbat config directory directly (e.g. with the File editor or Samba add-on) and pick the file up from there instead.
 
-The following automation might be useful to automatically turn off Predbat debug mode sooner than that, after turning it on to capture the debug logs:
+The new web interface currently shows its **Debug** panel only while debug mode is on ([#6631](https://github.com/springfall2008/batpred/issues/6631)). Until that changes, use the classic interface's dashboard **Debug** panel to download `predbat_debug.yaml` and the history; `predbat.log` is always on the new interface's **Log** page.
 
-```yaml
-alias: "Predbat: Auto turn-off debug mode"
-description: ""
-triggers:
-  - trigger: state
-    entity_id:
-      - switch.predbat_debug_enable
-    to: "on"
-    for:
-      minutes: 10
-conditions: []
-actions:
-  - action: script.notify_all_devices
-    metadata: {}
-    data:
-      title: "INFO: Turned off Predbat debug after 10 minutes"
-      critical: "N"
-      url: ""
-      message: switch.predbat_debug_enable turned off
-  - action: switch.turn_off
-    target:
-      entity_id: switch.predbat_debug_enable
-    data: {}
-mode: single
-```
+### Developer debug mode
+
+**switch.predbat_debug_enable** is a developer tool; you do not need it to report a problem, so leave it Off (the default). With it on, Predbat writes a lot of extra detail to `predbat.log`, so the log fills and rotates much faster, and writes a `debug/predbat_debug_HH_MM_SS.yaml` file every cycle. Predbat turns the switch back Off automatically after 2 hours to limit those disk writes.
 
 **switch.predbat_plan_debug** (_expert mode_) when turned On adds some extra debug to the Predbat HTML plan - see [Predbat Plan debug mode](predbat-plan-card.md#debug-mode-for-predbat-plan) for more details. Off by default.
 
 ### Debug history
 
-Turning on `switch.predbat_debug_enable` only captures debug information from the moment you switch it on - not much help if you have already noticed a problem and want to see what Predbat was doing an hour or two ago. Predbat also keeps a small rolling history of debug snapshots automatically, independent of that switch, so there is always some recent history to look back at:
+A `predbat_debug.yaml` shows Predbat's state at the moment you create it, which is not much help if you have already noticed a problem and want to see what Predbat was doing an hour or two ago. So Predbat also keeps a small rolling history of debug snapshots automatically, with no switch needed, so there is always some recent history to look back at:
 
 - **switch.predbat_debug_history_enable** - turns the rolling history off entirely when off (default on). `debug_history_force_capture` still works even while this is off.
 - **input_number.predbat_debug_history_count** - how many snapshots to retain (default 15, minimum 1 - use the enable switch above to turn the feature off, not a count of 0 - maximum 500).
@@ -1013,7 +1094,7 @@ _CAUTION: each snapshot is a complete debug dump rather than a delta, roughly 2M
 
 The most recent 16 retained snapshots can be downloaded together as a single gzip tarball from the **Download recent** link on the web interface's dashboard **Debug** panel. That archive is built in memory, so it is deliberately capped rather than bundling the whole retained history - with the count raised for a long investigation, use the plan's **History** view to download individual snapshots, or copy them straight out of the `debug/` folder over a Samba share. It downloads as `predbat_debug_history.tgz.dmp` - open it with `tar xzf predbat_debug_history.tgz.dmp`; the contents are an ordinary gzip tarball, only the filename differs from a `.tgz`. The trailing `.dmp` is there because some browsers unpack downloads by extension, and a history that arrives unpacked is both too large for GitHub's 25MB attachment limit and a file type GitHub will not accept, where the archive itself compresses down a great deal. Individual snapshots can also be downloaded from the **Debug** column shown on the plan's **History** view (next to any time slot a snapshot was captured for exactly). An automation can also fetch the most recent snapshot directly without needing to know its exact timestamp, by calling `GET <predbat-url>/debug_history_download?id=latest` after turning `switch.predbat_debug_history_force_capture` on.
 
-Each snapshot is written as a plain `predbat_debug_<timestamp>.yaml.txt` file into the same `debug/` folder as the `switch.predbat_debug_enable` output described above - useful in its own right (a full rolling history sitting on disk, not just what the switch happened to catch), and it's the way to get a snapshot to attach to a GitHub issue from the HA Companion app, where the archive/single-file download links above don't work (see the note above). The contents are ordinary YAML; the `.txt` on the end is there because GitHub refuses to accept a `.yaml` file as an issue attachment, so a snapshot picked up from `debug/` can be attached to a bug report as-is with no renaming. These files are pruned in step with the ring buffer itself, so there are never more of them on disk than `debug_history_count` snapshots. Snapshots written by a version before this naming change (`predbat_debug_<timestamp>.yaml`) still download and are still pruned normally, but they keep the old plain-`.yaml` name on disk until that happens, so they need renaming to `.yaml.txt` before GitHub will accept them as an attachment.
+Each snapshot is written as a plain `predbat_debug_<timestamp>.yaml.txt` file into the `debug/` folder - useful in its own right (a full rolling history sitting on disk), and it's the way to get a snapshot to attach to a GitHub issue from the HA Companion app, where the archive/single-file download links above don't work (see the note above). The contents are ordinary YAML; the `.txt` on the end is there because GitHub refuses to accept a `.yaml` file as an issue attachment, so a snapshot picked up from `debug/` can be attached to a bug report as-is with no renaming. These files are pruned in step with the ring buffer itself, so there are never more of them on disk than `debug_history_count` snapshots. Snapshots written by a version before this naming change (`predbat_debug_<timestamp>.yaml`) still download and are still pruned normally, but they keep the old plain-`.yaml` name on disk until that happens, so they need renaming to `.yaml.txt` before GitHub will accept them as an attachment.
 
 ## Updating Predbat
 
