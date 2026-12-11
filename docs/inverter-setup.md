@@ -36,8 +36,8 @@ Once you get everything working please share the configuration as a GitHub issue
    | Name | Integration | Template |
    | :---------------------------- | :------------- | :------------ |
    | [GivEnergy with GivTCP](#givenergy-with-givtcp) | [GivTCP](https://github.com/britkat1980/ha-addons) | [givenergy_givtcp.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_givtcp.yaml) |
-   | [Givenergy with GE Cloud](#givenergy-with-ge-cloud) | [ge_cloud](https://github.com/springfall2008/ge_cloud) | [givenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_cloud.yaml) |
-   | [Givenergy with GE Cloud EMS](#givenergy-with-ge-cloud-ems) | [ge_cloud EMS](https://github.com/springfall2008/ge_cloud) | [givenergy_ems.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_ems.yaml) |
+   | [Givenergy with GE Cloud](#givenergy-with-ge-cloud) | Predbat | [givenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_cloud.yaml) |
+   | [Givenergy with GE Cloud EMS](#givenergy-with-ge-cloud-ems) | Predbat | [givenergy_ems.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/givenergy_ems.yaml) |
    | [Givenergy/Octopus No Home Assistant](#givenergy-octopus-cloud-direct---no-home-assistant) | n/a | [ge_cloud_octopus_standalone.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ge_cloud_octopus_standalone.yaml) |
    | [AlphaESS Cloud](#alphaess-cloud) | Predbat | [alphaess_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/alphaess_cloud.yaml) |
    | [Anker SOLIX X1](#anker-solix-x1) | [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) | [anker_x1.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml) |
@@ -56,6 +56,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [SigEnergy](#sigenergy-sigenstor) | [SigEnergy](https://github.com/TypQxQ/Sigenergy-Local-Modbus) | [sigenergy_sigenstor.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_sigenstor.yaml) |
    | [SigEnergy Cloud](#sigenergy-cloud) | Predbat built-in | [sigenergy_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sigenergy_cloud.yaml) |
    | [Sofar inverters](#sofar-inverters) | [Sofar MQTT integration](https://github.com/cmcgerty/Sofar2mqtt) | [sofar.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar.yaml) |
+   | [Sofar HYD with Solarman Modbus](#sofar-hyd-with-solarman-modbus) | [Solarman](https://github.com/davidrapan/ha-solarman) | [sofar_modbus.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml) |
    | [SolarEdge inverters](#solaredge-inverters) | [Solaredge Modbus Multi](https://github.com/WillCodeForCats/solaredge-modbus-multi) | [solaredge.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solaredge.yaml) |
    | [Solax Cloud](#solax-cloud) | Predbat | [solax_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solax_cloud.yaml) |
    | [Solax Gen4 inverters](#solax-gen4-inverters) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus)<BR>in Modbus Power Control Mode | [solax_sx4.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/solax_sx4.yaml) |
@@ -154,14 +155,15 @@ The rest of the [Predbat installation instructions](install.md) should now be fo
 but its worth highlighting that there are a few specific settings that should be set for certain GivEnergy equipment.
 These settings are documented in the appropriate place in the documentation, but for ease of identification, are repeated here:
 
-- If you are using GivTCP v3 and have an AIO or 3-phase inverter then you will need to manually set [geserial in apps.yaml](apps-yaml.md#geserial) to your inverter serial number in lower case as the auto-detect doesn't work for this setup
-- If you have a single AIO then control is directly to the AIO. Ensure [geserial in apps.yaml](apps-yaml.md#geserial) is correctly picking the AIO and comment out geserial2 lines
-- If you have multiple AIOs then all control of the AIOs is done through the Gateway so [geserial in apps.yaml](apps-yaml.md#geserial) should be set to the Gateway serial number in lower case
+- If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
+- If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
+- If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml.md#geserial) for AIO, Gateway and 3-phase setups
 - If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
-- If you have a 2.6kWh, 5.2kWh or AIO battery then you will need to set [battery_scaling in apps.yaml](apps-yaml.md#battery-size-scaling)
-  as the battery size is incorrectly reported to GivTCP
-- If you have an older inverter (AC3 or Gen 1 hybrid) with firmware that has battery pause support you may need to [comment out pause start and end time controls in apps.yaml](apps-yaml.md#schedule)
+- Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
+  can be reported incorrectly to GivTCP) then set [battery_scaling in apps.yaml](apps-yaml.md#battery-size-scaling), which takes priority
+- Predbat only uses the battery pause controls your inverter reports through GivTCP. If you configure the inverter yourself (`givtcp_automatic: false`) and have an older inverter
+  (AC3 or Gen 1 hybrid) with firmware that has battery pause support you may need to [comment out pause start and end time controls in apps.yaml](apps-yaml.md#schedule)
 - If you have a Gen 2, Gen 3 or AIO then you may need to set [inverter_reserve_max in apps.yaml](apps-yaml.md#inverter-reserve-maximum) to 98.
   If you have a Gen 1 or a firmware version that allows the reserve being set to 100 then you can change the default from 98 to 100
 - If your inverter has been wired as an EPS (Emergency Power Supply) or AIO 'whole home backup', consider setting
@@ -174,8 +176,10 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 
 - Firstly [create a GivEnergy API key](apps-yaml.md#givenergy-cloud-data) so that Predbat can control your inverters
 - Now copy the template `givenergy_cloud.yaml` from templates over the top of your `apps.yaml` and edit
-    - Set geserial to your inverter serial number
-- If you set **ge_cloud_automatic** to `true` in `apps.yaml` then Predbat will auto-configure itself to use the appropriate GE Cloud controls and will ignore any inverter and battery controls set in `apps.yaml`
+    - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
+- The template sets **ge_cloud_automatic** to `true`, so Predbat finds your inverters and batteries in the GE Cloud and configures itself to use the appropriate GE Cloud controls; you don't need to set serial numbers or controls in `apps.yaml`, and any inverter and battery controls you add there are ignored
+- Predbat talks to GE Cloud itself, so no GivEnergy Home Assistant integration is needed.
+  If you set Predbat up with an older copy of this template, which pointed at the `sensor.ge_inverter_...` entities of the old `ge_cloud` Home Assistant integration, replace your `apps.yaml` with the new template and then remove that integration
 - Make sure that the 'discharge down to' registers are set to 4% and charge and discharge slots 2, 3 and 4 are disabled in the portal by setting the start and end times to 00:00 (if you have them).
 - Predbat does not use Freeze Export on GivEnergy 3-phase inverters, whether controlled through GE Cloud or through the Predbat hub.
   On the 3-phase hybrid there is no battery pause setting and the charge rate only limits charging from the grid, so solar carries on charging the battery during a Freeze Export slot.
@@ -190,11 +194,16 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
 
 - First, [create a GivEnergy API key](apps-yaml.md#givenergy-cloud-data) so that Predbat can control your inverters
 - Now copy the template `givenergy_ems.yaml` from templates over the top of your `apps.yaml` and edit
-    - Set geserial to your first inverter serial and geserial2 to the second (look in HA for entity names)
-    - Set geseriale to the EMS inverter serial number (look in HA for the entity names)
+    - Set **ge_cloud_key** to your API key (ideally as `!secret ge_cloud_key`, see [Storing secrets](apps-yaml.md#storing-secrets))
+    - The template already sets **ge_cloud_direct** and **ge_cloud_automatic** to `true`, so no inverter serial numbers are needed: Predbat finds the EMS and its inverters itself
 - Predbat will auto-configure itself to use the appropriate GE Cloud controls for the EMS and if you add extra inverter and battery controls to `apps.yaml`, these will be ignored
 - As Predbat will only use slot 1, turn off charge, export and discharge slots 2, 3 and 4  - set the start and end times for these to 00:00
-- On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads the inverter settings hourly and will warn in the log, and in the Predbat status, if it finds a slot 1 window set to anything else.
+- On each battery inverter, leave its own charge slot 1 and DC discharge slot 1 set to 00:00-23:59 so that they never override a command from the EMS. Predbat re-reads these windows every 12 hours, with its other control settings; if it finds a slot 1 window set to anything else it warns in the log and in the Predbat status, and, while it is in control and not read only, puts the window back to 00:00-23:59. A change made in the GivEnergy portal can therefore stand for up to 12 hours before Predbat notices it.
+- Predbat keeps the EMS's own discharge slot 1 at 00:00-23:59 too (re-reading it every 12 hours and putting it back if it has changed), and does not use it as an idle window. It controls the plant through the EMS:
+    - the charge slot 1 window and its **Charge SOC % Limit 1** (the charge target),
+    - the export slot 1 window and its **Export SOC Limit 1** (the export target: the EMS exports down to it, then carries on as normal),
+    - the discharge slot 1 **Discharge SOC Limit 1** as the reserve (in eco the EMS does not discharge below it).
+- On the battery inverters Predbat writes only the charge and discharge rates, to modulate power. It holds each one's eco off and its AC charge upper limit at 100% with the limit switched off, keeps any charge or discharge rate percentage, charge up to % and maximum output % at 100% so they cannot cap the rates it writes, and never writes their reserve or lower limits, slots 2-10, AC charge switch or real-time control.
 - Predbat works out **load_today** for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see [EMS house load](components.md#ems-house-load-gecloud). If you would still rather use your own sensor, you can [override the GE Cloud load data](apps-yaml.md) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to `true` in `apps.yaml`.
 
 ## GivEnergy Octopus Cloud Direct - No Home Assistant
@@ -266,7 +275,7 @@ See [AlphaESS Cloud API](apps-yaml.md#alphaess-cloud-api) in `apps.yaml` for the
 
 ## Anker SOLIX X1
 
-The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#has_service_api).
+The Anker SOLIX X1 hybrid inverter has no native Predbat integration. It is read and controlled locally over Modbus TCP by the [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) integration, and Predbat drives it through its generic [Service API](#service-api).
 
 Over Modbus the X1 has no charge schedule, target SoC or reserve controls. What it does have is a signed battery power setpoint (negative to charge, positive to discharge) that it follows in VPP work mode. All of Predbat's service hooks call one Home Assistant script, `script.predbat_anker_x1_control`, which puts the X1 into VPP mode and writes that setpoint, and hands the battery back to the X1's own Self-consumption mode when Predbat isn't charging or exporting. Predbat watches the battery SoC and stops a charge or export itself when the target is reached, except at a 100% charge target, where it keeps charging and leaves the battery to stop accepting charge when full.
 
@@ -338,7 +347,7 @@ The EP Cube has no local Modbus; the only published control interface is the ven
 
 - Install from the [Marketplace](install.md#hacs-and-the-marketplace) (or HACS on Home Assistant 2026.10 or older) - search "Canadian Solar EP Cube", Install (Download in HACS), then restart Home Assistant. Configure the integration with your EP Cube cloud account email + password (captcha is handled automatically).
 - Copy the template [ep_cube_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml) over your `apps.yaml`. No additional helpers or template sensors are needed - entity IDs are stable (no per-account devId substitution).
-- The integration exposes the standard 7 Predbat services (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`, `idle`) and translates each rate + window into a TOU-schedule rewrite on the cube.
+- Predbat calls six of the integration's services (`charge_start`, `charge_stop`, `discharge_start`, `discharge_stop`, `charge_freeze`, `discharge_freeze`), and the integration translates each rate + window into a TOU-schedule rewrite on the cube. The template also lists an `idle_service`, which Predbat does not use.
 - Writes are idempotent (no cloud call if the requested state is already active) and budgeted to a low number of writes per day. The integration snapshots your normal mode + TOU schedule on the first override and auto-reverts at the slot end.
 - Restart Predbat after saving `apps.yaml` and check its log to confirm it sees the `sensor.ep_cube_*` entities and successfully calls the `ep_cube.*` services.
 
@@ -409,30 +418,32 @@ Thanks to the work of @PeterHaban, for this Predbat configuration for Fox ESS in
   Max value: 100
 ```
 
-- Create a template sensor helper using the HA UI to hold the SoC remaining percentage converted to kWh
+- Create a template sensor in `configuration.yaml` (or the equivalent template helper in the HA UI) to hold the SoC remaining percentage converted to kWh
 
 ```yaml
-    - sensor:
-    - name: "FoxESS SoC kWh remaining"
-      unit_of_measurement: "kWh"
-      device_class: energy
-      state_class: total
-      state: >
-        {{ ((float(states.sensor.foxess_battery_soc.state)/100) *float(states.sensor.foxess_bms_kwh_remaining.state)) }}
+template:
+  - sensor:
+      - name: "FoxESS SoC kWh remaining"
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total
+        state: >
+          {{ ((float(states.sensor.foxess_battery_soc.state)/100) *float(states.sensor.foxess_bms_kwh_remaining.state)) }}
 ```
 
-- Create a template sensor helper using the HA UI to hold the net grid power, combining the separate FoxESS integration import and export power sensors
+- Create a template sensor in `configuration.yaml` (or the equivalent template helper in the HA UI) to hold the net grid power, combining the separate FoxESS integration import and export power sensors
 
 ```yaml
-    - sensor:
-    - name: "FoxESS Grid Power"
-      unit_of_measurement: "kW"
-      device_class: power
-      state_class: measurement
-      state: >
-        {% set import_p = states('sensor.foxess_grid_consumption') | float(0) %}
-        {% set export_p = states('sensor.foxess_feed_in') | float(0) %}
-        {{ import_p - export_p }}
+template:
+  - sensor:
+      - name: "FoxESS Grid Power"
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set import_p = states('sensor.foxess_grid_consumption') | float(0) %}
+          {% set export_p = states('sensor.foxess_feed_in') | float(0) %}
+          {{ import_p - export_p }}
 ```
 
 - For an AC-coupled FoxESS inverter you will need a method to measure Solar Generation power and energy today for Predbat to use. The author of this configuration used an ESPHome flashed Emporia Vue 2, or you can use a Shelly EM or similar energy monitor.
@@ -543,7 +554,7 @@ shell_command:
     --action reset
 ```
 
-The `--revert-time 900` flag instructs the inverter to revert to automatic mode after 15 minutes if no further commands are received. Predbat re-issues commands every 5 minutes, so this acts as a safety fallback.
+The `--rvrt 900` flag instructs the inverter to revert to automatic mode after 15 minutes if no further commands are received. Predbat re-issues commands every 5 minutes, so this acts as a safety fallback.
 
 Also create daily [utility meter](https://www.home-assistant.io/integrations/utility_meter/) helpers for the energy sensors that Predbat requires. Add the following to `configuration.yaml`:
 
@@ -683,7 +694,7 @@ Edit `apps.yaml`:
 - Set `soc_kw` to the template sensor created in Step 2
 - Set `soc_max`, `battery_rate_max`, `inverter_limit`, `inverter_limit_charge` and `inverter_limit_discharge` for your system
 - Set `export_limit` if your grid connection has a software export cap
-- Configure your energy rates — see [Energy Rates](../energy-rates/)
+- Configure your energy rates — see [Energy Rates](energy-rates.md)
 - Delete the `template: True` line to allow Predbat to start
 
 ### Fronius Notes
@@ -2221,10 +2232,7 @@ Copy the template [sigenergy_cloud.yaml](https://raw.githubusercontent.com/sprin
 You must set at least one system ID as it is required to onboard your system.
 The System ID can be found in the **SigEnergy app** under **Settings → System Settings → About → System ID**. Tap the System ID to copy it to the clipboard.
 
-With `automatic: true`, Predbat will wire all sensor and control entities automatically — no manual `apps.yaml` sensor configuration is needed.
-
-```yaml
-```
+With `sigenergy_automatic: true`, Predbat will wire all sensor and control entities automatically — no manual `apps.yaml` sensor configuration is needed.
 
 ### First run — onboarding approval
 
@@ -2280,6 +2288,17 @@ Predbat will not attempt to re-onboard or re-enter VPP mode while this switch re
 - Note: You will need to change the min reserve in Home Assistant to match your minimum battery level (**input_number.predbat_set_reserve_min**).
 
 Please see this ticket in Github for ongoing discussions: <https://github.com/springfall2008/batpred/issues/395>
+
+### Sofar HYD with Solarman Modbus
+
+A Sofar HYD inverter can also be read and controlled locally over Modbus with the [Solarman integration](https://github.com/davidrapan/ha-solarman), using inverter type `SFMB`.
+
+- Predbat configuration - [sofar_modbus.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sofar_modbus.yaml) template for Predbat (in templates directory).
+  Copy it over the top of your `apps.yaml` and change the sensor names to match your installation
+- Predbat starts and stops charges and discharges by triggering three Home Assistant automations that switch the inverter's passive mode:
+  `automation.sofar_passive_force_charge`, `automation.sofar_passive_force_discharge` and `automation.sofar_passive_self_use` (used to stop both).
+  You need to create these automations yourself; the Solarman integration's Sofar HYD definition file, linked from the template, has examples
+- As with the MQTT route, Predbat cannot set a target or reserve SoC on the inverter, so it turns charging and discharging on and off itself, and `charge_limit` and `reserve` are fixed values in the template
 
 ## SolarEdge Inverters
 
@@ -3901,7 +3920,8 @@ Charging is not stopped at a target SoC; Predbat's next calculation changes the 
 - First copy one of the template configurations that is close to your system and try to configure it to match the sensors you have
 - Create a GitHub ticket for support and add what you know to the ticket
 - Then find out how to control your inverter inside Home Assistant, ideally share any automation you have to control the inverter
-- You can create a new inverter type in `apps.yaml` and change the options as to which controls it has
+- You can create a new inverter type in `apps.yaml` and change the options as to which controls it has.
+  A new type starts as a copy of the GivEnergy (`GE`) definition, so most options you leave out take the GivEnergy value (**rate_step_percent_of_capacity** is the exception: it defaults to 0) - set every option in the template below rather than only the ones you want to change
 - You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
   inverter_type has no default unless a component configures the inverter automatically
 - Configure Predbat with the appropriate Home Assistant services to start charges and discharges, etc.
@@ -3913,9 +3933,7 @@ The following template can be used as a starting point:
   inverter_type: MINE
   inverter:
     name: "MINE"
-    has_rest_api: False
     has_mqtt_api: False
-    has_service_api: True
     output_charge_control: "power"
     charge_control_immediate: False
     current_dp: 1
@@ -3957,11 +3975,7 @@ The following template can be used as a starting point:
 
 ## Inverter control options
 
-The following options are supported per inverter:
-
-### has_rest_api
-
-When True the REST API will be used to fetch data/control the inverter. This is currently only for GivEnergy inverters with GivTCP and **givtcp_rest** must be set in `apps.yaml`
+The following options are supported per inverter. A custom inverter type starts as a copy of the GivEnergy (`GE`) definition, so an option you do not set takes the GivEnergy value, except **rate_step_percent_of_capacity**, which defaults to 0.
 
 ### has_mqtt_api
 
@@ -3984,9 +3998,9 @@ These three messages change between battery charge/discharge and auto (demand) m
 - **topic**/set/discharge - payload=discharge_rate
 - **topic**/set/auto - payload=true
 
-### has_service_api
+### Service API
 
-When True a Home Assistant service will be used to issue control messages for the inverter.
+Predbat calls a Home Assistant service to control the inverter whenever that service is defined in `apps.yaml`; there is no option to turn this on. Some templates still set `has_service_api` and `has_rest_api`; Predbat ignores both.
 
 For each service you wish to use it must be defined in `apps.yaml`.
 
@@ -4180,9 +4194,13 @@ to `false` disables it regardless.
 
 When True, the inverter supports the GivEnergy inverter modes (ECO, Timed Export etc).
 
+### has_ge_eco_toggle
+
+Optional, defaults to False. When True, the inverter has a GivEnergy-style Eco on/off switch instead of a mode selector: **inverter_mode** in `apps.yaml` must be a switch (or an input_boolean), which Predbat turns off to export and on otherwise.
+
 ### has_idle_time
 
-When True, the inverter has an idle time register which must be set to the start and end times for Eco mode (GivEnergy EMS).  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls.
+When True, the inverter has an idle time register which must be set to the start and end times for Eco mode.  **idle_start_time** and **idle_end_time** must be configured in `apps.yaml` to the appropriate inverter controls. No built-in inverter type uses it: a GivEnergy EMS used to, through its discharge slot 1, but that slot must stay 00:00-23:59.
 
 ### has_time_window
 
@@ -4213,6 +4231,9 @@ These entities are used to set the start and end hours and minutes of charges an
 
 When set to "H:M-H:M", Predbat will control the inverter charge/discharge start and end times by setting the entities defined by **charge_time** and **discharge_time** in `apps.yaml`.
 The entities take a single time range value in the format "*start hour*:*start minute*-*end hour*:*end minute*"
+
+Any other value (the built-in service-controlled types use "S") means the inverter has no charge or discharge time entities of its own.
+With any format other than "HH:MM:SS", Predbat creates its own **charge_start_time**, **charge_end_time**, **discharge_start_time** and **discharge_end_time** entities to keep track of its windows if they are not set in `apps.yaml`; on a service-controlled inverter, leave them unset (see the warning above).
 
 ### charge_time_entity_is_option
 
@@ -4249,6 +4270,20 @@ Sets the number of seconds between polls of inverter settings.
 
 Optional, defaults to 0. Set it when the inverter stores its charge and discharge rates in steps of this percentage of nominal battery capacity (the built-in GivEnergy `GE` type uses 1).
 Predbat then accepts a rate read-back up to one step *below* the rate it wrote, rather than re-writing it every cycle. A read-back above the rate written still has to be within 5% of the rate ceiling, so this suits an inverter that rounds its rates down.
+
+### reserve_above_soc_charges_from_grid
+
+Optional, defaults to False. Set it True when setting the reserve above the battery's current SoC makes the inverter charge from the grid to reach it (a Tesla Powerwall does this, even with grid charging disallowed).
+Predbat then holds the battery with a reserve no higher than the current SoC, rather than one percent above the target, so a hold does not turn into a grid import.
+
+### reserve_full_only_above_80
+
+Optional, defaults to False, and only has an effect together with **reserve_above_soc_charges_from_grid**. Set it True when the inverter honours no reserve between 80% and 100% (a Tesla Powerwall). Above 80%, a hold that must not discharge at all (for example while a car is charging) then asks for a 100% reserve, accepting a top-up from the grid.
+
+### reserve_via_discharge_rate
+
+Optional, defaults to False. For an inverter with no reserve setting (**has_reserve_soc** False) on which a discharge rate of zero stops the battery discharging but still lets solar charge it (Sigenergy).
+When True, Predbat holds the battery at the reserve by setting the discharge rate to zero as the SoC nears it, instead of letting the inverter discharge down to its own cut-off.
 
 ### min_export_minutes
 

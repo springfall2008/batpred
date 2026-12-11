@@ -29,7 +29,7 @@ function loadTypeScriptModule(path) {
   return module.exports
 }
 
-function loadPlanTable() {
+function loadPlanTable(globals = {}) {
   const source = fs.readFileSync(componentPath, 'utf8')
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -45,6 +45,7 @@ function loadPlanTable() {
     exports: module.exports,
     FormData,
     console,
+    ...globals,
     require(specifier) {
       if (specifier.endsWith('.css')) {
         return {}
@@ -135,8 +136,8 @@ const overrides = {
   manual_soc: []
 }
 
-function renderPlanTable(debugEnabled, selectedPlan = plan) {
-  const PlanTable = loadPlanTable()
+function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
+  const PlanTable = loadPlanTable(globals)
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
@@ -421,4 +422,86 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(shouldShowPlanDebug('yesterday', { ...plan, plan_debug: true }, true), false)
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [{ code: 'hold_for_car', params: {} }] }), 'Hold for car')
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
+})
+
+test('export rates are coloured like the import rates', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
+  const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)
+  assert.ok(exportCell, 'export rate cell carries a colour')
+  assert.match(exportCell[1], /has-plan-cell-colour/)
+  assert.match(exportCell[2], /--plan-cell-colour:#48deff/)
+  assert.match(html, /class="plan-value-indicator" style="background-color:#48deff"/)
+})
+
+test('phone layout hides action labels by class, so layered icons and split badges stay visible', () => {
+  const html = renderPlanTable(false, { ...plan, rows: [{ ...row, state: 'Exp' }] })
+  assert.match(html, /<span class="fa-layers[^"]*">/)
+  assert.match(html, /<span class="plan-action-label">Export<\/span>/)
+
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/pages/PlanPage.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.plan-table \.plan-action-label \{[^}]*clip: rect\(0, 0, 0, 0\)/)
+  assert.doesNotMatch(css, /\.plan-action > span:first-of-type/)
+})
+
+test('a past slot is described by its explanation instead of being disabled', () => {
+  const html = renderPlanTable(false, {
+    ...plan,
+    rows: [
+      { ...row, time: '2020-01-01T12:00:00Z', reasons: [{ code: 'status_warning', params: { warnings: 'Error: Inverter offline' } }] },
+      { ...row, time: '2020-01-01T12:30:00Z' },
+      { ...row, time: '2099-01-01T12:00:00Z' }
+    ]
+  })
+  // The past slot promises no popup (wide screens open none) and is described by its tooltip text.
+  const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
+  assert.ok(pastButton, 'past slot button is described by its tooltip')
+  assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
+  assert.match(html, new RegExp(`id="${pastButton[1]}" class="plan-action-tooltip" role="tooltip">[^<]*Error: Inverter offline`))
+  assert.match(html, /aria-haspopup="menu"/)
+  assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
+})
+
+test('in the sheet layout a past slot opens a dialog, and the layout query matches the CSS', () => {
+  const pastPlan = { ...plan, rows: [{ ...row, time: '2020-01-01T12:00:00Z' }, { ...row, time: '2020-01-01T12:30:00Z' }, { ...row, time: '2099-01-01T12:00:00Z' }] }
+  const window = { matchMedia: query => ({ matches: query === '(max-width: 700px)', addEventListener() {}, removeEventListener() {} }) }
+  const pastButton = renderPlanTable(false, pastPlan, { window }).match(/<button[^>]*aria-describedby="[^"]+"[^>]*>/)
+  assert.ok(pastButton, 'past slot button is described by its tooltip')
+  assert.match(pastButton[0], /aria-haspopup="dialog"/)
+  assert.match(pastButton[0], /aria-expanded="false"/)
+
+  // The component's sheet-layout query must be the one under which the CSS hides the tooltip.
+  const source = fs.readFileSync(componentPath, 'utf8')
+  const query = source.match(/const ACTION_SHEET_QUERY = '([^']+)'/)?.[1]
+  assert.equal(query, '(max-width: 700px)')
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  const sheetBlock = css.split(`@media ${query} {`).slice(1).find(block => /\.plan-action-tooltip \{\s*display: none;/.test(block.split(/\n\}/)[0]))
+  assert.ok(sheetBlock, 'PlanTable.css hides the tooltip under the same query')
+})
+
+test('a past slot click opens its explanation only where the tooltip cannot show it', () => {
+  const opens = loadTypeScriptModule(planUtilityPath).pastSlotClickOpensExplanation
+  assert.equal(opens(false, 'mouse', 1), false, 'a mouse click on a wide screen keeps the hover tooltip only')
+  assert.equal(opens(false, 'touch', 0), false, 'a keyboard press after an earlier tap opens nothing')
+  assert.equal(opens(false, '', 1), false)
+  assert.equal(opens(false, 'touch', 1), true, 'a finger tap at any width')
+  assert.equal(opens(false, 'pen', 1), true, 'a pen tap at any width')
+  assert.equal(opens(true, 'mouse', 1), true, 'any click in the sheet layout')
+  assert.equal(opens(true, '', 0), true)
+
+  // Devices that cannot hover hide the tooltip, so iOS delivers the first tap as a click.
+  const css = fs.readFileSync(fileURLToPath(new URL('../src/components/PlanTable.css', import.meta.url)), 'utf8')
+  assert.match(css, /@media \(hover: none\) \{\s*\.plan-action-tooltip \{\s*display: none;/)
+})
+
+test('SOC cells use the theme battery colours and the UI Settings boundaries', () => {
+  const socCell = html => html.match(/<td class="plan-number plan-soc has-plan-cell-colour" style="--plan-cell-colour:([^"]+)">/)?.[1]
+  const rowAt = soc => ({ ...plan, rows: [{ ...row, soc_percent: soc }] })
+  assert.equal(socCell(renderPlanTable(false, rowAt(60))), 'var(--color-battery-high)')
+  assert.equal(socCell(renderPlanTable(false, rowAt(50))), 'var(--color-battery-medium)')
+  assert.equal(socCell(renderPlanTable(false, rowAt(20))), 'var(--color-battery-low)')
+
+  const PlanTable = loadPlanTable()
+  const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
+  assert.equal(socCell(custom), 'var(--color-battery-medium)')
+  assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)
 })
