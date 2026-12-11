@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url)
 const componentPath = fileURLToPath(new URL('../src/components/PlanTable.tsx', import.meta.url))
 const currencyUtilityPath = fileURLToPath(new URL('../src/utils/currency.ts', import.meta.url))
 const planUtilityPath = fileURLToPath(new URL('../src/utils/plan.ts', import.meta.url))
+const planTimeUtilityPath = fileURLToPath(new URL('../src/utils/planTime.ts', import.meta.url))
 const splitActionsFixturePath = fileURLToPath(new URL('./fixtures/plan-data-split-actions.json', import.meta.url))
 
 function loadTypeScriptModule(path) {
@@ -59,6 +60,10 @@ function loadPlanTable(globals = {}) {
         return loadTypeScriptModule(planUtilityPath)
       }
 
+      if (specifier.endsWith('/utils/planTime')) {
+        return loadTypeScriptModule(planTimeUtilityPath)
+      }
+
       if (specifier === './NordPoolIcon') {
         return (props) => React.createElement('svg', { ...props, 'data-icon': 'nord-pool' })
       }
@@ -67,7 +72,7 @@ function loadPlanTable(globals = {}) {
     }
   })
 
-  return module.exports.default
+  return module.exports
 }
 
 const row = {
@@ -129,7 +134,7 @@ const overrides = {
 }
 
 function renderPlanTable(debugEnabled, selectedPlan = plan, globals = {}) {
-  const PlanTable = loadPlanTable(globals)
+  const PlanTable = loadPlanTable(globals).default
 
   return renderToStaticMarkup(
     React.createElement(PlanTable, {
@@ -416,6 +421,35 @@ test('plan view selection maps history and baseline data', () => {
   assert.equal(getEffectivePlanState({ state: 'Demand', reasons: [] }), 'Demand')
 })
 
+test('plan rows show local slot times and mark only weather alerts', () => {
+  const rows = [
+    { ...row, time: '2099-01-01T23:30:00Z', alert: true },
+    { ...row, time: '2099-01-02T00:00:00Z', alert: false }
+  ]
+  const render = timezone => renderPlanTable(false, { ...plan, rows, timezone })
+  const html = render('Europe/London')
+  assert.match(html, /class="plan-time">23:30/)
+  assert.match(render('Europe/Madrid'), /class="plan-time">00:30/)
+  assert.match(html, /class="plan-number plan-soc[^"]*"[^>]*>(?:(?!<\/td>).)*<span>\d+%<\/span><svg[^>]*data-icon="cloud-bolt"/)
+  assert.equal(html.match(/data-icon="cloud-bolt"/g)?.length, 1)
+})
+
+test('override forms submit the selected slot in Predbat local time across midnight', () => {
+  const { buildOverrideForm } = loadPlanTable()
+  const time = '2026-12-07T23:30:00+0000'
+  for (const action of ['Set Import', 'Set Load', 'Set SOC', 'Manual Charge']) {
+    const form = buildOverrideForm(time, 'Europe/London', action)
+    assert.equal(form.get('time'), 'Mon 23:30')
+    assert.equal(form.get('action'), action)
+  }
+  assert.equal(buildOverrideForm(time, 'Europe/Madrid', 'Manual Charge').get('time'), 'Tue 00:30')
+  for (const zone of [undefined, 'Invalid/Zone']) {
+    for (const offset of ['+0000', '+0530', '-04:00']) {
+      assert.equal(buildOverrideForm('2026-12-07T23:30:00' + offset, zone, 'Manual Charge').get('time'), 'Mon 23:30')
+    }
+  }
+})
+
 test('export rates are coloured like the import rates', () => {
   const html = renderPlanTable(false, { ...plan, rows: [{ ...row, rate_color_export: '#48deff' }] })
   const exportCell = html.match(/<td class="([^"]*)" style="([^"]*)"><div class="plan-rate-control"><button[^>]*aria-label="export rate/)
@@ -492,7 +526,7 @@ test('SOC cells use the theme battery colours and the UI Settings boundaries', (
   assert.equal(socCell(renderPlanTable(false, rowAt(50))), 'var(--color-battery-medium)')
   assert.equal(socCell(renderPlanTable(false, rowAt(20))), 'var(--color-battery-low)')
 
-  const PlanTable = loadPlanTable()
+  const PlanTable = loadPlanTable().default
   const custom = renderToStaticMarkup(React.createElement(PlanTable, { plan: rowAt(60), overrides, debugEnabled: false, onOverrideSubmitted() {}, socBoundaries: { low: 30, medium: 70 } }))
   assert.equal(socCell(custom), 'var(--color-battery-medium)')
   assert.match(custom, /class="plan-value-indicator" style="background-color:var\(--color-battery-medium\)"/)

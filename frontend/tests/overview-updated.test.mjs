@@ -114,3 +114,8 @@ test('successful polling uses the backend snapshot time rather than the request 
   await appModule.exports.fetchPowerFlow()
   assert.equal(updatedAt, null)
 })
+
+test('overview passes the plan time zone to both next action times', () => {
+  assert.match(source, /formatActionTime\(actions.next.startsAt, plan.timezone\)/)
+  assert.match(source, /formatActionTime\(actions.next.endsAt, plan.timezone\)/)
+})

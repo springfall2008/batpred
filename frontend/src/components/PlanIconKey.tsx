@@ -2,7 +2,7 @@ import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/react-fontaweso
 import {
   faArrowRight, faArrowDown, faArrowUp, faArrowUpFromBracket, faArrowTrendUp,
   faBatteryThreeQuarters, faBan, faBolt, faCar, faCircleInfo, faClock,
-  faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
+  faCloudBolt, faCrosshairs, faGaugeSimpleHigh, faHouse, faPause, faPlay, faSolarPanel,
   faSnowflake, faWater, faFlag, faChevronDown, faCheck, faRotateLeft
 } from '@fortawesome/free-solid-svg-icons'
 import NordPoolIcon from './NordPoolIcon'
@@ -49,6 +49,7 @@ const groups = [
   {
     title: 'Indicators',
     entries: [
+      [icon(faCloudBolt), 'Weather alert', 'This slot is inside an active weather alert. Predbat will try to keep the battery at or above the configured level.'],
       [<span key="warning" className="plan-warning-flag">{icon(faFlag)}</span>, 'Warning / error', 'A problem was recorded during this slot. Hover or focus the action for details.'],
       [<NordPoolIcon key="nord-pool" />, 'Predicted rate', 'Nord Pool data is being used until the tariff publishes its rate.'],
       [<span key="manual" className="plan-key-manual-dot" />, 'Manual override', 'A manually set action, rate or target.'],

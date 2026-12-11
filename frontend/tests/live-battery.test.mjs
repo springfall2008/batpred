@@ -21,6 +21,7 @@ function load(path) {
       if (/\.(css|png)$/.test(specifier)) return {}
       if (specifier === '../utils/currency') return load('../src/utils/currency.ts')
       if (specifier === '../utils/plan') return load('../src/utils/plan.ts')
+      if (specifier === '../utils/planTime') return load('../src/utils/planTime.ts')
       if (specifier === './theme') return { readThemePreference: value => value, resolveTheme: () => 'light', getNextThemePreference: () => 'dark' }
       if (specifier === 'react') return { ...React, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: () => {} }
       return require(specifier)
@@ -73,4 +74,15 @@ test('custom SOC boundaries are used by the menu and plan summary', () => {
   const tree = Navigation({ collapsed: false, layout: 'horizontal', onCollapsedChange() {}, onLayoutChange() {}, planStatus: 'ready', batterySoc: 65, socBoundaries, chatEnabled: false, version: '' })
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)]
   assert.equal(nodes(tree).find(node => node.props?.className?.startsWith('navigation-battery-status')).props.className, 'navigation-battery-status is-medium')
+})
+
+test('summary shows the next import rate change in the plan time zone', () => {
+  const rows = ['23:00', '23:30'].map((time, index) => ({
+    ...plan.rows[0], time: `2099-01-01T${time}:00Z`, import_rate: 10 + index
+  }))
+  const render = timezone => renderToStaticMarkup(React.createElement(PlanSummary, {
+    plan: { ...plan, rows, timezone }, batterySoc: 42, batteryStale: false, socBoundaries: { low: 20, medium: 50 }
+  }))
+  assert.match(render('Europe/London'), / at 23:30/)
+  assert.match(render('Europe/Madrid'), / at 00:30/)
 })

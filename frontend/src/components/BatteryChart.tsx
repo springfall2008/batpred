@@ -15,6 +15,7 @@ import {
 
 import type { BatteryChartData, BatteryChartSeries } from '../types/charts'
 import { formatChartTimestamp } from '../utils/chartZoom'
+import { formatPlanTime, resolvePlanTimeZone } from '../utils/planTime'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
 import {
@@ -402,6 +403,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               maxTicksLimit: 9,
               callback(value) {
                 return formatChartTimestamp(value, {
+                  timeZone: resolvePlanTimeZone(plan.timezone),
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
@@ -430,6 +432,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
               title(items) {
                 const timestamp = Number(items[0]?.parsed.x)
                 return new Intl.DateTimeFormat(undefined, {
+                  timeZone: resolvePlanTimeZone(plan.timezone),
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',
@@ -510,7 +513,7 @@ export default function BatteryChart({ data, plan }: BatteryChartProps) {
         <div>
           <span>Next action</span>
           <strong>{nextAction ? formatPlanAction(nextAction.state) : 'No scheduled action'}</strong>
-          {nextAction && <small>{new Date(nextAction.time).toLocaleString()}</small>}
+          {nextAction && <small>{formatPlanTime(nextAction.time, plan.timezone, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>}
         </div>
       </div>
 

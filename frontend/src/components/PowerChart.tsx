@@ -14,6 +14,7 @@ import {
 } from 'chart.js'
 
 import type { PowerChartData } from '../types/charts'
+import { resolvePlanTimeZone } from '../utils/planTime'
 import { formatChartTimestamp } from '../utils/chartZoom'
 import type { Plan } from '../types/plan'
 import { useStoredState } from '../hooks/useStoredState'
@@ -245,6 +246,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
               maxTicksLimit: 9,
               callback(value) {
                 return formatChartTimestamp(value, {
+                  timeZone: resolvePlanTimeZone(plan.timezone),
                   weekday: 'short',
                   hour: '2-digit',
                   minute: '2-digit'
@@ -268,6 +270,7 @@ export default function PowerChart({ data, plan }: PowerChartProps) {
             callbacks: {
               title(items) {
                 return new Intl.DateTimeFormat(undefined, {
+                  timeZone: resolvePlanTimeZone(plan.timezone),
                   weekday: 'short',
                   day: 'numeric',
                   month: 'short',

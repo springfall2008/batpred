@@ -2,6 +2,8 @@
 
 The Predbat Web Interface provides an easy to use way to see and change different aspects of your Predbat system including viewing the current plan, adjusting the configuration, viewing the charts, checking your apps.yaml and viewing the logfiles.
 
+The modern Plan view and the battery, rates, cost and power charts show times in Predbat’s configured time zone (`timezone`), even when you travel. If the plan omits the time zone or your browser does not recognise it, they use your browser’s time zone. Overrides still use the local time recorded in the selected plan slot.
+
 ![image](images/web-interface-plan-view.png)
 
 ## Accessing the Web Interface
