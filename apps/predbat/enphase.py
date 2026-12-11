@@ -355,6 +355,7 @@ class EnphaseAPI(ComponentBase):
         # Login guard rails (avoid Enphase account lockout)
         self.login_last_success = None  # datetime of last successful login
         self.login_cooldown_until = None  # datetime before which logins are banned
+        self.login_cooldown_logged = None  # the login_cooldown_until whose suppression has been logged, so it is logged once per cooldown
         self.login_reject_count = 0  # consecutive rejected logins
 
         # Cloud data
@@ -1541,8 +1542,14 @@ class EnphaseAPI(ComponentBase):
         return None
 
     def _automatic_options(self):
-        """The options Enphase opts in to the discovery coordinator with, as allow_automatic_config() keywords."""
-        return {"skip_settings": ("pv_today", "pv_power")} if self.automatic_ignore_pv else {}
+        """The options Enphase opts in to the discovery coordinator with, as allow_automatic_config() keywords.
+
+        match_account_ids: Enphase's entities are named by the site id (predbat_enphase_<site>_...), so a hand-written
+        slot naming it is this site, taken over rather than kept as a second inverter.
+        """
+        options = {"skip_settings": ("pv_today", "pv_power")} if self.automatic_ignore_pv else {}
+        options["match_account_ids"] = True
+        return options
 
     async def automatic_config(self):
         """Hand the Enphase site to the discovery coordinator, which configures it from build_discovery()'s record.
@@ -1854,7 +1861,10 @@ class EnphaseAPI(ComponentBase):
         if self.login_last_success and (datetime.now(timezone.utc) - self.login_last_success).total_seconds() < self.LOGIN_REUSE_SECONDS and self.eauth_token:
             return True
         if not self.login_allowed():
-            self.log("Warn: Enphase: Login suppressed by cooldown after previous rejections")
+            # run() asks every minute once start-up is done: say so once per cooldown, not on every cycle it suppresses
+            if self.login_cooldown_logged != self.login_cooldown_until:
+                self.login_cooldown_logged = self.login_cooldown_until
+                self.log("Warn: Enphase: Login suppressed by cooldown after previous rejections, until {}".format(self.login_cooldown_until.strftime("%Y-%m-%d %H:%M:%S %Z")))
             return False
 
         headers = {

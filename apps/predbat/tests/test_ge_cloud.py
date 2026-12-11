@@ -10109,8 +10109,8 @@ def _test_discovery_review_lines(my_predbat):
         assert "  {}: [False, False]".format(setting) in lines, lines
         assert "  {}: old None new [False, False] (expected: {})".format(setting, GE_CLOUD_INVERT_UNSET) in lines, lines
     assert "  Info: GECloud: discovery configuration matches the previous automatic configuration apart from 4 known difference(s)" in lines, lines
-    # The coordinator wrote the slots through MockBase.set_arg's index path
-    assert base.args["charge_rate"] == ["number.predbat_gecloud_battery001_battery_charge_power"], base.args.get("charge_rate")
+    # battery002 binds no charge_rate: the list still has an entry for each slot, so inverter 1 reads None, not past its end
+    assert base.args["charge_rate"] == ["number.predbat_gecloud_battery001_battery_charge_power", None], base.args.get("charge_rate")
 
     # A setting the inverter type dummies is expected, any other difference is not; and the empty cases say so
     lines = discovery_review_lines({}, None, {"inverter_type": ["GEE"], "soc_percent": ["sensor.new"]}, {"inverter_type": ["GEE"], "soc_percent": ["sensor.old"], "scheduled_charge_enable": ["switch.x"]}, [])
