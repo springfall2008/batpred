@@ -658,12 +658,13 @@ def run_model_tests(my_predbat, prediction_kernel=False):
         battery_soc=100.0,
         car_charging_from_battery=False,
     )
+    # The car (3 kWh of room) outside the clamp is billed at its slot's rate, like today_cost() (#6601)
     failed |= simple_scenario(
         "load_car_bat_no4",
         my_predbat,
         0.5,
         0,
-        assert_final_metric=0,
+        assert_final_metric=import_rate * 3,
         assert_final_soc=100.0 - 24 * 0.5,
         with_battery=True,
         charge_car=60,
