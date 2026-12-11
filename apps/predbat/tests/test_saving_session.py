@@ -1622,7 +1622,9 @@ def test_templates_do_not_watch_octopus_saving_session(my_predbat):
             failed = True
 
     paths = [os.path.join(templates_dir, name) for name in sorted(os.listdir(templates_dir)) if name.endswith(".yaml")]
-    paths += [os.path.join(repo_dir, "apps", "predbat", "config", "apps.yaml"), os.path.join(repo_dir, "docs", "apps-yaml.md")]
+    docs_dir = os.path.join(repo_dir, "docs")
+    paths += [os.path.join(repo_dir, "apps", "predbat", "config", "apps.yaml")]
+    paths += [os.path.join(docs_dir, name) for name in sorted(os.listdir(docs_dir)) if name.startswith("apps-yaml") and name.endswith(".md")]
     for path in paths:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()

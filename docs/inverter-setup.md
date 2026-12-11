@@ -42,7 +42,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [AlphaESS Cloud](#alphaess-cloud) | Predbat | [alphaess_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/alphaess_cloud.yaml) |
    | [Anker SOLIX X1](#anker-solix-x1) | [anker-x1-ha](https://github.com/afewyards/anker-x1-ha) | [anker_x1.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/anker_x1.yaml) |
    | [Canadian Solar EP Cube](#canadian-solar-ep-cube) | [ha-ep-cube](https://github.com/SkiLtY/ha-ep-cube) | [ep_cube_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ep_cube_cloud.yaml) |
-   | [DEYE Cloud](#deye-cloud) | Predbat | See [apps.yaml](apps-yaml.md#deye-cloud-api) |
+   | [DEYE Cloud](#deye-cloud) | Predbat | See [apps.yaml](apps-yaml-inverter.md#deye-cloud-api) |
    | [Enphase Cloud](#enphase-cloud) | Predbat | [enphase_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/enphase_cloud.yaml) |
    | [Fox](#fox) | [Foxess](https://github.com/nathanmarlor/foxess_modbus/) | [fox.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/fox.yaml) |
    | [Fox Cloud](#fox-cloud) | Predbat | [fox_cloud.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/fox_cloud.yaml) |
@@ -64,7 +64,7 @@ Once you get everything working please share the configuration as a GitHub issue
    | [Solis Hybrid inverters (Firmware before FB00)](#solis-inverters-before-fb00) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) | [ginlong_solis.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis.yaml) |
    | [Solis Hybrid inverters (Firmware FB00 and later)](#solis-inverters-fb00-or-later) | [Solax Modbus integration](https://github.com/wills106/homeassistant-solax-modbus) | [ginlong_solis_fb00.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/ginlong_solis_fb00.yaml) |
    | [Solis Local](#solis-local) | [Pho3niX90's Modbus integration](https://github.com/Pho3niX90/solis_modbus) | [solis_local.yaml](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/solis_local.yaml) |
-   | [Sunsynk Cloud](#sunsynk-cloud) | Predbat | See [apps.yaml](apps-yaml.md#sunsynk-cloud-api) |
+   | [Sunsynk Cloud](#sunsynk-cloud) | Predbat | See [apps.yaml](apps-yaml-inverter.md#sunsynk-cloud-api) |
    | [SunSynk](#sunsynk) | [Sunsynk](https://github.com/kellerza/sunsynk) | [sunsynk.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/sunsynk.yaml) |
    | [Tesla Powerwall](#tesla-powerwall) | [Tesla Fleet](https://www.home-assistant.io/integrations/tesla_fleet) or [Teslemetry](https://www.home-assistant.io/integrations/teslemetry) | [tesla_powerwall.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/tesla_powerwall.yaml) |
    | [Tesla Powerwall via Teslemetry component (beta)](#teslemetry-component-beta) | Predbat built-in | [teslemetry.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry.yaml) |
@@ -139,7 +139,7 @@ Verify in the GivEnergy portal settings the following inverter settings are set 
 
 - "Inverter Charge Power Percentage" is set to 100 (Predbat has its own low-rate charge control you can use if you wish)
 
-- "Inverter Discharge Power Percentage" is set to 100. If you do wish to set a lower discharge rate then its recommended that instead you set [inverter_limit_discharge in apps.yaml](apps-yaml.md#inverter-control-configurations) to the rate
+- "Inverter Discharge Power Percentage" is set to 100. If you do wish to set a lower discharge rate then its recommended that instead you set [inverter_limit_discharge in apps.yaml](apps-yaml-inverter.md#inverter-control-configurations) to the rate
 
 - "Battery Cutoff % Limit" is set to 4
 
@@ -155,16 +155,16 @@ The rest of the [Predbat installation instructions](install.md) should now be fo
 but its worth highlighting that there are a few specific settings that should be set for certain GivEnergy equipment.
 These settings are documented in the appropriate place in the documentation, but for ease of identification, are repeated here:
 
-- If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
+- If you have a single AIO then control is directly to the AIO, so make sure [givtcp_rest](apps-yaml-inverter.md#rest-interface-inverter-control) lists the AIO's own GivTCP endpoint
 - If you have multiple AIOs then all control of the AIOs is done through the Gateway; Predbat works this out from what GivTCP reports and configures them as one inverter
-- If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml.md#geserial) for AIO, Gateway and 3-phase setups
-- If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml.md#inverter-control-configurations)
+- If you configure the GivTCP entities in `apps.yaml` yourself (`givtcp_automatic: false`), see [geserial in apps.yaml](apps-yaml-inverter.md#geserial) for AIO, Gateway and 3-phase setups
+- If you have multiple AIOs you might want to consider setting [inverter charge and discharge limits](apps-yaml-inverter.md#inverter-control-configurations)
   unless you want to charge and discharge at the full 12kWh!
 - Predbat scales the battery size by the state of health and depth of discharge GivTCP reports. If the size it shows is still wrong (2.6kWh, 5.2kWh and AIO batteries
-  can be reported incorrectly to GivTCP) then set [battery_scaling in apps.yaml](apps-yaml.md#battery-size-scaling), which takes priority
+  can be reported incorrectly to GivTCP) then set [battery_scaling in apps.yaml](apps-yaml-advanced.md#battery-size-scaling), which takes priority
 - Predbat only uses the battery pause controls your inverter reports through GivTCP. If you configure the inverter yourself (`givtcp_automatic: false`) and have an older inverter
-  (AC3 or Gen 1 hybrid) with firmware that has battery pause support you may need to [comment out pause start and end time controls in apps.yaml](apps-yaml.md#schedule)
-- If you have a Gen 2, Gen 3 or AIO then you may need to set [inverter_reserve_max in apps.yaml](apps-yaml.md#inverter-reserve-maximum) to 98.
+  (AC3 or Gen 1 hybrid) with firmware that has battery pause support you may need to [comment out pause start and end time controls in apps.yaml](apps-yaml-inverter.md#schedule)
+- If you have a Gen 2, Gen 3 or AIO then you may need to set [inverter_reserve_max in apps.yaml](apps-yaml-advanced.md#inverter-reserve-maximum) to 98.
   If you have a Gen 1 or a firmware version that allows the reserve being set to 100 then you can change the default from 98 to 100
 - If your inverter has been wired as an EPS (Emergency Power Supply) or AIO 'whole home backup', consider setting
   [input_number.predbat_set_reserve_min](customisation.md#inverter-control-options) to reserve some battery power for use in emergencies.
@@ -186,7 +186,7 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
   The AC-coupled 3-phase model is treated the same way as a precaution; it has not been checked and may in fact be able to hold.
   Predbat detects these inverters, logs that Freeze Export is not supported and stops planning it; forced export is not affected.
   If any inverter in a multi-inverter system does not support Freeze Export then it is turned off for all of them.
-- If you have set **ge_cloud_automatic** to `true` and the GE Cloud does not return accurate **load_today** energy information, you can [override the GE Cloud load data](apps-yaml.md) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to true in `apps.yaml`.
+- If you have set **ge_cloud_automatic** to `true` and the GE Cloud does not return accurate **load_today** energy information, you can [override the GE Cloud load data](apps-yaml-inverter.md#givenergy-cloud-direct) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to true in `apps.yaml`.
 - The charge/export slot start and end times are stored by GivEnergy in the timezone set on your GivEnergy account. Predbat reads this timezone from the GivEnergy account details and translates the slot times into
   the Predbat **timezone** setting, so the times shown on the Predbat select entities may differ from those shown in the GivEnergy portal if the two timezones do not match.
 
@@ -204,7 +204,7 @@ This is being worked on by the author of GivTCP, e.g. see [GivTCP issue: unable 
     - the export slot 1 window and its **Export SOC Limit 1** (the export target: the EMS exports down to it, then carries on as normal),
     - the discharge slot 1 **Discharge SOC Limit 1** as the reserve (in eco the EMS does not discharge below it).
 - On the battery inverters Predbat writes only the charge and discharge rates, to modulate power. It holds each one's eco off and its AC charge upper limit at 100% with the limit switched off, keeps any charge or discharge rate percentage, charge up to % and maximum output % at 100% so they cannot cap the rates it writes, and never writes their reserve or lower limits, slots 2-10, AC charge switch or real-time control.
-- Predbat works out **load_today** for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see [EMS house load](components.md#ems-house-load-gecloud). If you would still rather use your own sensor, you can [override the GE Cloud load data](apps-yaml.md) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to `true` in `apps.yaml`.
+- Predbat works out **load_today** for an EMS from its grid, solar and battery counters by energy balance, rather than from the EMS's own consumption counter, which counts battery charging from the grid as house load - see [EMS house load](components-inverters.md#ems-house-load-gecloud). If you would still rather use your own sensor, you can [override the GE Cloud load data](apps-yaml-inverter.md#givenergy-cloud-direct) by creating a custom template sensor and setting **ge_cloud_load_today_ignore** to `true` in `apps.yaml`.
 
 ## GivEnergy Octopus Cloud Direct - No Home Assistant
 
@@ -221,7 +221,7 @@ Launch Predbat with hass.py (from the Predbat-addon repository) either via a Doc
 
 Predbat has a built-in AlphaESS Cloud integration for AlphaESS hybrid inverters via the AlphaESS Open API, providing monitoring and timed charge control - no local Modbus/RS485 Home Assistant integration is required.
 
-**It cannot control export.** The AlphaESS Open API has no forced-export, working-mode or dispatch endpoint, and its discharge window turns out to be a *permission* window rather than a forced export, so neither Force Export nor Freeze Export reaches the grid - see [AlphaESS cannot be used to control export](apps-yaml.md#alphaess-cannot-be-used-to-control-export) for the detail and for why you should set `select.predbat_mode` to `Control charge` on these systems. Forced export is available on the hardware over local Modbus, just not over the cloud API.
+**It cannot control export.** The AlphaESS Open API has no forced-export, working-mode or dispatch endpoint, and its discharge window turns out to be a *permission* window rather than a forced export, so neither Force Export nor Freeze Export reaches the grid - see [AlphaESS cannot be used to control export](apps-yaml-inverter.md#alphaess-cannot-be-used-to-control-export) for the detail and for why you should set `select.predbat_mode` to `Control charge` on these systems. Forced export is available on the hardware over local Modbus, just not over the cloud API.
 
 Nobody on the Predbat project has AlphaESS hardware, so this integration's wire behaviour is inferred from AlphaESS's published Open API documentation and the Home Assistant AlphaESS integration rather than confirmed against real inverters - every request and response is traced to the log by default so you can capture evidence for an issue report. A standalone diagnostics CLI (`apps/predbat/alphaess.py`) is included specifically so you can verify it against your own system, using the [diagnostics CLI](#verifying-with-the-alphaess-diagnostics-cli) below, before trusting Predbat with control.
 
@@ -271,7 +271,7 @@ python3 alphaess.py --app-id YOUR_APP_ID --app-secret YOUR_APP_SECRET --unbind -
 
 **`--unbind` is one-way from Home Assistant/the CLI.** Once unbound, Predbat can no longer read or control that system, and there is no `--bind`-from-nothing shortcut back - re-binding needs a fresh verification code emailed to the owner, via `--verify` then `--bind` as above, or via the AlphaESS portal.
 
-See [AlphaESS Cloud API](apps-yaml.md#alphaess-cloud-api) in `apps.yaml` for the full list of `alphaess_*` settings, defaults and important behaviour to be aware of - including the export-control limitation above, and the write-timing, freeze-signalling, `export_limit` and `battery_rate_max` notes that apply to every AlphaESS install.
+See [AlphaESS Cloud API](apps-yaml-inverter.md#alphaess-cloud-api) in `apps.yaml` for the full list of `alphaess_*` settings, defaults and important behaviour to be aware of - including the export-control limitation above, and the write-timing, freeze-signalling, `export_limit` and `battery_rate_max` notes that apply to every AlphaESS install.
 
 ## Anker SOLIX X1
 
@@ -387,7 +387,7 @@ None of the above credentials are needed - connect your DeyeCloud account throug
 
 Set `deye_automatic: True` to have Predbat discover every battery inverter on your DeyeCloud account and wire up all the sensor and schedule control entities automatically - no manual `apps.yaml` sensor configuration is required.
 
-See the components documentation for details [Components - DEYE Cloud API](components.md#deye-cloud-api-deye)
+See the components documentation for details [Components - DEYE Cloud API](components-inverters.md#deye-cloud-api-deye)
 
 ## Enphase Cloud
 
@@ -402,7 +402,7 @@ Predbat has a built-in Enphase Cloud integration that logs in to the Enphase Enl
 - Predbat controls the battery by writing Enphase schedules: charge windows become charge-from-grid (CFG) schedules, export windows become discharge-to-grid (DTG) schedules, and freeze-export windows use restrict-battery-discharge (RBD) schedules, with the reserve set through the battery profile. `automatic_config` requires the site to support both CFG and DTG and fails configuration otherwise. Writes are cached optimistically and corrected by the next periodic re-read if they didn't land.
 - When the plan holds the battery (Freeze charging, Hold charging, Hold for car, Hold for iBoost) Predbat sets the reserve to the battery's current charge level rounded down, not 1% above it, so the battery is never asked to charge up to a reserve above its charge level - see [How Predbat holds a Powerwall](#how-predbat-holds-a-powerwall), which works the same way.
 
-See the components documentation for details [Components - Enphase API](components.md#enphase-api-enphase)
+See the components documentation for details [Components - Enphase API](components-inverters.md#enphase-api-enphase)
 
 ## Fox
 
@@ -453,7 +453,7 @@ template:
 
 - Predbat now has a built-in Fox cloud integration. Today it requires a battery that supports the scheduler mode to function.
 
-See the components documentation for details [Components - Fox cloud](components.md#fox-ess-api-fox)
+See the components documentation for details [Components - Fox cloud](components-inverters.md#fox-ess-api-fox)
 
 ## Fronius GEN24
 
@@ -758,7 +758,7 @@ Hanchu publish no API specification, so this integration was built by reading op
 
 Copy the template [hanchu.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/hanchu.yaml) over your `apps.yaml` and set `hanchu_account` and `hanchu_password` (keep them in `secrets.yaml` - see [Storing secrets](apps-yaml.md#storing-secrets)). With `hanchu_automatic: True` Predbat finds your inverter and wires up its sensors and controls for you. Set `hanchu_control_enable: False` to monitor only.
 
-With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage the switch yourself.
+With `hanchu_automatic: True` Predbat's discovery also sets **switch.predbat_inverter_hybrid** from the inverter's AC-coupled setting: off when it reports AC coupling, on otherwise, and left alone when the unit does not report it (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml-inverter.md#inverter_hybrid_override) to manage the switch yourself.
 
 If you set `load_today`, `import_today`, `export_today` or `pv_today` in `apps.yaml` yourself, your entry is kept and the automatic setup fills in only the ones you leave out. Any sensor you set must be a cumulative kWh total for the day that Home Assistant records history for.
 
@@ -2159,7 +2159,7 @@ Note that it will also undo a deliberate switch-off - disable the watchdog first
 Predbat has a built-in Sigenergy Cloud integration that connects directly to the Sigenergy OpenAPI and MQTT broker — no local Home Assistant integration is required.
 It publishes all necessary sensor entities itself and can automatically configure Predbat to use them.
 
-See the [Components - Sigenergy Cloud](components.md#sigenergy-cloud-api-sigenergy) documentation for full configuration options.
+See the [Components - Sigenergy Cloud](components-inverters.md#sigenergy-cloud-api-sigenergy) documentation for full configuration options.
 
 *Note:* the reserve hold described for local Sigenergy setups above does not apply to Sigenergy Cloud. On Sigenergy Cloud, a zero discharge rate stops the battery charging as well, so a hold at the reserve would also stop solar from topping the battery up.
 With Sigenergy Cloud, Predbat's **set_reserve_min** is only a floor in the plan, and in Demand the plant can still run the battery down to its own discharge cut-off (see [batpred#5358](https://github.com/springfall2008/batpred/issues/5358)).
@@ -2451,7 +2451,7 @@ You will need to make a number of changes to the solaredge `apps.yaml`, replacin
 
 - Predbat now has a built-in Solax cloud integration.
 
-See the components documentation for details [Components - Solax cloud](components.md#solax-cloud-api-solax)
+See the components documentation for details [Components - Solax cloud](components-inverters.md#solax-cloud-api-solax)
 
 ## Solax Gen4+ Inverters
 
@@ -2684,7 +2684,7 @@ max: 10
 The fix was to enable the hidden HA entity 'VPP Exit Idle Enable' and then change the entity value from Disabled to Enabled. Once this was Enabled the inverter responded correctly to Predbat commands.
 
 - When you first start Predbat, check the [Predbat log](output-data.md#predbat-logfile) to confirm that the correct sensor names are identified by the regular expressions in `apps.yaml`. Any non-matching expressions should be investigated and resolved.
-- You may well get a warning message in the logs that Predbat [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid). Either configure [battery charge and discharge rates](apps-yaml.md#battery-chargedischarge-curves) in `apps.yaml` using appropriate inverter sensors (if available) or create a dummy default curve based on manufacturers information.
+- You may well get a warning message in the logs that Predbat [cannot learn the battery rate grids](faq.md#warn-cannot-find-battery-charge-rate-grid). Either configure [battery charge and discharge rates](apps-yaml-advanced.md#battery-chargedischarge-curves) in `apps.yaml` using appropriate inverter sensors (if available) or create a dummy default curve based on manufacturers information.
 
 Please see this ticket in Github for ongoing discussion: <https://github.com/springfall2008/batpred/issues/259>
 
@@ -2694,7 +2694,7 @@ Please see this ticket in Github for ongoing discussion: <https://github.com/spr
 
 - Predbat now has a built-in Solis cloud integration.
 
-See the components documentation for details [Components - Solis cloud](components.md#solis-cloud-api-solis)
+See the components documentation for details [Components - Solis cloud](components-inverters.md#solis-cloud-api-solis)
 
 ## Solis Inverters before FB00
 
@@ -2847,7 +2847,7 @@ Because the write format is inferred from third-party clients rather than docume
 - There is a single whole-object settings endpoint. Predbat reads the settings immediately before every write and writes the whole object back, so using the Sunsynk phone app at the same time can overwrite Predbat's change, and vice versa - the last writer wins
 - A write reaching the cloud does not mean the inverter has applied it. The dongle picks up new settings on its next poll, typically one to five minutes later
 
-See the components documentation for details: [Components - Sunsynk Cloud API](components.md#sunsynk-cloud-api-sunsynk)
+See the components documentation for details: [Components - Sunsynk Cloud API](components-inverters.md#sunsynk-cloud-api-sunsynk)
 
 ## Sunsynk
 
@@ -3048,7 +3048,7 @@ The component needs only your token in `apps.yaml` and no Home Assistant Tesla i
 
 Keep the token in `secrets.yaml` rather than in `apps.yaml` - see [Storing secrets](apps-yaml.md#storing-secrets).
 
-Copy the template [teslemetry.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry.yaml) over the top of your `apps.yaml` and edit for your system. See [Tesla Powerwall Teslemetry API](components.md#tesla-powerwall-teslemetry-api-teslemetry) for details.
+Copy the template [teslemetry.yaml](https://raw.githubusercontent.com/springfall2008/batpred/main/templates/teslemetry.yaml) over the top of your `apps.yaml` and edit for your system. See [Tesla Powerwall Teslemetry API](components-inverters.md#tesla-powerwall-teslemetry-api-teslemetry) for details.
 
 `teslemetry_tbc_control` is on by default - that is the default *within* this beta component, which as a whole is still covered by the beta warning above; it is not a statement that the control path has graduated. Predbat pushes a control-signal tariff (0p over the charge window, 100p over the export window once it has started, 50p import elsewhere) and switches the Powerwall to Time-Based Control, so Tesla's own Opticaster runs the charge at full rate rather than the slower reserve-driven charge. When neither window is in the tariff it is a flat 50p, which gives Time-Based Control no reason to cover house load from the battery, so in that state Predbat uses Self-Powered mode instead and switches back to Time-Based Control as soon as a window is committed. Expect the Tesla app to move between the two modes during the day. While it is on, Predbat's charge and export target percentages are advisory, because Tesla decides how much energy actually moves. Grid charging under this mode is on inside a charge window that is below target, and off everywhere else (including the demand and export states) apart from the short top-up described next. Powerwall firmware since 25.18.4 honours a backup reserve of 0-80% or exactly 100%, nothing in between, and it fills a 100% reserve from the grid whatever the grid-charging setting says. So when Predbat wants to hold the battery somewhere from 81% to 96% - a freeze charge, a hold at a charge target, or a `set_reserve_min` set that high - it sets the reserve to 80% with grid charging off, so the battery covers the house, and once the battery falls more than 3% below the hold level it tops it back up with a 100% reserve, stopping at the hold level. A hold at 97% or above uses 100%, as the top-up is then at most a few percent. The hold is saved, so a restart within 30 minutes carries on from the same hold level. A change of control state (to charging, exporting or idle) ends the hold. The exception is a hold for the car: so the battery never feeds the car, above 80% it uses a 100% reserve, which tops the battery up from the grid while the car charges. Predbat logs this once, the first time it happens, and the same hold rule applies with `teslemetry_tbc_control` off. To opt out, set `teslemetry_tbc_control: False`: Predbat then pushes your real import/export rates and drives the charge through the backup reserve instead - slower, but the charge and export targets are enforced.
 
@@ -3922,10 +3922,10 @@ Charging is not stopped at a target SoC; Predbat's next calculation changes the 
 - Then find out how to control your inverter inside Home Assistant, ideally share any automation you have to control the inverter
 - You can create a new inverter type in `apps.yaml` and change the options as to which controls it has.
   A new type starts as a copy of the GivEnergy (`GE`) definition, so most options you leave out take the GivEnergy value (**rate_step_percent_of_capacity** is the exception: it defaults to 0) - set every option in the template below rather than only the ones you want to change
-- You **must** set [inverter_type in apps.yaml](apps-yaml.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
+- You **must** set [inverter_type in apps.yaml](apps-yaml-inverter.md#inverter_type) with a custom name ('MINE' in the example below) - if you do not do this then Predbat stops with an error, as
   inverter_type has no default unless a component configures the inverter automatically
 - Configure Predbat with the appropriate Home Assistant services to start charges and discharges, etc.
-- If your inverter doesn't expose a sensor for its power limits, set them as **literal watt values** in `apps.yaml` (e.g. `inverter_limit: 5000` not `inverter_limit: 5`). Predbat's unit auto-conversion only fires for sensor references — literal values are taken as watts regardless. See [Inverter control configurations](apps-yaml.md#inverter-control-configurations) for the full list of affected keys.
+- If your inverter doesn't expose a sensor for its power limits, set them as **literal watt values** in `apps.yaml` (e.g. `inverter_limit: 5000` not `inverter_limit: 5`). Predbat's unit auto-conversion only fires for sensor references — literal values are taken as watts regardless. See [Inverter control configurations](apps-yaml-inverter.md#inverter-control-configurations) for the full list of affected keys.
 
 The following template can be used as a starting point:
 
@@ -4187,7 +4187,7 @@ export-first work mode: FoxESS and FoxCloud, and the SolisCloud ("Feed-in priori
 ("Feed-in"), SunsynkCloud and DeyeCloud ("Selling First") integrations.
 
 Recapture is additionally gated on the `apps.yaml` setting
-[inverter_can_charge_during_export](apps-yaml.md#inverter_can_charge_during_export), so setting that
+[inverter_can_charge_during_export](apps-yaml-inverter.md#inverter_can_charge_during_export), so setting that
 to `false` disables it regardless.
 
 ### has_ge_inverter_mode
@@ -4213,7 +4213,7 @@ they are ignored, even when set to `false`. Whether Predbat writes the charge an
 writes both, and Monitor and Control SoC only write neither (except to reset them when the Predbat mode or the read-only switch is changed).
 
 On an inverter with **has_discharge_enable_time** set to False, a discharge window that is turned off is written as
-00:00:00 - 00:00:00, and likewise a charge window that is turned off when **has_charge_enable_time** is False. See the warning in the [apps.yaml schedule settings](apps-yaml.md#schedule) on why you should not map the
+00:00:00 - 00:00:00, and likewise a charge window that is turned off when **has_charge_enable_time** is False. See the warning in the [apps.yaml schedule settings](apps-yaml-inverter.md#schedule) on why you should not map the
 window times to your inverter's real time entities when it is controlled through services or a script.
 
 ### charge_time_format

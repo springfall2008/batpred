@@ -480,7 +480,7 @@ def _solax_automatic_tests():
     print("✓ accept a leftover Modbus slot: one Warn")
 
     # test_accept_solax_hand_written_cloud_slot_taken_over
-    # The hand configuration docs/apps-yaml.md describes names the plant id, never the serial: discovery matches the slot by
+    # The hand configuration docs/apps-yaml-inverter.md describes names the plant id, never the serial: discovery matches the slot by
     # the record's plant id (account_ids) and takes it over, as the previous configuration overwrote it
     stem = "predbat_solax_{}".format(DISCOVERY_PLANT)
     apps_yaml = {

@@ -273,7 +273,7 @@ def test_debug_trace_redacts_credentials():
     response envelope, and the login response carries access_token/refresh_token one level
     down inside `data`, so a Sunsynk bearer token - full control of the user's inverter -
     was logged verbatim. api_debug defaults to True specifically so testers paste raw
-    traffic into GitHub issues, and docs/components.md promises "with credentials redacted".
+    traffic into GitHub issues, and docs/components-inverters.md promises "with credentials redacted".
     A list of envelopes is covered too, since a Sunsynk `data` is as often a list as a dict.
     """
     failed = False

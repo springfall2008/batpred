@@ -159,9 +159,9 @@ Predbat can talk directly to your Wallbox charger by configuring your Wallbox ac
 
 Predbat then registers each charger on the account as a car and sets **car_charging_energy**, **car_charging_planned**, **car_charging_power** and **car_charging_now** for you. A Wallbox charger cannot report the car's state of charge, so set **car_charging_soc** from your car's own integration if you want Predbat to plan to a target.
 
-See [Wallbox Charger](components.md#wallbox-charger-wallbox) for the entities it publishes and how Predbat-led charging behaves.
+See [Wallbox Charger](components-chargers.md#wallbox-charger-wallbox) for the entities it publishes and how Predbat-led charging behaves.
 
-Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way, and an Ohme, Hypervolt or Zappi can be too; see [Holding the charger off](car-charging.md#holding-the-charger-off).
+Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components-chargers.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way, and an Ohme, Hypervolt or Zappi can be too; see [Holding the charger off](car-charging.md#holding-the-charger-off).
 
 If you would rather use the Home Assistant Wallbox integration, see [Wallbox Pulsar](devices.md#wallbox-pulsar).
 
@@ -182,7 +182,7 @@ For Predbat-led charging (`hypervolt_control: True`), set the charger to `boost`
 
 A Hypervolt 2.0 on older firmware cannot report a car that is plugged in but not charging, so Predbat only sees the car as plugged in while it charges, and logs a note naming any such charger. With Predbat-led charging, leave the charger in plug and charge: the car starts charging when it is plugged in, Predbat sees it, and from then on treats a charger it has stopped as still connected so the car keeps its plan. Without Predbat-led charging, if you want Predbat to plan for the car before it starts charging, set `hypervolt_automatic: False` and configure the car charging settings yourself, with **car_charging_planned** pointing at a helper you switch, as in [Example EV and charger setup](car-charging-examples.md#example-ev-and-charger-setup) on the Car charging examples page. The same limit means such a charger's plugged-in sensor never reads on or off, so **car_charging_plugged** cannot reset the manually tracked car SoC when the car is unplugged; if you rely on that, set `hypervolt_automatic: False` and set **car_charging_plugged** yourself, as automatic configuration would otherwise replace it. Newer firmware and Hypervolt 3 chargers report the cable and need none of this.
 
-See [Hypervolt Charger](components.md#hypervolt-charger-hypervolt) for the entities it publishes and how Predbat-led charging behaves.
+See [Hypervolt Charger](components-chargers.md#hypervolt-charger-hypervolt) for the entities it publishes and how Predbat-led charging behaves.
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
 
@@ -203,7 +203,7 @@ A Zappi cannot report the car's state of charge. If you have no **car_charging_s
 
 Charger control is off by default; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
 
-See [myenergi](components.md#myenergi-myenergi) for how to get the API key, the entities it publishes, how an Eddi is handled and the full list of options.
+See [myenergi](components-chargers.md#myenergi-myenergi) for how to get the API key, the entities it publishes, how an Eddi is handled and the full list of options.
 If you would rather use the Home Assistant myenergi integration, see [Zappi](devices.md#zappi); use one or the other, not both.
 
 ## GivEnergy EV charger direct integration
@@ -223,7 +223,7 @@ With **ge_cloud_automatic_evc** set to `true` (it is off by default), Predbat se
 
 Charger control is off by default and needs **ge_cloud_automatic_evc**; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
 
-See [EV chargers](components.md#ev-chargers-gecloud) and [Charger control](components.md#charger-control-gecloud) for the entities it publishes and how control behaves.
+See [EV chargers](components-inverters.md#ev-chargers-gecloud) and [Charger control](components-inverters.md#charger-control-gecloud) for the entities it publishes and how control behaves.
 
 ## GivEnergy Gateway OCPP EV charger
 

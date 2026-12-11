@@ -3706,7 +3706,7 @@ def balance_inverters(intent, snapshot, balance_charge, balance_discharge, balan
     # one inverter discharging looks like less load to another, the PV wiring is not declared, and
     # an AC-coupled unit has no PV of its own. The fleet totals can, and they are trustworthy.
     #
-    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml.md, grid_power_invert), and
+    # Predbat's grid convention is +ve EXPORT, -ve import (apps-yaml-inverter.md, grid_power_invert), and
     # battery_power is +ve discharging, so conservation at the house gives:
     #
     #     PV + battery = load + grid  =>  load  = total_pv + total_battery_power - total_grid

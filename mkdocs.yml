@@ -13,7 +13,11 @@ nav:
     - 'Video guides': video-guides.md
   - 'Setting up':
     - 'Inverter setup': inverter-setup.md
-    - 'apps.yaml settings': apps-yaml.md
+    - 'apps.yaml':
+      - 'apps.yaml settings': apps-yaml.md
+      - 'apps.yaml: inverter settings': apps-yaml-inverter.md
+      - 'apps.yaml: forecasts and rates': apps-yaml-forecasts.md
+      - 'apps.yaml: advanced settings': apps-yaml-advanced.md
     - 'Energy rates': energy-rates.md
     - 'Configuration guide': configuration-guide.md
     - 'Car charging':
@@ -22,7 +26,12 @@ nav:
       - 'Charging from solar surplus': car-charging-solar.md
       - 'Car charging examples': car-charging-examples.md
     - 'Other devices and integrations': devices.md
-    - 'Components': components.md
+    - 'Components':
+      - 'Components overview': components.md
+      - 'AI components': components-ai.md
+      - 'Inverter cloud components': components-inverters.md
+      - 'EV charger components': components-chargers.md
+      - 'Energy supplier and data components': components-energy.md
     - 'Discovery catalogue': discovery-catalogue.md
     - 'ML load prediction': load-ml.md
     - 'Customisation': customisation.md
