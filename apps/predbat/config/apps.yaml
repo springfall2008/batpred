@@ -1,5 +1,9 @@
 # ------------------------------------------------------------------
-# This is an example configuration, please modify it
+# This is an example configuration for a GivEnergy inverter controlled through GivTCP, please modify it
+#
+# Not using GivTCP? Don't start from this file - use the template for your inverter instead:
+#   https://springfall2008.github.io/batpred/inverter-setup/
+#   https://github.com/springfall2008/batpred/tree/main/templates
 # ------------------------------------------------------------------
 ---
 pred_bat:
@@ -32,34 +36,31 @@ pred_bat:
   #ha_url: 'http://homeassistant.local:8123'
   #ha_key: !secret ha_key
 
-  # Set to auto-match with a GivEnergy serial number, but you can override the serial or the sensor names
-  # if it doesn't work or if you have more than one inverter you will need to list both
-  geserial: 're:sensor.givtcp_(.+)_soc_kwh'
-  geserial2: 're:sensor.givtcp2_(.+)_soc_kwh'
-
   # Sets the maximum period of zero load before the gap is filled, default 30 minutes
   # To disable set it to 1440
   load_filter_threshold: 30
 
   #
-  # Energy today (not power) sensors, more than one can be specified and they will be summed up automatically
+  # GivTCP's REST API: Predbat talks to GivTCP directly, creates its own entities from what GivTCP
+  # reports and configures itself from them - the inverter controls, the power and energy sensors,
+  # the battery size, the inverter type and how many inverters you have. Nothing else is needed here.
   #
-  # For two inverters the load today would normally be the master load sensor only (to cover the entire house)
-  # If you have three phase and one inverter per phase then you would need three load sensors
-  #
-  # For pv_today if you have multiple solar inverter inputs then you should include one entry for each inverter
-  #
-  # Only needed if you are NOT using givtcp_rest below - with REST set Predbat publishes these four
-  # itself from GivTCP's own daily totals and points itself at them.
-  #
-  load_today:
-    - sensor.givtcp_{geserial}_load_energy_today_kwh
-  import_today:
-    - sensor.givtcp_{geserial}_import_energy_today_kwh
-  export_today:
-    - sensor.givtcp_{geserial}_export_energy_today_kwh
-  pv_today:
-    - sensor.givtcp_{geserial}_pv_energy_today_kwh
+  # Set one per inverter, uncomment the :6346 line if you have two inverters
+  # If using Docker then change homeassistant.local to the Docker IP address
+  givtcp_rest:
+    - 'http://homeassistant.local:6345'
+  #  - 'http://homeassistant.local:6346'
+
+  # Set this to False to configure the inverter in this file yourself instead - Predbat still publishes
+  # its GivTCP entities. See https://springfall2008.github.io/batpred/apps-yaml/ for the settings.
+  #givtcp_automatic: False
+
+  # The daily energy totals are configured from GivTCP as well. Only set one of these to use a different
+  # sensor - for example to add a second solar inverter to pv_today; a list of sensors is summed.
+  # A value set here is used in place of the one Predbat configures.
+  #pv_today:
+  #  - sensor.predbat_givtcp_0_pv_today
+  #  - sensor.my_other_solar_inverter_energy_today
 
   # Load forecast can be used to add to the historical load data (heat-pump)
   # To link to Predheat
@@ -67,139 +68,21 @@ pred_bat:
   #load_forecast:
   #  - predheat.heat_energy$external
   #
-  # If you enable ge_cloud_data then the load/import and export data will be fetches from the GE cloud instead of from GivTCP sensors
+  # If you enable ge_cloud_data then the load/import and export data will be fetched from the GE cloud instead of from GivTCP
   # this is usually less efficient and of course prone to internet downtime, but could be useful if you lost your GivTCP data
   # Set the serial to the inverter serial to pull the data from and the key to your API key
   # When this is set load_today, import_today and export_today are not used
   #
   #ge_cloud_data: False
-  #ge_cloud_serial: '{geserial}'
+  #ge_cloud_serial: 'XXXXXXXXXX'
   #ge_cloud_key: !secret ge_cloud_key
 
-  # Fox direct cloud interface
-  #fox_key: !secret fox_key
-  #fox_automatic: True
-
-  #
-  # Controls/status - must by 1 per inverter
-  #
-  num_inverters: 1
-  #
-  # When set use the REST API rather than HA entity for control, should be more reliable/faster to control
-  # Set one per inverter
-  # If using Docker then change homeassistant.local to the Docker IP address
-  givtcp_rest:
-    - 'http://homeassistant.local:6345'
-    - 'http://homeassistant.local:6346'
-
-  # Set this to False to keep control of apps.yaml yourself - Predbat still publishes its GivTCP
-  # entities, but stops pointing the settings below at them, so you can name them by hand or point
-  # a setting somewhere else entirely. Defaults to True.
-  #givtcp_automatic: False
-
   # When enabled automatic restart will restart the app if communication fails
-  # Example below is auto-restart for GivTCP app itself
+  # Example below is an auto-restart for the GivTCP app itself
   #auto_restart:
   #  - shell: 'rm -rf /homeassistant/GivTCP/*.pkl'
   #  - service: hassio/app_restart
   #    app: 533ea71a_givtcp
-  #
-  #  Example on how to restart the inverter via GivTCP
-  #  - service: button.press
-  #    entity_id: button.givtcp_{geserial}_reboot_invertor
-
-  # Only needed if you are NOT using givtcp_rest above - with REST set, Predbat publishes and
-  # configures all of these itself and anything you put here is overridden.
-  # Set one entry for each inverter.
-  charge_rate:
-    - number.givtcp_{geserial}_battery_charge_rate
-    - number.givtcp2_{geserial2}_battery_charge_rate
-  discharge_rate:
-    - number.givtcp_{geserial}_battery_discharge_rate
-    - number.givtcp2_{geserial2}_battery_discharge_rate
-  battery_power:
-    - sensor.givtcp_{geserial}_battery_power
-    - sensor.givtcp2_{geserial2}_battery_power
-  pv_power:
-    - sensor.givtcp_{geserial}_pv_power
-    - sensor.givtcp2_{geserial2}_pv_power
-  load_power:
-    - sensor.givtcp_{geserial}_load_power
-    - sensor.givtcp2_{geserial2}_load_power
-  grid_power:
-    - sensor.givtcp_{geserial}_grid_power
-    - sensor.givtcp2_{geserial2}_grid_power
-  soc_kw:
-    - sensor.givtcp_{geserial}_soc_kwh
-    - sensor.givtcp2_{geserial2}_soc_kwh
-  soc_max:
-    - sensor.givtcp_{geserial}_battery_capacity_kwh
-    - sensor.givtcp2_{geserial2}_battery_capacity_kwh
-  reserve:
-    - number.givtcp_{geserial}_battery_power_reserve
-    - number.givtcp2_{geserial2}_battery_power_reserve
-  inverter_mode:
-    - select.givtcp_{geserial}_mode
-    - select.givtcp2_{geserial2}_mode
-  inverter_time:
-    - sensor.givtcp_{geserial}_invertor_time
-    - sensor.givtcp2_{geserial2}_invertor_time
-  charge_start_time:
-    - select.givtcp_{geserial}_charge_start_time_slot_1
-    - select.givtcp2_{geserial2}_charge_start_time_slot_1
-  charge_end_time:
-    - select.givtcp_{geserial}_charge_end_time_slot_1
-    - select.givtcp2_{geserial2}_charge_end_time_slot_1
-  charge_limit:
-    - number.givtcp_{geserial}_target_soc
-    - number.givtcp2_{geserial2}_target_soc
-  charge_limit_enable:
-    - switch.givtcp_{geserial}_enable_charge_target
-    - switch.givtcp2_{geserial2}_enable_charge_target
-  scheduled_charge_enable:
-    - switch.givtcp_{geserial}_enable_charge_schedule
-    - switch.givtcp2_{geserial2}_enable_charge_schedule
-  scheduled_discharge_enable:
-    - switch.givtcp_{geserial}_enable_discharge_schedule
-    - switch.givtcp2_{geserial2}_enable_discharge_schedule
-  discharge_start_time:
-    - select.givtcp_{geserial}_discharge_start_time_slot_1
-    - select.givtcp2_{geserial2}_discharge_start_time_slot_1
-  discharge_end_time:
-    - select.givtcp_{geserial}_discharge_end_time_slot_1
-    - select.givtcp2_{geserial2}_discharge_end_time_slot_1
-  battery_calibration:
-    - select.givtcp_{geserial}_battery_calibration
-    - select.givtcp2_{geserial2}_battery_calibration
-
-  # Pause mode is not supported by all firmware's and will be ignored if not present
-  pause_mode:
-   - select.givtcp_{geserial}_battery_pause_mode
-   - select.givtcp_{geserial2}_battery_pause_mode
-
-  # Not all firmwares support pause start/end time, delete these if not supported
-  # to avoid spurious writes/warnings
-  pause_start_time:
-   - select.givtcp_{geserial}_battery_pause_start_time_slot
-   - select.givtcp2_{geserial2}_battery_pause_start_time_slot
-  pause_end_time:
-   - select.givtcp_{geserial}_battery_pause_end_time_slot
-   - select.givtcp2_{geserial2}_battery_pause_end_time_slot
-
-  # Only gen3 supports discharge target SoC, will be ignored if not present
-  discharge_target_soc:
-    - number.givtcp_{geserial}_discharge_target_soc_1
-    - number.givtcp2_{geserial2}_discharge_target_soc_1
-
-  # Battery temperature sensor per inverter, used outside REST mode to get current temperature
-  #
-  #battery_temperature:
-  # - sensor.givtcp_battery_stack_1_battery_temperature
-  # - sensor.givtcp2_battery_stack_1_battery_temperature
-
-  # Battery temperature history, only one for modelling, used to predict future temperature
-  #
-  #battery_temperature_history: sensor.givtcp_battery_stack_1_battery_temperature
 
   # Battery temperature charge adjustment curve
   # Specific in C which is a multiple of the battery capacity
@@ -227,17 +110,12 @@ pred_bat:
   #  1: 0.15
   #  0: 0.00
 
-  # Inverter max AC limit (one per inverter). E.g for a 3.6kw inverter set to 3600
-  # If you have a second inverter for PV only please add the two values together
-  inverter_limit:
-    - 7500
-    - 7500
-
   # Export limit is a software limit set on your inverter that prevents exporting above a given level
-  # When enabled Predbat will model this limit
+  # Predbat reads this from the inverter (sensor.predbat_givtcp_0_export_limit) and models it, so leave
+  # it commented out. A value set here wins over the inverter's own, so only set it to override
   #export_limit:
-  # - 3600
-  # - 3600
+  #  - 3600
+  #  - 3600
 
   # Some inverters don't turn off when the rate is set to 0, still charge or discharge at around 200w
   # The value can be set here in watts to model this (doesn't change operation)
@@ -535,9 +413,10 @@ pred_bat:
 
   # Battery scaling makes the battery smaller (e.g. 0.9) or bigger than its reported
   # If you have an 80% DoD battery that falsely reports it's kwh then set it to 0.8 to report the real figures
-  # One per inverter
-  battery_scaling:
-    - 1.0
+  # One per inverter. Leave it out to let GivTCP discovery size the battery from its reported health
+  # (and a directly connected All-in-One from its usable 13.5kWh)
+  # battery_scaling:
+  #   - 0.8
 
   # Can be used to scale import and export data, used for workarounds
   import_export_scaling: 1.0
