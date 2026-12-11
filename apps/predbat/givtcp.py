@@ -528,14 +528,6 @@ GIVTCP_INVERTER_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # The GEE row's behaviour, as GE Cloud states it for its EMS
 GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
-# Inverter controls an EMS has no register for, which an apps.yaml from the GivTCP template before #6651 binds to a battery
-# inverter's entity. Discovery
-# clears them (allow_automatic_config's reset_settings) when an EMS is configured, so Predbat does not write that
-# inverter behind the EMS, as GE Cloud clears them for its EMS (GE_CLOUD_RESET_SETTINGS). reset_settings covers every
-# endpoint of the source, but a GE inverter's record binds each whenever its GivTCP reports it, so beside an EMS only a
-# GE inverter lacking the control loses the user's own value for it.
-GIVTCP_EMS_RESET_SETTINGS = ("charge_limit_enable", "discharge_target_soc")
-
 # The control an EMS endpoint publishes for each Predbat setting, and where GivTCP reports its value. The charge window
 # and target are the EMS charge slot 1 and the export window the export slot 1 - as GE Cloud binds an EMS. The EMS
 # discharge slot 1 is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
@@ -575,8 +567,9 @@ GIVTCP_EMS_ENERGY_FIELDS = {
     "pv_total": ("Total", "Generation_Energy_Total_kWh"),
 }
 
-# Every setting an EMS record binds that Predbat only reads, to the sensor of the same name. soc_max, the battery
-# rates and the reserve are not reported by an EMS, so they stay with apps.yaml.
+# Every setting an EMS record binds that Predbat only reads, to the sensor of the same name. soc_max is not reported by
+# an EMS, so it stays with apps.yaml; the EMS has no rate or reserve control, so discovery clears those
+# (bindings.COMPOSITION_RESET_SETTINGS).
 GIVTCP_EMS_SENSOR_SETTINGS = ["soc_kw", "battery_power", "pv_power", "grid_power", "load_power", "load_today", "import_today", "export_today", "pv_today", "inverter_time", "export_limit"]
 
 # How long a write event pressed from another event loop waits for the component's loop to apply it.
@@ -1197,8 +1190,7 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
             self.log("Info: GivTCP: givtcp_rest_power_ignore is set - leaving power/voltage entities to your apps.yaml config")
             skip_settings = tuple(GIVTCP_AUTO_CONFIG_POWER_KEYS) + tuple(GIVTCP_AUTO_CONFIG_VOLTAGE_KEYS)
 
-        reset_settings = GIVTCP_EMS_RESET_SETTINGS if any(self.rest[n].is_ems() for n in discovered) else ()
-        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False, reset_settings=reset_settings):
+        if self.allow_automatic_config(skip_settings=skip_settings, keep_user_settings=givtcp_user_wins_keys(getattr(self.base, "args_from_apps_yaml", None)), include_pv_only=False):
             # The coordinator configures args when it has this component's report; file it now rather than at the next cycle
             self.refresh_discovery()
         elif not self.automatic_unavailable_warned:
@@ -1320,10 +1312,32 @@ class GivTCPComponent(ComponentBase, EMSLoadReset):
         line and gives [].
         """
         try:
-            return self._check_automatic_config()
+            return self._check_ems_soc_max() + self._check_automatic_config()
         except Exception as e:
             self._log_check_once("Info: GivTCP: could not compare the discovery configuration with the previous automatic configuration: {}".format(e))
             return []
+
+    def _check_ems_soc_max(self):
+        """
+        One Warn line for each EMS slot whose soc_max names one of the battery inverters behind it (#6497).
+
+        The EMS reports no battery size, so its slot keeps the user's soc_max; an apps.yaml from the GivTCP template before
+        #6651 points that at the first battery inverter's capacity, while soc_kw is the charge across all of them.
+        """
+        warnings = []
+        slot_of = self.discovery_slot_map()
+        for n in sorted(self.discovered):
+            rest = self.rest[n]
+            slot = slot_of.get(self._device_id(n)) if rest.is_ems() else None
+            value = slot_value(self.base.args.get("soc_max"), slot) if slot is not None else None
+            if not isinstance(value, str):
+                continue
+            named = [serial for serial in rest.ems_battery_serials() if serial and serial.lower() in value.lower()]
+            if named:
+                line = "Warn: GivTCP: soc_max for the GivEnergy EMS (inverter {}) is {}, battery inverter {}'s alone - set it to the total of all the batteries behind the EMS".format(slot, value, named[0])
+                warnings.append(line)
+                self._log_check_once(line)
+        return warnings
 
     def _log_check_once(self, line):
         """Log one check_automatic_config() line the first time it is seen in this process."""

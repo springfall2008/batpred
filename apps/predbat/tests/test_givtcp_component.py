@@ -4178,6 +4178,9 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
         "charge_limit_enable": ["switch.givtcp_ce0000g001_enable_charge_target"],
         "discharge_target_soc": ["number.givtcp_ce0000g001_battery_discharge_target_soc"],
         "reserve": ["number.givtcp_ce0000g001_battery_power_reserve"],
+        "charge_rate": ["number.givtcp_ce0000g001_battery_charge_rate"],
+        "discharge_rate": ["number.givtcp_ce0000g001_battery_discharge_rate"],
+        "soc_max": ["sensor.givtcp_ce0000g001_battery_capacity_kwh"],
     }
     base.args_from_apps_yaml = copy.deepcopy(template)
     base.args.update(copy.deepcopy(template))
@@ -4185,11 +4188,16 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     assert run_async(component.run(seconds=0, first=True)) is True
     assert base.args["num_inverters"] == 1, base.args.get("num_inverters")
     assert base.args["inverter_type"] == ["GEE"], base.args.get("inverter_type")
-    # The EMS has no charge-target enable or discharge target, so those are cleared rather than left writing the
-    # inverter behind it; the reserve, which the docs ask the user to set, keeps the user's value
-    for setting in ("charge_limit_enable", "discharge_target_soc"):
+    # The EMS has none of these registers, so they are cleared rather than left writing the inverter behind it
+    # (bindings.COMPOSITION_RESET_SETTINGS)
+    for setting in ("charge_limit_enable", "discharge_target_soc", "reserve", "charge_rate", "discharge_rate"):
         assert not base.args.get(setting), "{} still bound behind the EMS: {}".format(setting, base.args.get(setting))
-    assert base.args.get("reserve") == template["reserve"], base.args.get("reserve")
+    # soc_max is the user's to give, so it is kept, but one naming a battery inverter's own capacity is warned about
+    assert base.args.get("soc_max") == template["soc_max"], base.args.get("soc_max")
+    warnings = component._check_ems_soc_max()
+    assert len(warnings) == 1 and "CE0000G001" in warnings[0] and "soc_max" in warnings[0], warnings
+    base.args["soc_max"] = [12.0]
+    assert component._check_ems_soc_max() == [], "a figure for soc_max raises no warning"
     expected = {
         "charge_start_time": "select.predbat_givtcp_0_charge_start_time",
         "charge_end_time": "select.predbat_givtcp_0_charge_end_time",
@@ -4212,10 +4220,38 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     assert record["device_id"] == "givtcp:EMS0000001" and record["inverter_type"] == "GEE" and record["hybrid"] is False, record
     assert record["serials"] == ["CE0000G001", "CE0000G002"], record.get("serials")
     # The record rebuilds the GEE row but for four facts about an EMS: its clock sensor is ISO formatted; it has no
-    # reserve or battery rate register (so output_charge_control comes out "none" - apps.yaml's own reserve and rates
-    # are kept for the slot); and its SoC is Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage
+    # reserve or battery rate register (so output_charge_control comes out "none", and discovery clears any reserve
+    # or rate apps.yaml gives the slot); and its SoC is Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage
     assert_definition_complete(record, GivTCPComponent.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format", "has_reserve_soc", "output_charge_control", "soc_units"))
     print("PASS: an EMS drives the plant as one GEE inverter, its AC3s on standby")
+    return 0
+
+
+def test_ems_reset_leaves_an_inverter_beside_it_alone(my_predbat=None):
+    """
+    The controls an EMS lacks are cleared at the EMS's slot only (#6497): a GivEnergy inverter beside the EMS, not
+    behind it, keeps the user's own value of one its record does not bind (charge_rate_percent), and its record's own
+    reserve.
+    """
+    base, component = _make_component(coordinator=True, rest_urls=["http://givtcp:8099/REST1", "http://givtcp:8099/REST2"])
+    component.rest[0].read_data = AsyncMock(return_value=_ems_blob())
+    component.rest[1].read_data = AsyncMock(return_value=_ac3_blob("CE0000X999"))
+    user = {
+        "charge_rate_percent": ["number.givtcp_ce0000g001_charge_rate_percent", "number.my_own_charge_rate_percent"],
+        "reserve": ["number.givtcp_ce0000g001_battery_power_reserve", "number.my_own_reserve"],
+    }
+    base.args_from_apps_yaml = copy.deepcopy(user)
+    base.args.update(copy.deepcopy(user))
+
+    assert run_async(component.run(seconds=0, first=True)) is True
+    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["GEE", "GE"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
+    for setting in user:
+        values = base.args.get(setting)
+        assert isinstance(values, list) and len(values) == 2, "{} is {}".format(setting, values)
+        assert not values[0], "{} still bound at the EMS slot: {}".format(setting, values)
+        assert values[1], "{} lost at the inverter beside the EMS: {}".format(setting, values)
+    assert base.args["charge_rate_percent"][1] == "number.my_own_charge_rate_percent", base.args["charge_rate_percent"]
+    print("PASS: the EMS reset leaves an inverter beside the EMS alone")
     return 0
 
 
@@ -4449,6 +4485,7 @@ def test_givtcp_component(my_predbat=None):
         ("ems_publish", test_ems_publishes_its_schedule_and_site_readings, "EMS publishes its own slots and the site's readings (#6497)"),
         ("ems_load_reset", test_ems_load_today_holds_through_a_split_midnight_reset, "EMS load_today holds through a split midnight reset"),
         ("ems_coordinator", test_ems_drives_the_plant_as_one_gee_inverter, "EMS drives the plant as one GEE inverter, AC3s on standby"),
+        ("ems_reset_beside", test_ems_reset_leaves_an_inverter_beside_it_alone, "EMS reset leaves an inverter beside the EMS alone"),
         ("ems_writes", test_ems_writes_reach_the_ems_slots, "EMS writes reach the EMS slots and target"),
         ("ems_checker", test_ems_is_not_compared_with_the_previous_configuration, "EMS not compared with the previous configuration"),
     ]

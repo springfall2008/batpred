@@ -2162,13 +2162,15 @@ EMS shares the work between the batteries.
 - **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so
   `sensor.predbat_givtcp_<n>_load_today` is worked out from the others: import - export + solar + battery discharge - battery charge.
   Around midnight it reads 0 until all of the EMS's counters have reset, so a counter that resets late is not counted as load.
-- An EMS does not report its battery size, its charge and discharge rates or a reserve. Set **soc_max** (the total of the
-  batteries), and if you want them **battery_rate_max**, **reserve**, **charge_rate** and **discharge_rate**, in `apps.yaml`:
-  Predbat keeps what you set for the EMS's inverter. Each of **reserve**, **charge_rate** and **discharge_rate** must be an
-  entity Predbat can write: without one, or with a fixed number, Predbat logs a warning every time it tries to change it (the
-  rates at the start of each charge or export, the reserve whenever it changes) and reports that run as having errors.
-  With `givtcp_automatic` on (the default), Predbat clears **charge_limit_enable** and **discharge_target_soc** for an EMS, as
-  the EMS has neither.
+- An EMS does not report its battery size. Set **soc_max** in `apps.yaml` to the total of all the batteries behind it, and
+  **battery_rate_max** if you want it: Predbat keeps what you set for the EMS's inverter. If **soc_max** names one battery
+  inverter's own capacity sensor, as an `apps.yaml` made from an older GivTCP template does, Predbat warns you to change it.
+- An EMS has no reserve, charge or discharge rate, charge-target enable or discharge-target control. With `givtcp_automatic`
+  on (the default), Predbat clears **reserve**, **charge_rate**, **discharge_rate**, **charge_rate_percent**,
+  **discharge_rate_percent**, **charge_limit_enable** and **discharge_target_soc** for the EMS's inverter, so a value from an
+  older template cannot drive a battery inverter behind the EMS. Predbat then logs a warning each time it would change the
+  reserve or a rate (the rates at the start of each charge or export, the reserve whenever it changes) and reports that run
+  as having errors.
 - Leave each battery inverter's own slot 1 covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so that it never
   overrides the EMS.
 
