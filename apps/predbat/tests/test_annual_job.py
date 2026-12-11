@@ -500,6 +500,18 @@ def test_annual_job_error_paths(my_predbat):
             self.stderr = FakeStream([])
             self.returncode = None
 
+        def terminate(self):
+            """Stop the child, as the supervisor now does when a read fails."""
+            self.returncode = -15
+
+        def kill(self):
+            """Kill the child."""
+            self.returncode = -9
+
+        async def communicate(self):
+            """Reap the stopped child."""
+            return b"", b""
+
     async def supervise_exception():
         """Run _supervise against the exploding process, once current and once stale."""
         job = AnnualJob(log=messages.append)
