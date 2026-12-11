@@ -33,7 +33,7 @@ From time to time Octopus change and withdraw their tariffs so the URL's the com
 A full list of available Octopus products is at <https://api.oegb-kraken.energy/v1/products/>.
 
 Octopus has moved its API from `api.octopus.energy` to `api.oegb-kraken.energy`, and the old address will stop working in due course.
-If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a reminder; change them to `api.oegb-kraken.energy` when convenient.
+If your URLs still use `api.octopus.energy`, Predbat fetches them from the new address for you and logs a warning reminder; change them to `api.oegb-kraken.energy` when convenient.
 
 If you view this page, search for the tariff by name, then copy the URL it shows into a new tab.
 
@@ -160,7 +160,7 @@ For each tariff a new sensor is created in Home Assistant called **predbat.compa
 You can create charts from these sensors to show how the different tariffs compare on a daily basis.
 
 The day-by-day history on the Compare tab is read back from Home Assistant's recorded history of these sensors, so they must be kept by the recorder.
-If you have added a `recorder:` filter that excludes the `predbat` domain, include them again with an `entity_globs` entry of `predbat.compare_tariff_*`
+If you have added a `recorder:` filter that excludes the `predbat` domain, include each `predbat.compare_tariff_<name>` entity id as a separate entry under `entities`
 (see the [recorder example in the FAQ](faq.md#predbat-is-causing-exceed-maximum-size-warning-messages-in-the-home-assistant-core-log)), otherwise the Compare tab will only ever show the most recent run.
 
 ![image](https://github.com/user-attachments/assets/6d5c30f6-822f-4d9c-b4a6-701c0b676c61)

@@ -952,11 +952,13 @@ Sign up with my referral code here: <https://vpp.axle.energy/landing/grid?ref=R-
 
 *Please note you are not allowed to be on Octoplus at the same time, so contact Octopus if you need to be removed from this scheme.*
 
-Select control my battery for 'Events Only'.
+In the Axle app, choose 'Self Despatch' (recommended) or 'Events Only' for how Axle controls your battery, not 'Optimiser'. See [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event).
 
 #### When to enable (axle)
 
 - You're enrolled in Axle Energy's VPP program and want Predbat to be aware of the scheduled events and plan for them.
+
+See [Axle VPP](energy-rates.md#axle-vpp) for which batteries Axle supports, how events are priced, and whether Predbat or Axle should control your inverter during an event.
 
 #### Important notes (axle)
 
@@ -979,7 +981,7 @@ Select control my battery for 'Events Only'.
 | `api_key` | String | Yes, unless in managed mode | - | `axle_api_key` | Your Axle Energy API key from the VPP portal |
 | `pence_per_kwh` | Integer | No | 100 | `axle_pence_per_kwh` | Payment rate in pence per kWh for VPP events |
 | `automatic` | Bool | No | true | `axle_automatic` | When enabled use the default Axle event entity name (**binary_sensor.predbat_axle_event**) |
-| `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events |
+| `control` | Bool | No | false | `axle_control` | When enabled puts Predbat into Read-Only mode during Axle events. Only needed if Axle controls your inverter itself; see [who controls your inverter during an Axle event](energy-rates.md#who-controls-your-inverter-during-an-axle-event) |
 | `managed_mode` | Bool | No | false | `axle_managed_mode` | Managed mode, for sites that Axle manages through a partner such as Predbat.com: events are read from the site's price curve using partner credentials instead of your own API key. Self-hosted users with an API key should leave this off |
 | `site_id`, `partner_username`, `partner_password` | String | Managed mode only | - | `axle_site_id`, `axle_partner_username`, `axle_partner_password` | The Axle site and partner login used in managed mode. These are supplied by the partner, not something you get from the Axle VPP portal. Sensitive: keep them in `secrets.yaml` |
 | `api_base_url` | String | No | `https://api.axle.energy` | `axle_api_base_url` | Address of the Axle API. Leave at the default |
@@ -1573,6 +1575,7 @@ Integrates with Fox ESS inverters for monitoring and controlling Fox ESS battery
 - A third-party generator a Fox inverter meters (its CT2 readings) is counted alongside the inverter's own PV
 - Settings Fox does not configure, such as `battery_charge_today`, `battery_discharge_today` or `inverter_mode`, keep the value you set in `apps.yaml`. With more than one Fox inverter, give a list with one entry per inverter: a single value (not a list) is kept for the first inverter only, and the others fall back to Predbat's default (see [Settings a record does not bind](discovery-catalogue.md#automatic-configuration))
 - When no Fox device has a battery, the scheduler and a capacity, Fox configures no inverter. If every Fox device is solar only, beside another make's battery, that is expected and logged as Info; otherwise Fox logs a warning. Predbat runs as long as another source, or `apps.yaml`, configures an inverter; otherwise it stops with its own "inverter_type is not set" error
+- With `fox_automatic: true` Predbat takes the battery's minimum state of charge (`battery_min_soc`) from `sensor.predbat_fox_<serial>_battery_reserve_min`, the lowest reserve the inverter accepts as Fox reports it (10% if Fox doesn't report one). Predbat then raises `input_number.predbat_set_reserve_min` from its 4% default to that level and won't let the slider go below it, so the plan never takes the battery lower than the inverter allows. Without `fox_automatic`, `battery_min_soc` comes from `apps.yaml`: the Fox Modbus template points it at an `input_number.battery_min_soc` helper you create, but a fixed number such as `10` works just as well
 - With `fox_automatic: true` the inverter's model now sets Predbat's `inverter_hybrid`: off for an AC1 or AC3, on for an H1, H3 or KH, and left alone for any other model or when the two model fields (`deviceType`, `productType`) disagree (see [The hybrid setting](discovery-catalogue.md#the-hybrid-setting)). A value you set by hand is put back on the next changed report (including after every restart); set [`inverter_hybrid_override`](apps-yaml.md#inverter_hybrid_override) to manage it yourself
 
 #### Configuration Options (fox)

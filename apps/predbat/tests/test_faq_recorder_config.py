@@ -19,6 +19,7 @@ views were empty and PV calibration was disabled on every cycle, both because th
 storing the predbat.* entities those features read.
 """
 
+import fnmatch
 import os
 import re
 
@@ -35,11 +36,13 @@ PREFIX = "predbat"
 # handing them to minute_data_import_export()
 INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX)]
 
-# First argument of a history call, i.e. the entity being asked for. Both readers count:
+# First argument of a history call, i.e. the entity being asked for. All three readers count:
 # get_history_with_now_attrs() wraps get_history_wrapper() but is written as its own call, so
 # scanning only the inner name silently misses every chart that uses the wrapper - which is how
-# predbat.soc_kw_best came to be read without being recorded.
-HISTORY_CALL_RE = re.compile(r"get_history_(?:wrapper|with_now_attrs)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
+# predbat.soc_kw_best came to be read without being recorded. load_previous_value_from_ha() falls
+# back to the history when the current state is unavailable, which is how the running totals
+# (savings_total_*, cost_total_car, carbon_total) survive a restart.
+HISTORY_CALL_RE = re.compile(r"(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
 # Predbat's own entities, written as self.prefix + ".name" / "sensor." + self.prefix + "_name"
 OWN_DOMAIN_RE = re.compile(r'self\.prefix\s*\+\s*"\.([a-z0-9_]+)"')
 OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+)"')
@@ -75,20 +78,25 @@ def _entities_read_from_history():
 def _is_recorded(entity_id, recorder):
     """Return True if Home Assistant would record this entity under the given filter.
 
-    Mirrors the "exclude domains, include entities" case of Home Assistant's own recorder entity
-    filter: an entity in an excluded domain is recorded only when it is named in include.entities,
-    and an entity in any other domain is recorded unless it is named in exclude.entities. Note that
-    include.entities does *not* rescue an entity that exclude.entities names in a domain which
-    isn't itself excluded.
+    Mirrors the "exclude domains and/or globs, include entities" case of Home Assistant's own recorder
+    entity filter: an entity in an excluded domain, or matched by an excluded glob, is recorded only when
+    it is named in include.entities, and any other entity is recorded unless it is named in
+    exclude.entities. Note that include.entities does *not* rescue an entity that exclude.entities names
+    when neither its domain nor a glob excludes it.
+
+    This copies entity_filter_4b() in Home Assistant's homeassistant/helpers/entityfilter.py, which is what
+    the recorder actually runs. The recorder documentation's rule list puts include.entities first for this
+    case, which disagrees with that code, so follow the code rather than the documentation here.
     """
     exclude = recorder.get("exclude", {}) or {}
     include = recorder.get("include", {}) or {}
     exclude_domains = exclude.get("domains", []) or []
+    exclude_globs = exclude.get("entity_globs", []) or []
     exclude_entities = exclude.get("entities", []) or []
     include_entities = include.get("entities", []) or []
 
     domain = entity_id.split(".")[0]
-    if domain in exclude_domains:
+    if domain in exclude_domains or any(fnmatch.fnmatchcase(entity_id, glob) for glob in exclude_globs):
         return entity_id in include_entities
     return entity_id not in exclude_entities
 
@@ -102,6 +110,26 @@ def test_faq_recorder_config(my_predbat):
     if recorder is None:
         print("ERROR: docs/faq.md no longer contains a recorder filter example to check")
         return True
+
+    # A domains or entity_globs rule under include puts Home Assistant's recorder into allowlist mode,
+    # so every entity not listed (inverter, energy meter and other non-Predbat sensors) stops being
+    # recorded (#5507). Only include.entities is safe in this example.
+    print("Test: the FAQ recorder example has no domains or entity_globs under include")
+    include = recorder.get("include", {}) or {}
+    for key in ("domains", "entity_globs"):
+        if include.get(key):
+            print("ERROR: docs/faq.md recorder example has include.{}, which switches the recorder to allowlist mode and stops it recording every unlisted entity (#5507)".format(key))
+            failed = True
+
+    # _is_recorded() itself must treat an exclude.entity_globs match as not recorded, or a future
+    # history read of a sensor.predbat_octopus_* / sensor.predbat_kraken_* entity would pass unnoticed
+    print("Test: an entity matched by an exclude glob counts as not recorded unless include.entities names it")
+    for glob in (recorder.get("exclude", {}) or {}).get("entity_globs", []) or []:
+        probe = glob.replace("*", "probe")
+        include_entities = (recorder.get("include", {}) or {}).get("entities", []) or []
+        if probe not in include_entities and _is_recorded(probe, recorder):
+            print("ERROR: {} matches exclude glob {} but _is_recorded() says it is recorded".format(probe, glob))
+            failed = True
 
     needed = _entities_read_from_history()
     if not needed:
