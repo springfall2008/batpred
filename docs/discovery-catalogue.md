@@ -198,6 +198,11 @@ discovered slot.
 - **Kept settings** yield to a value you wrote in `apps.yaml` for that slot: for GE Cloud,
   `inverter_mode` and `export_limit`, the same keys the old configuration never overwrote. A single value
   (not a list) for one of them in `apps.yaml` is kept as it is, for every inverter.
+  A kept grid total (`load_today`, `import_today` or `export_today`) is kept as a whole when `apps.yaml` gives
+  it, as a list or a single value: these come from the grid CT the inverters share, so one whole-house
+  `load_today` sensor on two inverters stays one entry rather than gaining the second inverter's own counter,
+  which Predbat would add to the total. `pv_today` and `pv_power` stay per inverter, since each inverter
+  measures its own PV: a list shorter than the number of inverters is filled from the remaining inverters.
   The PredBat Hub keeps every inverter setting and `battery_temperature_history`: its inverters are almost
   never configured by hand, so a value in `apps.yaml` (or a predbat.com override) is a deliberate override
   and wins over the hub's own entity. `inverter_type` and `num_inverters` are never kept. A kept site setting
