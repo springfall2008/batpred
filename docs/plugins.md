@@ -19,7 +19,7 @@ In each file Predbat uses the first of these that it finds, checking classes in 
 3. a function `initialize_plugin(base)` that returns the plugin object
 
 A class is created with Predbat's main object as its only argument (`base` below).
-You can subclass the optional `PredBatPlugin` base class in `plugin_system.py`. If you do, import the module (`import plugin_system`, then `class ExamplePlugin(plugin_system.PredBatPlugin)`) rather than the class itself: an imported `PredBatPlugin` also ends in `Plugin` and can be picked instead of your own class.
+You can subclass the optional `PredBatPlugin` base class in `plugin_system.py`. A plugin class must be defined in the `_plugin.py` file itself: classes imported from another module, including `PredBatPlugin`, are never instantiated. To keep the implementation in a helper module, define a thin subclass in the `_plugin.py` file or use `initialize_plugin()`.
 
 ## Lifecycle hooks
 
