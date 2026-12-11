@@ -2179,7 +2179,7 @@ INVERTER_DEF = {
         "has_time_window": True,
         "support_charge_freeze": True,
         "support_discharge_freeze": False,
-        "has_idle_time": True,
+        "has_idle_time": False,
         "can_span_midnight": False,
         "charge_discharge_with_rate": False,
         "target_soc_used_for_discharge": False,
