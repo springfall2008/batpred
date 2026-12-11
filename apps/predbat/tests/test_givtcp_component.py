@@ -3997,6 +3997,13 @@ def _ems_blob():
         return json.load(handle)
 
 
+def _settled_ems_load_state():
+    """An ems_load_step() state for an EMS read earlier today, before any counter had counted: no reset in progress."""
+    from givenergy_ems import EMS_COUNTER_NAMES
+
+    return {"latched": dict.fromkeys(EMS_COUNTER_NAMES, 0.0), "day": datetime.now().date(), "reset_from": None, "reset_since": None}
+
+
 def _ac3_blob(serial):
     """A battery inverter's own GivTCP snapshot, as an AC3 behind the EMS would answer on its own endpoint."""
     blob = _rest_data_blob(version="3.7.0")
@@ -4018,6 +4025,9 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
     assert rest.is_ems(), rest.inverter_type()
     assert rest.ems_battery_serials() == ["CE0000G001", "CE0000G002"], rest.ems_battery_serials()
     _mark_discovered(component)
+    # Already running before this read: a first read in the hour after midnight holds load_today at 0 (ems_load_step()),
+    # and publish_data() reads the wall clock, so a fresh start would fail this between 00:00 and 01:00
+    component.ems_load_state[0] = _settled_ems_load_state()
     run_async(component.publish_data())
 
     expected = {

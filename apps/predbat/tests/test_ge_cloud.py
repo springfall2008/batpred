@@ -7028,6 +7028,9 @@ def _test_ems_load_today(my_predbat):
 
     # Published from publish_meter for the EMS only: a day that came to 18.4kWh, against 47kWh of grid import that was mostly battery charging
     ge_cloud = fresh()
+    # Midday: publish_meter() reads the component's clock, and a first read in the hour after midnight holds the load
+    # at 0 (ems_load_step()), so the mock's wall-clock default would fail this between 00:00 and 01:00 UTC
+    ge_cloud._now_utc_exact = at(13, 12, 0)
     meter = {"today": _ems_today(47.0, 30.1, 9.2, 32.8, 40.5), "total": {"consumption": 21566.6}}
     run_async(ge_cloud.publish_meter("ems001", meter))
     assert load(ge_cloud) == 18.4, "expected 18.4 got {}".format(load(ge_cloud))
