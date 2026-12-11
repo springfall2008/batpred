@@ -141,6 +141,10 @@ EMS_SLOT_FULL_DAY_END = "23:59"
 EMS_SLOT_FAMILIES = ("ac_charge_1", "dc_discharge_1")
 # The EMS's own discharge slot 1, which must span the whole day as well: Predbat does not use it as an idle window
 EMS_DISCHARGE_SLOT_1 = {"discharge_start_time_slot_1": EMS_SLOT_FULL_DAY_START, "discharge_end_time_slot_1": EMS_SLOT_FULL_DAY_END}
+# A slot 1 repair write that failed is not tried again for this long, doubling on each further failure up
+# to the maximum, so a register GivEnergy keeps refusing does not cost RETRIES API calls on every settings cycle
+EMS_REPAIR_BACKOFF_SECONDS = 60 * 60
+EMS_REPAIR_BACKOFF_MAX_SECONDS = 24 * 60 * 60
 
 # 0	Current.Export	Instantaneous current flow from EV
 # 1	Current.Import	Instantaneous current flow to EV
@@ -1138,6 +1142,9 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         # Battery inverters already reported as overriding the EMS, so a standing misconfiguration
         # raises the Predbat status once rather than on every settings refresh
         self.ems_slot_warned = set()
+        # {device: {register key: {"until": datetime, "seconds": int}}} for slot 1 repair writes that failed, so
+        # a register GivEnergy keeps refusing is retried with a growing backoff rather than on every settings cycle
+        self.ems_repair_backoff = {}
         # {device: when its GivEnergy status was first seen at Error}, cleared once the status leaves Error, kept in storage
         self.inverter_error_since = {}
         self.inverter_error_restored = False
@@ -2009,23 +2016,44 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         the plant from discharging outside it. Predbat drives the EMS through its charge and export slots, rates
         and reserve, never these registers, so putting them back takes no control from it. Older versions did
         write the EMS discharge slot as an idle window, which this also undoes. The caller only runs this while
-        Predbat is in control and not read only. Returns True when anything was written.
+        Predbat is in control and not read only. A failed write backs off for EMS_REPAIR_BACKOFF_SECONDS,
+        doubling to EMS_REPAIR_BACKOFF_MAX_SECONDS, and nothing is tried while the device is held off, so a
+        register GivEnergy keeps refusing does not cost API calls on every settings cycle. Returns True when
+        anything was written.
         """
         if not self.ems_device or device == self.gateway_device:
             return False
         is_ems = device == self.ems_device
         if not is_ems and device not in self.devices_dict.get("battery", []):
             return False
+        if self.device_held(device):
+            # GivEnergy is refusing this device for now; async_write_inverter_setting would skip every write
+            return False
+        repairs = find_ems_slot_repairs(registers, ems=is_ems)
+        backoff = self.ems_repair_backoff.setdefault(device, {})
+        for key in list(backoff):
+            if key not in repairs:
+                # Now spans the whole day (put back by hand, or by a write that landed late)
+                backoff.pop(key)
+        now = self.now_utc_exact
         changed = False
-        for key, (ha_name, value, expected) in find_ems_slot_repairs(registers, ems=is_ems).items():
+        for key, (ha_name, value, expected) in repairs.items():
+            hold = backoff.get(key)
+            if hold and now < hold["until"]:
+                continue
             self.log("GECloud: Setting {} to {} for {} under the EMS, previous value was {}".format(ha_name, expected, device, value))
             result = await self.async_write_inverter_setting(device, key, expected)
             if result and ("value" in result):
                 registers[key]["value"] = result["value"]
                 await self.publish_registers(device, registers, select_key=key)
+                backoff.pop(key, None)
                 changed = True
             else:
-                self.log("GECloud: Warn: Failed to set {} for {}".format(ha_name, device))
+                seconds = min(hold["seconds"] * 2, EMS_REPAIR_BACKOFF_MAX_SECONDS) if hold else EMS_REPAIR_BACKOFF_SECONDS
+                backoff[key] = {"until": now + timedelta(seconds=seconds), "seconds": seconds}
+                self.log("GECloud: Warn: Failed to set {} for {}, will try again in {} minutes".format(ha_name, device, seconds // 60))
+        if not backoff:
+            self.ems_repair_backoff.pop(device, None)
         return changed
 
     async def track_inverter_error(self, device, status):
@@ -3469,6 +3497,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             self.status_time_held,
             self.load_read_at,
             self.inverter_error_since,
+            self.ems_repair_backoff,
         )
         for device in set().union(*stores, self.ems_slot_warned) - set(device_list):
             for store in stores:

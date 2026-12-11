@@ -123,6 +123,7 @@ class MockGECloudDirect(GECloudDirect):
         self.ems_device = None
         self.gateway_device = None
         self.ems_slot_warned = set()
+        self.ems_repair_backoff = {}
         self.validation_parse_warned = set()
         self.model_rate_warned = set()
         self.inverter_error_since = {}
@@ -4673,6 +4674,52 @@ def _test_ems_slot_repair(my_predbat):
         if regs["54"]["value"] != "00:00" or not any("Failed to set dc_discharge_1_end_time" in m for m in ge_cloud.log_messages):
             print("ERROR: a refused write should keep the value and log it, got {} {}".format(regs["54"]["value"], ge_cloud.log_messages))
             return 1
+
+        # A register GivEnergy keeps refusing is not written again on the next settings cycle: each attempt
+        # can cost RETRIES API calls, so it backs off for an hour, doubling to a day
+        start = ge_cloud._now_utc_exact
+        writes.clear()
+        if await ge_cloud.repair_ems_inverter_slots("inv001", regs) or writes:
+            print("ERROR: a refused repair should back off rather than retry on the next cycle, got {}".format(writes))
+            return 1
+        if ge_cloud.ems_repair_backoff["inv001"]["54"]["seconds"] != 3600:
+            print("ERROR: the first refusal should back off for an hour, got {}".format(ge_cloud.ems_repair_backoff))
+            return 1
+        ge_cloud._now_utc_exact = start + timedelta(minutes=61)
+        await ge_cloud.repair_ems_inverter_slots("inv001", regs)
+        if sorted(writes) != [("inv001", "18", "23:59"), ("inv001", "54", "23:59")]:
+            print("ERROR: once the backoff has passed the repair should be tried again, got {}".format(writes))
+            return 1
+        if ge_cloud.ems_repair_backoff["inv001"]["54"]["seconds"] != 7200:
+            print("ERROR: a second refusal should double the backoff, got {}".format(ge_cloud.ems_repair_backoff))
+            return 1
+        ge_cloud.ems_repair_backoff["inv001"]["54"] = {"until": start, "seconds": 24 * 3600}
+        await ge_cloud.repair_ems_inverter_slots("inv001", regs)
+        if ge_cloud.ems_repair_backoff["inv001"]["54"]["seconds"] != 24 * 3600:
+            print("ERROR: the backoff should stop growing at a day, got {}".format(ge_cloud.ems_repair_backoff))
+            return 1
+
+        # Nothing is attempted while GivEnergy holds the device off, and the hold does not grow the backoff
+        ge_cloud._now_utc_exact = start + timedelta(days=3)
+        ge_cloud.device_hold["inv001"] = {"until": ge_cloud._now_utc_exact + timedelta(minutes=5), "seconds": 300, "code": -2}
+        writes.clear()
+        if await ge_cloud.repair_ems_inverter_slots("inv001", regs) or writes:
+            print("ERROR: a held device should not be written, got {}".format(writes))
+            return 1
+        ge_cloud.device_hold = {}
+
+        # A write that lands clears the backoff, and a register put back by hand drops its entry
+        ge_cloud.async_write_inverter_setting = mock_write_inverter_setting
+        writes.clear()
+        if not await ge_cloud.repair_ems_inverter_slots("inv001", regs) or "inv001" in ge_cloud.ems_repair_backoff:
+            print("ERROR: a repair that lands should clear the backoff, got {} {}".format(writes, ge_cloud.ems_repair_backoff))
+            return 1
+        ge_cloud.ems_repair_backoff = {"inv001": {"54": {"until": ge_cloud._now_utc_exact + timedelta(hours=1), "seconds": 3600}}}
+        await ge_cloud.repair_ems_inverter_slots("inv001", regs)
+        if "inv001" in ge_cloud.ems_repair_backoff:
+            print("ERROR: a register that now spans the day should drop its backoff, got {}".format(ge_cloud.ems_repair_backoff))
+            return 1
+        ge_cloud._now_utc_exact = start
 
         # Never on an EMS's discharge slot 1: GEE has no idle window, so Predbat does not write it
         from config import INVERTER_DEF
