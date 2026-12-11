@@ -89,6 +89,15 @@
   white-space: pre-wrap;
 }
 
+.browse-file-notice {
+  height: auto;
+  font: inherit;
+}
+
+.browse-file-notice a {
+  color: #93c5fd;
+}
+
 @media (max-width: 680px) {
   .app-content > main:has(> .browse-page) {
     min-height: calc(100dvh - 52px);

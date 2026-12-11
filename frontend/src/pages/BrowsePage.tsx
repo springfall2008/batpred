@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { FileManager, type FileManagerFile } from '@cubone/react-file-manager'
 import '@cubone/react-file-manager/dist/style.css'
 
+import { previewBlockedByContent, previewBlockedBySize } from '../utils/browsePreview'
+
 import './BrowsePage.css'
 
 type BrowseResponse = {
@@ -16,22 +18,44 @@ function fileUrl(file: FileManagerFile) {
   return `../download?path=${encodeURIComponent(directory)}&file=${encodeURIComponent(file.name)}`
 }
 
-function FilePreview({ file }: { file: FileManagerFile }) {
-  const [content, setContent] = useState('Loading preview…')
+type Preview = { text: string } | { notice: string }
+
+/** Preview a text file, or offer a download when it is too large or binary. */
+export function FilePreview({ file }: { file: FileManagerFile }) {
+  const blocked = previewBlockedBySize(file.size)
+  const [preview, setPreview] = useState<Preview>({ text: 'Loading preview…' })
 
   useEffect(() => {
+    if (blocked) return
     let cancelled = false
     fetch(fileUrl(file))
-      .then((response) => {
+      .then(async (response): Promise<Preview> => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.text()
+        // The listing's size goes stale while a log grows, so check what the server is sending too.
+        const tooLarge = previewBlockedBySize(Number(response.headers.get('content-length')) || undefined)
+        if (tooLarge) {
+          void response.body?.cancel()
+          return { notice: tooLarge }
+        }
+        const text = await response.text()
+        const notice = previewBlockedByContent(text)
+        return notice ? { notice } : { text }
       })
-      .then((text) => { if (!cancelled) setContent(text) })
-      .catch((reason) => { if (!cancelled) setContent(`Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}`) })
+      .then((next) => { if (!cancelled) setPreview(next) })
+      .catch((reason) => { if (!cancelled) setPreview({ text: `Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}` }) })
     return () => { cancelled = true }
-  }, [file])
+  }, [file, blocked])
 
-  return <pre className="browse-file-preview">{content}</pre>
+  const notice = blocked ?? ('notice' in preview ? preview.notice : null)
+  if (notice) {
+    return (
+      <div className="browse-file-preview browse-file-notice">
+        <p>{notice}</p>
+        <a href={fileUrl(file)} download={file.name}>Download {file.name}</a>
+      </div>
+    )
+  }
+  return <pre className="browse-file-preview">{'text' in preview ? preview.text : ''}</pre>
 }
 
 /** Browse and download files from Predbat's working directory. */
@@ -100,7 +124,7 @@ export default function BrowsePage() {
         className="browse-file-manager"
         collapsibleNav
         enableFilePreview
-        filePreviewComponent={(file) => <FilePreview file={file} />}
+        filePreviewComponent={(file) => <FilePreview key={file.path} file={file} />}
         onFolderChange={changeFolder}
         onRefresh={() => loadFolder(currentFolder)}
         onDownload={download}

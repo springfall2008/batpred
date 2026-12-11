@@ -387,6 +387,8 @@ The Browse view gives a simple file system browser to enable you to view any of 
 
 You can navigate around subfolders and view files, but not make any changes using the Browse view.
 
+Previews are limited to 1 MB. A larger file, such as a long `predbat.log` or a debug dump, or a binary file shows a notice with a download link instead.
+
 #### Internals View
 
 The Internals view gives a view of Predbat's internal operations.
