@@ -2153,8 +2153,10 @@ EMS shares the work between the batteries.
 
 - The charge window and **charge_limit** are the EMS's charge slot 1 and its target, and the export window is its export slot 1.
   They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`
-  and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`. Predbat does not use the EMS's discharge slot 1: leave it
-  covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so the battery can always cover the house.
+  and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
+- **reserve** is the target of the EMS's discharge slot 1, the level the EMS discharges the batteries down to, published as
+  `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Leave discharge slot 1's times covering the whole day
+  (00:00 to 23:59), so the battery can always cover the house. Writing it needs GivTCP 3.6.12 or later.
 - Predbat uses only slot 1, so turn off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end
   times to 00:00, as for GivEnergy Cloud. Left set, the EMS charges and discharges in them on its own schedule, whatever the plan.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
@@ -2163,12 +2165,12 @@ EMS shares the work between the batteries.
   `sensor.predbat_givtcp_<n>_load_today` is worked out from the others: import - export + solar + battery discharge - battery charge.
   Around midnight it reads 0 until all of the EMS's counters have reset, so a counter that resets late is not counted as load.
 - An EMS does not report its battery size. Set **soc_max** in `apps.yaml` to the total of all the batteries behind it, and
-  **battery_rate_max** if you want it: Predbat keeps what you set for the EMS's inverter. If **soc_max** names one battery
-  inverter's own capacity sensor, as an `apps.yaml` made from an older GivTCP template does, Predbat warns you to change it.
-- An EMS has no reserve or charge and discharge rate control that GivTCP can set. Predbat still plans them, so
-  `number.predbat_givtcp_<n>_reserve`, `_charge_rate` and `_discharge_rate` hold the values Predbat sets without sending
-  them to the EMS: the EMS does not hold the battery at a reserve or limit a rate on Predbat's behalf. The rates start
-  at, and are capped by, your **battery_rate_max**.
+  **battery_rate_max** if you want it: Predbat keeps what you set for the EMS's inverter. If **soc_max** is one battery
+  inverter's own `battery_capacity_kwh` sensor, as in an `apps.yaml` made from an older GivTCP template, Predbat logs a
+  warning asking you to change it.
+- An EMS has no charge or discharge rate control. `number.predbat_givtcp_<n>_charge_rate` and `_discharge_rate` hold the
+  rates Predbat sets without sending them anywhere, so the EMS does not limit a rate on Predbat's behalf. They start at,
+  and are capped by, your **battery_rate_max**.
 - With `givtcp_automatic` on (the default), Predbat binds **reserve**, **charge_rate** and **discharge_rate** to those
   entities and clears **charge_limit_enable** and **discharge_target_soc**, which the EMS does not have, so a value from an
   older template cannot drive a battery inverter behind the EMS.

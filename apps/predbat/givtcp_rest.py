@@ -576,11 +576,19 @@ class GivTCPRest:
 
     def ems_target_soc(self):
         """The EMS's charge slot 1 target percent (Control.EMS_Charge_Target_SOC_1), or None when not reported."""
+        return self._ems_control_percent("EMS_Charge_Target_SOC_1")
+
+    def ems_reserve(self):
+        """The EMS's discharge slot 1 target percent, the floor it discharges to (Control.EMS_Discharge_Target_SOC_1), or None when not reported."""
+        return self._ems_control_percent("EMS_Discharge_Target_SOC_1")
+
+    def _ems_control_percent(self, key):
+        """One of an EMS's Control percentages as a float, or None when not reported or unreadable."""
         rest_data = self.inverter.rest_data
         if not rest_data:
             return None
         try:
-            return float(rest_data.get("Control", {}).get("EMS_Charge_Target_SOC_1", None))
+            return float(rest_data.get("Control", {}).get(key, None))
         except (ValueError, TypeError):
             return None
 
@@ -1076,9 +1084,12 @@ class GivTCPRest:
                 result = None
         return result
 
-    async def set_discharge_target(self, target):
+    async def set_discharge_target(self, target, ems=False):
         """
         Configure discharge to percent via REST
+
+        ems: the endpoint is a GivEnergy EMS, where GivTCP's /setDischargeTarget writes the EMS discharge slot 1's
+        target and caches it as Control.EMS_Discharge_Target_SOC_1 (#6497); there is no raw register to fall back on.
         """
 
         def to_int(value):
@@ -1109,8 +1120,8 @@ class GivTCPRest:
             # of.
             await self.sleep(1)
             inverter.rest_data = await self.run_all(inverter.rest_data)
-            result = to_int(inverter.rest_data.get("Control", {}).get("Discharge_Target_SOC_1", None))
-            if result != target:
+            result = to_int(inverter.rest_data.get("Control", {}).get("EMS_Discharge_Target_SOC_1" if ems else "Discharge_Target_SOC_1", None))
+            if result != target and not ems:
                 result = to_int(inverter.rest_data.get("raw", {}).get("invertor", {}).get("discharge_target_soc_1", None))
             if result == target:
                 inverter.count_register_writes += 1
@@ -1176,6 +1187,10 @@ class GivTCPRest:
     async def set_ems_export_slot1(self, start, finish):
         """Program the EMS's export slot 1 window via REST - forced export, Predbat's export window."""
         return await self._set_ems_slot("setExportSlot1", "Export_start_time_slot_1", "Export_end_time_slot_1", start, finish, "export slot 1")
+
+    async def set_ems_discharge_target(self, target):
+        """Set the EMS's discharge slot 1 target percent, its reserve, via REST (set_discharge_target())."""
+        return await self.set_discharge_target(target, ems=True)
 
     async def set_ems_charge_target(self, target):
         """

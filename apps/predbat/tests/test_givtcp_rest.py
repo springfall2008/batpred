@@ -156,6 +156,8 @@ WRITE_CASES = {
     # A GivEnergy EMS (#6497): GivTCP routes the slot 1 writes to the EMS's own slots, which it reports under these keys
     "set_ems_charge_slot1": (lambda c: c.set_ems_charge_slot1("01:00:00", "02:00:00"), "/setChargeSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"EMS_Charge_start_time_slot_1": "01:00:00", "EMS_Charge_end_time_slot_1": "02:00:00"}}, 0),
     "set_ems_export_slot1": (lambda c: c.set_ems_export_slot1("01:00:00", "02:00:00"), "/setExportSlot1", {"start": "01:00", "finish": "02:00"}, {"timeslots": {"Export_start_time_slot_1": "01:00:00", "Export_end_time_slot_1": "02:00:00"}}, 0),
+    # The EMS's reserve is its discharge slot 1 target, which /setDischargeTarget writes and GivTCP caches under this key
+    "set_ems_discharge_target": (lambda c: c.set_ems_discharge_target(20), "/setDischargeTarget", {"dischargeToPercent": 20, "slot": 1}, {"control": {"EMS_Discharge_Target_SOC_1": 20}}, 1),
 }
 
 
@@ -472,6 +474,12 @@ def test_export_target_prefers_control_over_a_stale_raw(my_predbat=None):
     base, state, transport, client = _client([_blob(control={"Discharge_Target_SOC_1": "unavailable"}, raw={"discharge_target_soc_1": None})])
     if run_async(client.set_discharge_target(20)) is not False:
         print("ERROR: an unreadable target was treated as a successful write")
+        failed = True
+
+    # An EMS has no raw register of its own: an inverter's raw target that happens to match does not confirm the EMS write
+    base, state, transport, client = _client([_blob(control={"EMS_Discharge_Target_SOC_1": 7}, raw={"discharge_target_soc_1": 20})])
+    if run_async(client.set_ems_discharge_target(20)) is not False:
+        print("ERROR: an EMS discharge target write was confirmed by the inverter's raw register")
         failed = True
 
     if not failed:

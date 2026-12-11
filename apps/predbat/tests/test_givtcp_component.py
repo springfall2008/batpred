@@ -17,7 +17,7 @@ from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
 from storage import StorageLocalFiles
-from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_EMS_HELD_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
+from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_EMS_DEFAULT_RATE_W, GIVTCP_EMS_HELD_RATES, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
 def _rest_data_blob(
@@ -4056,16 +4056,26 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
         else:
             assert state == value, "{} is {}, expected {}".format(entity, state, value)
 
-    # The reserve and rates are held by the component at their starting values: no battery_rate_max, so no rate max,
-    # and Inverter falls back to its own default (GIVTCP_EMS_HELD_CONTROLS)
-    for control, start in GIVTCP_EMS_HELD_CONTROLS.items():
-        entity = "number.predbat_givtcp_0_{}".format(control)
-        assert base.entities[entity]["state"] == start, "{} is {}, expected {}".format(entity, base.entities[entity]["state"], start)
-    assert "max" not in base.entities["number.predbat_givtcp_0_charge_rate"]["attributes"], base.entities["number.predbat_givtcp_0_charge_rate"]["attributes"]
-    # With a battery_rate_max the rates start at it and it caps them, as Inverter reads the battery's rate from that max
-    base.args["battery_rate_max"] = 6000
+    # The reserve is the EMS discharge slot 1's target (7 in the capture), its minimum lowered by battery_min_soc as an
+    # inverter's is
+    reserve = base.entities["number.predbat_givtcp_0_reserve"]
+    assert reserve["state"] == 7.0 and reserve["attributes"]["min"] == 4, reserve
+    base.args["battery_min_soc"] = 0
     run_async(component.publish_data())
-    for control in ("charge_rate", "discharge_rate"):
+    assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 0, base.entities["number.predbat_givtcp_0_reserve"]
+    # The rates are held by the component, starting at the cap: with no battery_rate_max, no max attribute, so
+    # Inverter falls back to its own default
+    for control in GIVTCP_EMS_HELD_RATES:
+        entity = base.entities["number.predbat_givtcp_0_{}".format(control)]
+        assert entity["state"] == GIVTCP_EMS_DEFAULT_RATE_W and "max" not in entity["attributes"], entity
+    # battery_rate_max is read at the EMS's Predbat slot, so not before discovery gives it one; then the rates start at
+    # it and it caps them, as Inverter reads the battery's rate from that max
+    base.args["battery_rate_max"] = 6000  # MockBase.get_arg ignores index, so a scalar
+    run_async(component.publish_data())
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == GIVTCP_EMS_DEFAULT_RATE_W, "no slot yet, so no battery_rate_max"
+    component.discovery_slot_map = lambda: {component._device_id(0): 0}
+    run_async(component.publish_data())
+    for control in GIVTCP_EMS_HELD_RATES:
         entity = base.entities["number.predbat_givtcp_0_{}".format(control)]
         assert entity["state"] == 6000.0 and entity["attributes"]["max"] == 6000.0, entity
 
@@ -4202,10 +4212,10 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     assert base.args["num_inverters"] == 1, base.args.get("num_inverters")
     assert base.args["inverter_type"] == ["GEE"], base.args.get("inverter_type")
     # The EMS has no charge-target enable or discharge target, so those are cleared rather than left writing the
-    # inverter behind it (GIVTCP_EMS_RESET_SETTINGS); its reserve and rates are the component's held controls
+    # inverter behind it (GIVTCP_EMS_RESET_SETTINGS); its reserve is the EMS discharge target and its rates are held
     for setting in ("charge_limit_enable", "discharge_target_soc"):
         assert not base.args.get(setting), "{} still bound behind the EMS: {}".format(setting, base.args.get(setting))
-    for setting in GIVTCP_EMS_HELD_CONTROLS:
+    for setting in ("reserve",) + GIVTCP_EMS_HELD_RATES:
         assert base.args.get(setting) == ["number.predbat_givtcp_0_{}".format(setting)], "{} is {}".format(setting, base.args.get(setting))
     # soc_max is the user's to give, so it is kept, but the old template's battery inverter capacity sensor is warned
     # about - through check_automatic_config(), which logs it but returns only differences from the old configuration
@@ -4242,8 +4252,8 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     assert record["device_id"] == "givtcp:EMS0000001" and record["inverter_type"] == "GEE" and record["hybrid"] is False, record
     assert record["serials"] == ["CE0000G001", "CE0000G002"], record.get("serials")
     # The record rebuilds the GEE row but for two facts about an EMS: its clock sensor is ISO formatted, and its SoC is
-    # Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage. The held reserve and rates give it the row's
-    # reserve and power rate control
+    # Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage. The EMS discharge target as its reserve and the
+    # held rates give it the row's reserve and power rate control
     assert_definition_complete(record, GivTCPComponent.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format", "soc_units"))
     print("PASS: an EMS drives the plant as one GEE inverter, its AC3s on standby")
     return 0
@@ -4251,8 +4261,8 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
 
 def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     """
-    Each EMS control writes its own EMS slot or target, keeping the other end of the window; the reserve and rates are
-    held by the component; and an inverter control is refused (#6497).
+    Each EMS control writes its own EMS slot or target, keeping the other end of the window; the reserve writes the
+    EMS discharge target; the rates are held by the component; and an inverter control is refused (#6497).
 
     The charge window goes to the EMS charge slot 1, the export window to the export slot 1, and the charge limit to the
     EMS charge target; never to an inverter's charge or discharge slot. Before the endpoint has been read (a component
@@ -4260,7 +4270,7 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     """
     base, component = _rest_from_fixture(EMS_FIXTURE)
     rest = component.rest[0]
-    for name in ("set_ems_charge_slot1", "set_ems_export_slot1", "set_ems_charge_target", "set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
+    for name in ("set_ems_charge_slot1", "set_ems_export_slot1", "set_ems_charge_target", "set_ems_discharge_target", "set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate", "set_reserve"):
         setattr(rest, name, AsyncMock(return_value=True))
 
     run_async(component.select_event("select.predbat_givtcp_0_charge_start_time", "05:00:00"))
@@ -4273,11 +4283,13 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     rest.set_ems_charge_slot1.assert_called_once_with("05:00:00", "07:00:00")
     rest.set_ems_export_slot1.assert_called_once_with("16:00:00", "00:00:00")
     rest.set_ems_charge_target.assert_called_once_with(80)
-    for name in ("set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
+    rest.set_ems_discharge_target.assert_called_once_with(20)
+    for name in ("set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate", "set_reserve"):
         assert not getattr(rest, name).called, "{} called for an EMS".format(name)
-    # The rate and reserve the EMS lacks are held and published back, so Predbat's write-and-poll sees them land
+    # The rate the EMS lacks is held and published back, so Predbat's write-and-poll sees it land; above the cap it is capped
     assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 1500.0, base.entities["number.predbat_givtcp_0_charge_rate"]
-    assert base.entities["number.predbat_givtcp_0_reserve"]["state"] == 20.0, base.entities["number.predbat_givtcp_0_reserve"]
+    run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 9999))
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == GIVTCP_EMS_DEFAULT_RATE_W, base.entities["number.predbat_givtcp_0_charge_rate"]
     assert "select.predbat_givtcp_0_inverter_mode" not in base.entities, "an inverter control the EMS lacks is still refused"
 
     # After a restart nothing has been read: is_ems() cannot tell, so an inverter write would reach the EMS
