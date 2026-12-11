@@ -120,6 +120,34 @@
   box-shadow: var(--shadow-sm);
 }
 
+.plan-history-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  color: var(--color-text);
+  font-size: 0.85rem;
+}
+
+.plan-history-picker button {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.plan-history-picker button.is-active {
+  background: var(--color-primary);
+  color: white;
+}
+
+.plan-history-event {
+  color: #c08000;
+}
+
 .plan-view-empty {
   padding: 2rem;
   border: 1px solid var(--color-border);
