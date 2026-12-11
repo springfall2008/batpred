@@ -12,10 +12,10 @@ import { useStoredState } from './hooks/useStoredState'
 import { useThemeSettings } from './hooks/useThemeSettings'
 import ThemePage from './pages/ThemePage'
 import { resolvePlanData, type PlanDataResponse } from './utils/planData'
-import { navigatePlanPage, resolvePage } from './utils/uiNavigation'
+import { navigatePlanPage, reloadOnChunkError, resolvePage } from './utils/uiNavigation'
 
 const AppsEditorPage = lazy(() => import('./pages/AppsEditorPage'))
-const ChartsPage = lazy(() => import('./pages/ChartsPage'))
+const ChartsPage = lazy(reloadOnChunkError(() => import('./pages/ChartsPage')))
 const DocsPage = lazy(() => import('./pages/DocsPage'))
 const LogPage = lazy(() => import('./pages/LogPage'))
 const ComponentsPage = lazy(() => import('./pages/ComponentsPage'))

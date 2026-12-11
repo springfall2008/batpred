@@ -8,14 +8,15 @@ const source = fs.readFileSync(new URL('../src/utils/uiNavigation.ts', import.me
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 
 function navigate(current, href, options = {}) {
-  let prevented = false, pushed, dispatched, scrolled = false, focused = false
-  const link = { href, target: options.linkTarget ?? '', hasAttribute: name => name === 'download' && !!options.download }
+  let prevented = false, pushed, dispatched, scrolled = false, focused = false, closed = false
+  const dropdown = options.dropdown && { removeAttribute: name => { closed = name === 'open' } }
+  const link = { href, target: options.linkTarget ?? '', hasAttribute: name => name === 'download' && !!options.download, closest: selector => selector === 'details[name]' ? dropdown : null }
   const event = { button: 0, target: { closest: () => link }, preventDefault: () => { prevented = true }, ...options }
   const window = { location: { href: current }, history: { pushState: (_state, _title, url) => { pushed = url } }, dispatchEvent: event => { dispatched = event.type }, scrollTo: (x, y) => { scrolled = x === 0 && y === 0 } }
   const module = { exports: {} }
   vm.runInNewContext(code, { module, exports: module.exports, URL, URLSearchParams, window, document: { getElementById: id => id === 'main-content' ? { focus: options => { focused = options.preventScroll === true } } : null }, PopStateEvent: class { constructor(type) { this.type = type } } })
   module.exports.navigatePlanPage(event)
-  return { prevented, pushed, dispatched, scrolled, focused }
+  return options.dropdown ? { prevented, pushed, closed } : { prevented, pushed, dispatched, scrolled, focused }
 }
 
 test('plan navigation stays within the ingress base and updates browser history', () => {
@@ -57,6 +58,28 @@ test('app and navigation connect fast navigation and lazy chart loading', () => 
   assert.match(app, /addEventListener\('popstate', update\)/)
   assert.equal((app.match(/<main[^>]*onClick=\{navigatePlanPage\}/g) ?? []).length, 2)
   assert.match(menu, /<nav[^>]*onClick=\{navigatePlanPage\}/)
-  assert.match(app, /ChartsPage = lazy\(\(\) => import\('\.\/pages\/ChartsPage'\)\)/)
+  assert.match(app, /ChartsPage = lazy\(reloadOnChunkError\(\(\) => import\('\.\/pages\/ChartsPage'\)\)\)/)
   for (const source of [app, menu]) assert.match(source, /resolvePage\(window\.location\.pathname, window\.location\.search\)/)
+})
+
+test('fast navigation closes the top-layout dropdown it was chosen from', () => {
+  const base = 'https://example.test/ui/'
+  assert.deepEqual(navigate(base + 'plan', base + 'charts', { dropdown: true }), { prevented: true, pushed: base + 'charts', closed: true })
+  assert.deepEqual(navigate(base + 'plan', base + 'theme', { dropdown: true }), { prevented: false, pushed: undefined, closed: false })
+})
+
+async function loadChunk(load, stored = {}) {
+  let reloaded = false
+  const storage = { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value }, removeItem: key => { delete stored[key] } }
+  const module = { exports: {} }
+  vm.runInNewContext(code, { module, exports: module.exports, window: { sessionStorage: storage, location: { reload: () => { reloaded = true } } } })
+  const outcome = await Promise.race([module.exports.reloadOnChunkError(load)().then(value => ({ value }), error => ({ error: error.message })), new Promise(resolve => setTimeout(() => resolve({ pending: true }), 20))])
+  return { ...outcome, reloaded, stored }
+}
+
+test('a failed lazy page reloads once, then reports the error', async () => {
+  const failing = () => Promise.reject(new Error('chunk'))
+  assert.deepEqual(await loadChunk(failing), { pending: true, reloaded: true, stored: { 'predbat-chunk-reload': '1' } })
+  assert.deepEqual(await loadChunk(failing, { 'predbat-chunk-reload': '1' }), { error: 'chunk', reloaded: false, stored: { 'predbat-chunk-reload': '1' } })
+  assert.deepEqual(await loadChunk(() => Promise.resolve('page'), { 'predbat-chunk-reload': '1' }), { value: 'page', reloaded: false, stored: {} })
 })

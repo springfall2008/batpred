@@ -24,7 +24,24 @@ export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
   event.preventDefault()
   if (target.href === current.href) return
   window.history.pushState(null, '', target.href)
+  // A top-layout dropdown is uncontrolled and used to be reset by the page load.
+  link.closest('details[name]')?.removeAttribute('open')
   window.dispatchEvent(new PopStateEvent('popstate'))
   window.scrollTo(0, 0)
   document.getElementById('main-content')?.focus({ preventScroll: true })
+}
+
+const chunkReloadKey = 'predbat-chunk-reload'
+
+/** Reload once when a lazy page fails to load, such as a chunk from an older build after an update. */
+export function reloadOnChunkError<T>(load: () => Promise<T>): () => Promise<T> {
+  return () => load().then(module => {
+    window.sessionStorage.removeItem(chunkReloadKey)
+    return module
+  }, error => {
+    if (window.sessionStorage.getItem(chunkReloadKey)) throw error
+    window.sessionStorage.setItem(chunkReloadKey, '1')
+    window.location.reload()
+    return new Promise<T>(() => {})
+  })
 }
