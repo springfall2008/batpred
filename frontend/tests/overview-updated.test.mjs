@@ -114,3 +114,9 @@ test('successful polling uses the backend snapshot time rather than the request 
   await appModule.exports.fetchPowerFlow()
   assert.equal(updatedAt, null)
 })
+
+test('the overview polls its CSS alignment controls only in development', () => {
+  // A wall display shows this page all day; production relies on the ResizeObserver alone.
+  assert.match(source, /import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/)
+  assert.doesNotMatch(source.replace(/import\.meta\.env\.DEV \? window\.setInterval\(updatePaths, 250\)/, ''), /setInterval\(updatePaths/)
+})
