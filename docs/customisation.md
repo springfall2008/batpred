@@ -47,6 +47,8 @@ This is useful if you want to override what Predbat is planning to do (e.g. your
 
 In **Monitor** mode Predbat will not control or Plan any charging or discharging, inverter balancing will take place if enabled,
 and the plan will show just what is expected based on the current inverter configuration alone.
+When balancing holds an inverter's charge or discharge rate at zero in Monitor mode, Predbat does not set the rate back when the hold ends, because in this mode it has no rate of its own to restore, so the rate stays at zero until something else changes it.
+If something else controls your inverters, such as your own automations, turn on **switch.predbat_set_read_only** instead, which stops balancing as well.
 
 ### Predbat Control SoC only mode
 
