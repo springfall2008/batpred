@@ -31,6 +31,7 @@ from bindings import BINDING_SETTINGS, INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SE
 from coordinator import ONLINE_MAX_AGE, charger_with_stub_car, inverter_record
 from mock_base import CoordinatorHarness, MockBase as SharedMockBase
 from oauth_mixin import OAuthMixin
+from givenergy_ems import GEE_CAPABILITIES, EMSLoadReset
 
 """
 GE Cloud data download
@@ -386,15 +387,7 @@ GE_CLOUD_CAPABILITIES = {
         "charge_control_immediate": False,
         "target_soc_used_for_discharge": False,
     },
-    "GEE": {
-        "support_charge_freeze": True,
-        "support_discharge_freeze": False,
-        "support_feedin_first": False,
-        "can_span_midnight": False,
-        "charge_discharge_with_rate": False,
-        "charge_control_immediate": True,
-        "target_soc_used_for_discharge": False,
-    },
+    "GEE": GEE_CAPABILITIES,
 }
 
 # Settings async_automatic_config() binds that inverter.py replaces with a dummy entity for the type
@@ -893,12 +886,6 @@ def normalise_register_time(value):
         return None
 
 
-# How close to local midnight (either side) a fall in an EMS daily counter is taken as the daily reset
-EMS_LOAD_RESET_WINDOW_MINUTES = 60
-# A fall smaller than this is rounding noise, never a reset; also the level below which a counter counts as freshly reset
-EMS_LOAD_RESET_STEP_KWH = 1.0
-
-
 def ems_today_counters(today):
     """
     The daily counters an EMS meter's 'today' section reports, keyed import, export, solar, discharge and
@@ -916,14 +903,6 @@ def ems_today_counters(today):
         except (TypeError, ValueError):
             return None
     return counters
-
-
-def ems_load_balance(counters):
-    """
-    House load from an EMS's daily counters by energy balance: what came in from the grid, the panels and
-    the battery, less what went out to the grid and into the battery. Never below 0.
-    """
-    return max(0.0, counters["import"] - counters["export"] + counters["solar"] + counters["discharge"] - counters["charge"])
 
 
 def find_ems_slot_repairs(registers, ems=False):
@@ -1088,10 +1067,13 @@ def merge_non_null(fresh, previous):
     return merged
 
 
-class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
+class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin, EMSLoadReset):
     """
     GivEnergy Cloud Direct API interface
     """
+
+    EMS_LOAD_STORAGE_MODULE = "gecloud"
+    EMS_LOAD_LOG_NAME = "GECloud"
 
     # GivEnergy refusing calls (HTTP 429) ends a charger control cycle at once rather than being retried per step
     charger_control_fatal_errors = (GECloudRateLimited,)
@@ -1942,84 +1924,14 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         Predbat hub does. The EMS's own consumption counters cannot be used for load_today: consumption_total
         counts battery charging from the grid as house load, and consumption_today reads low and can fall.
 
-        GivEnergy does not reset the five counters together at midnight - one may read 0 while another still
-        holds yesterday's total for a poll or two - and a balance taken across that split would jump by tens of
-        kWh, which load_today's history would count as load. So each counter is held at its highest value of
-        the day, and once one falls by EMS_LOAD_RESET_STEP_KWH or more near local midnight (or on a later day,
-        should polling have stalled across midnight) the sensor reads 0 until every counter has reset, or
-        EMS_LOAD_RESET_WINDOW_MINUTES pass. A fall at any other time is ignored.
-
-        A reset in progress is kept in storage, so a restart part-way through one carries on holding at 0
-        rather than taking the partly reset counters as today's. Outside a reset, the counters a fresh start
-        first sees are today's, so nothing else needs keeping.
+        The five counters do not reset together at midnight, so the load is held at 0 across the split (ems_load_step()).
         """
         counters = ems_today_counters(today)
         if counters is None:
             return
-        if now is None:
-            now = self.now_utc_exact
-        window = timedelta(minutes=EMS_LOAD_RESET_WINDOW_MINUTES)
-        state = self.ems_load_state.get(device)
-        if state is None:
-            state = await self.restore_ems_load_reset(device, now)
-        was_resetting = state is not None and state["reset_from"] is not None
-        if state is None:
-            state = {"latched": dict(counters), "day": now.date(), "reset_from": None, "reset_since": None}
-        else:
-            latched = state["latched"]
-            if state["reset_from"] is None:
-                minute_of_day = now.hour * 60 + now.minute
-                near_midnight = minute_of_day < EMS_LOAD_RESET_WINDOW_MINUTES or minute_of_day >= 24 * 60 - EMS_LOAD_RESET_WINDOW_MINUTES
-                fallen = any(latched[name] - counters[name] >= EMS_LOAD_RESET_STEP_KWH for name in counters)
-                if fallen and (near_midnight or now.date() > state["day"]):
-                    state["reset_from"] = dict(latched)
-                    state["reset_since"] = now
-                else:
-                    for name in counters:
-                        latched[name] = max(latched[name], counters[name])
-            if state["reset_from"] is not None:
-                reset_from = state["reset_from"]
-                all_reset = all(counters[name] < EMS_LOAD_RESET_STEP_KWH or counters[name] <= reset_from[name] - EMS_LOAD_RESET_STEP_KWH for name in counters)
-                if all_reset or (now - state["reset_since"]) >= window:
-                    # The day the new counters belong to: a reset just before midnight starts tomorrow
-                    state = {"latched": dict(counters), "day": (now + window).date(), "reset_from": None, "reset_since": None}
-        self.ems_load_state[device] = state
-        if (state["reset_from"] is not None) != was_resetting:
-            await self.save_ems_load_reset()
-        load = 0.0 if state["reset_from"] is not None else ems_load_balance(state["latched"])
+        load = await self.ems_load_update(device, counters, now if now is not None else self.now_utc_exact)
         entity_name = f"sensor.{self.prefix}_gecloud_{device}".lower()
         self.dashboard_item(entity_name + "_consumption_derived_today", state=round(load, 2), attributes=attribute_table.get("consumption_derived_today", {}), app="gecloud")
-
-    async def save_ems_load_reset(self):
-        """Keep the EMS load resets in progress in storage, the counters each started from and when; an empty map when there are none."""
-        storage = self.storage
-        if not storage:
-            return
-        resets = {device: {"reset_from": state["reset_from"], "reset_since": state["reset_since"].isoformat()} for device, state in self.ems_load_state.items() if state["reset_from"] is not None}
-        await storage.save("gecloud", "ems_load_reset", resets, format="json", expiry=None)
-
-    async def restore_ems_load_reset(self, device, now):
-        """
-        The state of an EMS load reset that was in progress for this device when the component last stopped,
-        or None when there was none, it has run its EMS_LOAD_RESET_WINDOW_MINUTES, or storage holds nothing usable.
-        """
-        storage = self.storage
-        if not storage:
-            return None
-        resets = await storage.load("gecloud", "ems_load_reset")
-        entry = resets.get(device) if isinstance(resets, dict) else None
-        if not isinstance(entry, dict):
-            return None
-        try:
-            reset_since = datetime.fromisoformat(entry["reset_since"])
-            reset_from = {name: float(entry["reset_from"][name]) for name in ("import", "export", "solar", "discharge", "charge")}
-            age = now - reset_since
-        except (KeyError, TypeError, ValueError):
-            return None
-        if age < timedelta(0) or age >= timedelta(minutes=EMS_LOAD_RESET_WINDOW_MINUTES):
-            return None
-        self.log("GECloud: EMS {} restarted part-way through its midnight counter reset (started {}), holding load_today at 0 until it completes".format(device, reset_since))
-        return {"latched": dict(reset_from), "day": reset_since.date(), "reset_from": reset_from, "reset_since": reset_since}
 
     def check_ems_inverter_slots(self, device, registers):
         """
