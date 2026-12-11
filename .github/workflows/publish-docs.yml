@@ -13,5 +13,5 @@ jobs:
       - uses: actions/setup-python@v4
         with:
           python-version: 3.x
-      - run: pip install mkdocs
+      - run: pip install "mkdocs>=1.6,<2"
       - run: mkdocs gh-deploy --force --clean --verbose
