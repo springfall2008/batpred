@@ -21,6 +21,68 @@ navigation menus.
 """
 
 
+def get_page_refresh_js(refresh_seconds):
+    """
+    Return a script that reloads the page every refresh_seconds, replacing a <meta http-equiv="refresh">.
+
+    Under Home Assistant ingress an idle tab's session can lapse, and a blind reload then swaps
+    the page for HA's 404 (batpred#6713). So wait until the tab is visible and ./api/ping answers;
+    otherwise keep the page, say so, and retry, as HA renews the session once the tab is back.
+    """
+    return """
+<script>
+(function () {
+    let due = false;
+    let checking = false;
+    function reloadHomeAssistant() {
+        // Reloading HA's page makes it open a new ingress session; reloading only this frame would reuse the dead one
+        try {
+            window.top.location.reload();
+        } catch (error) {
+            window.location.reload();
+        }
+    }
+    function showUnreachable() {
+        if (document.getElementById('page-refresh-notice')) {
+            return;
+        }
+        const notice = document.createElement('div');
+        notice.id = 'page-refresh-notice';
+        notice.setAttribute('role', 'alert');
+        notice.style.cssText = 'position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 1000; padding: 10px 15px; background: #fff3cd; color: #856404; border: 1px solid #856404; border-radius: 6px;';
+        notice.textContent = 'Predbat could not be reached, so this page has not refreshed. If the Home Assistant session has expired, reload the page. ';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Reload';
+        button.style.cssText = 'margin-left: 10px; padding: 5px 10px; background: #856404; color: white; border: none; border-radius: 4px; cursor: pointer;';
+        button.onclick = reloadHomeAssistant;
+        notice.appendChild(button);
+        document.body.appendChild(notice);
+    }
+    function refreshWhenReachable() {
+        if (!due || checking || document.hidden) {
+            return;
+        }
+        checking = true;
+        fetch('./api/ping', {cache: 'no-store'})
+            .then(response => response.ok ? response.json() : Promise.reject(new Error('HTTP ' + response.status)))
+            .then(() => window.location.reload())
+            .catch(() => {
+                checking = false;
+                showUnreachable();
+                setTimeout(refreshWhenReachable, 15000);
+            });
+    }
+    setTimeout(() => {
+        due = true;
+        refreshWhenReachable();
+    }, REFRESH_MS);
+    document.addEventListener('visibilitychange', refreshWhenReachable);
+})();
+</script>
+""".replace("REFRESH_MS", str(int(refresh_seconds) * 1000))
+
+
 def get_refresh_inverter_js():
     """
     Returns CSS and JavaScript code for refreshing inverter data.
@@ -8912,7 +8974,7 @@ function toggleSwitch(element, fieldName) {
 </script>
 """
     if refresh:
-        text += '<meta http-equiv="refresh" content="{}" >'.format(refresh)
+        text += get_page_refresh_js(refresh)
 
     if codemirror:
         text += """

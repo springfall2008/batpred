@@ -728,3 +728,30 @@ def run_web_internals_css_tests(my_predbat):
 
     print("**** Web internals CSS tests completed ****")
     return failed
+
+
+def run_web_page_refresh_tests(my_predbat):
+    """Auto-refreshing classic pages reload only when visible and reachable, not by meta refresh (issue #6713)."""
+    failed = 0
+    print("**** Running web page refresh tests ****")
+
+    from web_helper import get_header_html
+
+    print("Test: a refreshing page has no meta refresh and reloads through the ping-checked script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "", refresh=60)
+    if "http-equiv" in header.lower():
+        print("  ERROR: a meta refresh navigates even when the HA ingress session has lapsed")
+        failed += 1
+    for expected in ["}, 60000);", "fetch('./api/ping'", "document.hidden", "visibilitychange", "window.top.location.reload()"]:
+        if expected not in header:
+            print(f"  ERROR: expected {expected!r} in the page refresh script")
+            failed += 1
+
+    print("Test: a page without refresh gets no refresh script")
+    header = get_header_html("Test", False, "./dash", [], "v1.0", "")
+    if "page-refresh-notice" in header or "http-equiv" in header.lower():
+        print("  ERROR: refresh=0 should not add any page refresh")
+        failed += 1
+
+    print("**** Web page refresh tests completed ****")
+    return failed
