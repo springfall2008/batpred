@@ -381,6 +381,15 @@ from tests.test_integer_config import (
     test_float_declared_keys_never_read_with_int_default,
     test_component_arg_specs_resolve_float_declared_keys_as_float,
 )
+from tests.test_currency_icon import (
+    test_currency_icon_lookup,
+    test_apply_currency_icon,
+    test_apply_currency_icon_real_config,
+    test_currency_icon_reaches_ha,
+    test_predbat_currency_icon_attribute,
+    test_currency_icon_end_to_end,
+    test_currency_icon_plan_entities,
+)
 from tests.test_predbat_metrics_data_age import test_data_age_metrics_round_trip
 from tests.test_predbat_metrics_noop import test_predbat_metrics_noop
 from tests.test_metrics_dashboard_control_conflicts import test_control_conflicts_metrics_round_trip, test_control_conflicts_dashboard_renders_section
@@ -1079,6 +1088,14 @@ def main():
         ("teslemetry_sim", run_teslemetry_sim_tests, "Teslemetry simulated Powerwall: execute to device over a freeze charge (GH#6046)", False),
         ("teslemetry_soc_estimate", run_teslemetry_soc_estimate_tests, "Teslemetry SoC estimated between Tesla's ~5 minute percentage_charged updates", False),
         ("integer_config", test_integer_config_entities, "Integer config entities tests", False),
+        # currency symbol tests
+        ("currency_icon_lookup", test_currency_icon_lookup, "Currency icon lookup tests", False),
+        ("currency_icon_apply", test_apply_currency_icon, "Currency icon apply/unit guard tests", False),
+        ("currency_icon_config", test_apply_currency_icon_real_config, "Currency icon real CONFIG_ITEMS tests", False),
+        ("currency_icon_ha", test_currency_icon_reaches_ha, "Currency icon reaches HA entity tests", False),
+        ("currency_icon_attr", test_predbat_currency_icon_attribute, "Currency icon attribute tests", False),
+        ("currency_icon_e2e", test_currency_icon_end_to_end, "Currency icon set from apps.yaml currency_symbols reaches HA and output entities", False),
+        ("currency_icon_plan", test_currency_icon_plan_entities, "Currency icon on the plan money sensors (metric, best/best10/base10_metric)", False),
         ("validate_config", test_validate_config, "APPS_SCHEMA validator tests (string types, sensor boolean states)", False),
         ("apps_schema_descriptions", run_apps_schema_descriptions_tests, "APPS_SCHEMA descriptions and added-key validation", False),
         ("get_arg_missing_index", test_get_arg_missing_index_uses_default_quietly, "get_arg missing (out-of-range index) vs malformed numeric coercion tests", False),
