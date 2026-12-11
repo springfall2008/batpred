@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { FileManager, type FileManagerFile } from '@cubone/react-file-manager'
 import '@cubone/react-file-manager/dist/style.css'
 
+import { previewBlockedBySize, previewText } from '../utils/browsePreview'
+
 import './BrowsePage.css'
 
 type BrowseResponse = {
@@ -17,21 +19,23 @@ function fileUrl(file: FileManagerFile) {
 }
 
 function FilePreview({ file }: { file: FileManagerFile }) {
+  const blocked = previewBlockedBySize(file.size)
   const [content, setContent] = useState('Loading preview…')
 
   useEffect(() => {
+    if (blocked) return
     let cancelled = false
     fetch(fileUrl(file))
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.text()
       })
-      .then((text) => { if (!cancelled) setContent(text) })
+      .then((text) => { if (!cancelled) setContent(previewText(text)) })
       .catch((reason) => { if (!cancelled) setContent(`Preview unavailable: ${reason instanceof Error ? reason.message : String(reason)}`) })
     return () => { cancelled = true }
-  }, [file])
+  }, [file, blocked])
 
-  return <pre className="browse-file-preview">{content}</pre>
+  return <pre className="browse-file-preview">{blocked ?? content}</pre>
 }
 
 /** Browse and download files from Predbat's working directory. */
