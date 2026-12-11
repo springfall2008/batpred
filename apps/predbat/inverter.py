@@ -2145,9 +2145,12 @@ class Inverter(BatteryCurve):
         hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
         13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
         re-writing it ten times every cycle (#5324). Some units round to the nearest percent instead
-        (#6688), so a read-back can also land up to half a step over; for an ordinary rate fuzzy covers
-        that, and a strict export cap is written on a whole step (adjust_discharge_rate). A rate held a
-        whole step up (134W) is still written down to a 0W hold.
+        (#6688), so a read-back can also land up to half a step over. A strict export cap is written on a
+        whole step (adjust_discharge_rate), so it confirms. An ordinary rate is covered only while fuzzy
+        exceeds half a step, i.e. while rate_max is above about 10% of nominal capacity in watts: below
+        that (a low inverter limit, or a large battery on a small inverter) a read-back rounded up is still
+        rejected and re-written every cycle. A rate held a whole step up (134W) is still written down to a
+        0W hold.
 
         Deliberately relaxed rather than predicting the exact read-back, which would need Predbat's
         capacity to match the inverter's to the watt. The cost is a ~1W boundary: a short read-back can
