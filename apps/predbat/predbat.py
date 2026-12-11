@@ -708,6 +708,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.octopus_slots_held_until = {}
         self.octopus_slots_held_charged = {}
         self.octopus_slots_held_saved = {}
+        self.octopus_unlisted_load = {}  # car -> the battery hold for an unlisted smart charge seen on the house load
         self.dispatch_billing_warned = None
         self.battery_capacity_nominal = False
         self.battery_scaling_auto = False
