@@ -2176,11 +2176,11 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     async def enable_default_options(self, device, registers):
         """Enable default options for the device."""
         changed = False
-        if self.ems_leaf(device):
-            # Under an EMS a battery inverter is held at its baseline by repair_ems_baseline and is otherwise left
-            # alone: no reserve floor (the EMS discharge target is the reserve), and it has no slots 2-10 and no
-            # real-time control in EMS firmware
-            return False
+        # Under an EMS a battery inverter is held at its baseline by repair_ems_baseline and is otherwise mostly left
+        # alone: no reserve floor or lower limits (the EMS discharge target is the reserve), and no slots 2-10, AC charge
+        # gate or real-time control (EMS firmware drives those). The caps that would clamp the rates Predbat still writes
+        # to it - the rate percentages, charge up to % and max output % - are raised to 100% as on any inverter.
+        leaf = self.ems_leaf(device)
         # When both a direct power register and its percentage equivalent exist, the power register
         # is used as the rate control, so the percentage register must be left at 100% to avoid it
         # clamping the power setting.
@@ -2210,7 +2210,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             if "number.{}_gecloud_{}_{}".format(self.prefix, device, ha_name).lower() in discharge_target:
                 continue
 
-            if ("export_soc_percent_limit" in ha_name) or ("discharge_soc_percent_limit" in ha_name) or ("lower_soc_percent_limit" in ha_name):
+            if not leaf and (("export_soc_percent_limit" in ha_name) or ("discharge_soc_percent_limit" in ha_name) or ("lower_soc_percent_limit" in ha_name)):
                 if not value or value > 4:
                     self.log("GECloud: Setting {} to 4% for {}, previous value was {}".format(ha_name, device, value))
                     result = await self.async_write_inverter_setting(device, key, 4)
@@ -2243,7 +2243,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                         changed = True
                     else:
                         self.log("GECloud: Warn: Failed to set {} for {}".format(ha_name, device))
-            if "discharge_down_to_percent" in ha_name:
+            if "discharge_down_to_percent" in ha_name and not leaf:
                 if not value or value > 4:
                     self.log("GECloud: Setting {} to 4% for {}, previous value was {}".format(ha_name, device, value))
                     result = await self.async_write_inverter_setting(device, key, 4)
@@ -2277,7 +2277,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
                     else:
                         self.log("GECloud: Warn: Failed to set {} for {}".format(ha_name, device))
             # Reset AC charge start and end times to 00:00 to disable
-            for charge_id in range(2, 11):
+            for charge_id in range(2, 11) if not leaf else ():
                 if (
                     ("ac_charge_{}_start_time".format(charge_id) in ha_name)
                     or ("ac_charge_{}_end_time".format(charge_id) in ha_name)
@@ -2297,7 +2297,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
             # AC charge *upper limit* switch shares the prefix under at least three names
             # (enable_ac_charge_upper_percent_limit, enable_ac_charge_1_upper_soc_percent_limit and
             # enable_ac_charge_upper_limit) and is a different control, so limit registers are excluded.
-            if ("enable_ac_charge" in ha_name) and ("limit" not in ha_name) and has_force_charge:
+            if ("enable_ac_charge" in ha_name) and ("limit" not in ha_name) and has_force_charge and not leaf:
                 if value:
                     # Already on, so nothing was written and there is no change to report.
                     continue
@@ -4222,7 +4222,7 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
         """
         The keys of the device's registers Predbat drives: those whose gecloud entity is named in apps.yaml
         (by ge_cloud_automatic or by hand), the AC charge gate Predbat turns back on while force charging (GH#5269),
-        and, under an EMS, a battery inverter's watched slot 1 windows (#5103).
+        and, under an EMS, the baseline registers ems_watched_slot_keys names (#5103).
         """
         entities = set()
         for value in (getattr(self, "args", None) or {}).values():
@@ -4242,14 +4242,20 @@ class GECloudDirect(ComponentBase, CarChargerControl, OAuthMixin):
     def ems_watched_slot_keys(self, device):
         """
         Under an EMS, the keys of a battery inverter's baseline registers: its slot 1 charge/DC discharge windows (#5103),
-        eco and AC charge upper limit. Read with the control registers so a change that would override the EMS is seen,
-        but never driven from Predbat's cache: repair_ems_baseline puts them back from a fresh read.
+        eco and AC charge upper limit; and on the EMS itself, its discharge slot 1 window, which nothing in apps.yaml
+        names. Read with the control registers so a change that would override the EMS is seen within the control
+        read interval rather than the full read's, but never driven from Predbat's cache: repair_ems_baseline puts
+        them back from a fresh read.
         """
         keys = set()
         if self.ems_leaf(device):
             for key, register in self.settings.get(device, {}).items():
                 ha_name = regname_to_ha(register.get("name", None) or "")
                 if any(family in ha_name for family in EMS_SLOT_FAMILIES) or ha_name in EMS_LEAF_SETTINGS:
+                    keys.add(key)
+        elif self.ems_device and device == self.ems_device:
+            for key, register in self.settings.get(device, {}).items():
+                if regname_to_ha(register.get("name", None) or "") in EMS_DISCHARGE_SLOT_1:
                     keys.add(key)
         return keys
 

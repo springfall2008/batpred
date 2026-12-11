@@ -4788,6 +4788,28 @@ def _test_ems_leaf_left_alone(my_predbat):
             print("ERROR: the defaults pass should not write a battery inverter under an EMS, got {}".format(writes))
             return 1
 
+        # Predbat still writes a battery inverter's rates in watts, so a percentage that would clamp them is raised to
+        # 100% as on any inverter; its floors, AC charge gate and slots 2-10 stay the EMS's
+        rates = {
+            "10": {"name": "Battery Charge Power", "value": 3000, "validation_rules": ["between:0,6000"]},
+            "11": {"name": "Charge Power Rate", "value": 50, "validation_rules": ["between:0,100"]},
+            "12": {"name": "Battery Discharge Power", "value": 3000, "validation_rules": ["between:0,6000"]},
+            "13": {"name": "Discharge Power Rate", "value": 50, "validation_rules": ["between:0,100"]},
+            "14": {"name": "Charge Up To %", "value": 80, "validation_rules": ["between:0,100"]},
+            "15": {"name": "Inverter Max Output Active Power %", "value": 60, "validation_rules": ["between:0,100"]},
+            "16": {"name": "Discharge Down To %", "value": 30, "validation_rules": ["between:4,100"]},
+            "17": {"name": "Export SOC % Limit", "value": 30, "validation_rules": ["between:4,100"]},
+            "18": {"name": "Enable Force Charge", "value": False, "validation_rules": ["boolean"]},
+            "19": {"name": "Enable AC Charge", "value": False, "validation_rules": ["boolean"]},
+            "20": _ems_time_register("AC Charge 3 End Time", "05:00"),
+        }
+        ge_cloud.settings = {"inv001": rates}
+        if not await ge_cloud.enable_default_options("inv001", rates) or sorted(writes) != [("inv001", "11", 100), ("inv001", "13", 100), ("inv001", "14", 100), ("inv001", "15", 100)]:
+            print("ERROR: only the rate, charge up to and max output percentages should be raised to 100% on a battery inverter under an EMS, got {}".format(writes))
+            return 1
+        writes.clear()
+        ge_cloud.settings = {"inv001": leaf}
+
         # Even when GE Cloud flags it as exporting at full power in eco, its eco is held off, never turned on
         ge_cloud.full_power_discharge_eco = lambda device: True
         if ge_cloud.full_power_eco_keys("inv001"):
@@ -4801,6 +4823,18 @@ def _test_ems_leaf_left_alone(my_predbat):
         # Its eco is watched, so a failed read never writes a cached "on" back
         if "4" not in ge_cloud.ems_watched_slot_keys("inv001"):
             print("ERROR: a battery inverter's eco should be a watched key under an EMS")
+            return 1
+
+        # Nothing in apps.yaml names the EMS's own discharge slot 1, so it is watched too: the control read refreshes it
+        # (not only the 7 day full read) for repair_ems_baseline, and a failed read never writes it back from the cache.
+        # Its charge slot is a Predbat control, not a watched key.
+        ge_cloud.settings["ems001"] = {
+            "1": _ems_time_register("Charge Start Time Slot 1", "02:30"),
+            "3": _ems_time_register("Discharge Start Time Slot 1", "00:00"),
+            "4": _ems_time_register("Discharge End Time Slot 1", "23:59"),
+        }
+        if ge_cloud.ems_watched_slot_keys("ems001") != {"3", "4"} or not {"3", "4"} <= ge_cloud.control_register_keys("ems001"):
+            print("ERROR: the EMS's discharge slot 1 should be watched and read with the control registers, got {} / {}".format(ge_cloud.ems_watched_slot_keys("ems001"), ge_cloud.control_register_keys("ems001")))
             return 1
 
         # Without an EMS nothing changes: the same device gets the defaults pass as before
