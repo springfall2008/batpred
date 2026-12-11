@@ -17,7 +17,7 @@ There are a number of different ways of configuring your Energy rates in `apps.y
 - [Octopus Rates URL's](#octopus-rates-url), configuring Predbat to directly use the correct URL's for your Octopus tariff (not recommended as can stop working when you change tariff)
 - [Kraken component](#kraken-integration-for-edf-or-eonnext), Predbat getting rates directly from Kraken for EDF or Eon.Next customers
 - [Energidataservice Integration](#energidataservice-integration), Predbat getting rates from the Energidataservice integration
-- [Strømligning Integration](#strmligning-integration), Predbat getting rates from the Strømligning integration
+- [Strømligning Integration](#stromligning-integration), Predbat getting rates from the Strømligning integration
 - [Spot rates](#other-energy-spot-rate-sensor-integrations), Predbat retrieves spot rates from correctly formatted import and export rate sensors
 - [Manually defining your rates and time periods](#rate-bands-to-manually-configure-energy-rates).
 
