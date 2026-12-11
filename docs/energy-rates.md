@@ -421,7 +421,7 @@ The following configuration items in `apps.yaml` are used to configure Predbat t
 
 - **metric_energidataservice_export** - Export rates from the Energidataservice integration. This should point to the sensor that provides hourly export rates (e.g., solar feed-in rates), such as sensor.energi_data_service_export.
 
-## Strømligning Integration
+## Stromligning Integration
 
 Strømligning is a Danish electricity price comparison service that provides detailed 15-minute interval pricing data.
 Unlike Energi Data Service, where Predbat reads both today's and tomorrow's prices from a single sensor entity per rate type using the `raw_today` and `raw_tomorrow` attributes, Strømligning requires 4 separate sensors:

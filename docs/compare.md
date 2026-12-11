@@ -48,7 +48,7 @@ Look through that page to find the right URL for usage charges in your DNO area
 Check the tariff results for the final URL, and in particular the *valid_from* and *valid_to* dates in the first few records returned.  These should be showing tariff prices for a few days in the future and for today.  If they do not, and the records are all for dates in the past then Octopus have expired the tariff and you'll need to repeat the process to find the correct tariff URL.
 
 As well as [Octopus rate URLs](energy-rates.md#octopus-rates-url) you can use [manual rates](energy-rates.md#manually-over-riding-energy-rates), [Octopus integration rates](energy-rates.md#configuring-predbat-to-use-the-octopus-energy-integration),
-[rates from any other supplier held in a sensor with raw_today/raw_tomorrow attributes](energy-rates.md#other-energy-spot-rate-sensor-integrations), [Energi Data service rates](energy-rates.md#energidataservice-integration) or [Stromligning rates](energy-rates.md#strømligning-integration).
+[rates from any other supplier held in a sensor with raw_today/raw_tomorrow attributes](energy-rates.md#other-energy-spot-rate-sensor-integrations), [Energi Data service rates](energy-rates.md#energidataservice-integration) or [Stromligning rates](energy-rates.md#stromligning-integration).
 
 Import and export rates can be configured separately.
 
