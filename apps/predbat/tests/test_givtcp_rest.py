@@ -476,6 +476,14 @@ def test_export_target_prefers_control_over_a_stale_raw(my_predbat=None):
         print("ERROR: an unreadable target was treated as a successful write")
         failed = True
 
+    # GivTCP writes an EMS's discharge target from 3.6.12, compared numerically, not as text
+    for version, writable in (("3.6.12", True), ("3.7.0", True), ("3.10.0", True), ("4.0.0", True), ("3.6.11", False), ("3.5.9", False), ("2.4.0", False), ("3.6", False), ("Unknown", False), (None, False)):
+        base, state, transport, client = _client([_blob()])
+        state.rest_data = {"Stats": {"GivTCP_Version": version}}
+        if client.ems_reserve_writable is not writable:
+            print("ERROR: GivTCP {} ems_reserve_writable is {}, expected {}".format(version, client.ems_reserve_writable, writable))
+            failed = True
+
     # An EMS has no raw register of its own: an inverter's raw target that happens to match does not confirm the EMS write
     base, state, transport, client = _client([_blob(control={"EMS_Discharge_Target_SOC_1": 7}, raw={"discharge_target_soc_1": 20})])
     if run_async(client.set_ems_discharge_target(20)) is not False:

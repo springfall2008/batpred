@@ -2156,7 +2156,9 @@ EMS shares the work between the batteries.
   and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
 - **reserve** is the target of the EMS's discharge slot 1, the level the EMS discharges the batteries down to, published as
   `number.predbat_givtcp_<n>_reserve`, as GivEnergy Cloud does for an EMS. Leave discharge slot 1's times covering the whole day
-  (00:00 to 23:59), so the battery can always cover the house. Writing it needs GivTCP 3.6.12 or later.
+  (00:00 to 23:59), so the battery can always cover the house. Writing it needs GivTCP 3.6.12 or later: with an older
+  GivTCP Predbat logs a warning and keeps the reserve in that entity without sending it, so reserve hold and Freeze Charge
+  have no effect until you upgrade.
 - Predbat uses only slot 1, so turn off the EMS's charge, export and discharge slots 2, 3 and 4 by setting their start and end
   times to 00:00, as for GivEnergy Cloud. Left set, the EMS charges and discharges in them on its own schedule, whatever the plan.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,

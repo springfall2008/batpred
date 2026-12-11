@@ -136,7 +136,7 @@ class GivTCPRest:
         target from GivTCP 3.6.12 (checked against write.py's slotTargetSOC() at that tag). False when the version is
         older or unreadable.
         """
-        match = re.match(r"(\d+)\.(\d+)\.(\d+)", self.givtcp_version)
+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", str(self.givtcp_version))
         return bool(match) and tuple(int(part) for part in match.groups()) >= (3, 6, 12)
 
     @property
@@ -1115,7 +1115,7 @@ class GivTCPRest:
         target = int(target)
         url = inverter.rest_api + "/setDischargeTarget"
         data = {"dischargeToPercent": target, "slot": 1}
-        what = "EMS reserve (discharge target slot 1)" if ems else "export target slot 1"
+        what, status_what = ("EMS reserve (discharge target slot 1)", "set the EMS reserve") if ems else ("export target slot 1", "setExportTarget")
         result = None
 
         for retry in range(INVERTER_MAX_RETRY_REST):
@@ -1144,7 +1144,7 @@ class GivTCPRest:
             await self.sleep(2)
 
         self.base.log("Warn: GivTCP: Inverter {} Set {} {} via REST failed got {}".format(inverter.id, what, data, result))
-        self.base.record_status("Warn: Inverter {} REST failed to {} got {}".format(inverter.id, "set the EMS reserve" if ems else "setExportTarget", result), had_errors=True)
+        self.base.record_status("Warn: Inverter {} REST failed to {} got {}".format(inverter.id, status_what, result), had_errors=True)
         return False
 
     async def set_discharge_slot1(self, start, finish):

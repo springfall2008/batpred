@@ -4068,13 +4068,23 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
     run_async(component.publish_data())
     assert base.entities["number.predbat_givtcp_0_reserve"]["attributes"]["min"] == 0, base.entities["number.predbat_givtcp_0_reserve"]
     component.discovery_slot_map = slot_map
-    # GivTCP before 3.6.12 cannot write the EMS discharge target, so no reserve is published (and none bound)
+    # GivTCP before 3.6.12 cannot write the EMS discharge target: the reserve is still the EMS's own entity, held by the
+    # component and never sent, and the user is warned once that hold and Freeze Charge will not take effect
     base2, older = _rest_from_fixture(EMS_FIXTURE)
     older.rest[0].inverter.rest_data["Stats"]["GivTCP_Version"] = "3.6.11"
+    older.rest[0].set_ems_discharge_target = AsyncMock(return_value=True)
+    logged = []
+    older.log = logged.append
     _mark_discovered(older)
     older.ems_load_state[0] = _settled_ems_load_state()
     run_async(older.publish_data())
-    assert "number.predbat_givtcp_0_reserve" not in base2.entities, "a reserve published for a GivTCP that cannot write it"
+    assert base2.entities["number.predbat_givtcp_0_reserve"]["state"] == 7.0, base2.entities.get("number.predbat_givtcp_0_reserve")
+    run_async(older.number_event("number.predbat_givtcp_0_reserve", 30))
+    run_async(older.publish_data())
+    assert not older.rest[0].set_ems_discharge_target.called, "a reserve write sent to a GivTCP that cannot make it"
+    assert base2.entities["number.predbat_givtcp_0_reserve"]["state"] == 30.0, base2.entities["number.predbat_givtcp_0_reserve"]
+    warned = [line for line in logged if "3.6.12" in line]
+    assert len(warned) == 1 and warned[0].startswith("Warn:"), logged
     # The rates are held by the component, starting at the cap: with no battery_rate_max, no max attribute, so
     # Inverter falls back to its own default
     for control in GIVTCP_EMS_HELD_RATES:
