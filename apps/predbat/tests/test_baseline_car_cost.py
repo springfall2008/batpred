@@ -69,12 +69,15 @@ def _run_car(my_predbat, reported_as_load, rate, octopus=False, rate_in_slot=Non
     pv = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
     load = {minute: 0.0 for minute in range(0, my_predbat.forecast_minutes, 5)}
     if pv_kwh:
-        # Only the car's own hour: the array is kWh per 5-minute step, so 12 steps
-        # at pv_kwh/12 are pv_kwh kWh inside the slot and nothing after it.
-        for minute in range(now, now + 60, 5):
+        # Only the car's own hour, on the 0-based simulation minutes: run_prediction reads the PV
+        # dict by the 0-based simulation minute while the slot's start/end are absolute, so the
+        # surplus must sit on minutes 0..60 to land inside the car's hour. The array is kWh per
+        # 5-minute step, so 12 steps at pv_kwh/12 are pv_kwh kWh inside the slot and nothing after it.
+        for minute in range(0, 60, 5):
             pv[minute] = pv_kwh / 12.0
     if load_kwh:
-        for minute in range(now, now + 60, 5):
+        # Same 0-based indexing as the PV above: the load meets the car in its own hour too.
+        for minute in range(0, 60, 5):
             load[minute] = load_kwh / 12.0
     my_predbat.prediction = Prediction(my_predbat, pv, pv, load, load)
     result = my_predbat.prediction.run_prediction([], [], [], [], scenario, end_record=my_predbat.forecast_minutes)
@@ -131,19 +134,22 @@ def run_baseline_car_cost_tests(my_predbat):
         print("  OK: car outside the clamp in a gone dispatch costed {:.2f}p".format(metric))
 
     # The proration the metric block mirrors from car_outside_clamp_energy(): with a PV surplus
-    # smaller than the car's draw (0 < export < car), the export feeds the car first and only the
-    # remainder is billed, so each kWh of surplus under the car's ceiling is worth exactly its
-    # export rate (5p) against the car's bill - 70p becomes 57.5p against a 2.5 kWh surplus.
-    # The all-zero PV cases above cannot see this: a missing fed_by_export term gives 70p, a sign
-    # error in it gives more than 70p, and a doubled one less than 57.5p - all fail here.
+    # smaller than the car's draw (0 < export < car) inside the car's charging window, the export
+    # feeds the car first and only the remainder is billed, so each kWh of surplus under the
+    # car's ceiling displaces a billed kWh at the slot's own rate - 70p becomes 45p against a
+    # 2.5 kWh surplus. The PV sits on the simulation minutes 0..60, inside the car's hour: placed
+    # on now..now+60 it exports twelve hours after the car, and the case would pass for the wrong
+    # reason - 70p less 12.5p of export income - without ever exercising the proration. The
+    # all-zero PV cases above cannot see this either: a missing fed_by_export term gives 70p, a
+    # sign error in it gives more than 70p, and a doubled one less than 45p - all fail here.
     metric_partial = _run_car(my_predbat, False, IMPORT_RATE, pv_kwh=2.5, full_battery=True)
     metric_no_pv = _run_car(my_predbat, False, IMPORT_RATE, full_battery=True)
-    expected_partial = metric_no_pv - 2.5 * 5.0
+    expected_partial = metric_no_pv - 2.5 * IMPORT_RATE
     if abs(metric_partial - expected_partial) > 0.1:
-        print("  ERROR: car against a partial export costed {:.2f}p, expected {:.2f}p (no-PV {:.2f}p less the 2.5 kWh surplus at the 5p export rate)".format(metric_partial, expected_partial, metric_no_pv))
+        print("  ERROR: car against a partial export costed {:.2f}p, expected {:.2f}p (no-PV {:.2f}p less the 2.5 kWh surplus displacing billed import at the slot rate)".format(metric_partial, expected_partial, metric_no_pv))
         failed += 1
     else:
-        print("  OK: car against a partial export costed {:.2f}p (no-PV {:.2f}p, surplus credited at the export rate)".format(metric_partial, metric_no_pv))
+        print("  OK: car against a partial export costed {:.2f}p (no-PV {:.2f}p, surplus displacing billed import at the slot rate)".format(metric_partial, metric_no_pv))
 
     if failed:
         print("\n**** baseline_car_cost tests: FAILED ({} failures) ****".format(failed))
