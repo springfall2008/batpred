@@ -839,6 +839,13 @@ class WebInterface(ComponentBase):
             return web.Response(status=401, text="Login required", headers={"WWW-Authenticate": 'Basic realm="Predbat", charset="UTF-8"'})
         return await handler(request)
 
+    @web.middleware
+    async def cross_site_middleware(self, request, handler):
+        """Refuse writes sent by a browser from another site, so a web page cannot drive Predbat or call HA services."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+            return web.Response(status=403, text="Cross-site request refused")
+        return await handler(request)
+
     def register_endpoint(self, path, handler, method="GET"):
         """
         Register a new endpoint with the web interface
@@ -1084,11 +1091,11 @@ class WebInterface(ComponentBase):
     async def start(self):
         # Start the web server
         if self.web_auth_enabled():
-            app = web.Application(middlewares=[self.auth_middleware])
+            app = web.Application(middlewares=[self.cross_site_middleware, self.auth_middleware])
             if not (self.web_username and self.web_password):
                 self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
         else:
-            app = web.Application()
+            app = web.Application(middlewares=[self.cross_site_middleware])
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
