@@ -1605,7 +1605,7 @@ def test_automatic_config_api_2_info():
     component = _make_component([HypervoltCharger(V2_ID, api_version=2, last_message=time.time())])
     run_async(component.run(0, True))
     run_async(component.run(60, False))
-    infos = [message for message in component.log_messages if message.startswith("Info: hypervolt:") and "docs/car-charging.md" in message]
+    infos = [message for message in component.log_messages if message.startswith("Info: hypervolt:") and "docs/ev-chargers.md" in message]
     assert len(infos) == 1, component.log_messages
     assert component.base.args["car_charging_planned"] == ["binary_sensor.predbat_hypervolt_{}_connected".format(V2_ID)]
     print("  ✓ V2 API charger wired with a pointer to the guidance")

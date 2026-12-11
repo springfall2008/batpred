@@ -14,13 +14,13 @@ If more than one car uses the same charger, see [One charger shared by more than
 
 ## Hypervolt
 
-Predbat can talk to a Hypervolt directly, without Home Assistant or the automation below: see [Hypervolt direct integration](car-charging.md#hypervolt-car-charger-direct-integration). This section is for the Home Assistant integration.
+Predbat can talk to a Hypervolt directly, without Home Assistant or the automation below: see [Hypervolt direct integration](ev-chargers.md#hypervolt-car-charger-direct-integration). This section is for the Home Assistant integration.
 
 <https://github.com/gndean/home-assistant-hypervolt-charger>
 
 Can be used both for the Car Charging Hold feature (to filter out previous car charging) and to determine if the car is plugged in (only V3 models).
 
-For plugged-in detection on V2 models, see guidance <https://springfall2008.github.io/batpred/car-charging/#example-ev-and-charger-setup>.
+For plugged-in detection on V2 models, see guidance <https://springfall2008.github.io/batpred/car-charging-examples/#example-ev-and-charger-setup>.
 
 ```yaml
   car_charging_energy: 're:(sensor.hypervolt_session_energy_total_increasing)'
@@ -73,7 +73,7 @@ The [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-
 
 Predbat can talk direct to the Ohme cloud service to control your Ohme EV charger.
 
-See [Ohme Direct](car-charging.md#ohme-car-charger-direct-integration)
+See [Ohme Direct](ev-chargers.md#ohme-car-charger-direct-integration)
 
 ## Ohme HA In-Built Integration
 
@@ -127,7 +127,7 @@ The status sensor reads `charging` while the car draws power, which the default 
     - "sensor.ohme_{ohme_name}_status"
 ```
 
-If you use [Ohme Direct](car-charging.md#ohme-car-charger-direct-integration) instead (`ohme_automatic`), leave this entry out: Predbat then uses its own Ohme power sensor, but an entry you have set yourself takes its place.
+If you use [Ohme Direct](ev-chargers.md#ohme-car-charger-direct-integration) instead (`ohme_automatic`), leave this entry out: Predbat then uses its own Ohme power sensor, but an entry you have set yourself takes its place.
 
 **Octopus Intelligent GO**
 

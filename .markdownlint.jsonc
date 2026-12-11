@@ -6,8 +6,8 @@
 
     "MD029": false,
 
-    // Allow <br> and <img> tags
-    "MD033": { "allowed_elements": ["BR", "IMG"] },
+    // Allow <br> and <img> tags, and <a id="..."> anchors that keep old links working after a section moves page
+    "MD033": { "allowed_elements": ["BR", "IMG", "a"] },
 
     "MD036": false,
 
