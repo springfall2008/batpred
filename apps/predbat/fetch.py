@@ -2262,7 +2262,7 @@ class Fetch:
             entities = [entities]
         if len(entities) == 1 and car_n == 0 and self.car_charging_energy:
             return self.car_charging_energy
-        if car_n >= len(entities):
+        if car_n >= len(entities) or not entities[car_n]:
             return None
         days = min(self.max_days_previous, minutes // (24 * 60) + 1)
         return self.minute_data_import_export(days, self.now_utc, entities[car_n], scale=self.car_charging_energy_scale, required_unit="kWh") or None

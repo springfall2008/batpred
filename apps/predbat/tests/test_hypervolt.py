@@ -1251,7 +1251,8 @@ def test_component_registration():
     assert entry["args"]["password"] == {"required": True, "secret": True, "config": "hypervolt_password"}
     assert entry["args"]["automatic"] == {"required": False, "config": "hypervolt_automatic", "default": True}
     assert entry["args"]["hypervolt_control"] == {"required": False, "config": "hypervolt_control", "default": False}
-    assert len(entry["args"]) == 4
+    assert entry["args"]["hypervolt_car_index"] == {"required": False, "config": "hypervolt_car_index"}
+    assert len(entry["args"]) == 5
     parameters = inspect.signature(HypervoltAPI.initialize).parameters
     for arg_name in entry["args"]:
         assert arg_name in parameters, "initialize() has no parameter '{}'".format(arg_name)
@@ -1684,6 +1685,193 @@ def _control_component(plans, chargers=None, storage=None, **overrides):
     component.update_car_order(component.transport.chargers)
     component.transport.calls = []
     return component
+
+
+def _publish_fresh_hypervolt_plan(component):
+    """Supply a valid planning run newer than the explicit binding."""
+    component.base.plan_valid = True
+    component.base.plan_last_updated = CONTROL_NOW + datetime.timedelta(minutes=5)
+
+
+def test_explicit_car_wiring_and_control():
+    """Car 1 follows its own fresh plan while Car 0 keeps its EDF dispatch and sensors."""
+    charger = _charger(release_state="released", pilot_status="B")
+    component = _control_component({0: PLAN_INSIDE, 1: PLAN_INSIDE}, [charger], hypervolt_car_index=1)
+    args = component.base.args
+    args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch"]
+    args["car_charging_energy"] = "sensor.vw_energy"
+    args["car_charging_now"] = ["binary_sensor.vw_charging", "binary_sensor.audi_charging"]
+    component.base.args_from_apps_yaml = {"car_charging_now": list(args["car_charging_now"])}
+    component.base.set_state_wrapper("binary_sensor.edf_vw_dispatch", "on", {"is_charger": False})
+
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [], "A plan retained from before the assignment must not start the charger"
+    assert args["num_cars"] == 2
+    assert args["octopus_intelligent_slot"] == ["binary_sensor.edf_vw_dispatch"]
+    assert args["car_charging_energy"] == ["sensor.vw_energy", f"sensor.predbat_hypervolt_{V3_ID}_session_energy"]
+    assert args["car_charging_power"] == [None, f"sensor.predbat_hypervolt_{V3_ID}_power"]
+    assert args["car_charging_planned"] == [None, f"binary_sensor.predbat_hypervolt_{V3_ID}_connected"]
+    assert args["car_charging_plugged"] == [None, f"binary_sensor.predbat_hypervolt_{V3_ID}_plugged"]
+    assert args["car_charging_now"] == ["binary_sensor.vw_charging", "binary_sensor.audi_charging"]
+    assert component.base.update_pending
+
+    _publish_fresh_hypervolt_plan(component)
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {})
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=5)))
+    assert _requests(component) == [], "Car 0's live plan is no substitute for a missing Car 1 plan"
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=5)))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert set(component.charger_control_windows) == {1}
+    assert args["octopus_intelligent_slot"] == ["binary_sensor.edf_vw_dispatch"]
+
+    charger.release_state = "default"
+    component.transport.calls.clear()
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_OUTSIDE})
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=6)))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], "EDF's active dispatch must not keep the Audi charging"
+
+
+def test_explicit_car_rejects_unsafe_assignments():
+    """An invalid, ambiguous or occupied index sends no command and writes no sensor bindings."""
+    cases = [
+        ({"hypervolt_car_index": value}, {}, None)
+        for value in (-1, 8, True, 1.0, "1", [1])
+    ] + [
+        ({"hypervolt_car_index": 1, "automatic": False}, {}, None),
+        ({"hypervolt_car_index": 1}, {}, _two_chargers()),
+        ({"hypervolt_car_index": 1}, {"octopus_intelligent_slot": ["binary_sensor.edf_vw_dispatch", "binary_sensor.edf_other_dispatch"]}, None),
+        ({"hypervolt_car_index": 1}, {"car_charging_power": [None, "sensor.other_charger_power"]}, None),
+        ({"hypervolt_car_index": 1}, {"car_charging_power": [f"sensor.predbat_hypervolt_{V3_ID}_power"]}, None),
+    ]
+    for options, args, chargers in cases:
+        component = _control_component({0: PLAN_INSIDE, 1: PLAN_INSIDE}, chargers, **options)
+        component.base.args.update(args)
+        component.base.args["car_charging_cancel_for_export"] = True
+        component.released_by_predbat.add(V3_ID)
+        before = dict(component.base.args)
+        component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": PLAN_INSIDE, "cancelled_for_export": PLAN_INSIDE})
+        _publish_fresh_hypervolt_plan(component)
+        run_async(component.control_tick(CONTROL_NOW))
+        assert _requests(component) == [], (options, args)
+        assert component.base.args == before
+        assert component.charger_control_assignments() == []
+        assert _logged(component, "Automatic wiring and charger control are suspended")
+
+
+def test_explicit_car_cancellation_and_reassignment():
+    """Pause only for the assigned car and hand back a saved hold for a previous assignment."""
+    storage = _Storage()
+    charger = _charger(release_state="default", pilot_status="C")
+    component = _control_component({}, [charger], storage=storage, hypervolt_control=False, hypervolt_car_index=1)
+    component.base.args["car_charging_cancel_for_export"] = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    _publish_fresh_hypervolt_plan(component)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    run_async(component.control_tick(now))
+    assert _requests(component) == [] and component.charger_control_force_holds == {}
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_1", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(now))
+    run_async(component.control_tick(now))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    charger.release_state = "released"
+    run_async(component.control_tick(now))
+    assert set(component.base.car_force_hold_until) == {1}
+
+    restarted = _control_component({}, [charger], storage=storage, hypervolt_control=False, hypervolt_car_index=2)
+    restarted.base.args["car_charging_cancel_for_export"] = True
+    restarted.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot_2", "off", {"planned": [], "cancelled_for_export": PLAN_OUTSIDE})
+    run_async(restarted.control_tick(CONTROL_NOW))
+    assert _requests(restarted) == []
+    _publish_fresh_hypervolt_plan(restarted)
+    run_async(restarted.control_tick(now))
+    assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})]
+    charger.release_state = "default"
+    run_async(restarted.control_tick(now))
+    assert restarted.charger_control_force_holds == {}
+    assert restarted.base.car_force_hold_until == {}
+
+
+def test_explicit_car_late_dispatch_conflict():
+    """If EDF later claims Car 1, suspend automatic commands even with a fresh plan and a held charger."""
+    component = _control_component({1: PLAN_INSIDE}, [_charger(release_state="released", pilot_status="B")], hypervolt_car_index=1)
+    run_async(component.control_tick(CONTROL_NOW))
+    _publish_fresh_hypervolt_plan(component)
+    component.released_by_predbat.add(V3_ID)
+    component.base.args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch", "binary_sensor.edf_second_dispatch"]
+    run_async(component.control_tick(CONTROL_NOW + datetime.timedelta(minutes=5)))
+    assert _requests(component) == []
+    assert component.charger_control_assignments() == []
+    assert _logged(component, "car 1 is already assigned")
+
+
+def test_explicit_zero_and_guest_assignment():
+    """Zero is a valid explicit index; guest status uses the assigned index and clears on hand-back."""
+    zero = _control_component({0: PLAN_INSIDE}, hypervolt_car_index=0)
+    run_async(zero.control_tick(CONTROL_NOW))
+    assert zero.charger_control_plan_indices() == [0]
+    assert zero.base.args["num_cars"] == 1
+
+    component = _control_component({1: PLAN_INSIDE}, hypervolt_car_index=1)
+    run_async(component.control_tick(CONTROL_NOW))
+    _publish_fresh_hypervolt_plan(component)
+    now = CONTROL_NOW + datetime.timedelta(minutes=5)
+    component.charger_control_set_guest(True)
+    run_async(component.control_tick(now))
+    assert component.base.car_charging_guest == {1: "hypervolt"}
+    assert _requests(component) == []
+    component.charger_control_set_guest(False)
+    run_async(component.control_tick(now))
+    assert component.base.car_charging_guest == {}
+
+
+def test_explicit_car_conflicts_with_another_controller():
+    """A different controller serving the index blocks Hypervolt even before its sensors are wired."""
+    from types import SimpleNamespace
+
+    component = _control_component({1: PLAN_INSIDE}, hypervolt_car_index=1)
+    other = _control_component({}, _two_chargers())
+    component.base.components = SimpleNamespace(get_active=lambda: ["other"], get_component=lambda name: other)
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _logged(component, "car 1 is already assigned to other")
+    assert component.charger_control_assignments() == []
+    assert _requests(component) == []
+
+
+def test_explicit_car_two_car_planning(my_predbat):
+    """The real planner keeps EDF's Car 0 dispatch and plans only eligible windows for the Audi."""
+    for field in ("energy", "power", "planned", "plugged", "now"):
+        my_predbat.args.pop(f"car_charging_{field}", None)
+    my_predbat.args["octopus_intelligent_slot"] = ["binary_sensor.edf_vw_dispatch"]
+    component = HypervoltAPI(my_predbat, username="user@example.com", password="secret", hypervolt_car_index=1)
+    component.transport = _StubTransport([_charger()])
+    component.update_car_order([V3_ID])
+    assert not component.configure_explicit_car(CONTROL_NOW)
+    assert my_predbat.args["num_cars"] == 2
+    assert my_predbat.car_manual_soc_energy_history(0, 60) is None
+    my_predbat.num_cars = 2
+    my_predbat.minutes_now = 0
+    my_predbat.octopus_intelligent_charging = True
+    my_predbat.car_charging_planned = [True, True]
+    my_predbat.car_charging_now = [False, False]
+    my_predbat.car_charging_plan_enable = [True, True]
+    my_predbat.car_charging_exclusive = [False, False]
+    my_predbat.car_charging_plan_smart = [False, True]
+    my_predbat.car_charging_plan_time = ["07:00:00"] * 2
+    my_predbat.car_charging_plan_max_price = [0.0, 7.0]
+    my_predbat.car_charging_battery_size = [58.0, 94.9]
+    my_predbat.car_charging_limit = [58.0, 94.9]
+    my_predbat.car_charging_soc = [20.0, 20.0]
+    my_predbat.car_charging_rate = [2.3, 7.4]
+    my_predbat.car_charging_loss = 1.0
+    my_predbat.low_rates_tariff = [{"start": 60, "end": 120, "average": 6.66}, {"start": 120, "end": 180, "average": 32.16}, {"start": 180, "end": 240, "average": 6.66}]
+    edf = [{"start": 60, "end": 120, "kwh": 2.3, "average": 6.66, "cost": 15.32, "soc": 22.3}]
+    my_predbat.car_charging_slots = [list(edf), []]
+    my_predbat.fetch_sensor_data_car_planning()
+    assert my_predbat.car_charging_slots[0] == edf
+    assert my_predbat.car_planned_by_predbat == {1}
+    assert {window["start"] for window in my_predbat.car_charging_slots[1]} == {60, 180}
 
 
 def test_control_needs_automatic():
@@ -2602,6 +2790,14 @@ def test_hypervolt(my_predbat=None):
     test_automatic_config_disabled()
     test_automatic_config_runs_once_per_order()
     test_automatic_config_api_2_info()
+    test_explicit_car_wiring_and_control()
+    test_explicit_car_rejects_unsafe_assignments()
+    test_explicit_car_cancellation_and_reassignment()
+    test_explicit_car_late_dispatch_conflict()
+    test_explicit_zero_and_guest_assignment()
+    test_explicit_car_conflicts_with_another_controller()
+    if my_predbat is not None:
+        test_explicit_car_two_car_planning(my_predbat)
     test_control_needs_automatic()
     test_control_starts_inside_window()
     test_control_stops_outside_window()
