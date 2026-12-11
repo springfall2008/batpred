@@ -1542,6 +1542,55 @@ def test_hanchu_debounced_write_is_dropped_if_read_only_turns_on_while_it_waits(
     assert not failed, "test_hanchu_debounced_write_is_dropped_if_read_only_turns_on_while_it_waits"
 
 
+def test_hanchu_write_button_press_is_sent_in_read_only():
+    """A press of the write button still goes out in read-only, as on AlphaESS and Sunsynk, even if a schedule change restarts its timer."""
+    failed = False
+    client = ready(write_debounce=DEBOUNCE_TEST_SECONDS)
+    client.local_schedule[SN] = schedule(charge={"enable": True, "soc": 100, "power": 10000, "start": "14:00:00", "end": "16:00:00"}, reserve=5)
+    read_only = {"on": True}
+    client._is_read_only = lambda: read_only["on"]
+    button = client._control_name("switch", SN, "battery_schedule_charge_write")
+    sent = []
+    client.apply_schedule = _recording_apply(client, sent)
+    owner, thread = _start_owner_loop()
+    try:
+        client.component_loop = owner
+        # Pressed with read-only already on
+        run_async_local(client._handle_control_event(button, "turn_on"))
+        time.sleep(DEBOUNCE_TEST_SECONDS * 1.5)
+        if len(sent) != 1:
+            print(f"ERROR: a press in read-only should still be sent, sent {sent}")
+            failed = True
+        # Pressed with read-only off, then a change restarts the timer and read-only is turned on while it waits
+        sent.clear()
+        read_only["on"] = False
+        run_async_local(client._handle_control_event(button, "turn_on"))
+        run_async_local(client._handle_control_event(client._control_name("number", SN, "battery_schedule_charge_power"), 2600))
+        read_only["on"] = True
+        time.sleep(DEBOUNCE_TEST_SECONDS * 1.5)
+        if len(sent) != 1 or sent[0].get(HANCHU_KEY_CHARGE_POWER) != 2600:
+            print(f"ERROR: a change restarting a press's timer should not stop the press, sent {sent}")
+            failed = True
+        if client.write_debounce_pressed:
+            print(f"ERROR: the press mark should clear once the write fires, got {client.write_debounce_pressed}")
+            failed = True
+        # The mark does not carry over: a later change with no press is stopped by read-only as before
+        sent.clear()
+        read_only["on"] = False
+        run_async_local(client._handle_control_event(client._control_name("number", SN, "battery_schedule_charge_power"), 2700))
+        if not client._write_pending(SN):
+            print("ERROR: the change should arm the debounced write")
+            failed = True
+        read_only["on"] = True
+        time.sleep(DEBOUNCE_TEST_SECONDS * 1.5)
+        if sent:
+            print(f"ERROR: a change-armed write should still be stopped by read-only after a press, sent {sent}")
+            failed = True
+    finally:
+        _stop_owner_loop(owner, thread)
+    assert not failed, "test_hanchu_write_button_press_is_sent_in_read_only"
+
+
 def test_hanchu_reconcile_waits_for_a_pending_debounced_write():
     """The reconcile tick does not send the half-applied schedule the debounce is waiting out."""
     failed = False
@@ -1679,6 +1728,7 @@ def run_hanchu_control_tests(my_predbat):
         ("write_debounce_change_only", test_hanchu_schedule_change_without_a_pending_write_does_not_start_one),
         ("write_on_change", test_hanchu_rate_change_in_control_is_sent_after_the_debounce_not_the_next_tick),
         ("write_debounce_read_only", test_hanchu_debounced_write_is_dropped_if_read_only_turns_on_while_it_waits),
+        ("write_debounce_press_read_only", test_hanchu_write_button_press_is_sent_in_read_only),
         ("write_debounce_reconcile", test_hanchu_reconcile_waits_for_a_pending_debounced_write),
         ("write_debounce_stop", test_hanchu_stopping_cancels_a_pending_debounced_write),
         ("write_debounce_no_loop", test_hanchu_debounce_is_skipped_without_a_running_component_loop),

@@ -224,6 +224,9 @@ class HanchuAPI(ComponentBase):
         self.write_debounce = max(0.0, float(write_debounce or 0))
         # The pending debounced write per serial, so a later press can supersede it.
         self.write_debounce_tasks = {}
+        # Devices whose waiting write includes a press of the write button, which goes out even in
+        # read-only mode (see _debounced_write())
+        self.write_debounce_pressed = set()
         # An instance attribute rather than the constant used inline, so the unit tests can zero it:
         # it is a real wall-clock pause between a failed write and its one retry, and nothing in a
         # test talks to the real cloud. Not a config key - there is no reason a user would tune it.
@@ -1484,7 +1487,7 @@ class HanchuAPI(ComponentBase):
                 # failed write still means Predbat owns this inverter and the next tick should retry.
                 self.control_active.add(sn)
                 if self._write_debounce_available():
-                    await self._hand_over_write(self._schedule_write(sn))
+                    await self._hand_over_write(self._schedule_write(sn, pressed=True))
                 else:
                     await self._hand_over_write(self.apply_schedule(sn))
             return
@@ -1511,7 +1514,7 @@ class HanchuAPI(ComponentBase):
         Gated as the reconcile tick is (_reconcile_control): not before Predbat's first press, not in
         read-only mode and not with control disabled, as this is a write the component starts
         itself. Read-only is checked again when the timer fires (_debounced_write()), as it can be
-        turned on while the write waits. An unchanged payload is still not sent, and min_write_interval still paces
+        turned on while the write waits, unless a press of the write button is also waiting. An unchanged payload is still not sent, and min_write_interval still paces
         writes. Returns whether a debounced write is now waiting.
         """
         if self._write_pending(sn):
@@ -1548,8 +1551,12 @@ class HanchuAPI(ComponentBase):
         task = self.write_debounce_tasks.get(sn)
         return task is not None and not task.done()
 
-    async def _schedule_write(self, sn):
+    async def _schedule_write(self, sn, pressed=False):
         """Start, or restart, the debounced write for sn on the component's loop.
+
+        pressed marks a write the write button asked for. It stays marked through later restarts
+        until the write fires, so a schedule change arriving after the press does not turn it into
+        a write the read-only check stops (_debounced_write()).
 
         Predbat presses the write button after each stage of a schedule change - the window times,
         then the target SoC, then the charge and discharge rates - within a few seconds of each
@@ -1563,6 +1570,11 @@ class HanchuAPI(ComponentBase):
         task = self.write_debounce_tasks.get(sn)
         if task is not None and not task.done():
             task.cancel()
+        elif not pressed:
+            # Nothing waiting: a mark left by a write that never fired must not carry over
+            self.write_debounce_pressed.discard(sn)
+        if pressed:
+            self.write_debounce_pressed.add(sn)
         self.write_debounce_tasks[sn] = asyncio.get_running_loop().create_task(self._debounced_write(sn))
         return True
 
@@ -1575,13 +1587,18 @@ class HanchuAPI(ComponentBase):
             return
         # Released before the write, not after: a press arriving while this write is in flight
         # must start its own timer rather than cancel a write that is already on its way.
+        pressed = False
         if self.write_debounce_tasks.get(sn) is asyncio.current_task():
             self.write_debounce_tasks.pop(sn, None)
-        if self._is_read_only():
-            # Read-only was turned on while this write waited out the debounce: the switch promises no
+            pressed = sn in self.write_debounce_pressed
+            self.write_debounce_pressed.discard(sn)
+        if not pressed and self._is_read_only():
+            # A write this component started itself after a schedule change (_restart_pending_write()),
+            # and read-only was turned on while it waited out the debounce: the switch promises no
             # writes, and the gate that armed the timer is stale by now. The change stays in the local
-            # schedule, so the reconcile tick sends it once read-only is off. apply_schedule() re-checks
-            # control_enable itself.
+            # schedule, so the reconcile tick sends it once read-only is off. A press of the write button
+            # still goes out in read-only, as it did before debouncing and as on AlphaESS and Sunsynk.
+            # apply_schedule() re-checks control_enable itself.
             self.log("Hanchu write for {} not sent: read-only was turned on while it waited".format(sn))
             return
         try:
@@ -1595,6 +1612,7 @@ class HanchuAPI(ComponentBase):
             if not task.done():
                 task.cancel()
         self.write_debounce_tasks.clear()
+        self.write_debounce_pressed.clear()
 
     # ------------------------------------------------------------------
     # Payload building
