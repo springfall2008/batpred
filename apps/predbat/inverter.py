@@ -2144,7 +2144,7 @@ class Inverter(BatteryCurve):
         inverter that stores the rate coarsely, fuzzy_below widens a read-back SHORT of the rate to one
         hardware step. GivEnergy holds it as a whole percent of nominal battery capacity: 1300W on a
         13.41kWh battery read back 1206W, a 94W miss that a 1300W ceiling's 65W tolerance rejected -
-        re-writing it ten times every cycle (#5324). Other units round to the nearest percent instead
+        re-writing it ten times every cycle (#5324). Some units round to the nearest percent instead
         (#6688), so a read-back can also land up to half a step over; for an ordinary rate fuzzy covers
         that, and a strict export cap is written on a whole step (adjust_discharge_rate). A rate held a
         whole step up (134W) is still written down to a 0W hold.
@@ -2163,7 +2163,15 @@ class Inverter(BatteryCurve):
         return fuzzy, fuzzy_below
 
     def rate_step_watts(self):
-        """The watts one hardware rate step holds where the rate is stored as a percent of nominal capacity (GivEnergy), else 0."""
+        """
+        The watts one hardware rate step holds, or 0 on an inverter that takes its rate to the watt.
+
+        Only an inverter that stores its rate as a whole percent of nominal capacity has a step: the GE row
+        sets rate_step_percent_of_capacity, and GWMQTT marks it on the charge_rate entity of its GivEnergy
+        units only. Every other type leaves it 0 (a custom type copied from GE drops it), so the callers'
+        step handling - rate_tolerances(), limit_export_rate() and the strict cap in adjust_discharge_rate() -
+        does nothing there.
+        """
         if self.inv_rate_step_percent_of_capacity and self.nominal_capacity:
             return self.nominal_capacity * 1000 * self.inv_rate_step_percent_of_capacity / 100
         return 0
