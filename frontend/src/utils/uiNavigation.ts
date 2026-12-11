@@ -9,7 +9,7 @@ export function resolvePage(pathname: string, search: string): string {
 
 const fastPages = new Set(['dash', 'plan', 'charts'])
 
-/** Keep read-only plan pages mounted while leaving editors to normal navigation. */
+/** Keep navigation between the read-only plan pages in the client, leaving editors to normal navigation. */
 export function navigatePlanPage(event: MouseEvent<HTMLElement>) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = (event.target as Element).closest('a')

@@ -1,1 +1,0 @@
-function e(e,t,n){let r=n.trim().toLowerCase();return r?e.filter(e=>`${e.name} ${e.id} ${e.group} ${t[e.id]?.state??``}`.toLowerCase().includes(r)):e}function t(e){if(e?.state===void 0||e.state===null)return`Unavailable`;let t=e.attributes?.unit_of_measurement;return`${String(e.state)}${t?` ${String(t)}`:``}`}export{t as n,e as t};

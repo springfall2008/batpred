@@ -70,6 +70,12 @@ export default defineConfig({
         entryFileNames: 'predbat_ui.js',
         chunkFileNames: 'predbat_ui_[name].js',
         assetFileNames: 'predbat_ui_[name][extname]',
+        codeSplitting: {
+          groups: [{
+            name: 'pages',
+            test: /\/src\/pages\/(?:Docs|Log|Components|Internals|Config|Compare|Annual|Chat|Apps|Entities|Discovery|Cards)Page\.tsx$/,
+          }],
+        },
       },
     },
   },
