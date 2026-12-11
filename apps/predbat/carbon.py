@@ -75,16 +75,15 @@ class CarbonAPI(ComponentBase):
                                 data_points = data.get("data", {}).get("data", [])
                                 if data_points:
                                     for point in data_points:
-                                        from_time = point.get("from", None)
-                                        to_time = point.get("to", None)
-                                        intensity = point.get("intensity", {}).get("forecast", None)
                                         try:
-                                            # Use TIME_FORMAT_CARBON to parse time strings
-                                            from_time = datetime.strptime(from_time, TIME_FORMAT_CARBON).replace(tzinfo=timezone.utc)
-                                            to_time = datetime.strptime(to_time, TIME_FORMAT_CARBON).replace(tzinfo=timezone.utc)
+                                            # Use TIME_FORMAT_CARBON to parse time strings; a malformed point (null intensity, not a dict) is skipped below
+                                            intensity = point.get("intensity", {}).get("forecast", None)
+                                            from_time = datetime.strptime(point.get("from", None), TIME_FORMAT_CARBON).replace(tzinfo=timezone.utc)
+                                            to_time = datetime.strptime(point.get("to", None), TIME_FORMAT_CARBON).replace(tzinfo=timezone.utc)
                                         except Exception:
                                             from_time = None
                                             to_time = None
+                                            intensity = None
                                         if from_time and to_time and to_time > from_time and isinstance(intensity, (int, float)) and not isinstance(intensity, bool) and 0 <= intensity < float("inf"):
                                             # Store using string of TIME_FORMAT_HA
                                             collected_data.append({"from": from_time.strftime(TIME_FORMAT_HA), "to": to_time.strftime(TIME_FORMAT_HA), "intensity": intensity})
@@ -221,6 +220,9 @@ class CarbonAPI(ComponentBase):
         if first or (seconds % (15 * 60) == 0):  # Existing startup backoff, then retry failed refreshes every 15 minutes
             success = await self.fetch_carbon_data()
         self.publish_carbon_data()
+        if self.is_alive():
+            # Liveness follows is_alive(), so the registry's 60-minute heartbeat check doesn't end the grace period early
+            self.update_success_timestamp()
 
         if first and self.automatic:
             await self.automatic_config()
@@ -229,7 +231,8 @@ class CarbonAPI(ComponentBase):
         # loop and never raises.
         self.refresh_discovery()
 
-        return success
+        # A failed first fetch still starts the component, so Predbat's startup doesn't wait on it; is_alive() reports the failure
+        return success or first
 
 
 class MockBase(SharedMockBase):  # pragma: no cover

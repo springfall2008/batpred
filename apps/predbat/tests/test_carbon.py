@@ -97,6 +97,9 @@ def test_carbon(my_predbat=None):
         ("http_error", _test_fetch_carbon_data_http_error, "HTTP error handling (404, 500)"),
         ("failure_details", _test_failure_details, "DNS, body timeouts, HTTP and malformed response details"),
         ("refresh_health", _test_refresh_health, "Refresh failures, recovery and expiry"),
+        ("startup_failure", _test_startup_failure_starts, "A failed first fetch still starts the component"),
+        ("grace_heartbeat", _test_grace_heartbeat, "Liveness heartbeat follows is_alive() through the grace period"),
+        ("malformed_points", _test_malformed_points_skipped, "Malformed points are skipped, not the whole response"),
         ("timeout", _test_fetch_carbon_data_timeout, "Timeout handling"),
         ("json_error", _test_fetch_carbon_data_json_error, "JSON parsing error"),
         ("empty_data", _test_fetch_carbon_data_empty, "Empty data response"),
@@ -1306,4 +1309,48 @@ def _test_failure_details(my_predbat=None):
         assert expected in api.health_message(), api.health_message()
         if expected == "TimeoutError":
             assert any("read=20s" in line for line in api.log_messages)
+    return 0
+
+
+def _test_startup_failure_starts(my_predbat=None):
+    """A failed first fetch returns True so Predbat's startup doesn't wait on the component, while health shows the failure."""
+    api = MockCarbonAPI()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(0, True)) is True
+    assert api.failures_total == 1 and not api.is_alive() and "TimeoutError" in api.health_message()
+    assert api.last_updated_time() is None
+    # Later polls still report a failed refresh to the component loop
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(900, False)) is False
+    return 0
+
+
+def _test_grace_heartbeat(my_predbat=None):
+    """Every run heartbeats while is_alive() holds, so the registry's 60-minute check matches the one-hour grace period."""
+    api = MockCarbonAPI()
+    api.carbon_data_points = _carbon_forecast_points(datetime.now(timezone.utc) - timedelta(hours=5), 48)
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        assert run_async(api.run(900, False)) is False
+    assert api.is_alive() and api.last_updated_time() is not None
+    api._last_updated_time = None
+    assert run_async(api.run(960, False)) is True
+    assert api.last_updated_time() is not None, "a non-fetch run inside the grace period should heartbeat"
+    api.failing_since = datetime.now(timezone.utc) - timedelta(minutes=61)
+    api._last_updated_time = None
+    run_async(api.run(1020, False))
+    assert not api.is_alive() and api.last_updated_time() is None, "no heartbeat once the grace period has run out"
+    return 0
+
+
+def _test_malformed_points_skipped(my_predbat=None):
+    """A null intensity or a non-dict entry skips that point only."""
+    response = _carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 2)
+    good = len(response["data"]["data"])
+    response["data"]["data"] += [{"from": "2030-01-01T00:00Z", "to": "2030-01-01T00:30Z", "intensity": None}, "junk", None]
+    api = MockCarbonAPI()
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_data=response))):
+        assert run_async(api.fetch_carbon_data()) is True
+    assert len(api.carbon_data_points) == good and api.last_fetch_error is None
+    assert sum("Skipping invalid carbon forecast point" in line for line in api.log_messages) == 3
     return 0
