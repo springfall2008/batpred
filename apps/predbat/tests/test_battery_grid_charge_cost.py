@@ -48,7 +48,7 @@ def run_grid_charge_scenario(my_predbat, grid_charge_cost, **kwargs):
     charge_limit = [charge] if charge > 0 else []
     charge_window = [{"start": my_predbat.minutes_now, "end": my_predbat.forecast_minutes + my_predbat.minutes_now, "average": 0}] if charge > 0 else []
     metric, import_kwh_battery, import_kwh_house, export_kwh, soc_min, final_soc, soc_min_minute, battery_cycle, metric_keep, final_iboost, final_carbon_g = prediction.thread_run_prediction_single(
-        charge_limit, charge_window, [], [], False, end_record=my_predbat.end_record, step=5
+        charge_limit, charge_window, [], [], kwargs.get("pv10", False), end_record=my_predbat.end_record, step=5
     )
     return metric, import_kwh_battery + import_kwh_house, final_soc
 
@@ -76,6 +76,85 @@ def check_grid_charge_delta(my_predbat, name, expected_grid_to_battery, **kwargs
         failed = True
     if not failed:
         print("  {}: metric +{} for {} kWh grid to battery - ok".format(name, round(delta, 4), round(expected_grid_to_battery, 4)))
+    return failed
+
+
+def check_grid_charge_partial_hybrid(my_predbat, inverter_loss, common):
+    """Hybrid charging with 0 < DC PV < charge rate: only the residual AC demand is charged. Returns True on failure.
+
+    With 0.5 kW of DC PV against a 1.0 kW charge rate, every hour of charging stores 1.0 kWh of DC (before
+    battery loss) of which PV supplies 0.5 kWh, so the grid supplies the other 0.5 kWh through the inverter:
+    0.5 / inverter_loss kWh of AC import per hour of charging. The expectation is derived from the final SoC
+    rather than from the import, so a sign slip or the wrong loss factor on pv_dc fails here.
+    """
+    pv_kw = 0.5
+    load_kw = 0.5
+    charge_kw = common["battery_rate_max_charge"]
+    battery_loss = common["battery_loss"]
+    scenario_errors = []
+
+    def expected(imp, soc):
+        hours_charging = soc / battery_loss / charge_kw
+        grid_to_battery = hours_charging * (charge_kw - pv_kw) / inverter_loss
+        if not 0 < grid_to_battery < hours_charging * charge_kw / inverter_loss:
+            scenario_errors.append("the scenario is not a partial top-up ({} kWh grid to battery)".format(round(grid_to_battery, 4)))
+        if abs(imp - load_kw * hours_charging - grid_to_battery) > 0.001:
+            # The DC PV goes into the battery and the house is served from the grid, so the import less the
+            # house load must be the residual AC demand too
+            scenario_errors.append("imported {} kWh, {} kWh more than the house load, but the residual AC demand is {} kWh".format(round(imp, 4), round(imp - load_kw * hours_charging, 4), round(grid_to_battery, 4)))
+        return grid_to_battery
+
+    # A battery that never fills, so every step charges at the full rate - in the step where a battery tops
+    # out, PV covers a larger share of the smaller draw and the per-hour split above no longer holds.
+    # The house load keeps the import above the battery's share, so the min() in the simulation term cannot
+    # hide an overestimate of the residual demand (a sign slip on pv_dc) behind the import.
+    never_full = dict(common, battery_size=100.0, charge=100.0)
+    failed = check_grid_charge_delta(my_predbat, "partial_solar_hybrid", expected, load_amount=load_kw, pv_amount=pv_kw, hybrid=True, **never_full)
+    for error in scenario_errors:
+        print("ERROR: partial_solar_hybrid: {}".format(error))
+        failed = True
+    return failed
+
+
+def check_grid_charge_dispatch_gone(my_predbat, common):
+    """A car in a dispatch that has gone away is not charged as grid energy into the battery. Returns True on failure.
+
+    Every minute is flagged io_adjusted and the scenario runs as PV10, so after the first half hour each
+    step is dispatch_gone: the car's energy (car_gone_kwh) joins the grid balance after the battery has acted.
+    On an AC-coupled system with PV, the PV surplus meets part of the battery's AC demand, so the import is
+    the car plus the battery's grid top-up. Only that top-up may carry the cost: without the car_gone_kwh
+    exclusion the min() would land on the battery's whole AC demand instead, charging the PV share too.
+
+    The battery's top-up in a gone step equals the same charge without the car, since the car neither holds
+    nor feeds the battery. The first half hour is not a gone dispatch (dispatch_gone needs minute > 30), so
+    there the car is ordinary house load that PV serves first, and the battery's whole demand is from the grid.
+    """
+    saved_io_adjusted = my_predbat.io_adjusted
+    saved_io_confirmed_credit = my_predbat.io_confirmed_credit
+    saved_car_charging_loss = my_predbat.car_charging_loss
+    car_kw = 2.0
+    pv_kw = 0.5
+    nominal_minutes = 35  # the 5-minute steps at minutes 0..30
+    failed = False
+    try:
+        my_predbat.io_adjusted = {minute: True for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + my_predbat.forecast_minutes)}
+        my_predbat.io_confirmed_credit = {}
+        my_predbat.car_charging_loss = 1.0
+        gone = dict(common, battery_size=100.0, charge=100.0, load_amount=0.0, pv_amount=pv_kw, hybrid=False, pv10=True, car_charging_from_battery=False, car_energy_reported_load=True)
+
+        _, import_battery_only, _ = run_grid_charge_scenario(my_predbat, 0.0, charge_car=0, **gone)
+        _, import_with_car, _ = run_grid_charge_scenario(my_predbat, 0.0, charge_car=car_kw, **gone)
+        if import_with_car - import_battery_only < car_kw:
+            # Guard: the car must really be charging, or the exclusion below is not exercised
+            print("ERROR: dispatch_gone_car: the car added only {} kWh of import".format(round(import_with_car - import_battery_only, 4)))
+            failed = True
+        expected = import_battery_only + pv_kw * nominal_minutes / 60.0
+        failed |= check_grid_charge_delta(my_predbat, "dispatch_gone_car", expected, charge_car=car_kw, **gone)
+    finally:
+        my_predbat.io_adjusted = saved_io_adjusted
+        my_predbat.io_confirmed_credit = saved_io_confirmed_credit
+        my_predbat.car_charging_loss = saved_car_charging_loss
+        my_predbat.num_cars = 0
     return failed
 
 
@@ -107,6 +186,14 @@ def run_grid_charge_simulation_tests(my_predbat, prediction_kernel):
 
     # Solar covers part of the charge on an AC-coupled system: only the grid top-up is charged
     failed |= check_grid_charge_delta(my_predbat, "part_solar_ac_coupled", lambda imp, soc: imp, load_amount=0.0, pv_amount=0.5, hybrid=False, **common)
+
+    # Solar covers part of the charge on a hybrid: DC PV meets half the 1 kW charge rate, so -(battery_draw + pv_dc)
+    # is the residual AC demand and only that top-up is charged, after the inverter loss
+    failed |= check_grid_charge_partial_hybrid(my_predbat, inverter_loss, common)
+
+    # A car in a dispatch that has gone away (worst-case PV10 run) is met by the grid, never the battery, so its
+    # share of the import must not be charged as grid energy into the battery
+    failed |= check_grid_charge_dispatch_gone(my_predbat, common)
 
     # No charge window, battery discharging to the house: no grid charging, no cost
     discharge = dict(common, battery_soc=10.0, charge=0)
