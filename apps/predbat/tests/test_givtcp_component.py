@@ -17,7 +17,7 @@ from tests.test_infra import run_async
 from tests.discovery_contract import assert_definition_complete, assert_record_agrees, assert_record_binds_nothing_extra, validated_inverters
 from mock_base import CoordinatorHarness, MockBase
 from storage import StorageLocalFiles
-from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
+from givtcp import GivTCPComponent, GIVTCP_CAPABILITIES, GIVTCP_INVERTER_TIME_FORMAT, GIVTCP_POLL_SECONDS, GIVTCP_REDISCOVER_SECONDS, DISCHARGE_TARGET_UNSUPPORTED_MODELS, GIVTCP_CONTROLS, GIVTCP_EMS_HELD_CONTROLS, GIVTCP_SENSORS, GIVTCP_FRIENDLY_NAMES, GIVTCP_AUTO_CONFIG_USER_WINS_KEYS, apply_givtcp_legacy_bindings, givtcp_user_wins_keys
 
 
 def _rest_data_blob(
@@ -4056,9 +4056,22 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
         else:
             assert state == value, "{} is {}, expected {}".format(entity, state, value)
 
-    # An inverter's controls do not exist on an EMS, its discharge slot is not Predbat's export window, and the EMS
+    # The reserve and rates are held by the component at their starting values: no battery_rate_max, so no rate max,
+    # and Inverter falls back to its own default (GIVTCP_EMS_HELD_CONTROLS)
+    for control, start in GIVTCP_EMS_HELD_CONTROLS.items():
+        entity = "number.predbat_givtcp_0_{}".format(control)
+        assert base.entities[entity]["state"] == start, "{} is {}, expected {}".format(entity, base.entities[entity]["state"], start)
+    assert "max" not in base.entities["number.predbat_givtcp_0_charge_rate"]["attributes"], base.entities["number.predbat_givtcp_0_charge_rate"]["attributes"]
+    # With a battery_rate_max the rates start at it and it caps them, as Inverter reads the battery's rate from that max
+    base.args["battery_rate_max"] = 6000
+    run_async(component.publish_data())
+    for control in ("charge_rate", "discharge_rate"):
+        entity = base.entities["number.predbat_givtcp_0_{}".format(control)]
+        assert entity["state"] == 6000.0 and entity["attributes"]["max"] == 6000.0, entity
+
+    # An inverter's other controls do not exist on an EMS, its discharge slot is not Predbat's export window, and the EMS
     # discharge slot is not Predbat's idle window either (it spans the day, #6693)
-    for entity in ("number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_0_reserve", "select.predbat_givtcp_0_inverter_mode", "select.predbat_givtcp_0_discharge_start_time", "sensor.predbat_givtcp_0_battery_calibration", "select.predbat_givtcp_0_idle_start_time"):
+    for entity in ("select.predbat_givtcp_0_inverter_mode", "select.predbat_givtcp_0_discharge_start_time", "sensor.predbat_givtcp_0_battery_calibration", "select.predbat_givtcp_0_idle_start_time"):
         assert entity not in base.entities, "{} published for an EMS".format(entity)
 
     # The powers balance in Predbat's signs: load = battery + PV - grid (grid positive exporting)
@@ -4188,16 +4201,25 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     assert run_async(component.run(seconds=0, first=True)) is True
     assert base.args["num_inverters"] == 1, base.args.get("num_inverters")
     assert base.args["inverter_type"] == ["GEE"], base.args.get("inverter_type")
-    # The EMS has none of these registers, so they are cleared rather than left writing the inverter behind it
-    # (bindings.COMPOSITION_RESET_SETTINGS)
-    for setting in ("charge_limit_enable", "discharge_target_soc", "reserve", "charge_rate", "discharge_rate"):
+    # The EMS has no charge-target enable or discharge target, so those are cleared rather than left writing the
+    # inverter behind it (GIVTCP_EMS_RESET_SETTINGS); its reserve and rates are the component's held controls
+    for setting in ("charge_limit_enable", "discharge_target_soc"):
         assert not base.args.get(setting), "{} still bound behind the EMS: {}".format(setting, base.args.get(setting))
-    # soc_max is the user's to give, so it is kept, but one naming a battery inverter's own capacity is warned about
+    for setting in GIVTCP_EMS_HELD_CONTROLS:
+        assert base.args.get(setting) == ["number.predbat_givtcp_0_{}".format(setting)], "{} is {}".format(setting, base.args.get(setting))
+    # soc_max is the user's to give, so it is kept, but the old template's battery inverter capacity sensor is warned
+    # about - through check_automatic_config(), which logs it but returns only differences from the old configuration
     assert base.args.get("soc_max") == template["soc_max"], base.args.get("soc_max")
-    warnings = component._check_ems_soc_max()
-    assert len(warnings) == 1 and "CE0000G001" in warnings[0] and "soc_max" in warnings[0], warnings
-    base.args["soc_max"] = [12.0]
-    assert component._check_ems_soc_max() == [], "a figure for soc_max raises no warning"
+    logged = []
+    component.log = logged.append
+    component.automatic_check_logged.clear()  # the coordinator's pass in run() already logged it once
+    assert not any("soc_max" in line for line in component.check_automatic_config([])), "the soc_max warning is not a configuration difference"
+    soc_max_lines = [line for line in logged if "soc_max" in line]
+    assert len(soc_max_lines) == 1 and soc_max_lines[0].startswith("Warn:") and "CE0000G001" in soc_max_lines[0], logged
+    # A figure, or the user's own total named after an inverter, is not flagged
+    for value in (12.0, "sensor.givtcp_ce0000g001_total_battery_capacity_kwh"):
+        base.args["soc_max"] = [value]
+        assert component._check_ems_soc_max() == [], "soc_max {} flagged".format(value)
     expected = {
         "charge_start_time": "select.predbat_givtcp_0_charge_start_time",
         "charge_end_time": "select.predbat_givtcp_0_charge_end_time",
@@ -4219,45 +4241,18 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
     record = [record for record in validated_inverters(component.build_discovery()) if record.get("composition") == "ems"][0]
     assert record["device_id"] == "givtcp:EMS0000001" and record["inverter_type"] == "GEE" and record["hybrid"] is False, record
     assert record["serials"] == ["CE0000G001", "CE0000G002"], record.get("serials")
-    # The record rebuilds the GEE row but for four facts about an EMS: its clock sensor is ISO formatted; it has no
-    # reserve or battery rate register (so output_charge_control comes out "none", and discovery clears any reserve
-    # or rate apps.yaml gives the slot); and its SoC is Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage
-    assert_definition_complete(record, GivTCPComponent.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format", "has_reserve_soc", "output_charge_control", "soc_units"))
+    # The record rebuilds the GEE row but for two facts about an EMS: its clock sensor is ISO formatted, and its SoC is
+    # Remaining_Battery_Wh in kWh, where GE Cloud's GEE binds a percentage. The held reserve and rates give it the row's
+    # reserve and power rate control
+    assert_definition_complete(record, GivTCPComponent.WRITE_AND_POLL_SLEEP, except_fields=("clock_time_format", "soc_units"))
     print("PASS: an EMS drives the plant as one GEE inverter, its AC3s on standby")
-    return 0
-
-
-def test_ems_reset_leaves_an_inverter_beside_it_alone(my_predbat=None):
-    """
-    The controls an EMS lacks are cleared at the EMS's slot only (#6497): a GivEnergy inverter beside the EMS, not
-    behind it, keeps the user's own value of one its record does not bind (charge_rate_percent), and its record's own
-    reserve.
-    """
-    base, component = _make_component(coordinator=True, rest_urls=["http://givtcp:8099/REST1", "http://givtcp:8099/REST2"])
-    component.rest[0].read_data = AsyncMock(return_value=_ems_blob())
-    component.rest[1].read_data = AsyncMock(return_value=_ac3_blob("CE0000X999"))
-    user = {
-        "charge_rate_percent": ["number.givtcp_ce0000g001_charge_rate_percent", "number.my_own_charge_rate_percent"],
-        "reserve": ["number.givtcp_ce0000g001_battery_power_reserve", "number.my_own_reserve"],
-    }
-    base.args_from_apps_yaml = copy.deepcopy(user)
-    base.args.update(copy.deepcopy(user))
-
-    assert run_async(component.run(seconds=0, first=True)) is True
-    assert base.args["num_inverters"] == 2 and base.args["inverter_type"] == ["GEE", "GE"], (base.args.get("num_inverters"), base.args.get("inverter_type"))
-    for setting in user:
-        values = base.args.get(setting)
-        assert isinstance(values, list) and len(values) == 2, "{} is {}".format(setting, values)
-        assert not values[0], "{} still bound at the EMS slot: {}".format(setting, values)
-        assert values[1], "{} lost at the inverter beside the EMS: {}".format(setting, values)
-    assert base.args["charge_rate_percent"][1] == "number.my_own_charge_rate_percent", base.args["charge_rate_percent"]
-    print("PASS: the EMS reset leaves an inverter beside the EMS alone")
     return 0
 
 
 def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     """
-    Each EMS control writes its own EMS slot or target, keeping the other end of the window, and an inverter control is refused (#6497).
+    Each EMS control writes its own EMS slot or target, keeping the other end of the window; the reserve and rates are
+    held by the component; and an inverter control is refused (#6497).
 
     The charge window goes to the EMS charge slot 1, the export window to the export slot 1, and the charge limit to the
     EMS charge target; never to an inverter's charge or discharge slot. Before the endpoint has been read (a component
@@ -4272,12 +4267,18 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     run_async(component.select_event("select.predbat_givtcp_0_export_start_time", "16:00:00"))
     run_async(component.number_event("number.predbat_givtcp_0_charge_limit", 80))
     run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 1500))
+    run_async(component.number_event("number.predbat_givtcp_0_reserve", 20))
+    run_async(component.select_event("select.predbat_givtcp_0_inverter_mode", "Eco"))
 
     rest.set_ems_charge_slot1.assert_called_once_with("05:00:00", "07:00:00")
     rest.set_ems_export_slot1.assert_called_once_with("16:00:00", "00:00:00")
     rest.set_ems_charge_target.assert_called_once_with(80)
     for name in ("set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
         assert not getattr(rest, name).called, "{} called for an EMS".format(name)
+    # The rate and reserve the EMS lacks are held and published back, so Predbat's write-and-poll sees them land
+    assert base.entities["number.predbat_givtcp_0_charge_rate"]["state"] == 1500.0, base.entities["number.predbat_givtcp_0_charge_rate"]
+    assert base.entities["number.predbat_givtcp_0_reserve"]["state"] == 20.0, base.entities["number.predbat_givtcp_0_reserve"]
+    assert "select.predbat_givtcp_0_inverter_mode" not in base.entities, "an inverter control the EMS lacks is still refused"
 
     # After a restart nothing has been read: is_ems() cannot tell, so an inverter write would reach the EMS
     rest.inverter.rest_data = None
@@ -4485,7 +4486,6 @@ def test_givtcp_component(my_predbat=None):
         ("ems_publish", test_ems_publishes_its_schedule_and_site_readings, "EMS publishes its own slots and the site's readings (#6497)"),
         ("ems_load_reset", test_ems_load_today_holds_through_a_split_midnight_reset, "EMS load_today holds through a split midnight reset"),
         ("ems_coordinator", test_ems_drives_the_plant_as_one_gee_inverter, "EMS drives the plant as one GEE inverter, AC3s on standby"),
-        ("ems_reset_beside", test_ems_reset_leaves_an_inverter_beside_it_alone, "EMS reset leaves an inverter beside the EMS alone"),
         ("ems_writes", test_ems_writes_reach_the_ems_slots, "EMS writes reach the EMS slots and target"),
         ("ems_checker", test_ems_is_not_compared_with_the_previous_configuration, "EMS not compared with the previous configuration"),
     ]

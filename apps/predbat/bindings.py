@@ -122,14 +122,6 @@ WRITTEN_TUNING = frozenset({"battery_export_permitted", "inverter_limit_charge",
 # lacks, so a GivTCP template's entity for it does not stay bound.
 USER_VALUE_SETTINGS = frozenset(BINDING_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"})
 
-# Inverter controls cleared, like a source's reset_settings, at a slot whose record has this composition. A GivEnergy EMS
-# has none of these registers, so a user's value for one can only name a battery inverter behind the EMS (an apps.yaml
-# from the GivTCP template before #6651 binds them to the first one's entities), and Predbat would drive that one
-# inverter against the EMS (#6497). An EMS record that binds one (GE Cloud binds reserve) keeps its own binding.
-COMPOSITION_RESET_SETTINGS = {
-    "ems": frozenset({"charge_limit_enable", "charge_rate", "charge_rate_percent", "discharge_rate", "discharge_rate_percent", "discharge_target_soc", "reserve"}),
-}
-
 # The INVERT_SETTINGS member that describes each power sensor: a kept sensor keeps the user's flag with it
 INVERTED_BY = {described: invert for invert, described in INVERT_SETTINGS.items()}
 
@@ -572,7 +564,7 @@ def _fill_user_fallbacks(slots, scan_args):
 
     scan_args is the args before discovery wrote anything (the coordinator's baseline), so the value kept is the one
     the user configured, never one an earlier replay wrote. A slot the user gave no value keeps the setting unbound, and
-    so does a member of the entry's reset_settings or of its composition's COMPOSITION_RESET_SETTINGS, whatever the user gave. A kept power sensor carries the user's own
+    so does a member of the entry's reset_settings, whatever the user gave. A kept power sensor carries the user's own
     invert flag for it (user_invert), so its sign stays as the user configured it rather than following no record.
     """
     for entry in slots:
@@ -582,8 +574,7 @@ def _fill_user_fallbacks(slots, scan_args):
         # another index if compaction has moved it since
         for setting in [name for name, descriptor in entry["settings"].items() if isinstance(descriptor, dict) and descriptor.get("user_fallback")]:
             del entry["settings"][setting]
-        reset = set(entry.get("reset_settings", ())) | COMPOSITION_RESET_SETTINGS.get(entry.get("composition"), frozenset())
-        for setting in sorted(USER_VALUE_SETTINGS - reset):
+        for setting in sorted(USER_VALUE_SETTINGS - set(entry.get("reset_settings", ()))):
             if setting in entry["settings"]:
                 continue
             value = slot_value(scan_args.get(setting), entry["slot"])
