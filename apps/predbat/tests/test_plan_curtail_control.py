@@ -54,7 +54,10 @@ def _check_curtail_control_slot():
         (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, False, False, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
         (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, True, False, 0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
         (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, False, False, True, True, True, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
-        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, -5, -5, True, True, True, False, False, 0, (CURTAIL_EXPORT_FILLING, None, CURTAIL_SOLAR_OFF_FULL, 0)),
+        # A charge window that is charging fills an AC-coupled battery from the grid, so export blocks
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, -5, -5, True, True, True, False, False, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS, -5, 10, True, True, True, False, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, -5, 10, True, False, True, False, True, 0, (CURTAIL_EXPORT_FILLING, None, CURTAIL_SOLAR_OFF, None)),
     ]
     for mode, rate_export, rate_import, in_window, charging, taking_pv, hybrid, grid_fills, headroom, expected in cases:
         got = curtail_control_slot(mode, rate_export, rate_import, in_window, charging, taking_pv, hybrid, grid_fills, headroom)
@@ -186,6 +189,19 @@ def test_plan_curtail_control(my_predbat):
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True, export_rate=-0.00106)
     failed |= _check("tiny negative rate", export, CURTAIL_EXPORT_BLOCK, rate_export=lambda v: v is not None and v < 0, soc_full_at=lambda v: v is not None)
 
+    # The lilac PV colour uses the same unrounded rate, so that row's PV is tinted too (dp2 would make it -0.0)
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    if rows[0].get("curtail_export") != CURTAIL_EXPORT_BLOCK or rows[0].get("pv_color") != "#C8A2C8":
+        print("ERROR: tiny negative rate row: curtail_export {} pv_color {}".format(rows[0].get("curtail_export"), rows[0].get("pv_color")))
+        failed = True
+    else:
+        print("Test: tiny negative rate, PV tinted - OK")
+
+    # AC-coupled, empty battery, a charge window charging it over the negative export price: the SoC rises from the
+    # grid, not PV, so export blocks rather than filling (the plan has export at 0 there)
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, False, negative_export=True, charge_window=True)
+    failed |= _check("AC-coupled grid charge blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, in_charge_window=True)
+
     # A hybrid charges ahead of its export limit, so it blocks even while the battery fills
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, True, negative_export=True)
     failed |= _check("hybrid filling blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0)
@@ -255,7 +271,13 @@ def test_plan_curtail_control(my_predbat):
         print("ERROR: positive prices put curtailment in the text: {!r}".format(text))
         failed = True
 
-    # Mode off publishes neither sensor
+    # Switching the mode off sets sensors left from when it was on to off, once
+    _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_OFF, 0.0, 3.0, 0.5, False, negative_export=True)
+    failed |= _check("mode off clears export", export, CURTAIL_EXPORT_OFF, mode="off", planned=[])
+    failed |= _check("mode off clears solar", solar, CURTAIL_SOLAR_OFF, mode="off", planned=[])
+
+    # Once off, mode off publishes neither sensor
     export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_OFF, 0.0, 3.0, 0.5, False, negative_export=True)
     if "curtail" in _plan_text(my_predbat).lower():
         print("ERROR: mode off put curtailment in the text")

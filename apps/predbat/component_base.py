@@ -570,6 +570,16 @@ class ComponentBase(ABC):
         return minutes_since_midnight(now_utc, now_utc.replace(hour=0, minute=0, second=0, microsecond=0)) - clock_change_minutes(now_utc, self.base.local_tz)
 
     @property
+    def curtail_mode(self):
+        """curtail_on_negative_export_price as a CURTAIL_MODE_* number (issue #3986)"""
+        return self.base.curtail_mode
+
+    @property
+    def curtail_mode_known(self):
+        """Whether Predbat has read curtail_on_negative_export_price since it started (issue #3986)"""
+        return self.base.curtail_mode_known
+
+    @property
     def plan_interval_minutes(self):
         """Get the plan interval in minutes"""
         return self.base.plan_interval_minutes

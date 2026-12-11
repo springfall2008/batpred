@@ -6120,7 +6120,8 @@ class Plan:
                 minutes_left = max(self.charge_window_best[window_n]["end"] - minute_abs, 0)
                 grid_fills = (charge_limit - soc) <= grid_rate * minutes_left
             battery_charge_w = max(soc_next - soc, 0) * 60.0 / step * 1000.0
-            battery_taking_pv = soc_next > soc
+            # A rising SoC is PV only outside a charge window that is charging (there the grid can be filling it)
+            battery_taking_pv = soc_next > soc and not charging
             export_state, export_limit_w, solar_state, pv_limit_w = curtail_control_slot(self.curtail_mode, rate_export, rate_import, window_n >= 0, charging, battery_taking_pv, self.inverter_hybrid, grid_fills, dc_headroom_w)
             slots.append(
                 {
@@ -6157,9 +6158,15 @@ class Plan:
         """
         Publish sensor.<prefix>_curtail_export and sensor.<prefix>_curtail_solar: what the plan wants done with export
         and solar now, for site automations to write to the inverter (PR C prototype, issue #3986). Predbat writes
-        nothing itself. Not published when curtail_on_negative_export_price is off.
+        nothing itself. When curtail_on_negative_export_price is off they are not published, except that a sensor
+        still holding another state from when it was on (Home Assistant keeps it, across Predbat restarts too) is set
+        to off once, so an automation doesn't keep following a stale block.
         """
         if self.curtail_mode == CURTAIL_MODE_OFF:
+            for entity, name, icon in (("_curtail_export", "Curtail export", "mdi:transmission-tower-export"), ("_curtail_solar", "Curtail solar", "mdi:solar-power-variant-outline")):
+                entity_id = "sensor." + self.prefix + entity
+                if self.get_state_wrapper(entity_id=entity_id) not in (None, CURTAIL_EXPORT_OFF):
+                    self.dashboard_item(entity_id, state=CURTAIL_EXPORT_OFF, attributes={"mode": CURTAIL_MODE_NAMES[CURTAIL_MODE_OFF], "planned": [], "friendly_name": name, "icon": icon})
             return
         slots = self.curtail_control_slots()
         if not slots:

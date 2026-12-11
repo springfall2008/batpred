@@ -362,7 +362,7 @@ See [curtailment on a negative export price](energy-rates.md#curtailment-on-a-ne
 When **curtail_on_negative_export_price** is not **off**, Predbat publishes what its plan wants done with export and solar in the current slot. Predbat still does not curtail anything itself: an automation reads these sensors and writes to your inverter.
 
 - **sensor.predbat_curtail_export**: `off`, `filling` or `block`.
-    - **filling** only appears when **inverter_hybrid** is off (an AC-coupled battery). The plan has the battery still charging from PV, so keep exporting whatever the house and the battery cannot take. Its `battery_charge_w` attribute is the planned charge for the slot.
+    - **filling** only appears when **inverter_hybrid** is off (an AC-coupled battery). The plan has the battery still charging from PV (outside a charge window that is charging it, where the charge could be from the grid). The plan books no export here, as in `block`: the house and the battery take what they can and the rest is clipped. The only difference is that an AC-coupled export trim needs a small margin, or the battery sees no surplus to charge from (see below). Its `battery_charge_w` attribute is the planned charge for the slot.
     - **block** means hold export at zero: the plan has the battery full for this slot, or the inverter is hybrid.
 - **sensor.predbat_curtail_solar**: `off`, `headroom` or `off_full`. Its `pv_limit_w` attribute is the PV limit to write: the DC charge limit minus the AC charge limit for `headroom`, or 0 for `off_full`.
 

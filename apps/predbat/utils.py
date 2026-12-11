@@ -4083,12 +4083,16 @@ def curtailed_pv_slot(curtail_mode, pv_kwh, rate_export, rate_import, in_charge_
 def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_window, charging, battery_taking_pv, inverter_hybrid, grid_fills, dc_headroom_w):
     """
     What the plan wants done with export and solar in one slot under curtail_on_negative_export_price (issue #3986), for
-    the curtail_export and curtail_solar sensors that site automations follow. Uses the same tests as the prediction
-    model, so the sensors and the plan agree.
+    the curtail_export and curtail_solar sensors that site automations follow.
 
     Export, only at a negative export rate:
-    - filling: an AC-coupled inverter whose battery the plan still has taking PV; cutting export would starve it
-    - block: otherwise (battery full for the slot, or a hybrid, which charges ahead of its export limit)
+    - filling: an AC-coupled inverter whose battery the plan still has taking PV (its SoC rises outside a charge window
+      that is charging, so the rise is solar, not the grid). The plan books export as 0 here as in block, with the
+      battery taking its planned charge and the rest clipped; filling only tells an AC-coupled export trim to leave a
+      small margin over the house load and battery_charge_w, because trimmed to zero export the battery would see no
+      surplus to charge from. That margin is the only difference from the plan, and is not modelled
+    - block: otherwise (battery full for the slot, a charge window charging it, or a hybrid, which charges ahead of
+      its export limit)
     Solar:
     - off_full: solar_production_off at a negative export rate; or curtail_excess_and_negative_buy in a charge window
       at a negative import rate, unless the headroom case applies
@@ -4099,7 +4103,8 @@ def curtail_control_slot(curtail_mode, rate_export, rate_import, in_charge_windo
     """
     export_state = CURTAIL_EXPORT_OFF
     if curtail_mode != CURTAIL_MODE_OFF and rate_export < 0:
-        export_state = CURTAIL_EXPORT_FILLING if (not inverter_hybrid and battery_taking_pv) else CURTAIL_EXPORT_BLOCK
+        grid_charging = in_charge_window and charging
+        export_state = CURTAIL_EXPORT_FILLING if (not inverter_hybrid and battery_taking_pv and not grid_charging) else CURTAIL_EXPORT_BLOCK
 
     solar_state = CURTAIL_SOLAR_OFF
     if curtail_mode == CURTAIL_MODE_SOLAR_OFF and rate_export < 0:

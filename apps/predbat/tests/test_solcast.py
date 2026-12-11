@@ -68,6 +68,7 @@ class MockBase:
         self.arg_errors = []
         # As PredBat.reset() leaves it: curtail_on_negative_export_price off (read by the PV calibration scan)
         self.curtail_mode = CURTAIL_MODE_OFF
+        self.curtail_mode_known = True
         self.components = MockComponents(StorageLocalFiles(self.config_root, self.log))
 
     def log(self, message):

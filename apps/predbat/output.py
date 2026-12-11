@@ -1813,7 +1813,7 @@ class Output:
             # solar is set apart from solar that is used or exported (issue #3986): only slots where some is actually
             # held back (see curtailed_pv_slot). With the feature off this never triggers, leaving the plan unchanged.
             slot_clipped = self.predict_clipped_best.get(minute_relative_slot_end, 0) - self.predict_clipped_best.get(minute_relative_start, 0)
-            if curtailed_pv_slot(self.curtail_mode, raw_pv_forecast, rate_value_export, rate_value_import, charge_window_n >= 0, dp2(slot_clipped)):
+            if curtailed_pv_slot(self.curtail_mode, raw_pv_forecast, self.rate_export.get(minute_start, 0), self.rate_import.get(minute_start, 0), charge_window_n >= 0, dp2(slot_clipped)):
                 pv_color = PV_COLOR_CURTAILED
 
             pv_forecast = str(pv_forecast)

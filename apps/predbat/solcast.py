@@ -1320,7 +1320,7 @@ class SolarAPI(ComponentBase):
         negative import rate is too (the PV may have been off for a charge window - which windows ran is not recorded, so
         every negative-import minute is left out). An unknown rate (None) is kept, and with the feature off nothing is left out.
         """
-        mode = self.base.curtail_mode
+        mode = self.curtail_mode
         if mode == CURTAIL_MODE_OFF:
             return False
         if export_rate is not None and export_rate < 0:
@@ -1390,9 +1390,9 @@ class SolarAPI(ComponentBase):
         # Minutes curtailed under curtail_on_negative_export_price drop out of both the forecast and the actual, so each slot
         # compares the two over the same minutes (issue #3986). The rate history is only read when the feature is on
         curtailed_minutes = set()
-        if self.base.curtail_mode != CURTAIL_MODE_OFF:
+        if self.curtail_mode != CURTAIL_MODE_OFF:
             export_rates = self.rate_history(self.prefix + ".rates_export", days + 2, tracked=tracked)
-            import_rates = self.rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.base.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
+            import_rates = self.rate_history(self.prefix + ".rates", days + 2, tracked=tracked) if self.curtail_mode == CURTAIL_MODE_EXCESS_NEGATIVE_BUY else {}
             for minute in set(pv_forecast) | set(pv_power_hist_calibrate):
                 if self.minute_curtailed(export_rates.get(minute), import_rates.get(minute)):
                     curtailed_minutes.add(minute)
@@ -1565,7 +1565,7 @@ class SolarAPI(ComponentBase):
         # The scan leaves out curtailed minutes by curtail_mode, which Predbat reads with the rest of its settings after the
         # Solar component has started. Scanned before then (the first cycle after a restart) it would store the recent days
         # with their curtailed minutes in, so it waits for the settings; the stored evidence is used meanwhile (issue #3986)
-        if due and not getattr(self.base, "curtail_mode_known", True):
+        if due and not self.curtail_mode_known:
             due = False
             self.pv_calibration_scan_status = "waiting for Predbat's settings"
             self.log("SolarAPI: PV Calibration: history scan waits until Predbat has read its settings (curtailment mode)")
