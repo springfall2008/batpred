@@ -48,3 +48,9 @@ test('later polls send the newest snapshot timestamp and the overrides hash', ()
 test('a plan without timestamps still asks for the full plan', () => {
   assert.equal(planDataQuery({ unchanged: false, plan: {}, yesterday: null, baseline: null, overrides_hash: 'abc' }), '')
 })
+
+test('the dashboard plan poll sends the conditional-fetch query', () => {
+  // Without this the poll silently goes back to downloading the full plan every 30 s.
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /fetchJson<PlanDataResponse>\('plan', '\.\.\/api\/plan_data' \+ planDataQuery\(planDataRef\.current\)\)/)
+})
