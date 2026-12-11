@@ -11,7 +11,7 @@
 
 from carbon import CarbonAPI
 import aiohttp
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import asyncio
 from datetime import datetime, timezone, timedelta
 from const import TIME_FORMAT_HA
@@ -1293,6 +1293,7 @@ def _test_failure_details(my_predbat=None):
         (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=asyncio.TimeoutError())), "TimeoutError"),
         (create_aiohttp_mock_session(create_aiohttp_mock_response(status=503)), "HTTP 503"),
         (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=ValueError("bad JSON"))), "ValueError"),
+        (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_exception=aiohttp.ContentTypeError(MagicMock(), (), message="text/html"))), "ContentTypeError"),
         (create_aiohttp_mock_session(create_aiohttp_mock_response(status=200, json_data={"data": {"data": []}})), "No usable forecast"),
     ]:
         api = MockCarbonAPI()
@@ -1309,6 +1310,8 @@ def _test_failure_details(my_predbat=None):
         assert expected in api.health_message(), api.health_message()
         if expected == "TimeoutError":
             assert any("read=20s" in line for line in api.log_messages)
+        if expected == "ContentTypeError":
+            assert any("Failed to parse JSON response" in line for line in api.log_messages), "a non-JSON body is a decode error, not a connection failure"
     return 0
 
 

@@ -93,7 +93,8 @@ class CarbonAPI(ComponentBase):
                                     self.log("Warn: Carbon API: No data points found in response for postcode {} and date {}".format(postcode, date_from))
                             else:  # Carbon API returns 200 but no data if the postcode or date can't be found
                                 self.log("Error: Carbon API: No carbon data returned for postcode {} and date {}".format(postcode, date_from))
-                        except (asyncio.TimeoutError, aiohttp.ClientError):
+                        except (asyncio.TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
+                            # A body that stalls or drops is a connection failure; a non-JSON body (ContentTypeError) falls through as a decode error
                             raise
                         except Exception as e:
                             collected_data = []
