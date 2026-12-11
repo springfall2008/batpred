@@ -412,6 +412,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.config_index = {}
         self.dashboard_index = []
         self.dashboard_index_app = {}
+        self.arg_entity_ids = set()
         self.dashboard_values = {}
         self.prefix = self.args.get("prefix", "predbat")
         self.current_status = None

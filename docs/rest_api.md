@@ -2,6 +2,10 @@
 
 Predbat supports a REST API operated via its Web Interface, this is normally intended for use when Predbat runs in a Docker or Standalone rather than in Home Assistant.
 
+Without a web login (`web_username` / `web_password`), or when not opened through Home Assistant ingress, the API only reaches the entities Predbat publishes itself or that `apps.yaml` points it at:
+`/api/state` leaves the rest of Home Assistant out, and `/api/service`, a `/api/state` write and the entity page's `POST /entity` aimed at any other entity, or a service call with no `entity_id`, are refused with HTTP 403.
+A change sent by a web browser from another site (cross-site request forgery) is always refused with HTTP 403; scripts and tools such as `curl` are not affected.
+
 ## /api/state - Method GET
 
 entity_id -> The entity to get, if not specified all entities are returned

@@ -773,6 +773,8 @@ WEB_AUTH_PROTECTED_PREFIXES = (
 )
 # POST /api/login only hands a token to a reverse proxy as a cookie and checks nothing, so it needs no login
 WEB_AUTH_EXEMPT_PATHS = ("/api/login",)
+# Home Assistant's Supervisor proxies ingress from this address, and HA has already authenticated the user
+HA_INGRESS_PROXY_ADDRESS = "172.30.32.2"
 
 
 class WebInterface(ComponentBase):
@@ -831,6 +833,40 @@ class WebInterface(ComponentBase):
         username_ok = secrets.compare_digest(username.encode(), self.web_username.encode())
         password_ok = secrets.compare_digest(password.encode(), self.web_password.encode())
         return username_ok and password_ok
+
+    def web_request_trusted(self, request):
+        """Return True for a request that may see and change any Home Assistant entity: a valid login, or HA ingress."""
+        if getattr(request, "remote", None) == HA_INGRESS_PROXY_ADDRESS:
+            return True
+        return self.web_auth_enabled() and self.web_auth_valid(request)
+
+    def visible_entity_ids(self, request):
+        """
+        Return None when this request may reach every entity, otherwise the set of entity ids it may read or change.
+
+        Predbat mirrors every Home Assistant entity, including people's locations and camera access tokens, so an
+        untrusted request only reaches the entities Predbat publishes itself or that apps.yaml tells it to read.
+        HAInterface.db_mirror_list is not used: get_state() adds whatever it is asked for, a trusted web view included.
+        """
+        if self.web_request_trusted(request):
+            return None
+        base = self.base
+        visible = {str(entity_id).lower() for entity_id in (getattr(base, "dashboard_index", None) or [])}
+        visible.update(str(entity_id).lower() for entity_id in (getattr(base, "dashboard_index_app", None) or {}))
+        visible.update(getattr(base, "arg_entity_ids", None) or ())
+        return visible
+
+    def entity_visible(self, request, entity_id):
+        """Return True when this request may read or change entity_id."""
+        visible = self.visible_entity_ids(request)
+        return visible is None or str(entity_id).lower() in visible
+
+    @web.middleware
+    async def cross_site_middleware(self, request, handler):
+        """Refuse changes a browser sends on behalf of another site (cross-site request forgery), with or without a login."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return web.Response(status=403, text="Cross-site request refused")
+        return await handler(request)
 
     @web.middleware
     async def auth_middleware(self, request, handler):
@@ -1084,11 +1120,11 @@ class WebInterface(ComponentBase):
     async def start(self):
         # Start the web server
         if self.web_auth_enabled():
-            app = web.Application(middlewares=[self.auth_middleware])
+            app = web.Application(middlewares=[self.cross_site_middleware, self.auth_middleware])
             if not (self.web_username and self.web_password):
                 self.log("Warn: web_username and web_password must both be set, until then the Web Interface refuses every protected request")
         else:
-            app = web.Application()
+            app = web.Application(middlewares=[self.cross_site_middleware])
         app.router.add_get("/", self.html_default)
         app.router.add_get("/plan", self.html_plan_legacy)
         app.router.add_get("/log", self.html_log)
@@ -1187,7 +1223,7 @@ class WebInterface(ComponentBase):
 
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", self.web_port)
+        site = web.TCPSite(runner, self.get_arg("web_bind", default="0.0.0.0", indirect=False), self.web_port)
         await site.start()
 
         print("Web interface started")
@@ -1829,7 +1865,8 @@ class WebInterface(ComponentBase):
         try:
             show_all = request.query.get("all", "0") == "1"
             if show_all:
-                entity_list = self.get_all_entity_list_data()
+                visible = self.visible_entity_ids(request)
+                entity_list = [entity for entity in self.get_all_entity_list_data() if visible is None or str(entity["id"]).lower() in visible]
             else:
                 entity_list = self.get_entity_list_data()
             return web.json_response(entity_list)
@@ -1918,7 +1955,7 @@ class WebInterface(ComponentBase):
         # Each entity can have multiple attributes (comma-separated)
         entity_selections = []
         for i, entity_id in enumerate(entity_ids):
-            if entity_id:
+            if entity_id and self.entity_visible(request, entity_id):
                 attr_string = entity_attributes[i] if i < len(entity_attributes) else ""
                 # Parse comma-separated attributes
                 if attr_string:
@@ -2190,6 +2227,8 @@ class WebInterface(ComponentBase):
             entity_id = postdata.get("entity_id", "")
             new_value = postdata.get("value", "")
             days = postdata.get("days", "7")
+            if entity_id and not self.entity_visible(request, entity_id):
+                return web.Response(status=403, text="Entity not available without a login")
             attributes = self.base.dashboard_values.get(entity_id, {}).get("attributes", {})
 
             if entity_id:
@@ -3031,6 +3070,8 @@ chart.render();
         entity_id = json_data.get("entity_id", None)
         state = json_data.get("state", None)
         attributes = json_data.get("attributes", {})
+        if entity_id and not self.entity_visible(request, entity_id):
+            return web.json_response({"result": "error", "error": "Entity not available through this API"}, status=403)
         if entity_id:
             self.set_state_wrapper(entity_id, state, attributes=attributes)
             return web.Response(content_type="application/json", text='{"result": "ok"}')
@@ -3333,10 +3374,11 @@ chart.render();
         args = request.query
         state_data = self.get_state_wrapper()
         if "entity_id" in args:
-            text = json.dumps(state_data.get(args["entity_id"], {}))
+            text = json.dumps(state_data.get(args["entity_id"], {}) if self.entity_visible(request, args["entity_id"]) else {})
             return web.Response(content_type="application/json", text=text)
         else:
-            text = json.dumps(state_data)
+            visible = self.visible_entity_ids(request)
+            text = json.dumps({entity_id: state for entity_id, state in state_data.items() if visible is None or entity_id.lower() in visible})
             return web.Response(content_type="application/json", text=text)
 
     async def html_api_post_service(self, request):
@@ -3346,6 +3388,12 @@ chart.render();
         json_data = await request.json()
         service = json_data.get("service", None)
         service_data = json_data.get("data", {})
+        if service and not self.web_request_trusted(request):
+            # Without a login, only services aimed at entities Predbat publishes or reads, never the rest of the house
+            entity_ids = service_data.get("entity_id") if isinstance(service_data, dict) else None
+            entity_ids = [entity_ids] if isinstance(entity_ids, str) else entity_ids
+            if not entity_ids or not isinstance(entity_ids, list) or not all(self.entity_visible(request, entity_id) for entity_id in entity_ids):
+                return web.json_response({"result": "error", "error": "Service calls without a login must target Predbat's own entities"}, status=403)
         if service:
             result = self.base.call_service_wrapper(service, **service_data)
             return web.Response(content_type="application/json", text=json.dumps(result))
@@ -7972,6 +8020,15 @@ document.addEventListener('DOMContentLoaded', function() {
         current_path = args.get("path", ".")
         view_file = args.get("file", None)
 
+        # The query and file names are reflected into this page, so every one is escaped (reflected XSS)
+        def esc(value):
+            """Escape a value for HTML text."""
+            return html_module.escape(str(value))
+
+        def url(value):
+            """Encode a value for a query string inside an HTML attribute."""
+            return html_module.escape(urllib.parse.quote(str(value), safe="/."))
+
         # Security check - prevent directory traversal attacks
         # Normalize the path and ensure it's within the current working directory
         base_dir = os.path.realpath(os.getcwd())
@@ -8004,7 +8061,7 @@ document.addEventListener('DOMContentLoaded', function() {
         accumulated_path = "."
         for part in path_parts:
             accumulated_path = os.path.join(accumulated_path, part).replace("\\", "/")
-            text += f' / <a href="./browse?path={accumulated_path}" class="breadcrumb-item">{part}</a>'
+            text += f' / <a href="./browse?path={url(accumulated_path)}" class="breadcrumb-item">{esc(part)}</a>'
 
         text += "</div>\n"
         text += "</div>\n"
@@ -8031,10 +8088,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     text += f'<div class="file-viewer">\n'
                     text += f'<div class="file-header">\n'
-                    text += f"<h3>Viewing: {view_file}</h3>\n"
+                    text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={current_path}&file={view_file}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
-                    text += f'<a href="./browse?path={current_path}" class="back-button">← Back to Directory</a>\n'
+                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
 
@@ -8052,13 +8109,13 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<pre class="{syntax_class}">{content}</pre>\n'
                     text += f"</div>\n"
                 else:
-                    text += f'<div class="error">File not found: {view_file}</div>\n'
+                    text += f'<div class="error">File not found: {esc(view_file)}</div>\n'
             except PermissionError:
-                text += f'<div class="error">Permission denied: {view_file}</div>\n'
+                text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {view_file}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error reading file: {str(e)}</div>\n'
+                text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
             # Directory listing mode
             try:
@@ -8120,11 +8177,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if item["type"] == "parent":
                         icon = '<span class="mdi mdi-arrow-up-bold"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "parent-dir"
                     elif item["type"] == "directory":
                         icon = '<span class="mdi mdi-folder"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "directory"
                     else:
                         # File icons based on extension
@@ -8142,11 +8199,11 @@ document.addEventListener('DOMContentLoaded', function() {
                         else:
                             icon = '<span class="mdi mdi-file-outline"></span>'
 
-                        link_target = f"./browse?path={current_path}&file={item['name']}"
+                        link_target = f"./browse?path={url(current_path)}&amp;file={url(item['name'])}"
                         css_class = "file"
 
                     text += f'<tr class="{css_class}">\n'
-                    text += f'<td><a href="{link_target}">{icon} {item["name"]}</a></td>\n'
+                    text += f'<td><a href="{link_target}">{icon} {esc(item["name"])}</a></td>\n'
                     text += f'<td>{item["size"]}</td>\n'
                     text += f'<td>{item["modified"]}</td>\n'
                     text += f"</tr>\n"
@@ -8158,7 +8215,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += '<div class="error">Permission denied accessing directory</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error listing directory: {str(e)}</div>\n'
+                text += f'<div class="error">Error listing directory: {esc(e)}</div>\n'
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
