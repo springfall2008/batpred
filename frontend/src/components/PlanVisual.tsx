@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
 import {
   FontAwesomeIcon,
@@ -19,7 +19,7 @@ import {
 
 import type { Plan } from '../types/plan'
 import { resolveCurrencySymbols } from '../utils/currency'
-import { getCurtailPeriods, getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getCurtailPeriods, getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
 
@@ -328,18 +328,6 @@ function getActionIcon(action?: TimelineAction) {
     default:
       return <FontAwesomeIcon icon={faArrowRight} />
   }
-}
-
-function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
-  if (soc <= boundaries.low) {
-    return 'var(--color-battery-low)'
-  }
-
-  if (soc <= boundaries.medium) {
-    return 'var(--color-battery-medium)'
-  }
-
-  return 'var(--color-battery-high)'
 }
 
 /*
@@ -996,7 +984,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     return SOC_BOTTOM - (clamp(soc, 0, 100) / 100) * (SOC_BOTTOM - SOC_TOP)
   }
 
-  function updateSocHover(event: ReactPointerEvent<SVGSVGElement>) {
+  function updateSocHover(event: ReactMouseEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
     const x = clamp(((event.clientX - bounds.left) / bounds.width) * timelineWidth, PLOT_LEFT, timelineWidth - PLOT_RIGHT)
     const time = timelineStart + ((x - PLOT_LEFT) / plotWidth) * timelineDuration
@@ -1271,14 +1259,27 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                     `${formatEventRange(event.start, event.end)}`
                   }
                   aria-pressed={selectedEventId === event.id}
-                  onMouseEnter={() => {
-                    setHoveredEventId(event.id)
+                  /*
+                   * Only a mouse or pen hover, or keyboard focus, previews an action.
+                   * A tap also fires hover and focus before its click; acting
+                   * on them resized the detail panel, which moved the ribbon
+                   * under the finger, so the click missed the tapped action
+                   * and the panel fell back to the current one.
+                   */
+                  onPointerEnter={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(event.id)
+                    }
                   }}
-                  onMouseLeave={() => {
-                    setHoveredEventId(null)
+                  onPointerLeave={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(null)
+                    }
                   }}
-                  onFocus={() => {
-                    setHoveredEventId(event.id)
+                  onFocus={(focusEvent) => {
+                    if (focusEvent.currentTarget.matches(':focus-visible')) {
+                      setHoveredEventId(event.id)
+                    }
                   }}
                   onBlur={() => {
                     setHoveredEventId(null)
@@ -1330,7 +1331,15 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             role="img"
             aria-label="Predicted battery state of charge"
             onPointerMove={updateSocHover}
-            onPointerLeave={() => setSocHover(null)}
+            // A completed tap places the readout; a swipe that scrolls the timeline ends in pointercancel instead.
+            onClick={updateSocHover}
+            onPointerCancel={() => setSocHover(null)}
+            onPointerLeave={(pointerEvent) => {
+              // A touch "leaves" as soon as the finger lifts: keep the tapped value on screen.
+              if (pointerEvent.pointerType !== 'touch') {
+                setSocHover(null)
+              }
+            }}
           >
             <defs>
               {/*
@@ -1540,7 +1549,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected.
+        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
       </p>
     </section>
   )

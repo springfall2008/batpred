@@ -945,6 +945,17 @@
   }
 }
 
+/*
+ * A device that cannot hover opens the explanation with a tap instead. Hiding the
+ * tooltip there also stops iOS treating the first tap as a hover (it holds back the
+ * click when :hover changes what is visible).
+ */
+@media (hover: none) {
+  .plan-action-tooltip {
+    display: none;
+  }
+}
+
 @media (max-width: 700px) {
   /* The bottom sheet already displays the explanation, so a hover tooltip adds no value. */
   .plan-action-tooltip {
