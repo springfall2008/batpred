@@ -4008,8 +4008,8 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
     """
     An EMS endpoint publishes its own slots and the site's readings, not an inverter's controls (#6497).
 
-    The capture's charge slot 1 (04:00-07:00, target 100), discharge slot 1 (07:00-12:59) and export slot 1 become
-    the charge, idle and export windows; Remaining_Battery_Wh the SoC; the site Power block the four powers, with the
+    The capture's charge slot 1 (04:00-07:00, target 100) and export slot 1 become the charge and export windows; its
+    discharge slot 1 is not Predbat's, so is not published (#6693); Remaining_Battery_Wh the SoC; the site Power block the four powers, with the
     grid meter's import-positive reading turned into Predbat's export-positive grid_power; and load_today, which the
     EMS does not report, the energy balance of its daily counters: 31.8 - 0.1 + 0.4 + 5.8 - 16.7 = 21.2 kWh.
     """
@@ -4024,8 +4024,6 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
         "select.predbat_givtcp_0_charge_start_time": "04:00:00",
         "select.predbat_givtcp_0_charge_end_time": "07:00:00",
         "number.predbat_givtcp_0_charge_limit": 100.0,
-        "select.predbat_givtcp_0_idle_start_time": "07:00:00",
-        "select.predbat_givtcp_0_idle_end_time": "12:59:00",
         "select.predbat_givtcp_0_export_start_time": "00:00:00",
         "select.predbat_givtcp_0_export_end_time": "00:00:00",
         "sensor.predbat_givtcp_0_soc_kw": 11.998,
@@ -4048,8 +4046,9 @@ def test_ems_publishes_its_schedule_and_site_readings(my_predbat=None):
         else:
             assert state == value, "{} is {}, expected {}".format(entity, state, value)
 
-    # An inverter's controls do not exist on an EMS, and its discharge slot is not Predbat's export window
-    for entity in ("number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_0_reserve", "select.predbat_givtcp_0_inverter_mode", "select.predbat_givtcp_0_discharge_start_time", "sensor.predbat_givtcp_0_battery_calibration"):
+    # An inverter's controls do not exist on an EMS, its discharge slot is not Predbat's export window, and the EMS
+    # discharge slot is not Predbat's idle window either (it spans the day, #6693)
+    for entity in ("number.predbat_givtcp_0_charge_rate", "number.predbat_givtcp_0_reserve", "select.predbat_givtcp_0_inverter_mode", "select.predbat_givtcp_0_discharge_start_time", "sensor.predbat_givtcp_0_battery_calibration", "select.predbat_givtcp_0_idle_start_time"):
         assert entity not in base.entities, "{} published for an EMS".format(entity)
 
     # The powers balance in Predbat's signs: load = battery + PV - grid (grid positive exporting)
@@ -4079,7 +4078,7 @@ def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
     load_today's history; a counter falling in the afternoon is noise and is held at its day's highest.
     """
     # Imported here so a missing helper fails this test alone rather than the whole module
-    from givtcp import ems_load_step
+    from givenergy_ems import ems_load_step
 
     day = datetime(2026, 12, 7, 23, 50, tzinfo=timezone.utc)
     counters = {"import": 31.8, "export": 0.1, "solar": 0.4, "discharge": 5.8, "charge": 16.7}
@@ -4093,6 +4092,20 @@ def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
     # The rest follow a poll later: the new day starts from the fresh counters
     fresh = {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}
     state, load = ems_load_step(state, fresh, day + timedelta(minutes=13))
+    assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
+
+    # A first read in the hour after midnight may be the split itself: it holds at 0, as a reset would, until the
+    # counters have all reset or the hour is over - rather than latching yesterday's import beside today's charge
+    after_midnight = datetime(2026, 12, 8, 0, 2, tzinfo=timezone.utc)
+    state, load = ems_load_step(None, split, after_midnight)
+    assert load == 0.0 and state["reset_from"] is not None, (load, state)
+    state, load = ems_load_step(state, fresh, after_midnight + timedelta(minutes=1))
+    assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
+    state, load = ems_load_step(None, split, after_midnight)
+    state, load = ems_load_step(state, split, datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc))
+    assert state["reset_from"] is None and abs(load - 37.9) < 1e-6, "the hold ends with the hour after midnight, got {}".format(load)
+    # Counters that have all reset are today's, so a first read just after midnight takes them as they are
+    state, load = ems_load_step(None, fresh, after_midnight)
     assert state["reset_from"] is None and abs(load - 0.3) < 1e-6, (load, state)
 
     # A counter falling in the afternoon is not a reset: the day's highest is kept
@@ -4113,27 +4126,27 @@ def test_ems_load_today_holds_through_a_split_midnight_reset(my_predbat=None):
             return component
 
         component = fresh()
-        assert abs(run_async(component.ems_load_today(0, counters, day)) - 21.2) < 1e-6
-        assert run_async(component.ems_load_today(0, split, day + timedelta(minutes=12))) == 0.0
+        assert abs(run_async(component.ems_load_update(0, counters, day)) - 21.2) < 1e-6
+        assert run_async(component.ems_load_update(0, split, day + timedelta(minutes=12))) == 0.0
         assert "0" in run_async(storage.load("givtcp", "ems_load_reset")), "a reset in progress is kept in storage"
 
         component = fresh()
-        load = run_async(component.ems_load_today(0, split, day + timedelta(minutes=13)))
+        load = run_async(component.ems_load_update(0, split, day + timedelta(minutes=13)))
         assert load == 0.0, "after a restart mid-reset load_today must not rise to {}".format(load)
-        load = run_async(component.ems_load_today(0, {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}, day + timedelta(minutes=14)))
+        load = run_async(component.ems_load_update(0, {"import": 0.2, "export": 0.0, "solar": 0.0, "discharge": 0.1, "charge": 0.0}, day + timedelta(minutes=14)))
         assert abs(load - 0.3) < 1e-6, "the restored reset completes as it would have, got {}".format(load)
         assert run_async(storage.load("givtcp", "ems_load_reset")) == {}, "a completed reset is cleared from storage"
 
         # A reset kept from long ago has run its window: a restart takes the counters as they are
         run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": counters, "reset_since": day.isoformat()}}, format="json"))
         component = fresh()
-        load = run_async(component.ems_load_today(0, split, day + timedelta(hours=3)))
+        load = run_async(component.ems_load_update(0, split, day + timedelta(hours=3)))
         assert abs(load - 37.9) < 1e-6, "a stale reset in storage is ignored, got {}".format(load)
 
         # Nothing usable in storage: the counters are taken as they are
         run_async(storage.save("givtcp", "ems_load_reset", {"0": {"reset_from": "bad", "reset_since": "bad"}}, format="json"))
         component = fresh()
-        assert abs(run_async(component.ems_load_today(0, counters, day)) - 21.2) < 1e-6
+        assert abs(run_async(component.ems_load_update(0, counters, day)) - 21.2) < 1e-6
     print("PASS: the EMS load_today holds through a split midnight reset")
     return 0
 
@@ -4158,8 +4171,6 @@ def test_ems_drives_the_plant_as_one_gee_inverter(my_predbat=None):
         "charge_start_time": "select.predbat_givtcp_0_charge_start_time",
         "charge_end_time": "select.predbat_givtcp_0_charge_end_time",
         "charge_limit": "number.predbat_givtcp_0_charge_limit",
-        "idle_start_time": "select.predbat_givtcp_0_idle_start_time",
-        "idle_end_time": "select.predbat_givtcp_0_idle_end_time",
         "discharge_start_time": "select.predbat_givtcp_0_export_start_time",
         "discharge_end_time": "select.predbat_givtcp_0_export_end_time",
         "soc_kw": "sensor.predbat_givtcp_0_soc_kw",
@@ -4189,38 +4200,56 @@ def test_ems_writes_reach_the_ems_slots(my_predbat=None):
     """
     Each EMS control writes its own EMS slot or target, keeping the other end of the window, and an inverter control is refused (#6497).
 
-    The charge window goes to the EMS charge slot 1, the idle window to its discharge slot 1, the export window to the
-    export slot 1, and the charge limit to the EMS charge target; never to an inverter's charge or discharge slot.
+    The charge window goes to the EMS charge slot 1, the export window to the export slot 1, and the charge limit to the
+    EMS charge target; never to an inverter's charge or discharge slot. Before the endpoint has been read (a component
+    restart), whether it is an EMS is unknown, so every write is refused.
     """
     base, component = _rest_from_fixture(EMS_FIXTURE)
     rest = component.rest[0]
-    for name in ("set_ems_charge_slot1", "set_ems_discharge_slot1", "set_ems_export_slot1", "set_ems_charge_target", "set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
+    for name in ("set_ems_charge_slot1", "set_ems_export_slot1", "set_ems_charge_target", "set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
         setattr(rest, name, AsyncMock(return_value=True))
 
     run_async(component.select_event("select.predbat_givtcp_0_charge_start_time", "05:00:00"))
-    run_async(component.select_event("select.predbat_givtcp_0_idle_end_time", "13:30:00"))
     run_async(component.select_event("select.predbat_givtcp_0_export_start_time", "16:00:00"))
     run_async(component.number_event("number.predbat_givtcp_0_charge_limit", 80))
     run_async(component.number_event("number.predbat_givtcp_0_charge_rate", 1500))
 
     rest.set_ems_charge_slot1.assert_called_once_with("05:00:00", "07:00:00")
-    rest.set_ems_discharge_slot1.assert_called_once_with("07:00:00", "13:30:00")
     rest.set_ems_export_slot1.assert_called_once_with("16:00:00", "00:00:00")
     rest.set_ems_charge_target.assert_called_once_with(80)
     for name in ("set_charge_slot1", "set_discharge_slot1", "set_charge_target", "set_charge_rate"):
         assert not getattr(rest, name).called, "{} called for an EMS".format(name)
+
+    # After a restart nothing has been read: is_ems() cannot tell, so an inverter write would reach the EMS
+    rest.inverter.rest_data = None
+    rest.set_charge_target.reset_mock()
+    rest.set_ems_charge_target.reset_mock()
+    run_async(component.number_event("number.predbat_givtcp_0_charge_limit", 70))
+    assert not rest.set_charge_target.called and not rest.set_ems_charge_target.called, "a write before the first read must be refused"
     print("PASS: EMS writes reach the EMS slots and target")
     return 0
 
 
 def test_ems_is_not_compared_with_the_previous_configuration(my_predbat=None):
-    """With an EMS discovered the checker compares nothing: the previous automatic configuration drove it as a GE inverter (#6497)."""
+    """The checker leaves an EMS out: the previous automatic configuration drove it as a GE inverter (#6497). Other endpoints are still compared."""
     base, component = _rest_from_fixture(EMS_FIXTURE)
     _mark_discovered(component)
     run_async(component.publish_data())
     component.discovery_slot_map = lambda: {}
     component.discovery_standby = lambda: []
     assert component.check_automatic_config([]) == [], "an EMS must raise no difference warnings"
+
+    # Only the EMS is left out: an ordinary inverter on another endpoint is still compared, so one discovery gave no
+    # slot is still reported
+    base, component = _make_component(rest_urls=["http://givtcp:8099/REST1", "http://givtcp:8099/REST2"])
+    component.rest[0].inverter.rest_data = _ems_blob()
+    component.rest[1].inverter.rest_data = _rest_data_blob(version="3.7.0")
+    _mark_discovered(component)
+    run_async(component.publish_data())
+    component.discovery_slot_map = lambda: {}
+    component.discovery_standby = lambda: []
+    warnings = component.check_automatic_config([])
+    assert len(warnings) == 1 and "inverter 1" in warnings[0], "the inverter beside the EMS must still be compared: {}".format(warnings)
     print("PASS: an EMS is not compared with the previous automatic configuration")
     return 0
 

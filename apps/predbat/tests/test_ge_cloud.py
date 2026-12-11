@@ -13,7 +13,8 @@ from gecloud import GECloudDirect, GECloudData, regname_to_ha
 from gecloud import GE_API_ACCOUNT, GE_API_DEVICES, GE_API_EVC_SEND_COMMAND, GE_API_INVERTER_READ_SETTING, GE_API_INVERTER_WRITE_SETTING, GE_API_SITE
 from gecloud import EVC_COMMAND_START, EVC_COMMAND_STOP, EVCCommandFailed, GECloudTerminalError, SITE_MAX_AGE_MINUTES, parse_site_export_limit
 from gecloud import CONTROL_SETTINGS_REFRESH_SECONDS, DEVICE_REFRESH_RETRY_SECONDS, DEVICE_REFRESH_SECONDS, GE_API_EVC_DEVICES, find_ems_slot_overrides, normalise_register_time
-from gecloud import ems_load_balance, ems_today_counters, GE_API_INVERTER_METER
+from gecloud import ems_today_counters, GE_API_INVERTER_METER
+from givenergy_ems import ems_load_balance
 from gecloud import DEVICE_HOLD_INITIAL_SECONDS, DEVICE_HOLD_MAX_SECONDS, DEVICE_TIMEOUT_ATTEMPTS
 from gecloud import GE_API_INVERTER_STATUS, GECloudRateLimited, RATE_LIMIT_INITIAL_SECONDS, RATE_LIMIT_MAX_SECONDS, RATE_LIMIT_RESET_SPREAD_SECONDS, RETRIES, STATUS_POLL_SECONDS
 from gecloud import STATUS_TIME_CARRY_MARGIN_SECONDS, allowance_hold_until, last_clock_mark, next_allowance_reset, status_poll_seconds_from

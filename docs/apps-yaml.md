@@ -2151,10 +2151,10 @@ Put the EMS's GivTCP REST URL in `givtcp_rest` (with the GivTCP add-on, the `/RE
 inverters' own endpoints as well, or leave them out: either way Predbat drives the plant through the EMS, as one inverter, and the
 EMS shares the work between the batteries.
 
-- The charge window and **charge_limit** are the EMS's charge slot 1 and its target, the idle window (the battery covers the house
-  but does not export) is the EMS's discharge slot 1, and the export window is its export slot 1.
-  They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`,
-  `select.predbat_givtcp_<n>_idle_start_time`/`_end_time` and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`.
+- The charge window and **charge_limit** are the EMS's charge slot 1 and its target, and the export window is its export slot 1.
+  They are published as `select.predbat_givtcp_<n>_charge_start_time`/`_end_time`, `number.predbat_givtcp_<n>_charge_limit`
+  and `select.predbat_givtcp_<n>_export_start_time`/`_end_time`. Predbat does not use the EMS's discharge slot 1: leave it
+  covering the whole day (00:00 to 23:59), as for GivEnergy Cloud, so the battery can always cover the house.
 - **soc_kw** is the charge left across all the batteries (GivTCP's `Remaining_Battery_Wh`), and **battery_power**, **pv_power**,
   **grid_power** and **load_power** are the site's, from the EMS.
 - **import_today**, **export_today** and **pv_today** are the EMS's own counters. The EMS has no house load counter, so

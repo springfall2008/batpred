@@ -36,13 +36,13 @@ that owns it now rather than Inverter.
 import asyncio
 import copy
 import re
-from datetime import datetime, timedelta
 
 from bindings import SITE_SETTINGS, SUMMED_SETTINGS, slot_value
 from component_base import ComponentBase
 from coordinator import ONLINE_MAX_AGE, inverter_record
 from utils import dp4, givenergy_model_is_hybrid
 from givtcp_rest import GivTCPRest, InverterRestState
+from givenergy_ems import GEE_CAPABILITIES, EMSLoadReset
 
 # Every minute of the day, matching GivTCP's own slot resolution. This has to be the full 1440
 # entries rather than a coarser step: adjust_charge_window()/adjust_force_export() write whatever
@@ -138,8 +138,6 @@ GIVTCP_CONTROLS = {
     "pause_start_time": ("select", "_set_pause_slot", {"icon": "mdi:clock-start", "options": GIVTCP_TIME_OPTIONS}),
     "pause_end_time": ("select", "_set_pause_slot", {"icon": "mdi:clock-end", "options": GIVTCP_TIME_OPTIONS}),
     # A GivEnergy EMS's own windows (#6497): only an EMS endpoint publishes these
-    "idle_start_time": ("select", "_set_idle_slot", {"icon": "mdi:clock-start", "options": GIVTCP_TIME_OPTIONS}),
-    "idle_end_time": ("select", "_set_idle_slot", {"icon": "mdi:clock-end", "options": GIVTCP_TIME_OPTIONS}),
     "export_start_time": ("select", "_set_export_slot", {"icon": "mdi:clock-start", "options": GIVTCP_TIME_OPTIONS}),
     "export_end_time": ("select", "_set_export_slot", {"icon": "mdi:clock-end", "options": GIVTCP_TIME_OPTIONS}),
 }
@@ -214,8 +212,6 @@ GIVTCP_FRIENDLY_NAMES = {
     "pause_mode": "Pause Mode",
     "pause_start_time": "Pause Start Time",
     "pause_end_time": "Pause End Time",
-    "idle_start_time": "EMS Discharge Start Time",
-    "idle_end_time": "EMS Discharge End Time",
     "export_start_time": "EMS Export Start Time",
     "export_end_time": "EMS Export End Time",
     # Sensors
@@ -529,27 +525,17 @@ GIVTCP_INVERTER_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 # schedules the battery inverters behind it, and reports the site's power, energy and remaining charge itself. The
 # record carries the battery inverters' serials, so their own GivTCP endpoints, if listed, stand by behind it.
 #
-# The GEE row's behaviour, stated literally as GIVTCP_CAPABILITIES is for GE (and GE Cloud states it for its EMS).
-GIVTCP_EMS_CAPABILITIES = {
-    "support_charge_freeze": True,
-    "support_discharge_freeze": False,
-    "support_feedin_first": False,
-    "can_span_midnight": False,
-    "charge_discharge_with_rate": False,
-    "charge_control_immediate": True,
-    "target_soc_used_for_discharge": False,
-}
+# The GEE row's behaviour, as GE Cloud states it for its EMS
+GIVTCP_EMS_CAPABILITIES = GEE_CAPABILITIES
 
 # The control an EMS endpoint publishes for each Predbat setting, and where GivTCP reports its value. The charge window
-# and target are the EMS charge slot 1, the idle window (battery covers the house, no forced export) the EMS discharge
-# slot 1, and the export window the export slot 1 - as GE Cloud binds an EMS. A setting whose control is named for what
-# it drives (discharge_* -> export_*) keeps the entity's name true to the slot it writes.
+# and target are the EMS charge slot 1 and the export window the export slot 1 - as GE Cloud binds an EMS. The EMS
+# discharge slot 1 is not Predbat's: as on GE Cloud (#6693) it should span the whole day. A setting whose control is
+# named for what it drives (discharge_* -> export_*) keeps the entity's name true to the slot it writes.
 GIVTCP_EMS_CONTROL_SETTINGS = {
     "charge_start_time": "charge_start_time",
     "charge_end_time": "charge_end_time",
     "charge_limit": "charge_limit",
-    "idle_start_time": "idle_start_time",
-    "idle_end_time": "idle_end_time",
     "discharge_start_time": "export_start_time",
     "discharge_end_time": "export_end_time",
 }
@@ -558,8 +544,6 @@ GIVTCP_EMS_CONTROL_SETTINGS = {
 GIVTCP_EMS_TIMESLOTS = {
     "charge_start_time": "EMS_Charge_start_time_slot_1",
     "charge_end_time": "EMS_Charge_end_time_slot_1",
-    "idle_start_time": "EMS_Discharge_start_time_slot_1",
-    "idle_end_time": "EMS_Discharge_end_time_slot_1",
     "export_start_time": "Export_start_time_slot_1",
     "export_end_time": "Export_end_time_slot_1",
 }
@@ -587,61 +571,13 @@ GIVTCP_EMS_ENERGY_FIELDS = {
 # rates and the reserve are not reported by an EMS, so they stay with apps.yaml.
 GIVTCP_EMS_SENSOR_SETTINGS = ["soc_kw", "battery_power", "pv_power", "grid_power", "load_power", "load_today", "import_today", "export_today", "pv_today", "inverter_time", "export_limit"]
 
-# How close to local midnight (either side) a fall in an EMS daily counter is taken as the daily reset, and the fall
-# below which a change is rounding noise (also the level under which a counter counts as freshly reset). GE Cloud's
-# EMS load uses the same two figures (EMS_LOAD_RESET_WINDOW_MINUTES, EMS_LOAD_RESET_STEP_KWH in gecloud.py).
-GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES = 60
-GIVTCP_EMS_LOAD_RESET_STEP_KWH = 1.0
-
-
-def ems_load_balance(counters):
-    """House load from an EMS's daily counters by energy balance: grid in, solar and battery out, less grid out and battery in. Never below 0."""
-    return max(0.0, counters["import"] - counters["export"] + counters["solar"] + counters["discharge"] - counters["charge"])
-
-
-def ems_load_step(state, counters, now):
-    """
-    Advance an EMS's derived load_today by one read of its daily counters: (new state, load in kWh). Pure.
-
-    The EMS's daily counters need not reset together at midnight, and a balance taken while one reads 0 and another
-    still holds yesterday's total jumps by tens of kWh, which load_today's history would count as load. So, as GE Cloud
-    does for its EMS, each counter is held at its highest of the day; once one falls by GIVTCP_EMS_LOAD_RESET_STEP_KWH
-    or more near local midnight (or on a later day) the load reads 0 until every counter has reset, or
-    GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES pass. A fall at any other time is ignored. state is None before the first read.
-    """
-    window = timedelta(minutes=GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES)
-    if state is None:
-        state = {"latched": dict(counters), "day": now.date(), "reset_from": None, "reset_since": None}
-    else:
-        state = {"latched": dict(state["latched"]), "day": state["day"], "reset_from": state["reset_from"], "reset_since": state["reset_since"]}
-        latched = state["latched"]
-        if state["reset_from"] is None:
-            minute_of_day = now.hour * 60 + now.minute
-            near_midnight = minute_of_day < GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES or minute_of_day >= 24 * 60 - GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES
-            fallen = any(latched[name] - counters[name] >= GIVTCP_EMS_LOAD_RESET_STEP_KWH for name in counters)
-            if fallen and (near_midnight or now.date() > state["day"]):
-                state["reset_from"] = dict(latched)
-                state["reset_since"] = now
-            else:
-                for name in counters:
-                    latched[name] = max(latched[name], counters[name])
-        if state["reset_from"] is not None:
-            reset_from = state["reset_from"]
-            all_reset = all(counters[name] < GIVTCP_EMS_LOAD_RESET_STEP_KWH or counters[name] <= reset_from[name] - GIVTCP_EMS_LOAD_RESET_STEP_KWH for name in counters)
-            if all_reset or (now - state["reset_since"]) >= window:
-                # The day the new counters belong to: a reset just before midnight starts tomorrow
-                state = {"latched": dict(counters), "day": (now + window).date(), "reset_from": None, "reset_since": None}
-    load = 0.0 if state["reset_from"] is not None else ems_load_balance(state["latched"])
-    return state, dp4(load)
-
-
 # How long a write event pressed from another event loop waits for the component's loop to apply it.
 # A write is five attempts at most, each a POST, a status read and a 2s pause, so it normally takes
 # seconds; this covers every attempt running into INVERTER_REST_TIMEOUT.
 GIVTCP_WRITE_HANDOVER_TIMEOUT = 120
 
 
-class GivTCPComponent(ComponentBase):
+class GivTCPComponent(ComponentBase, EMSLoadReset):
     """
     Publishes one or more GivTCP-connected inverters as HA entities.
 
@@ -649,6 +585,9 @@ class GivTCPComponent(ComponentBase):
     apps.yaml arg - the same key and shape Inverter itself used to read directly, so an existing
     user's apps.yaml needs no changes to pick this component up.
     """
+
+    EMS_LOAD_STORAGE_MODULE = "givtcp"
+    EMS_LOAD_LOG_NAME = "GivTCP"
 
     # The GE INVERTER_DEF row's write_and_poll_sleep: GivTCP applies a write on its own poll cycle,
     # so inverter.py waits longer before reading a setting back than it does for a cloud API.
@@ -1111,7 +1050,7 @@ class GivTCPComponent(ComponentBase):
         """
         Publish a GivEnergy EMS endpoint's entities (#6497), adding the discovery keys published to published.
 
-        The EMS's charge slot 1 window and target, discharge slot 1 (Predbat's idle window) and export slot 1, each only
+        The EMS's charge slot 1 window and target and its export slot 1, each only
         when GivTCP reports it; the site's remaining charge, power and energy; and load_today, which the EMS does not
         report, derived from its daily counters (ems_load_step()). An inverter's controls - rates, reserve, mode, pause,
         schedule switches - are not published: the EMS has none of them.
@@ -1145,7 +1084,7 @@ class GivTCPComponent(ComponentBase):
 
         counters = rest.ems_today_counters()
         if counters is not None:
-            load = await self.ems_load_today(n, counters, self.now_utc_exact)
+            load = await self.ems_load_update(n, counters, self.now_utc_exact)
             self.dashboard_item(self._entity_id("sensor", n, "load_today"), state=load, attributes=self._attributes(n, "load_today"), app="givtcp")
             published.add("load_today")
 
@@ -1158,55 +1097,6 @@ class GivTCPComponent(ComponentBase):
         if export_limit is not None:
             self.dashboard_item(self._entity_id("sensor", n, "export_limit"), state=export_limit, attributes=self._attributes(n, "export_limit"), app="givtcp")
             published.add("export_limit")
-
-    async def ems_load_today(self, n, counters, now):
-        """
-        EMS endpoint n's derived load_today in kWh from one read of its daily counters, advancing its ems_load_step() state.
-
-        A midnight reset in progress is kept in storage, as GE Cloud's publish_ems_load_today() does, so a restart part-way
-        through one carries on holding at 0 rather than taking the partly reset counters as today's. Outside a reset, the
-        counters a fresh start first sees are today's, so nothing else needs keeping.
-        """
-        state = self.ems_load_state.get(n)
-        if state is None:
-            state = await self.restore_ems_load_reset(n, now)
-        was_resetting = state is not None and state["reset_from"] is not None
-        state, load = ems_load_step(state, counters, now)
-        self.ems_load_state[n] = state
-        if (state["reset_from"] is not None) != was_resetting:
-            await self.save_ems_load_reset()
-        return load
-
-    async def save_ems_load_reset(self):
-        """Keep the EMS load resets in progress in storage, by endpoint index, the counters each started from and when; an empty map when there are none."""
-        storage = self.storage
-        if not storage:
-            return
-        resets = {str(n): {"reset_from": state["reset_from"], "reset_since": state["reset_since"].isoformat()} for n, state in self.ems_load_state.items() if state["reset_from"] is not None}
-        await storage.save("givtcp", "ems_load_reset", resets, format="json", expiry=None)
-
-    async def restore_ems_load_reset(self, n, now):
-        """
-        The ems_load_step() state of an EMS load reset that was in progress for endpoint n when the component last stopped,
-        or None when there was none, it has run its GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES, or storage holds nothing usable.
-        """
-        storage = self.storage
-        if not storage:
-            return None
-        resets = await storage.load("givtcp", "ems_load_reset")
-        entry = resets.get(str(n)) if isinstance(resets, dict) else None
-        if not isinstance(entry, dict):
-            return None
-        try:
-            reset_since = datetime.fromisoformat(entry["reset_since"])
-            reset_from = {name: float(entry["reset_from"][name]) for name in ("import", "export", "solar", "discharge", "charge")}
-            age = now - reset_since
-        except (KeyError, TypeError, ValueError):
-            return None
-        if age < timedelta(0) or age >= timedelta(minutes=GIVTCP_EMS_LOAD_RESET_WINDOW_MINUTES):
-            return None
-        self.log("GivTCP: EMS {} restarted part-way through its midnight counter reset (started {}), holding load_today at 0 until it completes".format(n, reset_since))
-        return {"latched": dict(reset_from), "day": reset_since.date(), "reset_from": reset_from, "reset_since": reset_since}
 
     def _configured_value(self, key):
         """
@@ -1434,11 +1324,6 @@ class GivTCPComponent(ComponentBase):
 
     def _check_automatic_config(self):
         """The body of check_automatic_config(), which catches anything it raises."""
-        # The previous automatic configuration had no EMS support (#6497) and drove an EMS endpoint as an inverter, so
-        # comparing would only flag the EMS configuration discovery now builds
-        if any(self.rest[n].is_ems() for n in self.discovered):
-            self._log_check_once("GivTCP: discovery configures the GivEnergy EMS; the previous automatic configuration did not support one, so there is nothing to compare")
-            return []
         legacy = self._legacy_bindings()
         if not legacy:
             return []
@@ -1451,9 +1336,14 @@ class GivTCPComponent(ComponentBase):
         known = []
         slots = {}
         # An inverter another source configures (standby) is not compared, and while any is, neither are the site totals
-        # and site settings it would have fed: the source driving it binds those (as GE Cloud's checker does)
-        any_standby = any(self._device_id(n) in standby for n in self.discovered)
+        # and site settings it would have fed: the source driving it binds those (as GE Cloud's checker does). Nor is an
+        # EMS (#6497): the previous automatic configuration drove one as an inverter, so it would only flag what
+        # discovery now builds for it - and the EMS binds the site's totals in place of the inverters behind it.
+        ems = {n for n in self.discovered if self.rest[n].is_ems()}
+        any_standby = bool(ems) or any(self._device_id(n) in standby for n in self.discovered)
         for n in sorted(self.discovered):
+            if n in ems:
+                continue
             device_id = self._device_id(n)
             slot = slot_of.get(device_id)
             if slot is None:
@@ -1633,7 +1523,7 @@ class GivTCPComponent(ComponentBase):
         """
         The discovery record's entity map for EMS endpoint n: each setting bound to the control or sensor _publish_ems() published for it.
 
-        The charge window and target bind the EMS charge slot 1, the idle window the EMS discharge slot 1 and the export
+        The charge window and target bind the EMS charge slot 1 and the export
         window (discharge_start/end_time) the export slot 1 (GIVTCP_EMS_CONTROL_SETTINGS); the site's readings bind the
         sensors of the same name (GIVTCP_EMS_SENSOR_SETTINGS). Only what was actually published is kept.
         """
@@ -1854,15 +1744,6 @@ class GivTCPComponent(ComponentBase):
             return
         await rest.set_charge_slot1(window[0], window[1])
 
-    async def _set_idle_slot(self, entity_id, value):
-        """Write one end of an EMS's discharge slot 1 window, Predbat's idle window (#6497)."""
-        n, control = self._parse_entity(entity_id)
-        rest = self.rest[n]
-        window = self._window_for_write(rest, entity_id, control, "idle_start_time", GIVTCP_EMS_TIMESLOTS["idle_start_time"], GIVTCP_EMS_TIMESLOTS["idle_end_time"], value)
-        if window is None:
-            return
-        await rest.set_ems_discharge_slot1(window[0], window[1])
-
     async def _set_export_slot(self, entity_id, value):
         """Write one end of an EMS's export slot 1 window, Predbat's export window (#6497)."""
         n, control = self._parse_entity(entity_id)
@@ -1916,6 +1797,11 @@ class GivTCPComponent(ComponentBase):
                 self.log("Warn: GivTCP: write event for unknown entity {}".format(entity_id))
                 return
             rest = self.rest[n]
+            if rest.inverter.rest_data is None:
+                # Not read since a component restart (_window_for_write()), so whether the endpoint is an EMS is not
+                # known yet: an inverter write sent to an EMS is refused (#6497). Inverter's write-and-poll retries it.
+                self.log("Warn: GivTCP: refusing write to {} - no status for endpoint {} yet".format(entity_id, n))
+                return
             _, method_name, _ = GIVTCP_CONTROLS[control]
             if rest.is_ems():
                 # An EMS has only its own windows and charge target (#6497); anything else is an inverter's control
@@ -1924,7 +1810,7 @@ class GivTCPComponent(ComponentBase):
                     return
                 method_name = GIVTCP_EMS_WRITE_METHODS.get(control, method_name)
 
-            if method_name in ("_set_charge_slot", "_set_discharge_slot", "_set_pause_slot", "_set_idle_slot", "_set_export_slot"):
+            if method_name in ("_set_charge_slot", "_set_discharge_slot", "_set_pause_slot", "_set_export_slot"):
                 await getattr(self, method_name)(entity_id, value)
             elif is_switch:
                 await getattr(rest, method_name)(value == "on")

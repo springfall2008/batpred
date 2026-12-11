@@ -70,6 +70,23 @@ class InverterRestState:
         self.count_register_writes = 0
 
 
+def write_accepted(response):
+    """
+    Whether GivTCP accepted a REST write: HTTP 200, and no failure in the "result" text its write handlers answer with.
+
+    GivTCP reports a write it could not make with a 200 and a result such as "Setting ... failed", so the status code
+    alone does not say the write was made. A body that is not JSON, or has no result, is taken at its status code.
+    """
+    if response is None or response.status_code != 200:
+        return False
+    try:
+        body = response.json()
+    except Exception:
+        return True
+    result = body.get("result") if isinstance(body, dict) else None
+    return not (isinstance(result, str) and ("fail" in result.lower() or "error" in result.lower()))
+
+
 class GivTCPRest:
     """
     GivTCP REST client for a single inverter.
@@ -597,7 +614,9 @@ class GivTCPRest:
 
     def ems_today_counters(self):
         """
-        An EMS's daily counters in kWh, keyed import, export, solar, discharge and charge, or None when any is missing.
+        An EMS's daily counters in kWh, keyed import, export, solar, discharge and charge, or None when the grid counters
+        are missing. Any other counter left out counts as 0, as GE Cloud's ems_today_counters() takes it: a site with no
+        generation meter reports no solar counter, and would otherwise have no load_today at all.
 
         Inverter_Out is what the battery inverters delivered and Inverter_In what they took in, so they are the battery's
         discharge and charge. The EMS reports no house load counter; ems_load_balance() derives one from these.
@@ -612,9 +631,9 @@ class GivTCPRest:
         counters = {}
         for name, field in fields.items():
             value = self.energy_reading("Today", field)
-            if value is None:
+            if value is None and name in ("import", "export"):
                 return None
-            counters[name] = value
+            counters[name] = value if value is not None else 0.0
         return counters
 
     def max_inverter_rate(self):
@@ -1128,8 +1147,8 @@ class GivTCPRest:
         """
         Program one EMS slot window through GivTCP and verify it against the Timeslots keys GivTCP updates for it.
 
-        On an EMS, GivTCP's write handlers route /setChargeSlot1 to the EMS charge slot (EMS_Charge_*), /setDischargeSlot1
-        to the EMS discharge slot (EMS_Discharge_*) and /setExportSlot1 to the export slot (Export_*), and update those
+        On an EMS, GivTCP's write handlers route /setChargeSlot1 to the EMS charge slot (EMS_Charge_*) and /setExportSlot1
+        to the export slot (Export_*), and update those
         cached times when the write is made, so the read-back follows the same retry ladder as an inverter's slot writes.
         """
         inverter = self.inverter
@@ -1154,10 +1173,6 @@ class GivTCPRest:
         """Program the EMS's charge slot 1 window via REST."""
         return await self._set_ems_slot("setChargeSlot1", "EMS_Charge_start_time_slot_1", "EMS_Charge_end_time_slot_1", start, finish, "charge slot 1")
 
-    async def set_ems_discharge_slot1(self, start, finish):
-        """Program the EMS's discharge slot 1 window via REST - the battery covers the house but is not forced to export: Predbat's idle window."""
-        return await self._set_ems_slot("setDischargeSlot1", "EMS_Discharge_start_time_slot_1", "EMS_Discharge_end_time_slot_1", start, finish, "discharge slot 1")
-
     async def set_ems_export_slot1(self, start, finish):
         """Program the EMS's export slot 1 window via REST - forced export, Predbat's export window."""
         return await self._set_ems_slot("setExportSlot1", "Export_start_time_slot_1", "Export_end_time_slot_1", start, finish, "export slot 1")
@@ -1169,7 +1184,7 @@ class GivTCPRest:
         GivTCP's /setChargeTarget refuses on an EMS. Its /setChargeSlot1 sets the slot's target as well when the payload
         carries chargeToPercent, so the current window is sent again, unchanged, with the target. GivTCP does not update
         its cached EMS_Charge_Target_SOC_1 when it makes that write, only when it next reads the EMS, so a write GivTCP
-        accepted (HTTP 200) is taken as made and the snapshot updated to match - otherwise every target write would
+        accepted (HTTP 200 with no failure reported, write_accepted()) is taken as made and the snapshot updated to match - otherwise every target write would
         run the whole retry ladder and report a failure. A read-back that already shows the target is accepted too.
         The next poll replaces the snapshot with what the EMS reports, so a write that did not take is written again.
         """
@@ -1192,7 +1207,7 @@ class GivTCPRest:
                 reported = int(float(control.get("EMS_Charge_Target_SOC_1", None)))
             except (ValueError, TypeError):
                 reported = None
-            if reported == target or (response is not None and response.status_code == 200):
+            if reported == target or write_accepted(response):
                 control["EMS_Charge_Target_SOC_1"] = target
                 inverter.count_register_writes += 1
                 self.base.log("GivTCP: Inverter {} set EMS charge target {} via REST successful after retry {}".format(inverter.id, data, retry))
