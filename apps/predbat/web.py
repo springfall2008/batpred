@@ -8020,6 +8020,15 @@ document.addEventListener('DOMContentLoaded', function() {
         current_path = args.get("path", ".")
         view_file = args.get("file", None)
 
+        # The query and file names are reflected into this page, so every one is escaped (reflected XSS)
+        def esc(value):
+            """Escape a value for HTML text."""
+            return html_module.escape(str(value))
+
+        def url(value):
+            """Encode a value for a query string inside an HTML attribute."""
+            return html_module.escape(urllib.parse.quote(str(value), safe="/."))
+
         # Security check - prevent directory traversal attacks
         # Normalize the path and ensure it's within the current working directory
         base_dir = os.path.realpath(os.getcwd())
@@ -8052,7 +8061,7 @@ document.addEventListener('DOMContentLoaded', function() {
         accumulated_path = "."
         for part in path_parts:
             accumulated_path = os.path.join(accumulated_path, part).replace("\\", "/")
-            text += f' / <a href="./browse?path={accumulated_path}" class="breadcrumb-item">{part}</a>'
+            text += f' / <a href="./browse?path={url(accumulated_path)}" class="breadcrumb-item">{esc(part)}</a>'
 
         text += "</div>\n"
         text += "</div>\n"
@@ -8079,10 +8088,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     text += f'<div class="file-viewer">\n'
                     text += f'<div class="file-header">\n'
-                    text += f"<h3>Viewing: {view_file}</h3>\n"
+                    text += f"<h3>Viewing: {esc(view_file)}</h3>\n"
                     text += f'<div class="file-actions">\n'
-                    text += f'<a href="./download?path={current_path}&file={view_file}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
-                    text += f'<a href="./browse?path={current_path}" class="back-button">← Back to Directory</a>\n'
+                    text += f'<a href="./download?path={url(current_path)}&amp;file={url(view_file)}" class="download-button" download><span class="mdi mdi-download"></span> Download</a>\n'
+                    text += f'<a href="./browse?path={url(current_path)}" class="back-button">← Back to Directory</a>\n'
                     text += f"</div>\n"
                     text += f"</div>\n"
 
@@ -8100,13 +8109,13 @@ document.addEventListener('DOMContentLoaded', function() {
                     text += f'<pre class="{syntax_class}">{content}</pre>\n'
                     text += f"</div>\n"
                 else:
-                    text += f'<div class="error">File not found: {view_file}</div>\n'
+                    text += f'<div class="error">File not found: {esc(view_file)}</div>\n'
             except PermissionError:
-                text += f'<div class="error">Permission denied: {view_file}</div>\n'
+                text += f'<div class="error">Permission denied: {esc(view_file)}</div>\n'
             except UnicodeDecodeError:
-                text += f'<div class="error">Cannot display binary file: {view_file}</div>\n'
+                text += f'<div class="error">Cannot display binary file: {esc(view_file)}</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error reading file: {str(e)}</div>\n'
+                text += f'<div class="error">Error reading file: {esc(e)}</div>\n'
         else:
             # Directory listing mode
             try:
@@ -8168,11 +8177,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                     if item["type"] == "parent":
                         icon = '<span class="mdi mdi-arrow-up-bold"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "parent-dir"
                     elif item["type"] == "directory":
                         icon = '<span class="mdi mdi-folder"></span>'
-                        link_target = f"./browse?path={item['path']}"
+                        link_target = f"./browse?path={url(item['path'])}"
                         css_class = "directory"
                     else:
                         # File icons based on extension
@@ -8190,11 +8199,11 @@ document.addEventListener('DOMContentLoaded', function() {
                         else:
                             icon = '<span class="mdi mdi-file-outline"></span>'
 
-                        link_target = f"./browse?path={current_path}&file={item['name']}"
+                        link_target = f"./browse?path={url(current_path)}&amp;file={url(item['name'])}"
                         css_class = "file"
 
                     text += f'<tr class="{css_class}">\n'
-                    text += f'<td><a href="{link_target}">{icon} {item["name"]}</a></td>\n'
+                    text += f'<td><a href="{link_target}">{icon} {esc(item["name"])}</a></td>\n'
                     text += f'<td>{item["size"]}</td>\n'
                     text += f'<td>{item["modified"]}</td>\n'
                     text += f"</tr>\n"
@@ -8206,7 +8215,7 @@ document.addEventListener('DOMContentLoaded', function() {
             except PermissionError:
                 text += '<div class="error">Permission denied accessing directory</div>\n'
             except Exception as e:
-                text += f'<div class="error">Error listing directory: {str(e)}</div>\n'
+                text += f'<div class="error">Error listing directory: {esc(e)}</div>\n'
 
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)

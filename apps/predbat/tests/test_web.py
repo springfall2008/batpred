@@ -1276,6 +1276,13 @@ def test_web_browse_download_handlers(my_predbat):
         if "File not found" not in html:
             print("  ERROR: viewing a missing file should say so")
             failed = True
+        # The file and path query values are reflected, so markup in them must come back escaped (reflected XSS)
+        payload = "<script>alert(1)</script>"
+        for query in ({"path": ".", "file": payload}, {"path": "sub/" + payload}, {"path": ".", "file": '" onmouseover="x'}):
+            html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query=query))))
+            if "<script>alert" in html or '" onmouseover=' in html:
+                print(f"  ERROR: html_browse reflected {query} without escaping it")
+                failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "../../etc/passwd"}))))
         if "Permission denied" not in html:
             print("  ERROR: viewing a file outside the cwd should be denied")
