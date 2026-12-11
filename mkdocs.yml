@@ -3,40 +3,46 @@ theme:
   name: readthedocs
 nav:
   - Introduction: index.md
-  - 'What does Predbat do?': what-does-predbat-do.md
-  - 'Words of caution': caution.md
-  - 'Installing & configuring Predbat':
+  - 'Getting started':
+    - 'Start here': start-here.md
+    - 'What does Predbat do?': what-does-predbat-do.md
+    - 'Words of caution': caution.md
+    - 'Glossary': glossary.md
     - 'Install summary': installation-summary.md
     - 'Install details': install.md
-    - inverter-setup.md
-    - apps-yaml.md
-    - energy-rates.md
-    - components.md
-    - discovery-catalogue.md
-    - load-ml.md
-    - car-charging.md
-    - configuration-guide.md
-    - customisation.md
-    - video-guides.md
-    - faq.md
-    - devices.md
-    - manual-api.md
-  - 'Viewing Predbat data':
-    - output-data.md
-    - web-interface.md
-    - predbat-plan-card.md
-    - creating-charts.md
-    - compare.md
-  - 'What If Annual Prediction': annual-prediction.md
+    - 'Video guides': video-guides.md
+  - 'Setting up':
+    - 'Inverter setup': inverter-setup.md
+    - 'apps.yaml settings': apps-yaml.md
+    - 'Energy rates': energy-rates.md
+    - 'Configuration guide': configuration-guide.md
+    - 'Car charging':
+      - 'Car charging settings': car-charging.md
+      - 'EV chargers': ev-chargers.md
+      - 'Charging from solar surplus': car-charging-solar.md
+      - 'Car charging examples': car-charging-examples.md
+    - 'Other devices and integrations': devices.md
+    - 'Components': components.md
+    - 'Discovery catalogue': discovery-catalogue.md
+    - 'ML load prediction': load-ml.md
+    - 'Customisation': customisation.md
+    - 'Manual API': manual-api.md
+  - 'Using Predbat':
+    - 'Web interface': web-interface.md
+    - 'Output data': output-data.md
+    - 'Predbat Plan card': predbat-plan-card.md
+    - 'Creating charts': creating-charts.md
+    - 'Comparing tariffs': compare.md
+    - 'What If annual prediction': annual-prediction.md
+  - 'FAQ': faq.md
   - 'Predbat development':
-    - developing.md
-    - random-scenarios.md
-    - rest_api.md
+    - 'Developing on Predbat': developing.md
+    - 'Random scenario benchmarking': random-scenarios.md
+    - 'REST API': rest_api.md
+    - 'Plugins': plugins.md
+    - 'Hub live display feed': hub-live-display.md
     - 'Writing a discovery reporter': discovery-reporters.md
-    - plugins.md
-    - hub-live-display.md
-  - 'Predheat':
-    - predheat.md
+  - 'Predheat': predheat.md
 markdown_extensions:
   - sane_lists
 # Internal design specs, plans and reports: kept in the repo, not published
