@@ -4107,6 +4107,7 @@ class Output:
             )
         )
         self.savings_today_predbat = saving
+        self.savings_today_predbat_adjusted = saving_adjusted
         self.savings_today_predbat_soc = final_soc
         self.savings_today_actual = cost_yesterday
         self.cost_yesterday_car = cost_yesterday_car
