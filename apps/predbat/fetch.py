@@ -1658,8 +1658,8 @@ class Fetch:
         if source == "rates_import_octopus_url":
             # Fixed URL for rate import
             self.log("Downloading import rates directly from URL {}".format(self.get_arg("rates_import_octopus_url", indirect=False)))
-            # Need to take a copy, as saving sessions will repeatedly increment cached import rates
-            import_rates = copy.deepcopy(self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            import_rates = self.download_octopus_rates(self.get_arg("rates_import_octopus_url", indirect=False))
         elif source == "metric_octopus_import":
             # Octopus import rates
             if "metric_spot_import" in self.args:
@@ -1716,8 +1716,8 @@ class Fetch:
         if source == "rates_export_octopus_url":
             # Fixed URL for rate export
             self.log("Downloading export rates directly from URL {}".format(self.get_arg("rates_export_octopus_url", indirect=False)))
-            # Need to take a copy, as saving sessions will repeatedly increment cached export rates
-            export_rates = copy.deepcopy(self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False)))
+            # download_octopus_rates() returns a new dict each call, so the saving sessions added to it later cannot reach the cache
+            export_rates = self.download_octopus_rates(self.get_arg("rates_export_octopus_url", indirect=False))
         elif source == "metric_octopus_export":
             # Octopus export rates
             if "metric_spot_export" in self.args:
