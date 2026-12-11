@@ -4504,6 +4504,9 @@ def run_execute_tests(my_predbat):
     # only worked out once it runs (#6190). Where the rate only limits charging inside a slot
     # (charge_rate_ahead_of_window, HanchuCloud), it is written with the early arm instead.
     charge_window_best_long = [{"start": my_predbat.minutes_now + 30, "end": my_predbat.minutes_now + 150, "average": 1}]
+    # Pinned off, so these scenarios don't depend on what an earlier one left it at
+    saved_freeze_demand = my_predbat.set_freeze_export_during_demand
+    my_predbat.set_freeze_export_during_demand = False
     failed |= run_execute_test(
         my_predbat,
         "charge_later_low_power_rate_ahead",
@@ -4529,6 +4532,7 @@ def run_execute_tests(my_predbat):
             print("ERROR: the rate written ahead of the window should leave the owner as demand, inverter {} got {}".format(inverter_id, entry.get("owner")))
             failed = True
     if failed:
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
         return failed
 
     # Without the capability the early-armed window keeps the inverter's maximum, as before.
@@ -4548,6 +4552,7 @@ def run_execute_tests(my_predbat):
         soc_kw=8,
     )
     if failed:
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
         return failed
 
     # Low power off: the capability changes nothing, the early-armed window is at maximum.
@@ -4566,6 +4571,35 @@ def run_execute_tests(my_predbat):
         battery_max_rate=2000,
         soc_kw=8,
     )
+    if failed:
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
+        return failed
+
+    # Freeze export during demand stops charging in the lead-in (it is Demand), so the window is armed at 0 W
+    # rather than the low-power rate, and the running window sets the rate once it starts.
+    my_predbat.set_freeze_export_during_demand = True
+    try:
+        failed |= run_execute_test(
+            my_predbat,
+            "charge_later_low_power_rate_ahead_freeze_demand",
+            charge_window_best=charge_window_best_long,
+            charge_limit_best=charge_limit_best,
+            assert_charge_time_enable=True,
+            set_charge_window=True,
+            set_export_window=True,
+            set_charge_low_power=True,
+            charge_rate_ahead_of_window=True,
+            # As HanchuCloud: no timed pause, so freeze export zeroes the charge rate
+            has_timed_pause=False,
+            assert_status="Demand [Freeze exporting]",
+            assert_charge_start_time_minutes=my_predbat.minutes_now + 30,
+            assert_charge_end_time_minutes=my_predbat.minutes_now + 150,
+            battery_max_rate=2000,
+            soc_kw=8,
+            assert_charge_rate=0,
+        )
+    finally:
+        my_predbat.set_freeze_export_during_demand = saved_freeze_demand
     if failed:
         return failed
 

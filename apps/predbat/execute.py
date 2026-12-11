@@ -1135,8 +1135,11 @@ class Execute:
                                     # rate_owner stays "demand": the fleet is not charging yet, and claiming "charge" would
                                     # make balance_inverters() treat batteries covering the house in the lead-in as
                                     # cross-charging and zero their discharge rate. apply_inverter_rates() writes
-                                    # charge_rate whatever the owner.
-                                    charge_rate = self.charge_rate_ahead_of_window(inverter, window)
+                                    # charge_rate whatever the owner. Not with set_freeze_export_during_demand: the lead-in
+                                    # is Demand, where that switch stops charging and zeroes the rate below, so the window
+                                    # opens at 0 W until it runs.
+                                    if not self.set_freeze_export_during_demand:
+                                        charge_rate = self.charge_rate_ahead_of_window(inverter, window)
                         else:
                             # If there is a previous set charge window, but its more than the set window minutes in the future but we are not close to it then we can leave it enabled for now
                             # saves register writes and avoids turning off the window before the inverter knows it finished
