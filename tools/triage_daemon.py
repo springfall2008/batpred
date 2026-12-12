@@ -115,8 +115,10 @@ sync_repo() resets and cleans the checkout before every flow and would otherwise
 it. Once a day, if anything is queued, the daemon runs `/journal-update` under
 ALLOWED_TOOLS_JOURNAL: the only flow that can both edit a file and push, and correspondingly
 the narrowest edit scope of any (the debug journal and the cspell dictionary, named by exact
-path, nothing else). It opens a PR against main and cannot merge it - a human merge is the
-review gate, because every other flow reads that journal and trusts it.
+path, nothing else). Its branch is stacked on the newest journal PR still open, so the daily
+PRs never conflict with each other and each is opened against the one before it (or main);
+it cannot merge them - a human merge is the review gate, because every other flow reads that
+journal and trusts it.
 
 The allowlist deliberately includes general-purpose tools (python3,
 curl, ./run_all), which together amount to arbitrary code execution
@@ -1446,7 +1448,91 @@ def journal_pr_body():
     return body
 
 
-def open_journal_pr(today):
+def journal_stack_base(today):
+    """Return the branch today's journal update should build on: the newest open journal PR's, else main.
+
+    Every flush used to branch from main, so the daily PRs all rewrote the same entries
+    from the same starting point, and once the oldest merged every later one conflicted
+    with it (2026-12-05: four PRs pending, each needing a hand merge). Building on the
+    newest pending PR instead makes each one a fast-forward of the last, and it means
+    the flush reads a journal that already holds the pending findings, so it no longer
+    folds in a second copy of one waiting for review. The repository deletes a head
+    branch on merge, which retargets the PR stacked on it to main.
+
+    Today's own branch is never its own base - a restart can re-run the flush on a day
+    whose branch is already open. A PR from a fork is skipped even if its branch name
+    matches, and so is anything unreadable: an unreachable API falls back to main, which
+    costs at worst the old conflict, never a branch built on something unexpected.
+    """
+    today_branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    result = subprocess.run(
+        ["gh", "pr", "list", "--repo", REPO, "--state", "open", "--limit", "500", "--json", "headRefName,isCrossRepository"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        print(f"[triage] journal: could not list open PRs ({result.stderr.strip()}) - building on main", flush=True)
+        return "main"
+    try:
+        prs = json.loads(result.stdout or "[]")
+    except ValueError:
+        return "main"
+    candidates = [pr.get("headRefName", "") for pr in prs if isinstance(pr, dict) and not pr.get("isCrossRepository") and str(pr.get("headRefName", "")).startswith(JOURNAL_BRANCH_PREFIX) and pr.get("headRefName") < today_branch]
+    # The branch names end in an ISO date, so the largest name is the newest PR.
+    return max(candidates) if candidates else "main"
+
+
+def prepare_journal_branch(today):
+    """Check out today's journal branch in the clone, stacked on any pending journal PR, and return its base.
+
+    Runs after sync_repo(), so the clone is on a clean main. When today's branch is already
+    on the remote (the flush ran earlier today and the daemon restarted), it continues from
+    that branch, so the push stays a fast-forward - force pushes are denied to this flow.
+
+    Each fetch names its destination ref explicitly rather than relying on the clone's
+    configured fetch mapping, so origin/<branch> exists however the clone was made. If the base
+    branch cannot be fetched (its PR merged in the last few seconds and the branch was
+    deleted), the update builds on main, which by then holds that PR's work.
+    """
+    branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
+    base = journal_stack_base(today)
+    start = "origin/main"
+    own = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"], capture_output=True, text=True, check=False)
+    if own.returncode == 0:
+        start = f"origin/{branch}"
+    elif base != "main":
+        fetched = subprocess.run(["git", "-C", str(CLONE_DIR), "fetch", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"], capture_output=True, text=True, check=False)
+        if fetched.returncode == 0:
+            start = f"origin/{base}"
+        else:
+            print(f"[triage] journal: could not fetch {base} - building on main", flush=True)
+            base = "main"
+    subprocess.run(["git", "-C", str(CLONE_DIR), "checkout", "-B", branch, start], check=True)
+    print(f"[triage] journal: {branch} starts from {start}, PR base {base}", flush=True)
+    return base
+
+
+def journal_stack_note(base):
+    """Return the line that tells a reviewer this PR is stacked, or "" when it targets main.
+
+    It also warns that the diff grows once the base merges. Journal PRs are squash-merged, so
+    the base's own commits never become ancestors of main. When GitHub retargets this PR, it
+    diffs from the original fork point, and the base's edits show again as additions although
+    main already holds them (PR #6534 review). The squash merge is still a no-op for those lines.
+    """
+    if base == "main":
+        return ""
+    return (
+        f"Stacked on `{base}`: this branch contains that pending journal PR's commits, so merge that one first. "
+        "GitHub retargets this PR to main when its branch is deleted on merge. "
+        "After that, the diff also shows that PR's journal edits again: it was squash-merged, so its commits are not in main's history, "
+        "but its content is, and merging this one changes nothing on those lines - review only the entries this PR's body lists. "
+        "If that PR is closed without merging, close this one too - its commits are in here.\n\n"
+    )
+
+
+def open_journal_pr(today, base="main"):
     """Open the draft PR for a journal branch the flush pushed, if it did not already exist.
 
     Done here rather than inside the flush because the body is written to a pre-created file: the flush
@@ -1456,6 +1542,10 @@ def open_journal_pr(today):
     longer needs a `gh pr create` grant at all.
 
     A flush that deliberately landed nothing pushes no branch, so there is nothing to open.
+
+    `base` is what prepare_journal_branch() built on. A stacked PR names that branch as its
+    base, so its diff is only today's work. If the base branch has gone by now (its PR merged
+    during the flush), the PR targets main instead, which already holds that work.
     """
     branch = f"{JOURNAL_BRANCH_PREFIX}{today}"
     exists = subprocess.run(
@@ -1469,6 +1559,16 @@ def open_journal_pr(today):
         return
     if journal_pr_opened(today):
         return
+    if base != "main":
+        base_exists = subprocess.run(
+            ["git", "-C", str(CLONE_DIR), "ls-remote", "--exit-code", "--heads", "origin", base],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if base_exists.returncode != 0:
+            print(f"[triage] journal: {base} is gone (merged during the flush?) - opening against main", flush=True)
+            base = "main"
     # The local branch, not origin/<branch>: both are present after either granted push form
     # (checked), but the local ref is the one the flush definitely created, so reading it needs
     # no assumption about what a push does to remote-tracking refs.
@@ -1484,6 +1584,12 @@ def open_journal_pr(today):
     # rather than merely failing to open the PR.
     body_path = JOURNAL_BODY_FILE
     body = journal_pr_body()
+    # The stack note goes straight after the body's first line, which the skill keeps for the
+    # automated-update disclosure, so a reviewer sees the merge order before the details.
+    note = journal_stack_note(base)
+    if note:
+        first, _, rest = body.partition("\n")
+        body = f"{first}\n\n{note}{rest.lstrip(chr(10))}".rstrip()
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     body_path.write_text(f"{body}\n")
     result = subprocess.run(
@@ -1495,7 +1601,7 @@ def open_journal_pr(today):
             REPO,
             "--draft",
             "--base",
-            "main",
+            base,
             "--head",
             branch,
             "--title",
@@ -1513,19 +1619,22 @@ def open_journal_pr(today):
         print(f"[triage] journal: could not open the PR for {branch}: {result.stderr.strip()}", flush=True)
 
 
-def flush_journal(today):
+def flush_journal(today, base="main"):
     """Fold the queued findings into the debug journal and open a PR for a human to merge.
 
     Deliberately not a straight append. The skill re-checks each candidate against current
     main before folding it in, and re-checks the entries already in the journal against
     what has merged since - a journal that only ever grows becomes wrong, and a wrong entry
     is worse than a missing one because every later triage run trusts it.
+
+    `base` is the branch prepare_journal_branch() stacked today's branch on, already checked
+    out in the clone; the skill commits on it and the PR is opened against it.
     """
     cmd = (
         [
             "claude",
             "-p",
-            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH}",
+            f"/journal-update queue={QUEUE_DIR} limit={JOURNAL_MAX_CANDIDATES_PER_FLUSH} branch={JOURNAL_BRANCH_PREFIX}{today} base={base}",
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
@@ -1577,7 +1686,7 @@ def flush_journal(today):
     # skipped the one step that would have made it reviewable, and the branch sat there
     # unnoticed for five days. open_journal_pr() already no-ops when no branch was pushed
     # and when a PR exists, so the pushed branch is the honest test of what to open.
-    open_journal_pr(today)
+    open_journal_pr(today, base)
     # Archive only once the findings are on a branch a maintainer can review. Exit 0 from a
     # blocked run would otherwise sweep verified candidates into processed/ having landed
     # nothing, and journal_queue_entries()'s non-recursive glob means they are never
@@ -2357,7 +2466,7 @@ def unfinished_cleanup_reason():
 
 
 # A PR cannot merge while a review thread is unresolved, so /pr-cleanup has to resolve the threads
-# it has addressed. GitHub only resolves a thread through GraphQL, and granting the cleanup flow
+# it has addressed - those a bot raised; a thread a person opened is left for them to resolve. GitHub only resolves a thread through GraphQL, and granting the cleanup flow
 # "gh api graphql" would grant every mutation with it - merging or closing the PR included - because
 # a permission rule cannot pin the query a command carries. Instead the skill lists the threads it
 # addressed in this scratch file, and the daemon resolves them itself once the push is confirmed,
@@ -2367,7 +2476,7 @@ REVIEW_THREADS_QUERY = (
     "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $pr) {"
     " reviewThreads(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor }"
-    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId } } last: comments(last: 1) { totalCount nodes { body createdAt } } } } } } }"
+    " nodes { id isResolved first: comments(first: 1) { nodes { databaseId body author { __typename } } } last: comments(last: 1) { totalCount nodes { body createdAt } } } } } } }"
 )
 RESOLVE_THREAD_MUTATION = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
 
@@ -2399,6 +2508,18 @@ def parse_github_time(value):
         return None
 
 
+def is_raised_by_bot(thread):
+    """Return True if a review thread's first comment came from a bot, so the bot may close it once fixed.
+
+    The triage bot posts with a user account's credential, so its own findings are known by their
+    disclosure line; a review app such as Copilot carries no such line but GitHub reports it as a
+    Bot. A thread a person opened is theirs to resolve: they may not agree the fix is done.
+    """
+    if thread["first_author_type"] == "Bot":
+        return True
+    return thread["first_body"].lstrip().startswith((BOT_COMMENT_MARKER, BOT_REPLY_MARKER))
+
+
 def is_bot_reply_since(thread, since):
     """Return True if a thread's newest comment is a reply the bot posted at or after `since` (epoch seconds).
 
@@ -2413,7 +2534,7 @@ def is_bot_reply_since(thread, since):
 
 
 def fetch_review_threads(pr_number):
-    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "comment_count", "last_body", "last_created"} dicts.
+    """Return every review thread on a PR as {"id", "resolved", "first_comment_id", "first_body", "first_author_type", "comment_count", "last_body", "last_created"} dicts.
 
     last_created is the newest comment's creation time in epoch seconds, or None if GitHub gave none.
     """
@@ -2432,6 +2553,8 @@ def fetch_review_threads(pr_number):
                     "id": node["id"],
                     "resolved": node["isResolved"],
                     "first_comment_id": first[0]["databaseId"] if first else None,
+                    "first_body": (first[0].get("body") or "") if first else "",
+                    "first_author_type": ((first[0].get("author") or {}).get("__typename") or "") if first else "",
                     "comment_count": node["last"].get("totalCount") or 0,
                     "last_body": (last[0]["body"] or "") if last else "",
                     "last_created": parse_github_time(last[0].get("createdAt")) if last else None,
@@ -2446,9 +2569,9 @@ def resolve_addressed_threads(pr_number, since):
     """Resolve the review threads /pr-cleanup reported as addressed, and return how many it resolved.
 
     Called only after the run's push is confirmed, with `since` the run's start in epoch seconds. A
-    listed thread stays open if it is already resolved, or if its newest comment is not a bot reply
-    from this run (is_bot_reply_since()): a reviewer who has answered since may not agree the fix is
-    done. Best effort: the fixes have landed, so a GitHub error here is logged rather than marking
+    listed thread stays open if it is already resolved, if a person raised it (is_raised_by_bot()):
+    theirs to close once they agree, or if its newest comment is not a bot reply from this run
+    (is_bot_reply_since()): a reviewer who has answered since may not agree the fix is done. Best effort: the fixes have landed, so a GitHub error here is logged rather than marking
     the run failed.
     """
     wanted = read_resolved_threads()
@@ -2462,6 +2585,9 @@ def resolve_addressed_threads(pr_number, since):
     resolved = 0
     for thread in threads:
         if thread["resolved"] or thread["first_comment_id"] not in wanted:
+            continue
+        if not is_raised_by_bot(thread):
+            print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} was raised by a person, leaving it for them to resolve", flush=True)
             continue
         if not is_bot_reply_since(thread, since):
             print(f"[cleanup-pr] PR #{pr_number}: thread on comment {thread['first_comment_id']} has no bot reply from this run as its newest comment, leaving it open", flush=True)
@@ -2640,7 +2766,7 @@ def main():
                 state["last_journal_flush"] = today
                 save_state(state)
                 sync_repo()
-                flush_journal(today)
+                flush_journal(today, prepare_journal_branch(today))
         except subprocess.CalledProcessError as exc:
             print(f"[triage] error: {exc}", flush=True)
         time.sleep(POLL_SECONDS)

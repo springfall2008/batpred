@@ -149,6 +149,7 @@ pred_bat:
   #pv_array_kwp: 9.6
 
   # Energy rates - set one of these. See the energy rates documentation for all options
+  # Using Octopus Energy direct (octopus_api_key) instead of the integration? Delete the metric_octopus_* and metric_standing_charge lines: with octopus_automatic on (the default) Predbat sets them itself
   metric_octopus_import: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_current_rate)'
   metric_octopus_export: 're:(sensor.(octopus_energy_|)electricity_[0-9a-z]+_[0-9a-z]+_export_current_rate)'
   #metric_octopus_import: 'sensor.your_import_rate'

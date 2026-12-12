@@ -1,14 +1,16 @@
 ---
 name: journal-update
 description: Fold the triage bot's queued findings into the debug journal, re-check the journal against what has merged since, and open a pull request for a maintainer to merge.
-allowed-tools: You can read anything in this repo and the queue directory, but you may only edit two files - the debug journal and the cspell dictionary. You can run pre-commit, commit to a new bot/debug-journal-* branch, push that branch, and open a pull request. You cannot merge or close it, and you cannot push to main.
+allowed-tools: You can read anything in this repo and the queue directory, but you may only edit two files - the debug journal and the cspell dictionary. You can run pre-commit, commit to the bot/debug-journal-* branch the daemon checked out for you, and push that branch; the daemon opens the pull request. You cannot merge or close it, and you cannot push to main.
 ---
 
 # Journal Update
 
 You maintain `tools/debug-journal.md` — the file every triage, PR-review and PR-cleanup run reads before forming a hypothesis. Each of those runs can leave a finding in a queue directory; once a day you fold the queue in and open a PR.
 
-Arguments: `queue=<dir> limit=<n>`. Every `*.md` directly in that directory is one candidate. `<queue>/processed/` is the archive of candidates already folded in — read it for context if you like, but never treat it as new input.
+Arguments: `queue=<dir> limit=<n> branch=<name> base=<name>`. Every `*.md` directly in that directory is one candidate. `<queue>/processed/` is the archive of candidates already folded in — read it for context if you like, but never treat it as new input.
+
+**You are already on `branch`; stay on it.** The daemon checked it out before starting you. When `base` is `main`, it starts from main. Otherwise `base` is the newest journal PR still waiting for review, and your branch is stacked on it. That keeps the daily PRs from conflicting with each other. It also means the journal in front of you already includes the findings still waiting in that PR, so a candidate it covers is a duplicate to drop. Do not check out main or create another branch: that would unstack the PR, and the next merge would conflict again.
 
 **Take only the first `limit` candidates, in plain filename sort order, and leave the rest alone.** The daemon archives exactly that slice once your PR is open, so folding in a different set means the ones you skipped get archived unread while the ones you added get offered again tomorrow. A backlog is normal and drains a slice per day; it is not a reason to reach past the limit. Say in the PR body how many were left queued.
 
@@ -29,6 +31,8 @@ git fetch origin main && git log --oneline -1 origin/main
 ```
 
 For each candidate, check the claim still holds — grep the symbol it names, read the function, check whether a merge has since fixed or contradicted it. Then choose:
+
+**When `base` is not `main`, the code in your working tree is as old as that pending PR, so check claims against `origin/main`, not the files on disk.** Use `git grep <symbol> origin/main` and `git show origin/main:<path>`. The journal file on disk is still the one to edit.
 
 - **Fold it in** — add it as one bullet under the right heading (the area's `###` heading under "Per-integration notes", or the topic heading under "Symptom → first place to look"), rewritten in the journal's voice. Prefer sharpening an existing bullet to adding one. Say what was verified and how.
 - **Rewrite it** — the observation is real but the explanation was wrong or has been overtaken.
@@ -64,14 +68,17 @@ Docs-only changes still have to pass cspell and markdownlint. Do not skip it.
 
 ## 6. Commit, push, and write the PR body
 
+On the `branch` you were given, which is already checked out:
+
 ```bash
-git checkout -b bot/debug-journal-<YYYY-MM-DD>
 git add tools/debug-journal.md .cspell/custom-dictionary-workspace.txt
 git commit -m "docs(debug-journal): <what changed>"
-git push -u origin bot/debug-journal-<YYYY-MM-DD>
+git push -u origin <branch>
 ```
 
-**You do not open the pull request — the daemon opens it as soon as it sees the branch.** You write its body, by editing `journal-pr-body.md` in the scratch directory your prompt puts in scope, replacing the placeholder line with the whole body.
+Commit only today's work on top of what is there. Never rewrite or force-push the commits underneath, which belong to the pending PR you are stacked on.
+
+**You do not open the pull request — the daemon opens it as soon as it sees the branch,** against `base`, and adds the merge-order note itself. You write its body, by editing `journal-pr-body.md` in the scratch directory your prompt puts in scope, replacing the placeholder line with the whole body.
 
 Use the Edit tool for that, not a shell command. Tool parameters carry newlines and quoting without any escaping to get wrong, whereas a body assembled in the shell has to survive both the permission matcher and your own quoting — which is how an earlier flush ended up shipping a one-line body promising a per-candidate list that never arrived (PR #5011). Writing the file also means the daemon can open the PR even if this step is skipped.
 

@@ -122,6 +122,7 @@ def _src(records, **options):
         "skip_settings": frozenset(options.get("skip_settings", ())),
         "keep_user_settings": frozenset(options.get("keep_user_settings", ())),
         "include_pv_only": options.get("include_pv_only", False),
+        "reset_settings": frozenset(options.get("reset_settings", ())),
     }
 
 
@@ -201,6 +202,87 @@ def test_build_takeover():
     again, w = build_bindings(apps, copy.deepcopy(apps), [_src([_rec("CE1111G111")])], b)
     assert again == b and w == ["Inverter slot 0: gecloud inverter ce1111g111 is also configured manually in apps.yaml - discovery is taking over this slot"], (again, w)
     print("PASS: takeover of a matching manual slot")
+    return 0
+
+
+def _account_rec(serial, account_id, entities=None):
+    """A cloud record for serial whose account_ids name account_id (an Enphase site, a SolaX plant), its entities named by the account."""
+    record = _rec(serial, entities or {"charge_rate": _rw("number.predbat_cloud_{}_charge_rate".format(account_id))})
+    record["account_ids"] = {"site_id": account_id}
+    return record
+
+
+def test_build_takeover_by_account_id():
+    """A manual slot naming a record's account id (and no serial) is taken over, warned as an account id, and stays so across passes."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    record = _account_rec("122530006866", "4815162")
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([record])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == ["Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    results, args = _passes(apps, [_src([record])])
+    for again, warnings, _ in results:
+        assert _layout(again) == [("discovered", "gecloud:122530006866", 0)], _layout(again)
+    assert args["num_inverters"] == 1 and args["inverter_type"] == ["GEC"], args
+    print("PASS: takeover by account id")
+    return 0
+
+
+def test_build_account_id_shared_by_two_records_does_not_match():
+    """An account id two records share names neither device, so the manual slot that names it is left alone."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", types=["CloudType"])
+    records = [_account_rec("aa1111aa11", "4815162", {"charge_rate": _rw("number.a_rate")}), _account_rec("bb2222bb22", "4815162", {"charge_rate": _rw("number.b_rate")})]
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src(records)], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:aa1111aa11", 1), ("discovered", "gecloud:bb2222bb22", 2)], _layout(b)
+    assert not [line for line in w if "taking over" in line], w
+    print("PASS: a shared account id does not match")
+    return 0
+
+
+def test_build_short_account_id_does_not_match():
+    """An account id shorter than MIN_SERIAL_LENGTH is too likely to occur by chance and never matches."""
+    apps = _manual_apps("number.predbat_cloud_12345_charge_rate", types=["CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "12345")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    print("PASS: a short account id does not match")
+    return 0
+
+
+def test_build_two_account_id_slots_one_device():
+    """Two manual slots both name the device by its account id (a saved cloud copy twice): slot 0 is taken over, slot 1 cleared, naming the account id."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.predbat_cloud_4815162_charge_rate", types=["CloudType", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names account id 4815162, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: two account id slots are one device")
+    return 0
+
+
+def test_build_account_id_inside_a_longer_number_does_not_match():
+    """An account id must stand alone in an entity id: inside another device's longer number (a 10-digit serial) it names nothing.
+
+    Without that, site 220712 took over a Sunsynk slot whose serial 2207120345 contains it, and then cleared the real slot.
+    """
+    apps = _manual_apps("number.ss_2207120345_charge_limit", "number.predbat_cloud_220712_charge_rate", types=["SunsynkHA", "CloudType"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "220712")])], None)
+    assert _layout(b) == [("manual", None, 0), ("discovered", "gecloud:122530006866", 1)], _layout(b)
+    assert w == ["Inverter slot 1: gecloud account id 220712 is also configured manually in apps.yaml - discovery is taking over this slot"], w
+    print("PASS: an account id inside a longer number does not match")
+    return 0
+
+
+def test_build_account_id_and_serial_slots_one_device():
+    """Two manual slots name the device, slot 0 by account id and slot 1 by serial: the lowest is taken over and the other cleared."""
+    apps = _manual_apps("number.predbat_cloud_4815162_charge_rate", "number.local_122530006866_charge_rate", types=["CloudType", "Local"])
+    b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_account_rec("122530006866", "4815162")])], None)
+    assert _layout(b) == [("discovered", "gecloud:122530006866", 0)], _layout(b)
+    assert w == [
+        "Inverter slot 0: gecloud account id 4815162 is also configured manually in apps.yaml - discovery is taking over this slot",
+        "Inverter slot 1: also names 122530006866, already configured in slot 0 - clearing this slot",
+    ], w
+    print("PASS: account id and serial slots are one device")
     return 0
 
 
@@ -448,12 +530,14 @@ def test_build_summed_from_apps_yaml():
     assert b["inverters"][0]["settings"]["load_today"] == {"entity_id": "sensor.manual_load_today"}, b["inverters"][0]
     assert b["site"]["extras"] == {"load_today": ["sensor.extra_load_today"]}, b["site"]
     assert w == [], w
-    # A taken-over slot contributes nothing from apps.yaml for its index; its extras still survive
+    # A taken-over slot contributes no summed entry from apps.yaml for its index (its unbound charge_rate is the user's
+    # kept value); its extras still survive
     apps = _manual_apps("number.givtcp_a11111_charge_rate")
     apps["load_today"] = ["sensor.manual_load_today", "sensor.extra_load_today"]
     b, w = build_bindings(apps, copy.deepcopy(apps), [_src([_rec("a11111")])], None)
     assert _layout(b) == [("discovered", "gecloud:a11111", 0)], _layout(b)
-    assert b["inverters"][0]["settings"] == {} and b["site"]["extras"] == {"load_today": ["sensor.extra_load_today"]}, b
+    assert b["inverters"][0]["settings"] == {"charge_rate": {"entity_id": "number.givtcp_a11111_charge_rate", "user_fallback": True}}, b["inverters"][0]
+    assert b["site"]["extras"] == {"load_today": ["sensor.extra_load_today"]}, b
     assert w == ["Inverter slot 0: gecloud inverter a11111 is also configured manually in apps.yaml - discovery is taking over this slot"], w
     print("PASS: summed settings read from apps.yaml")
     return 0
@@ -782,12 +866,12 @@ def test_replay_discovered_only():
 
 
 def test_replay_clears_unbound():
-    """A binding setting the record does not bind, set in args at the discovered slot, is cleared; givtcp_rest is never touched."""
+    """A reset setting the record does not bind, set in args at the discovered slot, is cleared; givtcp_rest is never touched."""
     apps = _manual_apps("number.givtcp_sa9999s999_charge_rate")
     args = copy.deepcopy(apps)
     args["battery_voltage"] = [None, "sensor.stale_voltage"]
     args["givtcp_rest"] = [None, "http://old:6345"]
-    b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args)
+    b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args, reset_settings=("battery_voltage",))
     written = _apply(b, apps, args)
     # Every entry left is None, so each key goes in one whole-value delete
     assert written == [("battery_power_invert", 1), ("battery_voltage", None), ("charge_rate", 1), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
@@ -805,7 +889,7 @@ def test_replay_clear_entry_whole_value():
     args = copy.deepcopy(apps)
     args["battery_power"] = ["sensor.m_battery_power", "sensor.stale_battery_power"]
     args["givtcp_rest"] = ["http://m:6345", "http://old:6345"]
-    b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args)
+    b, args = _bind(apps, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args=args, reset_settings=("battery_power",))
     written = _apply(b, apps, args)
     assert written == [("battery_power", None), ("battery_power_invert", 1), ("charge_rate", 1), ("grid_power_invert", 1), ("inverter_type", 1), ("load_power_invert", 1), ("num_inverters", None), ("pv_power", 1)], written
     assert args["battery_power"] == ["sensor.m_battery_power", None] and args["givtcp_rest"] == ["http://m:6345", "http://old:6345"], args
@@ -1053,8 +1137,8 @@ def test_replay_site_and_count():
 
 
 def test_replay_all_none_key_deleted():
-    """A key whose every entry would be None is deleted from args."""
-    b, args = _bind({}, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args={"battery_voltage": ["sensor.stale_voltage"]})
+    """A key whose every entry would be None (a reset setting the record does not bind) is deleted from args."""
+    b, args = _bind({}, [_rec("a11111", {"charge_rate": _rw("number.a_rate")})], args={"battery_voltage": ["sensor.stale_voltage"]}, reset_settings=("battery_voltage",))
     written = _apply(b, {}, args)
     assert ("battery_voltage", None) in written and "battery_voltage" not in args, (written, args)
     print("PASS: all-None key deleted")
@@ -1502,39 +1586,34 @@ def test_manual_duplicate_url_cleared_wording():
     return 0
 
 
-def test_fallback_user_setting_kept_where_the_record_cannot_bind_it():
-    """A fallback setting the record does not bind keeps the user's own value at that slot; one it does bind takes the record's entity."""
+def test_unbound_user_setting_kept_where_the_record_cannot_bind_it():
+    """A setting the record does not bind keeps the user's own value at that slot; one it does bind takes the record's entity."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"], "pause_mode": ["select.mine_pause"]}
     args = copy.deepcopy(apps_yaml)
     record = _group_record("local", "givtcp:AB123456", "AB123456", entities={"charge_rate": {"entity_id": "number.predbat_givtcp_0_charge_rate"}, "pause_mode": {"entity_id": "select.predbat_givtcp_0_pause_mode"}})
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable", "pause_mode"}))
-    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+    bindings, _ = build_bindings(apps_yaml, args, [_group_source("givtcp", record)], None)
     desired = desired_args(bindings, apps_yaml, args)
     assert desired["charge_limit_enable"] == ["switch.mine_enable_charge_target"], desired.get("charge_limit_enable")
     assert desired["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], desired.get("pause_mode")
-    # Without the option the unbound setting is cleared, as before
-    bindings, _ = build_bindings(apps_yaml, args, [_group_source("givtcp", record)], None)
-    assert desired_args(bindings, apps_yaml, args)["charge_limit_enable"] is None
-    print("PASS: a fallback setting keeps the user's value where the record cannot bind it")
+    print("PASS: an unbound setting keeps the user's value where the record cannot bind it")
     return 0
 
 
-def test_fallback_user_setting_reads_the_baseline_not_live_args():
-    """The fallback comes from the args as they were before discovery wrote anything, so a value replay wrote earlier is never kept as the user's."""
+def test_unbound_user_setting_reads_the_baseline_not_live_args():
+    """The kept value comes from the args as they were before discovery wrote anything, so a value replay wrote earlier is never kept as the user's."""
     apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine_enable_charge_target"]}
     baseline = copy.deepcopy(apps_yaml)
     live = dict(copy.deepcopy(apps_yaml), charge_limit_enable=["switch.predbat_givtcp_0_charge_limit_enable"])
     record = _group_record("local", "givtcp:AB123456", "AB123456")
     record["hardware_ids"]["rest_url"] = "http://h:6345"
-    source = dict(_group_source("givtcp", record), fallback_user_settings=frozenset({"charge_limit_enable"}))
-    bindings, _ = build_bindings(apps_yaml, live, [source], None, scan_args=baseline)
+    bindings, _ = build_bindings(apps_yaml, live, [_group_source("givtcp", record)], None, scan_args=baseline)
     assert desired_args(bindings, apps_yaml, live)["charge_limit_enable"] == ["switch.mine_enable_charge_target"]
-    # A slot the user never configured has no fallback
+    # A slot the user never configured has nothing to keep
     record2 = _group_record("local", "givtcp:CD654321", "CD654321")
-    bindings, _ = build_bindings({}, {}, [dict(_group_source("givtcp", record2), fallback_user_settings=frozenset({"charge_limit_enable"}))], None)
+    bindings, _ = build_bindings({}, {}, [_group_source("givtcp", record2)], None)
     assert desired_args(bindings, {}, {}).get("charge_limit_enable") is None
-    print("PASS: the fallback reads the baseline")
+    print("PASS: the kept value reads the baseline")
     return 0
 
 
@@ -1694,14 +1773,9 @@ def test_replay_pv_only_beside_hand_configured_inverters_skipped():
     return 0
 
 
-def test_replay_fallback_single_value_is_inverter_zeros():
-    """A fallback setting no record binds keeps the user's value per slot: a list entry at each slot, and a single value at slot 0, whose it is.
-
-    This pins the coordinator's existing fallback rule (_fill_user_fallbacks()/desired_args(), unchanged here) that the
-    Fox fix relies on, so it passes before the fix too; the tests that cover the fix are
-    test_accept_fox_keeps_hand_set_settings_it_does_not_bind and test_fox_fallback_user_settings_cover_what_the_record_does_not_bind.
-    """
-    source = dict(_src([_rec("a11111"), _rec("b11111")]), fallback_user_settings=frozenset({"soc_max", "battery_charge_today"}))
+def test_replay_unbound_single_value_is_inverter_zeros():
+    """A setting no record binds keeps the user's value per slot through replay: a list entry at each slot, and a single value at slot 0, whose it is."""
+    source = _src([_rec("a11111"), _rec("b11111")])
     apps = {"soc_max": 7.5, "battery_charge_today": ["sensor.a_charge", "sensor.b_charge"]}
     args = copy.deepcopy(apps)
     bindings, _ = build_bindings(apps, args, [source], None)
@@ -1710,7 +1784,114 @@ def test_replay_fallback_single_value_is_inverter_zeros():
     assert desired["battery_charge_today"] == ["sensor.a_charge", "sensor.b_charge"], desired.get("battery_charge_today")
     _apply(bindings, apps, args)
     assert args["soc_max"] == [7.5, None], args["soc_max"]
-    print("PASS: a fallback setting given as one value is inverter 0's")
+    print("PASS: an unbound setting given as one value is inverter 0's")
+    return 0
+
+
+def _site_temp_source(**options):
+    """One record binding charge_rate and the site setting battery_temperature_history (sensor.rec_temp)."""
+    temp = {"entity_id": "sensor.rec_temp", "access": "r"}
+    return _src([_rec("a11111", {"charge_rate": _rw("number.a_rate"), "battery_temperature_history": temp})], **options)
+
+
+def test_kept_site_setting_yields_to_apps_yaml():
+    """A site setting the source keeps, and apps.yaml gives a value, is not decided: args keep the user's value."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    desired = desired_args(bindings, apps, args)
+    assert "battery_temperature_history" not in desired, desired.get("battery_temperature_history")
+    _apply(bindings, apps, args)
+    assert args["battery_temperature_history"] == "sensor.mine", args["battery_temperature_history"]
+    print("PASS: a kept site setting yields to apps.yaml")
+    return 0
+
+
+def test_site_setting_written_when_not_kept():
+    """A site setting the source does not keep is written from the record whatever apps.yaml gives."""
+    source = _site_temp_source()
+    apps = {"battery_temperature_history": "sensor.mine"}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    assert desired_args(bindings, apps, args)["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a site setting not kept is written from the record")
+    return 0
+
+
+def test_kept_site_setting_written_when_apps_yaml_has_none():
+    """A kept site setting that apps.yaml does not give is written from the record."""
+    source = _site_temp_source(keep_user_settings=("battery_temperature_history",))
+    bindings, _ = build_bindings({}, {}, [source], None)
+    assert desired_args(bindings, {}, {})["battery_temperature_history"] == "sensor.rec_temp"
+    print("PASS: a kept site setting with no user value is written from the record")
+    return 0
+
+
+def test_unbound_setting_keeps_user_value_by_default():
+    """With no source option, a per-inverter setting the record does not bind keeps the user's value: a list entry per slot, a single value at slot 0."""
+    source = _src([_rec("a11111"), _rec("b11111")])
+    apps = {"soc_kw": ["sensor.a_kwh", "sensor.b_kwh"], "battery_min_soc": 4}
+    args = copy.deepcopy(apps)
+    bindings, _ = build_bindings(apps, args, [source], None)
+    desired = desired_args(bindings, apps, args)
+    assert desired["soc_kw"] == ["sensor.a_kwh", "sensor.b_kwh"], desired.get("soc_kw")
+    assert desired["battery_min_soc"] == [4, None], desired.get("battery_min_soc")
+    # With no user value the setting stays unbound
+    bindings, _ = build_bindings({}, {}, [source], None)
+    assert desired_args(bindings, {}, {}).get("soc_kw") is None
+    print("PASS: an unbound setting keeps the user's value by default")
+    return 0
+
+
+def test_unbound_power_sensor_keeps_its_invert():
+    """A kept power sensor keeps the user's invert flag with it (scalar or list), and the user is not told to remove a flag that is right; with no flag it is False."""
+    record = _rec("a11111", {"charge_rate": _rw("number.a_rate")})
+    for invert in (True, [True]):
+        apps = {"battery_power": ["sensor.my_battery_power"], "battery_power_invert": invert}
+        args = copy.deepcopy(apps)
+        bindings, warnings = build_bindings(apps, args, [_src([record])], None)
+        desired = desired_args(bindings, apps, args)
+        assert desired["battery_power"] == ["sensor.my_battery_power"], desired.get("battery_power")
+        assert desired["battery_power_invert"] == [True], (invert, desired.get("battery_power_invert"))
+        assert not [line for line in warnings if "battery_power_invert" in line], warnings
+    apps = {"battery_power": ["sensor.my_battery_power"]}
+    bindings, _ = build_bindings(apps, copy.deepcopy(apps), [_src([record])], None)
+    assert desired_args(bindings, apps, copy.deepcopy(apps))["battery_power_invert"] == [False]
+    print("PASS: a kept power sensor keeps its invert")
+    return 0
+
+
+def test_reset_setting_cleared_unless_the_record_binds_it():
+    """A reset_settings member the record does not bind is cleared whatever apps.yaml holds; one the record binds takes the record's entity."""
+    apps_yaml = {"num_inverters": 1, "inverter_type": ["GE"], "givtcp_rest": ["http://h:6345"], "charge_limit_enable": ["switch.mine"], "pause_mode": ["select.mine_pause"]}
+    args = copy.deepcopy(apps_yaml)
+    record = _group_record("local", "givtcp:AB123456", "AB123456", entities={"charge_rate": {"entity_id": "number.predbat_givtcp_0_charge_rate"}, "pause_mode": {"entity_id": "select.predbat_givtcp_0_pause_mode"}})
+    record["hardware_ids"]["rest_url"] = "http://h:6345"
+    source = dict(_group_source("givtcp", record), reset_settings=frozenset({"charge_limit_enable", "pause_mode"}))
+    bindings, _ = build_bindings(apps_yaml, args, [source], None)
+    desired = desired_args(bindings, apps_yaml, args)
+    assert desired["charge_limit_enable"] is None, desired.get("charge_limit_enable")
+    assert desired["pause_mode"] == ["select.predbat_givtcp_0_pause_mode"], desired.get("pause_mode")
+    print("PASS: a reset setting is cleared unless the record binds it")
+    return 0
+
+
+def test_every_per_inverter_setting_kept_by_default():
+    """Every per-inverter binding setting a record does not bind keeps the user's value by default, so a newly added BINDING_SETTINGS member is kept too."""
+    from bindings import INVERT_SETTINGS, SITE_SETTINGS, SUMMED_SETTINGS, USER_VALUE_SETTINGS
+
+    assert USER_VALUE_SETTINGS == BINDING_SETTINGS - set(INVERT_SETTINGS) - SITE_SETTINGS - set(SUMMED_SETTINGS) - {"inverter_type"}, sorted(USER_VALUE_SETTINGS)
+    record = _rec("a11111")
+    lost = []
+    for setting in sorted(USER_VALUE_SETTINGS - set(record.get("entities") or {})):
+        apps = {setting: ["sentinel.x"]}
+        args = copy.deepcopy(apps)
+        bindings, _ = build_bindings(apps, args, [_src([_rec("a11111")])], None)
+        if desired_args(bindings, apps, args).get(setting) != ["sentinel.x"]:
+            lost.append(setting)
+    assert not lost, lost
+    print("PASS: every per-inverter setting is kept by default")
     return 0
 
 
@@ -1735,8 +1916,8 @@ def test_bindings_all(my_predbat=None):
     failures += test_manual_slot_other_url_untouched()
     failures += test_manual_url_beats_serial_stickiness()
     failures += test_manual_duplicate_url_cleared_wording()
-    failures += test_fallback_user_setting_kept_where_the_record_cannot_bind_it()
-    failures += test_fallback_user_setting_reads_the_baseline_not_live_args()
+    failures += test_unbound_user_setting_kept_where_the_record_cannot_bind_it()
+    failures += test_unbound_user_setting_reads_the_baseline_not_live_args()
     failures += test_manual_slot_service_api()
     failures += test_manual_slot_needs_a_modify_binding()
     failures += test_manual_slot_regex_binding()
@@ -1747,6 +1928,12 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_nothing()
     failures += test_build_manual_plus_discovered()
     failures += test_build_takeover()
+    failures += test_build_takeover_by_account_id()
+    failures += test_build_account_id_shared_by_two_records_does_not_match()
+    failures += test_build_short_account_id_does_not_match()
+    failures += test_build_account_id_and_serial_slots_one_device()
+    failures += test_build_account_id_inside_a_longer_number_does_not_match()
+    failures += test_build_two_account_id_slots_one_device()
     failures += test_build_gateway_two_manual_slots()
     failures += test_build_takeover_stable_after_replay()
     failures += test_build_scans_the_given_baseline()
@@ -1771,7 +1958,14 @@ def test_bindings_all(my_predbat=None):
     failures += test_build_extra_entities_standby_and_retained()
     failures += test_build_pv_only_not_counted_twice()
     failures += test_build_pv_only_source_does_not_warn()
-    failures += test_replay_fallback_single_value_is_inverter_zeros()
+    failures += test_replay_unbound_single_value_is_inverter_zeros()
+    failures += test_kept_site_setting_yields_to_apps_yaml()
+    failures += test_site_setting_written_when_not_kept()
+    failures += test_kept_site_setting_written_when_apps_yaml_has_none()
+    failures += test_unbound_setting_keeps_user_value_by_default()
+    failures += test_unbound_power_sensor_keeps_its_invert()
+    failures += test_reset_setting_cleared_unless_the_record_binds_it()
+    failures += test_every_per_inverter_setting_kept_by_default()
     failures += test_build_unread_source_does_not_warn()
     failures += test_replay_pv_only_beside_hand_configured_inverters()
     failures += test_replay_pv_only_beside_hand_configured_inverters_skipped()

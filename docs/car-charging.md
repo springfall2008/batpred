@@ -5,7 +5,7 @@ but do consider there could be an electrical spike to the car if the smart plug 
 
 You will first need to have installed the appropriate Home Assistant integration for your car charger.  Details of existing Car charging configurations can be found in the [Devices](devices.md) section.
 
-If you have the Intelligent Octopus tariff, have completed enrollment of your car/charger to Intelligent Octopus (requires a compatible charger or car), and want to take advantage of Octopus planning your charging via the Octopus app, then Predbat will obtain the Octopus charging information through the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration) in Home Assistant or the [Octopus direct connection](energy-rates.md#octopus-energy-direct). Predbat will plan your home battery charging around the Intelligent Octopus slots.
+If you have the Intelligent Octopus tariff, have completed enrollment of your car/charger to Intelligent Octopus (requires a compatible charger or car), and want to take advantage of Octopus planning your charging via the Octopus app, then Predbat will obtain the Octopus charging information through the [Octopus direct connection](energy-rates.md#octopus-energy-direct) (recommended) or the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration) in Home Assistant. Predbat will plan your home battery charging around the Intelligent Octopus slots.
 
 This is referred to as 'Octopus led' charging in this documentation.
 
@@ -104,7 +104,7 @@ car_charging_energy can be set to a list of energy sensors, one per line if you 
 ```
 
 - **input_number.predbat_car_charging_energy_scale** - Used to define a scaling factor (in the range of 0 to 1.0)
-to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Watts to kW). Default 1.0, i.e. no scaling.
+to multiply the **car_charging_energy** sensor data by if required (e.g. set to 0.001 to convert Wh to kWh). Default 1.0, i.e. no scaling.
 
 - **car_charging_power** - Set in `apps.yaml` to point to an entity giving the **live charging power** of your car charger (in Watts, or any unit Predbat can convert such as kW).
 This has been pre-defined as a regular expression that should auto-detect the appropriate Wallbox and Zappi car charger sensors, or edit as necessary in `apps.yaml` for your charger sensor.<BR>
@@ -146,10 +146,18 @@ If you are on the Octopus Intelligent Tariff set the following entries in `apps.
 
 - **octopus_slot_low_rate** - Default is `true`, meaning any Octopus Intelligent Slot reported will be at the lowest rate if at home. If `false` the existing rates only will be used which is only suitable for tariffs other than IOG.
 
-- **octopus_slot_max** - Sets the maximum cheap rate dispatch time per 24-hour period, in 30-minute slots (12 is 6 hours). It is counted in the minutes of each dispatch as Octopus reports them, so a 10-minute dispatch uses 10 minutes of it. Octopus counts the time the car actually charges for, but reports a finished dispatch in whole half hours, so a minute that has passed in which no car was charging uses none of the limit. Predbat records that itself from **car_charging_now**, every 15 seconds and on every plan cycle: a minute uses none of the limit only when every car with Intelligent dispatches read not charging through it, and none read charging. Anything else counts: a car with dispatches but no **car_charging_now** sensor, a reading that is unknown or unavailable, the 10 minutes before each charge (a charger can report it late), the last 10 minutes before now, and any gap of more than 5 minutes in the readings, such as while Predbat is restarting or stopped, along with the 10 minutes before it. With `intelligent_dispatch_billing: window` every dispatch minute counts. With more than one car on Intelligent Octopus the limit is shared between them (see [Multiple cars with Octopus Intelligent Go](#multiple-cars-with-octopus-intelligent-go-iog)). Dispatches beyond this limit will use standard rates.
+- **octopus_slot_max** - Sets the maximum cheap rate dispatch time per midday-to-midday period, in 30-minute slots (12 is 6 hours). Octopus measures it from midday to midday, so last night's dispatches use the same allowance as this morning's.
+It is counted in the minutes of each dispatch as Octopus reports them, so a 10-minute dispatch uses 10 minutes of it. Octopus counts the time the car actually charges for, but reports a finished dispatch in whole half hours, so a minute that has passed in which no car was charging uses none of the limit.
+Predbat records that itself from **car_charging_now**, every 15 seconds and on every plan cycle: a minute uses none of the limit only when every car with Intelligent dispatches read not charging through it, and none read charging. Anything else counts: a car with dispatches but no **car_charging_now** sensor,
+a reading that is unknown or unavailable, the 10 minutes before each charge (a charger can report it late), the last 10 minutes before now, and any gap of more than 5 minutes in the readings, such as while Predbat is restarting or stopped, along with the 10 minutes before it.
+With `intelligent_dispatch_billing: window` every dispatch minute counts. With more than one car on Intelligent Octopus the limit is shared between them (see [Multiple cars with Octopus Intelligent Go](#multiple-cars-with-octopus-intelligent-go-iog)).
+Dispatches beyond this limit will use standard rates.
 If unset, Predbat defaults this to 12 (6 hours) automatically for tariffs that Octopus enforces the 6-hour Intelligent cap on (tariff codes containing `IOG-SMB`), and to 48 (disabled) for other tariffs such as the older `INTELLI-VAR`. Set this explicitly to override the automatic default in either direction.
+The tariff code is read from the Octopus Direct API when `octopus_api_key` is set, otherwise from the `tariff` (or `tariff_code`) attribute of the **metric_octopus_import** entity, as the Octopus Energy integration provides. Set this explicitly to override the automatic default in either direction.
 
 - **intelligent_dispatch_billing** - How your supplier bills the half hours of a planned smart-charging dispatch. `octopus` bills a half hour at the cheap rate only when the car charges in it, as Octopus Intelligent does: Predbat keeps an elapsed half hour cheap until Octopus lists it as a completed dispatch, and stops treating a dispatch as cheap once it sees the car is not charging in it. `window` bills every half hour a planned dispatch was in force at the cheap rate, whether or not the car drew any power, as E.ON Next Drive Smart has been seen to do: Predbat keeps each of those half hours cheap for the rest of the day and never removes the cheap rate because the car is not charging. The default, `auto`, uses `window` when the [Kraken component](components.md#kraken-energy-kraken) is running with `kraken_provider: eon` and `octopus` otherwise. Set it explicitly if your supplier bills the other way.
+
+The [Octopus direct connection](energy-rates.md#octopus-energy-direct) is the recommended way to get Intelligent Octopus slots into Predbat; its setup is described after the integration setup below, which is for when you can't use it.
 
 If you are using Octopus-led charging with the [Octopus Energy integration](energy-rates.md#octopus-energy-home-assistant-integration):
 
@@ -196,7 +204,7 @@ When Octopus is linked to your charger rather than your car, Octopus's target is
 Predbat detects this from the Octopus dispatch sensor (from Predbat's own Octopus component, or from which of the charge point power and the battery size the Octopus Energy integration fills in), and adds the target to the car's SoC when it was plugged in, still capped by **car_charging_limit**. It also reads a `device_type` attribute on the charge target entity you set as **octopus_charge_limit**, should the integration add one.
 If neither says which is linked (for example a charger model Octopus does not list), the target is read as the level to charge to.
 
-If you are using Octopus-led charging with the [Octopus direct connection](energy-rates.md#octopus-energy-direct) method:
+If you are using Octopus-led charging with the [Octopus direct connection](energy-rates.md#octopus-energy-direct) method (recommended):
 
 - Predbat gets its Octopus charging slot information direct from the Octopus API, so comment out or delete octopus_intelligent_slot, octopus_intelligent_smart_control, octopus_ready_time and octopus_charge_limit from `apps.yaml`.
 - Predbat publishes a `switch.predbat_octopus_{account}_intelligent_smart_charge_{n}` switch for each Intelligent device, which is on while Octopus Smart Control is on. Turning it off or on in Home Assistant sends SUSPEND / UNSUSPEND to Octopus on Predbat's next Octopus update, the same as the Smart Control toggle in the Octopus app. The switch shows the change once Octopus has accepted it, and stays as it was if Octopus rejects it. It is also shown for a device that is suspended, so that you can turn Smart Control back on. A suspended device is no longer wired into Predbat, so while Smart Control is off Predbat plans that car's charging as it would without Intelligent Octopus, until Smart Control is turned back on.
@@ -362,6 +370,9 @@ Multiple cars can be planned with Predbat, in which case you should set **num_ca
 - Each car will have its own Home Assistant slot sensor created e.g. **binary_sensor.predbat_car_charging_slot_1**,
 SoC planning sensor e.g **predbat.car_soc_1** and **predbat.car_soc_best_1** for car 1
 
+- **select.predbat_car_charging_plan_time**, **switch.predbat_car_charging_plan_smart** and **input_number.predbat_car_charging_plan_max_price** are single settings shared by all cars, so every car is planned to be ready by the same time and with the same price limit.
+The exception is a car with Octopus Intelligent charging on: its ready time comes from **octopus_ready_time** if that is set for the car, and its charge limit is capped by **octopus_charge_limit** if that is set (see [Octopus-led charging](#octopus-led-charging)).
+
 #### One charger shared by more than one car
 
 A single charger sensor listed for both cars shows both cars as plugged in (in **car_charging_planned**) or charging (in **car_charging_now**) whenever either one is.
@@ -418,7 +429,9 @@ When only the charger is enrolled, its dispatches belong to the car whose **octo
 
 If you have **two or more EVs enrolled in Octopus Intelligent Go**, Predbat can track the scheduled dispatch slots for each car independently.
 
-If you use the Octopus Direct function inside Predbat then you can set **octopus_automatic** to True to automatically configure IOG cars.
+The recommended way is the [Octopus Energy direct](energy-rates.md#octopus-energy-direct) connection inside Predbat with **octopus_automatic** on (the default), which configures the IOG cars for you.
+The direct connection also reads from your Octopus account whether each enrolled device is a car or a charger. That matters because the charge target means "charge to X%" for a car but "add X%" for a charger.
+With the Octopus Energy integration, Predbat has to infer this from the attributes the integration provides.
 
 Otherwise if using Bottle Cap Dave's Octopus integration then set **octopus_intelligent_slot**, **octopus_intelligent_smart_control**, **octopus_ready_time** and **octopus_charge_limit**
 to lists with one entry per car in `apps.yaml`:
@@ -607,7 +620,7 @@ A few things to know about this mode:
 
 ### Predbat-led Ohme charging
 
-**ohme_control** lets Predbat start and stop the charger itself, according to its own car charging plan. Unlike the GivEnergy and myenergi chargers, it is only on when you set it to `true` (see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger)); otherwise the Ohme keeps to its own schedule, which becomes Predbat's car plan. Set `car_charging_battery_size` and `car_charging_limit` too, as Predbat sets the charger to max charge, which overrides the target in the Ohme app:
+**ohme_control** lets Predbat start and stop the charger itself, according to its own car charging plan. Like the other chargers' control settings, it is only on when you set it to `true` (see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger)); otherwise the Ohme keeps to its own schedule, which becomes Predbat's car plan. Set `car_charging_battery_size` and `car_charging_limit` too, as Predbat sets the charger to max charge, which overrides the target in the Ohme app:
 
 ```yaml
   ohme_login: !secret ohme_login
@@ -660,7 +673,7 @@ Predbat then registers each charger on the account as a car and sets **car_charg
 
 See [Wallbox Charger](components.md#wallbox-charger-wallbox) for the entities it publishes and how Predbat-led charging behaves.
 
-Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way.
+Predbat can also hold a Wallbox off while a car charging slot is cancelled for an export (**car_charging_cancel_for_export**), even when Octopus Intelligent is the one charging the car. A charger run by an OCPP backend is switched off OCPP with `switch.predbat_wallbox_<id>_ocpp` and then paused, and switched back on at the end of the hold; see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox). Every Wallbox can be held this way, and an Ohme, Hypervolt or Zappi can be too; see [Holding the charger off](#holding-the-charger-off).
 
 If you would rather use the Home Assistant Wallbox integration, see [Wallbox Pulsar](devices.md#wallbox-pulsar).
 
@@ -684,6 +697,45 @@ A Hypervolt 2.0 on older firmware cannot report a car that is plugged in but not
 See [Hypervolt Charger](components.md#hypervolt-charger-hypervolt) for the entities it publishes and how Predbat-led charging behaves.
 
 If you would rather use the Home Assistant Hypervolt integration, see [Hypervolt](devices.md#hypervolt).
+
+## myenergi Zappi direct integration
+
+Predbat can talk directly to your Zappi through your myenergi account. For the hub serial and API key connection, add to `apps.yaml`:
+
+```yaml
+  myenergi_hub_serial: '12345678'
+  myenergi_api_key: !secret myenergi_api_key
+  # Let Predbat switch the Zappi between Fast and Stopped from its own car charging plan
+  #myenergi_zappi_control: True
+```
+
+Predbat then sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, one entry per online Zappi in serial number order, so your first Zappi is car 0. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+Unlike the other charger integrations it does not change **num_cars**, so set **num_cars** in `apps.yaml` to the number of Zappis - many templates set it to 0, which turns car charging off.
+A Zappi cannot report the car's state of charge. If you have no **car_charging_soc** sensor from your car's own integration, Predbat tracks the car's charge itself from the Zappi's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [myenergi](components.md#myenergi-myenergi) for how to get the API key, the entities it publishes, how an Eddi is handled and the full list of options.
+If you would rather use the Home Assistant myenergi integration, see [Zappi](devices.md#zappi); use one or the other, not both.
+
+## GivEnergy EV charger direct integration
+
+Predbat can read and control a GivEnergy EV charger through GivEnergy Cloud. If Predbat already uses GE Cloud Direct for your inverter, add the EV charger settings to it; if your inverter is controlled some other way, use `ge_cloud_evc_direct` so only the charger is served:
+
+```yaml
+  ge_cloud_evc_direct: true
+  ge_cloud_key: !secret ge_cloud_key
+  ge_cloud_automatic_evc: true
+  # Let Predbat start and stop the charger from its own car charging plan
+  #ge_cloud_evc_control: true
+```
+
+With **ge_cloud_automatic_evc** set to `true` (it is off by default), Predbat sets **car_charging_energy**, **car_charging_planned**, **car_charging_plugged** and **car_charging_power** for you, in serial number order so charger N is car N, and raises **num_cars** to the number of chargers. It sets **car_charging_now** too, unless you have already set it in `apps.yaml`.
+**car_charging_battery_size** and **car_charging_limit** still come from your `apps.yaml`. Without a **car_charging_soc** sensor, Predbat tracks the car's charge itself from the charger's energy and plug sensors (see [Predbat-led charging](#predbat-led-charging)).
+
+Charger control is off by default and needs **ge_cloud_automatic_evc**; see [Predbat starting and stopping your charger](#predbat-starting-and-stopping-your-charger).
+
+See [EV chargers](components.md#ev-chargers-gecloud) and [Charger control](components.md#charger-control-gecloud) for the entities it publishes and how control behaves.
 
 ## GivEnergy Gateway OCPP EV charger
 
@@ -737,7 +789,7 @@ Because Predbat works from what the charger reports rather than from what it las
 
 ## Predbat starting and stopping your charger
 
-Predbat can start and stop a GivEnergy EV charger, an Ohme charger or a myenergi Zappi itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
+Predbat can start and stop a GivEnergy EV charger, an Ohme charger, a myenergi Zappi, a Wallbox or a Hypervolt itself, following its own car charging plan. Each charger follows its own car: charger N follows car N.
 
 Each has a control setting, off unless you set it to `true` in `apps.yaml`. Control also needs the automatic setup that maps the charger to its car:
 
@@ -746,6 +798,8 @@ Each has a control setting, off unless you set it to `true` in `apps.yaml`. Cont
 | GivEnergy EV charger | `ge_cloud_evc_control` | `ge_cloud_automatic_evc` set to `true` |
 | Ohme | `ohme_control` | `ohme_automatic` set to `true` |
 | myenergi Zappi | `myenergi_zappi_control` | `myenergi_automatic`, `myenergi_automatic_zappi` and `myenergi_enable_controls` (all on by default) |
+| Wallbox | `wallbox_control` | `wallbox_automatic` (on by default) |
+| Hypervolt | `hypervolt_control` | `hypervolt_automatic` (on by default) |
 
 If something it needs is missing, Predbat logs a warning saying which and leaves the charger alone.
 
@@ -769,7 +823,7 @@ Wherever Predbat drives the charger with **switch.predbat_octopus_intelligent_ch
 
 ### Restarts and charger control
 
-For the GivEnergy, myenergi, Ohme and Wallbox chargers, Predbat saves which chargers it has stopped, alongside the control switch. After a restart it still knows, so turning on read only mode, turning the control switch off, turning on guest charging or turning the charger's control setting off in `apps.yaml` lets them charge again. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. A stop is saved before it is sent, so one whose reply was lost is released like any other. With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
+For the GivEnergy, myenergi, Ohme, Wallbox and Hypervolt chargers, Predbat saves which chargers it has stopped, alongside the control switch. After a restart it still knows, so turning on read only mode, turning the control switch off, turning on guest charging or turning the charger's control setting off in `apps.yaml` lets them charge again. If Octopus Intelligent now drives that charger, Predbat hands it to Octopus instead of starting it. A restart on its own releases nothing, so it does not interrupt a charge. A stop is saved before it is sent, so one whose reply was lost is released like any other. With `myenergi_enable_controls` off Predbat never writes to a Zappi, so it is not released either.
 
 ### Guest charging
 
@@ -847,6 +901,8 @@ Octopus only confirms a dispatch as completed some time after it has run, typica
 Until then Predbat keeps the dispatch rate on each half hour the dispatch ran in, unless the check above cancelled it, so today's cost does not jump up after each half hour of charging and fall back later.
 A half hour Octopus has still not confirmed after 90 minutes goes back to your normal rate.
 If Octopus withdraws a dispatch in the half hour it started in, before the car has been seen charging in it, that half hour goes back to your normal rate at the next update once the car shows it is not charging (**car_charging_now**, or the house load when the car is inside the CT clamp), as Octopus will not bill it cheap.
+With the house load from GE Cloud and `ge_cloud_status_poll_minutes` above 5, this waits for a load reading taken after the car stopped, so it can take up to one poll interval longer.
+At 30 minutes the reading falls in the next half hour, so without a **car_charging_now** sensor the withdrawn half hour stays at the dispatch rate until the 90-minute limit above.
 
 With the Octopus component, Predbat also reads what Octopus says the device is doing:
 
@@ -1041,7 +1097,7 @@ NB2: If you have **car_charging_soc** set and working for your car SoC sensor in
 
 - Ensure **switch.predbat_octopus_intelligent_charging** in Home Assistant is set to Off
 
-- Set **input_number.predbat_car_charging_rate** to the car's charging rate in kW per hour (e.g. 7.5 for 7.5kWh)
+- Set **input_number.predbat_car_charging_rate** to the car's charging rate in kW (e.g. 7.5 for 7.5kW)
 
 - If you have more than one car then **input_number.predbat_car_charging_rate_1** will be the second car etc.
 To set the starting values in `apps.yaml` instead, use either a key per car (`car_charging_rate: 11.0` and `car_charging_rate_1: 7.4`) or one list with an entry per car (`car_charging_rate: [11.0, 7.4]`).
@@ -1080,10 +1136,10 @@ actions:
             entity_id: binary_sensor.predbat_car_charging_slot
             state: "on"
         sequence:
-          <commands to turn on your car charger, e.g.>
-          - service: select.select_option
+          # commands to turn on your car charger, e.g.
+          - action: select.select_option
             data:
-              option: Eco+
+              option: Fast
             target:
               entity_id: select.myenergi_zappi_charge_mode
       - conditions:
@@ -1091,8 +1147,8 @@ actions:
             entity_id: binary_sensor.predbat_car_charging_slot
             state: "off"
         sequence:
-          <commands to turn off your car charger, e.g.>
-          - service: select.select_option
+          # commands to turn off your car charger, e.g.
+          - action: select.select_option
             data:
               option: Stopped
             target:
@@ -1108,7 +1164,10 @@ Some exports are worth far more than charging the car at the same time, an Octop
 With **switch.predbat_car_charging_from_battery** Off, Predbat never plans an export over a car charging slot.
 Turn on **switch.predbat_car_charging_cancel_for_export** (default Off) to let the plan export over a car slot instead; the car then does not charge in that slot.
 
-What a cancellation costs:
+By default the cost of cancelling is high, so only an exceptional export, such as a saving session, wins.
+If you would rather give up a car slot whenever the export rate is high, set **input_number.predbat_car_charging_cancel_export_rate** to the lowest export rate you want to cancel for, see [Cancelling for a high export rate](#cancelling-for-a-high-export-rate).
+
+What a cancellation costs, with **car_charging_cancel_export_rate** at 0 (the default):
 
 - The plan values the car energy given up as if it had to be bought back at 1.1 times the highest base import rate in the forecast, which leaves out saving sessions, free sessions, Intelligent dispatches and rate overrides.
 A cancelled 10kWh slot with a 30p peak rate adds 10 x 33p = 330p to the plan's metric. The car no longer buying its 10kWh at the slot rate comes off the cost, so the export has to earn more than the difference.
@@ -1121,9 +1180,9 @@ With a 7p slot and a 30p peak that is about 26p for each kWh the car gives up, s
 
 Which slots can be cancelled:
 
-- Slots of a Predbat-led car, as Predbat's own car plan drives its charger and leaving the slot out is enough.
-- Slots of a car whose charger Predbat can hold off, whoever plans its slots (Octopus Intelligent included). Today that is a Wallbox, see [Holding a charger off for an export](components.md#holding-a-charger-off-for-an-export-wallbox).
-- Any other car keeps its slots, and no export is planned over them.
+- Every car's slots, whoever plans them. A Predbat-led car's charger follows Predbat's own car plan, so leaving the slot out is enough.
+For an Octopus Intelligent car something has to hold the charger off: Predbat does for the chargers it can, and for any other your own automation must; see [Holding the charger off](#holding-the-charger-off).
+- A car on a charger whose integration has guest charging switched on is never cancelled, as it is someone else's car.
 - A car that is already charged to its limit is never cancelled, as giving up its slot would cost the plan nothing and any export would do it. A charger already holding it off still holds it until the hold ends.
 - An export that overlaps any part of a slot cancels the whole slot. Only a full export cancels: freeze export and idle windows never do.
 - The optimiser's levels pass and freeze export never cancel a slot; the detailed passes that follow can. Freeze export is never planned over a car slot, as it would hold the battery without cancelling the slot.
@@ -1135,9 +1194,77 @@ What a cancellation looks like:
 
 - **binary_sensor.predbat_car_charging_slot** (and **binary_sensor.predbat_car_charging_slot_1** etc. for further cars) leaves a cancelled slot out of its `planned` attribute and its `kwh` and `cost` totals, and lists it in a `cancelled_for_export` attribute instead, as a `start` and `end` in the same format as `planned`.
 The sensor stays off during a cancelled slot, so a Predbat-led charger does not start, and a charger that can hold the car off reads the attribute to do so.
+- **binary_sensor.predbat_car_charging_cancelled** (and **binary_sensor.predbat_car_charging_cancelled_1** etc. for further cars) is on from 5 minutes before one of the car's cancelled slots until its end, when Predbat's own holds start.
+Its `cancelled_for_export` attribute lists the same windows, and `next_start` and `next_end` give the cancelled slot under way, or else the next one. It is the sensor to automate a charger Predbat does not control with.
 - The sensor is also refreshed when new data is fetched, just before the plan is calculated. That refresh only keeps cancellations the plan has already made: a slot whose times have changed since, such as a dispatch Octopus has re-cut or extended, is listed in `planned` until the plan has looked at it again.
 - The plan table shows the slot's car kWh as cancelled, with a "?".
 - Predbat does not hold the house battery for the car during a cancelled slot, as the car is not charging.
+
+#### Holding the charger off
+
+Cancelling only helps if the car really does not charge. For a Predbat-led car that follows from the plan.
+An Octopus Intelligent car is charged by Octopus, so the charger has to be held off for the cancelled slot.
+
+| Charger | Predbat-led car | Octopus Intelligent car | Tested on real hardware |
+| ------- | --------------- | ----------------------- | ----------------------- |
+| Wallbox | the slot is left out of the plan | switched off OCPP, then paused; switched back at the end | Yes, with Octopus Intelligent |
+| Ohme | the slot is left out of the plan, and the charger is held off as for an Octopus car | paused; resumed at the end only if Predbat paused it | No |
+| Hypervolt | the slot is left out of the plan, and the charger is held off as for an Octopus car | stopped; let charge again at the end only if Predbat stopped it | No |
+| myenergi Zappi | the slot is left out of the plan, and the charger is held off as for an Octopus car | set to Stopped; put back in its own mode at the end (Eco+ in place of Fast) | No |
+| GivEnergy EV charger | the slot is left out of the plan | not used with Octopus Intelligent | n/a |
+| Any other charger | your automation on **binary_sensor.predbat_car_charging_slot** | your automation on **binary_sensor.predbat_car_charging_cancelled** | n/a |
+
+- Predbat holds a charger from 5 minutes before the cancelled slot until its end, whether or not Predbat-led control (`<charger>_control`) is on.
+- Each charger needs its automatic configuration on, which is what ties the charger to its car: `ohme_automatic`, `hypervolt_automatic`, or `myenergi_automatic` with the Zappi (and myenergi also needs `myenergi_enable_controls`). Without it Predbat cannot hold that charger, but the car's slots are still cancelled, so treat it as a charger Predbat does not control and add the automation below.
+- **Untested:** only the Wallbox has been tried with Octopus Intelligent on real hardware. For the Ohme, Hypervolt and Zappi it is not known whether Octopus overrides the stop during a dispatch, or whether it starts the charge again after the hand-back. Watch the first few cancellations, and please report how it went.
+- **A charger Predbat does not control:** Predbat does nothing to it. With **car_charging_cancel_for_export** on, the plan still cancels the car's slots, so you must hold the charger off yourself, or the car charges anyway while the battery exports and the cancellation saves nothing. If you upgraded with the switch on and an Octopus Intelligent car on such a charger, add the automation or turn the switch off.
+
+An automation for a charger Predbat does not control, pausing it during a cancelled slot:
+
+```yaml
+alias: Hold the car off for a Predbat export
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.predbat_car_charging_cancelled
+actions:
+  - if:
+      - condition: state
+        entity_id: binary_sensor.predbat_car_charging_cancelled
+        state: "on"
+    then:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.my_charger_charging
+    else:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.my_charger_charging
+mode: single
+```
+
+Replace `switch.my_charger_charging` with whatever pauses and resumes your charger. The sensor is updated each time the plan runs, every 5 minutes, and turns on 5 minutes before the cancelled slot so the charger is stopped before Octopus starts it.
+While a slot is cancelled, Predbat does not take the car not charging as the Intelligent dispatch failing, so the car's later slots, and their cheap rate, are kept.
+
+#### Cancelling for a high export rate
+
+**input_number.predbat_car_charging_cancel_export_rate** (default 0) sets the lowest export rate, in pence per kWh, at which a car slot may be given up.
+At 0 cancellation works as described above. Set above 0:
+
+- A slot can be cancelled only if the export rate reaches the setting at some point from now to the end of the slot. A slot whose export rate stays below the setting is not cancelled, and no export is planned over it.
+- A slot a charger is already holding off stays held until the hold ends, whatever the rate.
+- The car's energy is counted as bought back later at the price of the dearest car slot that could be cancelled, plus 10%, or at your tariff's cheapest import rate if that is higher (never less than 0), rather than at 1.1 times the peak rate.
+On a tariff where every car slot is at the cheap rate, cancelling a slot then costs the plan only that 10%: the car pays the cheap rate later instead of now.
+- No slot is cheaper to cancel than to keep. The extra 10% also stops the plan cancelling a slot just to let the battery run the house during it. When car slots have different prices, the cheaper ones cost a little more to cancel.
+- The plan still decides. A cancellation happens only when exporting the battery at that rate is worth more than keeping the charge, for example to cover the house through the evening peak.
+
+For example, on Intelligent Octopus Go (7p) with the setting at 20p, a car slot under a 20p or higher export rate may be given up when the battery has charge to spare.
+The car's energy is counted at 7.7p, and the car is then expected to charge in a later cheap slot.
+A slot under a 15p export is not cancelled.
+
+The setting stops at 0 because 0 turns it off, leaving the buy-back at 1.1 times the peak rate.
+A small setting such as 1p lets any export that pays cancel a slot.
+
+Bear in mind the plan assumes the car can always charge again later at the cheap rate. With the setting above 0 the car may miss charge it needs before it leaves, so it suits cars that are usually plugged in overnight.
 
 ## Charging from solar surplus
 
@@ -1321,7 +1448,8 @@ e.g. you are using Intelligent Octopus or you use the car slots in Predbat to co
 
   *Note:* If **switch.predbat_car_energy_reported_load** is set to Off (car outside the CT clamp), this setting has no effect as the battery cannot supply the car directly. Predbat will automatically treat the car as being supplied from the grid/export.
 
-- **switch.predbat_car_charging_cancel_for_export** (default Off) - lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back at the peak rate - see [Cancelling a car slot for an export](#cancelling-a-car-slot-for-an-export).
+- **switch.predbat_car_charging_cancel_for_export** (default Off) - lets the plan export over a car charging slot, which cancels the slot, when the export is worth more than buying the car's energy back at the peak rate - see [Cancelling a car slot for an export](#cancelling-a-car-slot-for-an-export). For an Octopus Intelligent car on a charger Predbat does not control, automate the charger with **binary_sensor.predbat_car_charging_cancelled** - see [Holding the charger off](#holding-the-charger-off).
+- **input_number.predbat_car_charging_cancel_export_rate** (default 0) - the lowest export rate, in pence per kWh, at which a car slot may be cancelled. Above 0, the car's energy is counted as bought back at about the car slots' own price - see [Cancelling for a high export rate](#cancelling-for-a-high-export-rate).
 
 - **input_number.predbat_car_charging_loss** gives the percentage amount of energy lost when charging the car (load in the home vs energy added to the battery).
 A good setting is 0.08 which is 8%.
@@ -1394,7 +1522,7 @@ Create a helper entity (Settings / Devices & Services / Helpers) of type 'Integr
 - Integration method : Right Riemann sum
 - Metric prefix : k (kilo)
 
-Please look into [Integration - Riemann sum integral](URL) to convert kW into kWh.
+Please look into [Integration - Riemann sum integral](https://www.home-assistant.io/integrations/integration/) to convert kW into kWh.
 
 And add your custom car charging energy sensor in `apps.yaml` in place of the template Wallbox and Zappi regular expression:
 
@@ -1426,7 +1554,7 @@ And turn **off** the Predbat control switch:
 **HA Charging Slot Automation**
 
 In Home Assistant (Settings / Automation & Scenes), create an automation to monitor the Predbat car charging slot sensor and turn the charger on and off according to the Predbat plan
-(the numeric entity id's below would need replacing with the appropriate sensor name for your car charger):
+(replace **switch.your_car_charger** below with the switch that turns your car charger on and off):
 
 ```yaml
 alias: Car Charging Slot
@@ -1441,17 +1569,17 @@ actions:
         entity_id: binary_sensor.predbat_car_charging_slot
         state: "off"
     then:
-      - type: turn_off
-        entity_id: f6de2df0758744aba60f6b5f
-        domain: switch
+      - action: switch.turn_off
+        target:
+          entity_id: switch.your_car_charger
   - if:
       - condition: state
         entity_id: binary_sensor.predbat_car_charging_slot
         state: "on"
     then:
-      - type: turn_on
-        entity_id: f6de2df0758744aba60f6b5f
-        domain: switch
+      - action: switch.turn_on
+        target:
+          entity_id: switch.your_car_charger
 mode: single
 ```
 
@@ -1500,39 +1628,35 @@ Step = 0.01
 alias: Allocate EV Charging Cost
 description: ""
 triggers:
-  - entity_id:
-   - predbat.cost_today_car
- trigger: state
+  - trigger: state
+    entity_id:
+      - predbat.cost_today_car
 actions:
   - variables:
-   new_cost: "{{ trigger.to_state.state | float }}"
-   old_cost: "{{ trigger.from_state.state | float }}"
-   delta: "{{ new_cost - old_cost }}"
+      new_cost: "{{ trigger.to_state.state | float(0) }}"
+      old_cost: "{{ trigger.from_state.state | float(0) }}"
+      delta: "{{ new_cost - old_cost }}"
   - condition: template
- value_template: "{{ delta > 0 }}"
+    value_template: "{{ delta > 0 }}"
   - choose:
-   - conditions:
-    - condition: template
-   value_template: "{{ is_state('sensor.car1_connected', 'on') }}"
-  sequence:
-    - target:
-     entity_id: input_number.car_car1_cost_today
-   data:
-     value: >
-    {{ (states('input_number.car_car1_cost_today') | float) + delta
-    }}
-   action: input_number.set_value
-   - conditions:
-    - condition: template
-   value_template: "{{ is_state('sensor.car2_connected', 'on') }}"
-  sequence:
-    - target:
-     entity_id: input_number.car_car2_cost_today
-   data:
-     value: >
-    {{ (states('input_number.car_car2_cost_today') | float) + delta
-    }}
-   action: input_number.set_value
+      - conditions:
+          - condition: template
+            value_template: "{{ is_state('sensor.car1_connected', 'on') }}"
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car1_cost_today
+            data:
+              value: "{{ (states('input_number.car_car1_cost_today') | float(0)) + delta }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ is_state('sensor.car2_connected', 'on') }}"
+        sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.car_car2_cost_today
+            data:
+              value: "{{ (states('input_number.car_car2_cost_today') | float(0)) + delta }}"
 mode: single
 ```
 
@@ -1542,15 +1666,15 @@ mode: single
 alias: Reset Daily EV Car Costs
 description: ""
 triggers:
-  - at: "00:00:00"
- trigger: time
+  - trigger: time
+    at: "00:00:00"
 actions:
-  - target:
-   entity_id:
-  - input_number.car_car1_cost_today
-  - input_number.car_car2_cost_today
- data:
-   value: 0
- action: input_number.set_value
+  - action: input_number.set_value
+    target:
+      entity_id:
+        - input_number.car_car1_cost_today
+        - input_number.car_car2_cost_today
+    data:
+      value: 0
 mode: single
 ```

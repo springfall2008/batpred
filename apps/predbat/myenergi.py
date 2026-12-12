@@ -37,7 +37,7 @@ from coordinator import charger_with_stub_car
 from mock_base import MockBase
 from oauth_mixin import OAuthMixin
 from predbat_metrics import record_api_call
-from car_charger_control import CarChargerControl, parse_control_setting
+from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 
 MYENERGI_DIRECTOR_URL = "https://director.myenergi.net"
 MYENERGI_CLOUD_URL = "https://api.s18.myenergi.net"
@@ -1295,6 +1295,65 @@ class MyEnergiAPI(ComponentBase, OAuthMixin, CarChargerControl):
         if self.control_saved_modes:
             self.control_saved_modes = {}
             await self.save_control_modes()
+
+    def charger_control_can_force_hold(self, device):
+        """Can a Zappi be force-held off for a slot cancelled for an export: set Stopped, with automatic configuration on.
+
+        Automatic configuration is what makes Zappi N car N, as for Predbat-led control, so without it a slot
+        cancelled for one car could hold off a Zappi another car is on.
+        """
+        return bool(self.automatic and self.automatic_zappi)
+
+    def force_hand_back_mode(self, saved):
+        """The mode a force hold hands a Zappi back in: the one it had, but Eco+ for Fast or one neither API accepts back.
+
+        Fast would start a grid charge outside Octopus's dispatches. None when there is nothing to put back: the hold
+        recorded nothing, or the Zappi was already Stopped, which is the user's own choice.
+        """
+        mode = saved.get("mode")
+        if mode is None or mode == ZAPPI_MODE_STOPPED:
+            return None
+        if mode not in ZAPPI_MODE_TO_CLOUD or mode == ZAPPI_MODE_CHARGING:
+            return ZAPPI_MODE_RELEASE
+        return mode
+
+    @writes
+    async def charger_control_force_pause(self, device, saved):
+        """Take one step towards stopping a force-held Zappi: record its mode, then set it Stopped.
+
+        The first call only records that, so it is saved before the mode is changed and the hand-back puts back the
+        mode the Zappi had. A Zappi this poll did not read is left for the next cycle.
+        """
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
+        if not isinstance(saved, dict) or "mode" not in saved:
+            return {"mode": device.mode}
+        if device.mode != ZAPPI_MODE_STOPPED:
+            self.log("Info: myenergi: setting {} to {} for a hold for an export".format(device.name, ZAPPI_MODE_STOPPED))
+            await self.transport.set_mode(device, ZAPPI_MODE_STOPPED)
+        return saved
+
+    def charger_control_force_stopped(self, device, saved):
+        """Is a force-held Zappi confirmed stopped: read this poll and Stopped."""
+        return self.charger_control_connected(device) and device.mode == ZAPPI_MODE_STOPPED
+
+    @writes
+    async def charger_control_force_resume(self, device, saved):
+        """Take one step towards handing back a force-held Zappi: put back the mode it had (Eco+ for Fast)."""
+        mode = self.force_hand_back_mode(saved)
+        if mode is None:
+            return
+        if not self.charger_control_connected(device):
+            raise ChargerControlDeferred()
+        if device.mode != mode:
+            self.log("Info: myenergi: handing {} back in {} after its hold for an export".format(device.name, mode))
+            await self.transport.set_mode(device, mode)
+
+    async def charger_control_force_handed_back(self, device, saved):
+        """Is the hand-back confirmed: nothing of the hold's to undo, or read this poll and no longer Stopped."""
+        if self.force_hand_back_mode(saved) is None:
+            return True
+        return self.charger_control_connected(device) and device.mode != ZAPPI_MODE_STOPPED
 
     def boost_amount_for(self, device):
         """Return the currently selected boost amount for a device."""

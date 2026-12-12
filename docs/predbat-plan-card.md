@@ -162,7 +162,8 @@ otherwise, it will be coloured White.
 
 - **Total** - The total cumulative cost so far for 'today' at the start of the slot, including the standing charge.
 At midnight tonight this cumulative cost will be incremented by the daily standing charge (or zero if metric_standing_charge wasn't set in `apps.yaml`).<BR>
-Due to the way Predbat works, the total cost is always reported (in Predbat output entities, this HTML plan, in the [Apex charts](creating-charts.md), etc) as starting from midnight today and adding on from there into the future - it does NOT reset to zero at midnight.<BR>
+Due to the way Predbat works, the total cost is always reported (in Predbat output entities, this HTML plan, in the [Apex charts](creating-charts.md), etc) as starting from midnight today and adding on from there into the future - it does NOT reset to zero at midnight.
+The one exception is the plan table in the modern web interface, which restarts the total at each midnight when [switch.predbat_plan_daily_cost](customisation.md#calculation-options) is turned On.<BR>
 Looking at the sample Predbat plan above as an example, the plan starts at 10:00 with the total cost today already being £3.13. The house load is then fully met through the day and evening
 by the battery (with some PV top-up charging) so the total cost remains constant at £3.13.<BR>
 In the 22:30 and 23:00 slots there is a little grid import, and then at 23:30 there's grid import and the battery starts to be charged.

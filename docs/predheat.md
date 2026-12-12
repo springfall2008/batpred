@@ -48,6 +48,17 @@ You get 1000 API calls a day for free, so edit your limit in the account to 1000
 
 Then add in the Home Assistant service and connect up your API key to obtain hourly weather data.
 
+### Charts
+
+The three charts in the Predheat Apex Charts template (see below) are also built into Predbat's web interface.
+When the `predheat` section is in `apps.yaml` and **switch.predbat_predheat_enable** is on, the [Charts view](web-interface.md#charts-view) lists three more charts:
+
+- **PredHeat** - the internal, external, target and volume temperatures and the heating energy so far today, with Predheat's predictions of each and the predicted heat-to temperature
+- **PredHeatCost** - the heating cost so far today and Predheat's predicted cost
+- **PredHeatCalibration** - Predheat's internal temperature predictions made 1, 2 and 8 hours ahead and its energy predictions made 1 and 8 hours ahead, each drawn at the time it forecast, against the actual values since midnight yesterday
+
+These need no Apex Charts card. If you would rather have the charts on a Home Assistant dashboard, use Apex Charts as described below.
+
 ### Apex Charts install
 
 Install Apex Charts from the [Marketplace](install.md#hacs-and-the-marketplace) (or HACS on Home Assistant 2026.10 or older): <https://github.com/RomRider/apexcharts-card>

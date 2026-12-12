@@ -20,10 +20,13 @@ import pytz
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.test_infra import run_async
+from car_charger_control import ChargerControlDeferred
 from mock_base import MockBase
 
 from hypervolt import (
     HYPERVOLT_API_URL,
+    HYPERVOLT_CONTROL_STATE,
+    HYPERVOLT_STORAGE_MODULE,
     HYPERVOLT_TOKEN_URL,
     HypervoltApiError,
     CHARGER_LIST_SECONDS,
@@ -1238,7 +1241,7 @@ def test_component_registration():
     import inspect
 
     from components import COMPONENT_LIST, load_component_class
-    from config import APPS_SCHEMA
+    from tests.test_apps_schema_descriptions import validation_spec
 
     entry = COMPONENT_LIST["hypervolt"]
     assert load_component_class(entry) is HypervoltAPI
@@ -1252,10 +1255,10 @@ def test_component_registration():
     parameters = inspect.signature(HypervoltAPI.initialize).parameters
     for arg_name in entry["args"]:
         assert arg_name in parameters, "initialize() has no parameter '{}'".format(arg_name)
-    assert APPS_SCHEMA["hypervolt_username"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_password"] == {"type": "string", "empty": False}
-    assert APPS_SCHEMA["hypervolt_automatic"] == {"type": "boolean"}
-    assert APPS_SCHEMA["hypervolt_control"] == {"type": "boolean"}
+    assert validation_spec("hypervolt_username") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_password") == {"type": "string", "empty": False}
+    assert validation_spec("hypervolt_automatic") == {"type": "boolean"}
+    assert validation_spec("hypervolt_control") == {"type": "boolean"}
     print("  ✓ Component is registered with matching config keys")
 
 
@@ -1851,6 +1854,147 @@ def test_control_state_load_is_retried():
     run_async(component.load_control_state())
     assert component.charger_control_enabled is False and component.released_by_predbat == {V3_ID, OTHER_ID}
     print("  ✓ Control state load is retried and merged")
+
+
+def _force_charger(release_state="default", **fields):
+    """A component with automatic configuration on and one plugged-in charger in the given release state, for the force hold hooks."""
+    charger = _charger(release_state=release_state, pilot_status=fields.pop("pilot_status", "C"), **fields)
+    component = _control_component({}, [charger], hypervolt_control=False)
+    component.update_car_order([V3_ID])
+    return component, charger
+
+
+def test_hypervolt_force_hold_stops_then_releases():
+    """A hold for an export records the release state, stops the charger, confirms it, then lets it charge again and confirms the hand-back."""
+    component, charger = _force_charger("default")
+    assert component.charger_control_can_force_hold(charger)
+    saved = run_async(component.charger_control_force_pause(charger, None))
+    assert saved == {"release_state": "default"}, saved
+    assert _requests(component) == []
+    assert not component.charger_control_force_stopped(charger, saved)
+    run_async(component.charger_control_force_pause(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})]
+    assert V3_ID not in component.released_by_predbat, "the hold keeps its own record, not Predbat-led control's"
+    charger.release_state = "released"
+    assert component.charger_control_force_stopped(charger, saved)
+    component.transport.calls.clear()
+    run_async(component.charger_control_force_pause(charger, saved))
+    assert _requests(component) == [], "nothing sent to a charger already stopped"
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    assert not run_async(component.charger_control_force_handed_back(charger, saved))
+    charger.release_state = "default"
+    assert run_async(component.charger_control_force_handed_back(charger, saved))
+    print("  ✓ A force hold stops the charger, then lets it charge again")
+
+
+def test_hypervolt_force_hold_runs_without_control():
+    """With hypervolt_control off - an Octopus-led car - a slot cancelled for an export still holds the charger off."""
+    component, charger = _force_charger("default")
+    assert component.charger_control_active is False
+    component.base.args["car_charging_cancel_for_export"] = True
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    assert V3_ID in component.charger_control_force_holds
+    # With the switch off and no hold under way nothing is sent
+    component, charger = _force_charger("default")
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [] and component.charger_control_force_holds == {}
+    print("  ✓ A force hold runs with hypervolt_control off")
+
+
+def _restart_hold_component(storage, release_state, switch=True):
+    """A component with hypervolt_control off on the given storage, its charger in release_state, and car 0's slot cancelled now."""
+    component = _control_component({}, [_charger(release_state=release_state, pilot_status="C")], storage=storage, hypervolt_control=False)
+    component.update_car_order([V3_ID])
+    component.base.args["car_charging_cancel_for_export"] = switch
+    component.base.set_state_wrapper("binary_sensor.predbat_car_charging_slot", "off", {"planned": [], "cancelled_for_export": PLAN_INSIDE})
+    return component
+
+
+def test_hypervolt_force_hold_survives_a_restart():
+    """A hold is saved in Hypervolt's own document, so after a restart the charger the hold stopped is still let charge again."""
+    storage = _Storage()
+    component = _restart_hold_component(storage, "default")
+    run_async(component.control_tick(CONTROL_NOW))
+    run_async(component.control_tick(CONTROL_NOW))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": True})], _requests(component)
+    document = storage.data[(HYPERVOLT_STORAGE_MODULE, HYPERVOLT_CONTROL_STATE)]
+    assert document["force_holds"][V3_ID]["saved"] == {"release_state": "default"}, document
+    assert "released" in document and "control_enabled" in document, "the hold is saved alongside the existing state"
+    # Predbat restarts with the charger stopped, and the switch is turned off: the hold is handed back
+    restarted = _restart_hold_component(storage, "released", switch=False)
+    assert V3_ID in restarted.charger_control_force_holds, restarted.charger_control_force_holds
+    run_async(restarted.control_tick(CONTROL_NOW))
+    assert _requests(restarted) == [(V3_ID, "sync.apply", {"release": False})], _requests(restarted)
+    print("  ✓ A force hold survives a restart and is handed back")
+
+
+def test_hypervolt_force_hold_waits_for_the_release_state():
+    """A charger fresh but whose release state is not known yet is left for the next cycle, so the hold records what it must undo."""
+    component, charger = _force_charger(None)
+    try:
+        run_async(component.charger_control_force_pause(charger, None))
+    except ChargerControlDeferred:
+        pass
+    else:
+        assert False, "expected ChargerControlDeferred"
+    assert _requests(component) == []
+    print("  ✓ A force hold waits for the release state")
+
+
+def test_hypervolt_force_hold_leaves_a_user_stop_alone():
+    """A charger the user had stopped before the hold stays stopped after it."""
+    component, charger = _force_charger("released")
+    saved = run_async(component.charger_control_force_pause(charger, None))
+    assert saved == {"release_state": "released"}, saved
+    run_async(component.charger_control_force_pause(charger, saved))
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == []
+    assert run_async(component.charger_control_force_handed_back(charger, saved))
+    run_async(component.charger_control_force_resume(charger, {}))
+    assert _requests(component) == [] and run_async(component.charger_control_force_handed_back(charger, {}))
+    print("  ✓ A force hold leaves a charger the user stopped stopped")
+
+
+def test_hypervolt_force_hold_needs_automatic():
+    """Without automatic configuration charger N is not known to be car N, so no charger is held."""
+    component, charger = _force_charger("default")
+    component.automatic = False
+    assert not component.charger_control_can_force_hold(charger)
+    component.automatic = True
+    component.car_order = []
+    assert not component.charger_control_can_force_hold(charger)
+    print("  ✓ A force hold needs automatic configuration")
+
+
+def test_hypervolt_force_saved_is_json():
+    """The saved state survives a JSON round trip, as the hold is stored, and still drives the hand-back."""
+    component, charger = _force_charger("default")
+    saved = json.loads(json.dumps(run_async(component.charger_control_force_pause(charger, None))))
+    charger.release_state = "released"
+    run_async(component.charger_control_force_resume(charger, saved))
+    assert _requests(component) == [(V3_ID, "sync.apply", {"release": False})]
+    print("  ✓ A force hold's saved state survives a restart")
+
+
+def test_hypervolt_force_stale_defers():
+    """A charger not heard from recently is left for the next cycle, and never read as stopped or handed back."""
+    component, charger = _force_charger("released", last_message=time.time() - 3600)
+    for step in (lambda: component.charger_control_force_pause(charger, None), lambda: component.charger_control_force_resume(charger, {"release_state": "default"})):
+        try:
+            run_async(step())
+        except ChargerControlDeferred:
+            pass
+        else:
+            assert False, "expected ChargerControlDeferred"
+    assert not component.charger_control_force_stopped(charger, {"release_state": "default"})
+    assert not run_async(component.charger_control_force_handed_back(charger, {"release_state": "default"}))
+    assert _requests(component) == []
+    print("  ✓ A stale charger defers its force hold steps")
 
 
 def test_control_failure_does_not_fail_run():
@@ -2474,6 +2618,14 @@ def test_hypervolt(my_predbat=None):
     test_control_without_storage_still_works()
     test_control_state_load_is_retried()
     test_control_failure_does_not_fail_run()
+    test_hypervolt_force_hold_stops_then_releases()
+    test_hypervolt_force_hold_leaves_a_user_stop_alone()
+    test_hypervolt_force_hold_needs_automatic()
+    test_hypervolt_force_hold_runs_without_control()
+    test_hypervolt_force_hold_survives_a_restart()
+    test_hypervolt_force_hold_waits_for_the_release_state()
+    test_hypervolt_force_saved_is_json()
+    test_hypervolt_force_stale_defers()
     test_released_charger_reads_connected_without_pilot()
     test_octopus_drives_car_leaves_charger_alone()
     test_octopus_drives_car_follows_dispatches()

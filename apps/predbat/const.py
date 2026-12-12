@@ -142,6 +142,9 @@ INVERTER_WRITE_DEGRADED_INTERVAL = 300
 # steady skew showed up only as expensive grid import at the edges of every window - see #4989/#4927.
 INVERTER_CLOCK_SKEW_RESTART_MINUTES = 30
 INVERTER_CLOCK_SKEW_WARN_MINUTES = 5
+# GE Cloud status poll interval, ge_cloud_status_poll_minutes (#6471): the default, and the values allowed (each divides a 30-minute slot)
+GE_CLOUD_STATUS_POLL_MINUTES = 5
+GE_CLOUD_STATUS_POLL_MINUTES_ALLOWED = (5, 10, 15, 30)
 INVERTER_CLOCK_SKEW_WARN_REPEAT_MINUTES = 60  # Minimum gap between repeats of the moderate-skew warning, per inverter, so it doesn't fire every 5-minute cycle
 BATTERY_SIZE_RETRY_MINUTES = 60  # Gap between retries of a battery size estimate that found nothing today, so an overnight charge is used the same morning
 
@@ -333,3 +336,7 @@ MCP_DEFAULT_SECRET = "predbat_mcp_secret"
 
 # Names of the temperature scales, after temperature_scale() has stripped degree marks and case
 TEMPERATURE_SCALES = {"c": "C", "celsius": "C", "f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
+
+# A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is stopped before
+# whoever drives it (Octopus, say) starts the charge; binary_sensor.predbat_car_charging_cancelled turns on as early
+FORCE_HOLD_LEAD_MINUTES = 5

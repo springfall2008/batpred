@@ -100,9 +100,9 @@ friendly_name: Octoplus Saving Session Events (A-12345678)
     ha.service_store_enable = False
 
     expected_saving = [
-        {"start": "{}T17:30:00+{}:00".format(date_yesterday, tz_offset), "end": "{}T18:30:00+{}:00".format(date_yesterday, tz_offset), "rate": 19.2, "state": False},
-        {"start": "{}T16:30:00+{}:00".format(date_today, tz_offset), "end": "{}T17:30:00+{}:00".format(date_today, tz_offset), "rate": 44.8, "state": False},
-        {"start": "{}T23:30:00+{}:00".format(date_before_yesterday, tz_offset), "end": "{}T10:30:00+{}:00".format(date_yesterday, tz_offset), "rate": 44.8, "state": False},
+        {"start": "{}T17:30:00+{}:00".format(date_yesterday, tz_offset), "end": "{}T18:30:00+{}:00".format(date_yesterday, tz_offset), "rate": 19.2, "state": False, "event_type": None},
+        {"start": "{}T16:30:00+{}:00".format(date_today, tz_offset), "end": "{}T17:30:00+{}:00".format(date_today, tz_offset), "rate": 44.8, "state": False, "event_type": None},
+        {"start": "{}T23:30:00+{}:00".format(date_before_yesterday, tz_offset), "end": "{}T10:30:00+{}:00".format(date_yesterday, tz_offset), "rate": 44.8, "state": False, "event_type": None},
     ]
 
     # Example format Sat 25/01
@@ -1717,7 +1717,7 @@ friendly_name: Octoplus Saving Session Events
     octopus_free_slots, octopus_saving_slots = run(happy_hour + "\n" + turn_down_rewarded)
 
     expected_free = [{"start": "{}T11:00:00+{}:00".format(date_today, tz_offset), "end": "{}T12:00:00+{}:00".format(date_today, tz_offset), "rate": 0}]
-    expected_saving = [{"start": "{}T17:00:00+{}:00".format(date_today, tz_offset), "end": "{}T18:00:00+{}:00".format(date_today, tz_offset), "rate": 50.0, "state": False}]
+    expected_saving = [{"start": "{}T17:00:00+{}:00".format(date_today, tz_offset), "end": "{}T18:00:00+{}:00".format(date_today, tz_offset), "rate": 50.0, "state": False, "event_type": "TURN_DOWN"}]
     if json.dumps(octopus_free_slots) != json.dumps(expected_free):
         print("ERROR: Expecting free slots {} got {}".format(expected_free, octopus_free_slots))
         failed = 1
@@ -1757,10 +1757,51 @@ friendly_name: Octoplus Saving Session Events
     # Test 3: TURN_UP is a rewarded increase event, not free import
     print("  Test 3: TURN_UP is not free")
     turn_up = turn_down_rewarded.replace("event_type: TURN_DOWN", "event_type: TURN_UP")
-    octopus_free_slots, _ = run(turn_up)
+    octopus_free_slots, octopus_saving_slots = run(turn_up)
     if octopus_free_slots:
         print("ERROR: TURN_UP must not become a free slot, got {}".format(octopus_free_slots))
         failed = 1
+    expected_turn_up = [{"start": "{}T17:00:00+{}:00".format(date_today, tz_offset), "end": "{}T18:00:00+{}:00".format(date_today, tz_offset), "rate": 50.0, "state": False, "event_type": "TURN_UP"}]
+    if json.dumps(octopus_saving_slots) != json.dumps(expected_turn_up):
+        print("ERROR: Expecting TURN_UP saving slots {} got {}".format(expected_turn_up, octopus_saving_slots))
+        failed = 1
+
+    # Test 3b: a TURN_UP is priced the opposite way to a TURN_DOWN (#6470) - the reward comes off import
+    # (here taking it below zero, as the 50p reward is bigger than the 30p tariff) and off export, and
+    # load_scaling_saving (which assumes the household cuts usage) is not applied. A TURN_DOWN over the
+    # same hour, priced alongside it, still adds the reward and still applies the load scaling.
+    print("  Test 3b: TURN_UP subtracts the reward from import and export, TURN_DOWN adds it")
+    saved_scaling = (my_predbat.load_scaling_saving, my_predbat.load_scaling_dynamic)
+    try:
+        my_predbat.load_scaling_saving = 0.7
+        for event_type, sign, scaled in (("TURN_UP", -1, False), ("TURN_DOWN", 1, True)):
+            slots = [dict(expected_turn_up[0], event_type=event_type)]
+            import_rates = {n: 30.0 for n in range(-24 * 60, 48 * 60)}
+            export_rates = {n: 15.0 for n in range(-24 * 60, 48 * 60)}
+            my_predbat.load_scaling_dynamic = {}
+            import_replicated = {}
+            my_predbat.load_saving_slot(slots, import_rates, export=False, rate_replicate=import_replicated)
+            my_predbat.load_saving_slot(slots, export_rates, export=True, rate_replicate={})
+            session = [minute for minute in import_rates if import_rates[minute] != 30.0]
+            if len(session) != 60 or session != list(range(session[0], session[0] + 60)):
+                print("ERROR: {} - expecting one contiguous hour of changed import rates, got {} minutes".format(event_type, len(session)))
+                failed = 1
+                continue
+            minute = session[0]
+            if import_rates[minute] != 30.0 + sign * 50.0 or export_rates[minute] != 15.0 + sign * 50.0:
+                print("ERROR: {} - expecting import {} and export {}, got {} and {}".format(event_type, 30.0 + sign * 50.0, 15.0 + sign * 50.0, import_rates[minute], export_rates[minute]))
+                failed = 1
+            if [m for m in export_rates if export_rates[m] != 15.0] != session:
+                print("ERROR: {} - export rates changed outside the session hour".format(event_type))
+                failed = 1
+            if import_replicated.get(minute) != "saving":
+                print("ERROR: {} - expecting the session minutes to be tagged saving, got {}".format(event_type, import_replicated.get(minute)))
+                failed = 1
+            if (minute in my_predbat.load_scaling_dynamic) != scaled:
+                print("ERROR: {} - load_scaling_saving applied {} expected {}".format(event_type, minute in my_predbat.load_scaling_dynamic, scaled))
+                failed = 1
+    finally:
+        my_predbat.load_scaling_saving, my_predbat.load_scaling_dynamic = saved_scaling
 
     # Test 4: no eventType at all (older API, or a feed that does not carry it) - fall through to the
     # existing behaviour rather than guessing from the reward

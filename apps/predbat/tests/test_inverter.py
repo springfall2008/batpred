@@ -19,6 +19,7 @@ from tests.test_infra import TestHAInterface, run_async
 from predbat import PredBat
 from inverter import Inverter, within_fuzzy, SOLIS_MISSING_SWITCH_CHARGE, SOLIS_MISSING_SWITCH_DISCHARGE, SOLIS_MISSING_SWITCH_HOLD
 from givtcp_rest import GivTCPRest
+from gecloud import status_poll_seconds_from
 from config import INVERTER_DEF
 from const import INVERTER_MAX_RETRY, MINUTE_WATT, TIME_FORMAT_SECONDS
 
@@ -213,6 +214,12 @@ def test_solis_gs_current_hold(my_predbat, ha):
             ("an export-only reset releases only the export hold", lambda: (inv.release_current_holds(["discharge"]), rates()), 0.0, full_discharge, None),
             ("voltage unknown: a release keeps the hold, as the write after it can not happen", lambda: (setattr(inv, "battery_voltage", None), inv.release_current_holds(), setattr(inv, "battery_voltage", 50.0), rates()), 0.0, full_discharge, None),
             ("reset or calibration releases every hold before writing full rates", lambda: (inv.release_current_holds(), rates()), full_charge, full_discharge, None),
+            ("charge hold before a 100% target", lambda: at_soc(50, lambda: cycle(hold_charge)), 0.0, full_discharge, None),
+            # soc_percent rounds 99.5% up to 100, so a hold at a 100% target would stop the top-up short of full (#6501)
+            ("a 100% target reading 100% keeps charging: the hold is released", lambda: at_soc(100, lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True))), full_charge, full_discharge, None),
+            ("and is not re-sent each cycle", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True)), full_charge, full_discharge, 0),
+            # A freeze charge's target is the current SoC, which also reads 100 from 99.5%: a freeze still holds there
+            ("a freeze charge reading 100% still holds at 0 A", lambda: cycle(lambda: inv.adjust_battery_target(100, isCharging=True, isFreezeCharge=True)), 0.0, full_discharge, None),
         ]
         for description, action, expect_charge, expect_discharge, expect_writes in steps:
             writes_before = inv.count_register_writes
@@ -1979,6 +1986,83 @@ def test_rate_tolerances(test_name, inv):
     return failed
 
 
+def test_export_cap_rounds_current_down(ha, inv):
+    """A capped write must clear the deadband and round current down instead of up."""
+    ha.dummy_items["number.discharge_rate"] = 255
+    ha.dummy_items["number.timed_discharge_current"] = 5.1
+    percent_arg = inv.base.args.pop("discharge_rate_percent", None)
+    try:
+        applied = inv.adjust_discharge_rate(248, strict_limit=True)
+    finally:
+        if percent_arg is not None:
+            inv.base.args["discharge_rate_percent"] = percent_arg
+    if not applied or ha.get_state("number.discharge_rate") != 248 or ha.get_state("number.timed_discharge_current") != 4.9:
+        print("ERROR: Expected the 248 W discharge cap to be written as 4.9 A")
+        return True
+    return False
+
+
+def test_limit_export_rate(test_name, inv):
+    """
+    limit_export_rate() turns an export cap below the smallest rate the inverter can hold into 0 (stop the export), one case per arm.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+    arg_names = ("discharge_rate", "discharge_rate_percent")
+    saved_args = {name: inv.base.args[name] for name in arg_names if name in inv.base.args}
+    attr_names = ("inv_output_charge_control", "battery_rate_min", "battery_rate_max_raw", "inv_rate_step_percent_of_capacity", "nominal_capacity", "battery_voltage", "inv_current_dp")
+    saved_attrs = {name: getattr(inv, name) for name in attr_names}
+
+    def configure(rate_entity=None, percent_entity=None, control="power", rate_min_w=0, step_percent=0, capacity=0, voltage=0):
+        """Bind only the given rate controls and set the inverter's limits for one case."""
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        if rate_entity:
+            inv.base.args["discharge_rate"] = rate_entity
+        if percent_entity:
+            inv.base.args["discharge_rate_percent"] = percent_entity
+        inv.inv_output_charge_control = control
+        inv.battery_rate_min = rate_min_w / MINUTE_WATT
+        inv.battery_rate_max_raw = 6300
+        inv.inv_rate_step_percent_of_capacity = step_percent
+        inv.nominal_capacity = capacity
+        inv.battery_voltage = voltage
+        inv.inv_current_dp = 1
+
+    # (case, configure kwargs, [(cap watts, expected)])
+    cases = (
+        # Nothing to write a rate to: the cap cannot be applied, so the export must stop
+        ("no_rate_control", dict(control="none"), [(3000, 0)]),
+        # Below battery_rate_min
+        ("rate_min", dict(rate_entity="number.discharge_rate", rate_min_w=500), [(499, 0), (500, 500)]),
+        # A watts register with no other limit still needs at least 1 W
+        ("one_watt", dict(rate_entity="number.discharge_rate"), [(0, 0), (1, 1)]),
+        # A percent register cannot hold less than 1% of battery_rate_max_raw (63 W of 6300 W)
+        ("percent_step", dict(percent_entity="number.discharge_rate_percent"), [(62, 0), (63, 63)]),
+        # A rate stored as a whole percent of capacity (GivEnergy): 1% of 13.41 kWh is 134.1 W
+        ("capacity_step", dict(rate_entity="number.discharge_rate", step_percent=1, capacity=13.41), [(134, 0), (135, 135)]),
+        # Current control: one 0.1 A step at 50 V is 5 W
+        ("current_step", dict(rate_entity="number.discharge_rate", control="current", voltage=50.0), [(4, 0), (5, 5)]),
+        # Current control without a battery voltage cannot convert the cap at all
+        ("current_no_voltage", dict(rate_entity="number.discharge_rate", control="current", voltage=0), [(3000, 0)]),
+    )
+    try:
+        for case, kwargs, checks in cases:
+            configure(**kwargs)
+            for watts, expect in checks:
+                got = inv.limit_export_rate(watts)
+                if got != expect:
+                    print("ERROR: {} {} cap {}W expected {}W got {}W".format(test_name, case, watts, expect, got))
+                    failed = True
+    finally:
+        for name in arg_names:
+            inv.base.args.pop(name, None)
+        inv.base.args.update(saved_args)
+        for name, value in saved_attrs.items():
+            setattr(inv, name, value)
+    return failed
+
+
 def test_current_reasserted_on_unchanged_rate(test_name, ha, inv, prev_current, rate, discharge=False):
     """
     Test that timed_charge_current / timed_discharge_current is re-asserted on every call to
@@ -2417,6 +2501,96 @@ def test_fox_no_predbat_inverter_mode_control(test_name, my_predbat):
             my_predbat.args["inverter_mode"] = saved_mode
         else:
             my_predbat.args.pop("inverter_mode", None)
+
+    return failed
+
+
+def test_reading_interval_from_poll_setting(test_name, my_predbat):
+    """
+    Test refresh_config() takes a GE Cloud inverter's reading interval from the running GE Cloud component (#6471)
+
+    The control-failure monitor waits max(5 minutes, interval + 1 minute) for these inverters. The interval used to be
+    parsed from ge_cloud_status_poll_minutes a second time, by rules that disagreed with the component's (5.5 became 5
+    while GE Cloud polled every 15), so the monitor could judge a command on readings taken before it and report false
+    control failures. Each case gives the component the interval its own parser picks for the setting, and the
+    inverter must report that same interval whatever args say.
+    """
+    failed = False
+    print("Test: {}".format(test_name))
+
+    class FakeGECloud:
+        """Just the poll interval of a running GECloudDirect"""
+
+        def __init__(self, minutes):
+            self.status_poll_seconds = status_poll_seconds_from(minutes, lambda message: None)
+
+    class FakeComponents:
+        """A component registry holding at most a gecloud component"""
+
+        def __init__(self, gecloud):
+            self.gecloud = gecloud
+
+        def get_component(self, name):
+            """The named component, or None when it is not running"""
+            return self.gecloud if name == "gecloud" else None
+
+    snapshot = _snapshot_fixture(my_predbat)
+    saved_components = my_predbat.components
+    # (inverter type, poll setting the component started with, setting now in args, expected interval in seconds)
+    cases = [
+        ("GEC", None, None, 5 * 60),
+        ("GEC", 30, 30, 30 * 60),
+        ("GEC", "30", "30", 30 * 60),
+        ("GEE", 5, 5, 5 * 60),
+        # Values the component rounds up to an allowed interval: the inverter must not read them its own way
+        ("GEC", 20, 20, 30 * 60),
+        ("GEC", 5.5, 5.5, 10 * 60),
+        # Changed in args after the component started: the component still polls at its old interval
+        ("GEC", 30, 5, 30 * 60),
+        ("GE", 30, 30, None),
+    ]
+    try:
+        for inverter_type, started_with, poll, expected in cases:
+            my_predbat.components = FakeComponents(FakeGECloud(started_with))
+            my_predbat.args["inverter_type"] = [inverter_type]
+            if poll is None:
+                my_predbat.args.pop("ge_cloud_status_poll_minutes", None)
+            else:
+                my_predbat.args["ge_cloud_status_poll_minutes"] = poll
+            inv = Inverter(my_predbat, 0, quiet=True)
+            if inv.inv_reading_interval_s != expected:
+                print("ERROR: {} started with {!r}, args {!r}: inv_reading_interval_s should be {}, got {}".format(inverter_type, started_with, poll, expected, inv.inv_reading_interval_s))
+                failed = True
+
+        # GE Cloud not running yet: the default interval
+        my_predbat.components = FakeComponents(None)
+        my_predbat.args["inverter_type"] = ["GEC"]
+        my_predbat.args["ge_cloud_status_poll_minutes"] = 30
+        inv = Inverter(my_predbat, 0, quiet=True)
+        if inv.inv_reading_interval_s != 5 * 60:
+            print("ERROR: GE Cloud not running: inv_reading_interval_s should be the 5-minute default, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+
+        # A persisted inverter follows the component once it is running, and drops the interval when its type changes
+        my_predbat.components = FakeComponents(FakeGECloud(30))
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: refresh_config should follow the running component's interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        # A restart leaves no component for a few seconds: the interval last seen is kept, not the default
+        my_predbat.components = FakeComponents(None)
+        inv.refresh_config()
+        if inv.inv_reading_interval_s != 30 * 60:
+            print("ERROR: a component restart should keep the last interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+        my_predbat.args["inverter_type"] = ["GE"]
+        inv.refresh_config()
+        if inv.inv_reading_interval_s is not None:
+            print("ERROR: a GEC inverter changed to GE should drop its reading interval, got {}".format(inv.inv_reading_interval_s))
+            failed = True
+    finally:
+        my_predbat.components = saved_components
+        _restore_fixture(my_predbat, snapshot)
 
     return failed
 
@@ -2922,34 +3096,43 @@ def test_call_adjust_charge_immediate(test_name, my_predbat, ha, inv, dummy_item
 
 
 def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
-    """An overshot software charge target should hold, preserving native targets and stop fallbacks."""
+    """
+    An overshot software charge target should hold, preserving native targets and stop fallbacks.
+    At a 100% target a rounded 100% SoC (99.5% reads 100) keeps charging rather than freezing (#6501).
+    """
     failed = False
     original_args = dict(my_predbat.args)
     original_soc = inv.soc_percent
     original_native_target = inv.inv_has_target_soc
     original_solis_control = inv.inv_has_solis_energy_control
     original_rate = dummy_items["number.charge_rate"]
+    # name, native target SoC, soc_percent, target, explicit freeze, freeze service configured, expected service
     cases = [
-        ("software_overshoot", False, 20, False, True, "charge_freeze"),
-        ("software_overshoot_without_freeze", False, 20, False, False, "charge_stop"),
-        ("native_overshoot", True, 20, False, True, "charge_start"),
-        ("native_overshoot_without_freeze", True, 20, False, False, "charge_start"),
-        ("software_at_target", False, 22, False, True, "charge_freeze"),
-        ("software_at_target_without_freeze", False, 22, False, False, "charge_start"),
-        ("software_below_target", False, 25, False, True, "charge_start"),
-        ("explicit_freeze", False, 20, True, True, "charge_freeze"),
-        ("explicit_freeze_without_service", False, 20, True, False, "charge_stop"),
-        ("charge_ended", False, 0, False, True, "charge_stop"),
+        ("software_overshoot", False, 22, 20, False, True, "charge_freeze"),
+        ("software_overshoot_without_freeze", False, 22, 20, False, False, "charge_stop"),
+        ("native_overshoot", True, 22, 20, False, True, "charge_start"),
+        ("native_overshoot_without_freeze", True, 22, 20, False, False, "charge_start"),
+        ("software_at_target", False, 22, 22, False, True, "charge_freeze"),
+        ("software_at_target_without_freeze", False, 22, 22, False, False, "charge_start"),
+        ("software_below_target", False, 22, 25, False, True, "charge_start"),
+        ("explicit_freeze", False, 22, 20, True, True, "charge_freeze"),
+        ("explicit_freeze_without_service", False, 22, 20, True, False, "charge_stop"),
+        ("charge_ended", False, 22, 0, False, True, "charge_stop"),
+        ("native_100_at_100", True, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100", False, 100, 100, False, True, "charge_start"),
+        ("software_100_at_100_without_freeze", False, 100, 100, False, False, "charge_start"),
+        ("explicit_freeze_at_100", False, 100, 100, True, True, "charge_freeze"),
+        ("native_99_at_99", True, 99, 99, False, True, "charge_freeze"),
     ]
     try:
         my_predbat.args.update({"charge_start_service": "charge_start", "charge_stop_service": "charge_stop", "discharge_stop_service": "discharge_stop", "charge_rate": "number.charge_rate", "device_id": "DID0"})
         my_predbat.args.pop("charge_rate_percent", None)
         dummy_items["number.charge_rate"] = 1101
-        inv.soc_percent = 22
         inv.inv_has_solis_energy_control = False
         ha.service_store_enable = True
-        for name, native_target, target, freeze, has_freeze, expected_service in cases:
+        for name, native_target, soc_percent, target, freeze, has_freeze, expected_service in cases:
             print("**** Running Test: charge_target_{} ****".format(name))
+            inv.soc_percent = soc_percent
             inv.inv_has_target_soc = native_target
             my_predbat.args["charge_freeze_service"] = "charge_freeze" if has_freeze else None
             my_predbat.last_service_hash.pop("charge", None)
@@ -2973,6 +3156,23 @@ def test_charge_target_overshoot_hold(my_predbat, ha, inv, dummy_items):
             result = ha.get_service_store()
             if result:
                 print("ERROR: charge target {} repeated commands {}".format(name, result))
+                failed = True
+
+        # #6501: SoC crossing 99.5% (rounded 99 -> 100) at a 100% target must not switch the charge to a freeze
+        my_predbat.args["charge_freeze_service"] = "charge_freeze"
+        for native_target in [True, False]:
+            print("**** Running Test: charge_target_100_rounding_crossing native={} ****".format(native_target))
+            inv.inv_has_target_soc = native_target
+            my_predbat.last_service_hash.pop("charge", None)
+            my_predbat.last_service_hash.pop("discharge", None)
+            inv.soc_percent = 99
+            inv.adjust_charge_immediate(100)
+            ha.service_store = []
+            inv.soc_percent = 100
+            inv.adjust_charge_immediate(100)
+            result = ha.get_service_store()
+            if result:
+                print("ERROR: charge target 100 crossing native={} sent {}".format(native_target, result))
                 failed = True
     finally:
         my_predbat.args = original_args
@@ -6831,6 +7031,7 @@ def run_inverter_tests(my_predbat_dummy):
     failed |= test_adjust_ge_eco_toggle_missing_entity("eco_toggle_missing_entity_none_export", inv, True, None, False)
     failed |= test_adjust_ge_eco_toggle_warns_once(ha, inv)
     failed |= test_fox_no_predbat_inverter_mode_control("fox_no_predbat_inverter_mode_control", my_predbat)
+    failed |= test_reading_interval_from_poll_setting("reading_interval_from_poll_setting", my_predbat)
     if failed:
         return failed
 
@@ -6875,6 +7076,8 @@ def run_inverter_tests(my_predbat_dummy):
     # just when the rate itself changes
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_charge", ha, inv, 0, 200)
     failed |= test_current_reasserted_on_unchanged_rate("current_reassert_discharge", ha, inv, 0, 250, discharge=True)
+    failed |= test_export_cap_rounds_current_down(ha, inv)
+    failed |= test_limit_export_rate("limit_export_rate", inv)
     if failed:
         return failed
 
