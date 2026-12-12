@@ -415,7 +415,8 @@ class AdditionalLoad:
 
         It is fixed once, when the command arrives, so the load neither moves at midnight nor repeats: without a
         start_time that is the current plan slot, with one (its own or its YAML entry's) the occurrence running now,
-        else the next. A start_time with a weekday ("Mon 13:00") picks that day's occurrence instead. A command
+        else the next. A command's own start_time with a weekday ("Mon 13:00") picks that day's occurrence instead; a
+        weekday inherited from the YAML entry is refused. A command
         re-sent while active without a start_time keeps the start it was first given.
         """
         args = dict(args)
