@@ -337,6 +337,10 @@ MCP_DEFAULT_SECRET = "predbat_mcp_secret"
 # Names of the temperature scales, after temperature_scale() has stripped degree marks and case
 TEMPERATURE_SCALES = {"c": "C", "celsius": "C", "f": "F", "fahrenheit": "F", "k": "K", "kelvin": "K"}
 
+# Days of battery temperature history to fetch: predict_battery_temperature() looks back at most
+# 24 hours plus one step, so a longer window is only held in memory (about 3 MB at 22 days)
+BATTERY_TEMPERATURE_HISTORY_DAYS = 2
+
 # A force hold starts this long before a car slot the plan has cancelled for an export, so the charger is stopped before
 # whoever drives it (Octopus, say) starts the charge; binary_sensor.predbat_car_charging_cancelled turns on as early
 FORCE_HOLD_LEAD_MINUTES = 5
