@@ -1846,6 +1846,17 @@ def test_teslemetry_export_band_wraps_midnight():
     assert band((23 * 60, 0), 0) is None
 
 
+def test_teslemetry_export_band_keeps_the_minutes_before_midnight():
+    """TESLA cannot span midnight, so execute.py commits an export reaching midnight as ending 23:59. That
+    end is midnight, not a skewed 23:59: rounding it down to 23:55 would stop every such export 4 minutes
+    early and drop the mode to self_consumption until the re-commit."""
+    assert TeslemetryAPI._export_band((23 * 60, 23 * 60 + 59), 23 * 60 + 57) == (1380, 0)
+    api = _tbc_api(discharge={"start_time": "23:00:00", "end_time": "23:59:00", "soc": 13, "enable": 1}, reserve=4)
+    state = api.evaluate_schedule_tbc(23 * 60 + 57, 60)
+    assert state["mode"] == "autonomous"
+    assert state["export_rule"] == "battery_ok"
+
+
 def test_teslemetry_export_band_snaps_skewed_edges():
     """Edges off a 5-minute boundary (inverter clock skew) are rounded down to one, and the band still
     appears only once the real window has started."""
@@ -4159,6 +4170,7 @@ def test_teslemetry(my_predbat=None):
     test_teslemetry_export_band_rolls_30_minutes_ahead()
     test_teslemetry_export_band_short_window_is_whole_window()
     test_teslemetry_export_band_wraps_midnight()
+    test_teslemetry_export_band_keeps_the_minutes_before_midnight()
     test_teslemetry_export_band_snaps_skewed_edges()
     test_teslemetry_export_band_follows_an_extended_window()
     test_teslemetry_tbc_export_band_pushes_once_per_step()

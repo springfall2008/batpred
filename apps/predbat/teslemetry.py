@@ -1899,7 +1899,8 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         the clock alone, so a restart builds the same band and set_tariff's dedupe pushes once per step.
 
         Both edges are rounded down to BAND_ALIGN_MINUTES, which matters only when an inverter clock skew
-        moves the committed window off a 5-minute boundary; the band then ends at the rounded end.
+        moves the committed window off a 5-minute boundary; the band then ends at the rounded end. The
+        exception is an end of 23:59, which is midnight (see below).
         Midnight wrap is supported (the returned end may be numerically before the start).
         """
         if not window:
@@ -1908,7 +1909,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         if (minutes_now - start) % 1440 >= (end - start) % 1440:
             return None
         band_start = start - start % BAND_ALIGN_MINUTES
-        length = (end - end % BAND_ALIGN_MINUTES - band_start) % 1440
+        # An end of 23:59 is how execute.py commits a window reaching midnight on an inverter that cannot
+        # span it (TESLA), not a skewed edge, so it counts as midnight rather than rounding down to 23:55.
+        band_end = 0 if end == 1439 else end - end % BAND_ALIGN_MINUTES
+        length = (band_end - band_start) % 1440
         elapsed = (minutes_now - band_start) % 1440
         if elapsed >= length:
             return None
