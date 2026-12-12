@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
 import {
   FontAwesomeIcon,
@@ -19,7 +19,7 @@ import {
 
 import type { Plan } from '../types/plan'
 import { resolveCurrencySymbols } from '../utils/currency'
-import { getEffectivePlanState, hasCarHoldBeforeExport } from '../utils/plan'
+import { getEffectivePlanState, hasCarHoldBeforeExport, getSocColour } from '../utils/plan'
 
 import './PlanVisual.css'
 
@@ -330,18 +330,6 @@ function getActionIcon(action?: TimelineAction) {
   }
 }
 
-function getSocColour(soc: number, boundaries: { low: number; medium: number }) {
-  if (soc <= boundaries.low) {
-    return 'var(--color-battery-low)'
-  }
-
-  if (soc <= boundaries.medium) {
-    return 'var(--color-battery-medium)'
-  }
-
-  return 'var(--color-battery-high)'
-}
-
 /*
  * Parse state_target safely.
  *
@@ -407,6 +395,14 @@ function inferSlotDuration(rows: PlanRow[]) {
   return differences[Math.floor(differences.length / 2)]
 }
 
+function buildSocPoints(plan: Plan, timelineEnd: number): SocPoint[] {
+  // Each row carries the SOC at its start; totals carry the final boundary.
+  const points = plan.rows.map((row) => ({ time: Date.parse(row.time), soc: row.soc_percent }))
+  const last = points.at(-1)
+  if (last) points.push({ time: timelineEnd, soc: plan.totals?.soc_percent ?? last.soc })
+  return points
+}
+
 function formatReason(template: string, params: Record<string, unknown>) {
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
     const value = params[key]
@@ -431,8 +427,7 @@ function parseTargetSoc(value: string | number | null | undefined): number | nul
  */
 function buildTimelineEvents(
   plan: Plan,
-  slotDuration: number,
-  initialSoc: number
+  slotDuration: number
 ): TimelineEvent[] {
   const rows = plan.rows
   const { minor: currencyMinor } = resolveCurrencySymbols(plan.currency_symbols)
@@ -471,9 +466,6 @@ function buildTimelineEvents(
       endIndex < rows.length - 1
         ? new Date(rows[endIndex + 1].time)
         : new Date(new Date(last.time).getTime() + slotDuration)
-
-    // Row SOC is the end-of-slot forecast; an event starts at the previous boundary.
-    const startSoc = startIndex === 0 ? initialSoc : rows[startIndex - 1].soc_percent
 
     const targets = eventRows
       .map((row) => parseTarget(row.state_target))
@@ -551,9 +543,9 @@ function buildTimelineEvents(
 
       end,
 
-      startSoc,
+      startSoc: first.soc_percent,
 
-      endSoc: last.soc_percent,
+      endSoc: rows[endIndex + 1]?.soc_percent ?? plan.totals?.soc_percent ?? last.soc_percent,
 
       targetSocStart,
       targetSocEnd,
@@ -918,14 +910,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const timelineDuration = Math.max(1, timelineEnd - timelineStart)
 
-  /*
-   * Use actual current battery SOC as the first point
-   * where possible rather than the end-of-first-slot SOC.
-   */
-  const initialSoc =
-    plan.soc_max > 0 ? clamp((plan.soc / plan.soc_max) * 100, 0, 100) : rows[0].soc_percent
-
-  const events = buildTimelineEvents(plan, slotDuration, initialSoc)
+  const events = buildTimelineEvents(plan, slotDuration)
 
   const durationHours = timelineDuration / (60 * 60 * 1000)
 
@@ -980,29 +965,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
 
   const ticks = buildTimeTicks(timelineStart, timelineEnd)
 
-  /*
-   * SOC data is plotted at the END of each plan slot.
-   *
-   * The first point is the battery's current SOC at the
-   * beginning of the timeline.
-   */
-  const socPoints: SocPoint[] = [
-    {
-      time: timelineStart,
-
-      soc: initialSoc
-    },
-
-    ...rows.map((row, index) => {
-      const time = index < rows.length - 1 ? new Date(rows[index + 1].time).getTime() : timelineEnd
-
-      return {
-        time,
-
-        soc: row.soc_percent
-      }
-    })
-  ]
+  const socPoints = buildSocPoints(plan, timelineEnd)
 
   const SOC_HEIGHT = 132
 
@@ -1014,7 +977,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     return SOC_BOTTOM - (clamp(soc, 0, 100) / 100) * (SOC_BOTTOM - SOC_TOP)
   }
 
-  function updateSocHover(event: ReactPointerEvent<SVGSVGElement>) {
+  function updateSocHover(event: ReactMouseEvent<SVGSVGElement>) {
     const bounds = event.currentTarget.getBoundingClientRect()
     const x = clamp(((event.clientX - bounds.left) / bounds.width) * timelineWidth, PLOT_LEFT, timelineWidth - PLOT_RIGHT)
     const time = timelineStart + ((x - PLOT_LEFT) / plotWidth) * timelineDuration
@@ -1040,7 +1003,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
     {
       time: timelineStart,
 
-      soc: initialSoc
+      soc: rows[0].soc_percent
     },
 
     ...events.map((event) => ({
@@ -1274,14 +1237,27 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
                     `${formatEventRange(event.start, event.end)}`
                   }
                   aria-pressed={selectedEventId === event.id}
-                  onMouseEnter={() => {
-                    setHoveredEventId(event.id)
+                  /*
+                   * Only a mouse or pen hover, or keyboard focus, previews an action.
+                   * A tap also fires hover and focus before its click; acting
+                   * on them resized the detail panel, which moved the ribbon
+                   * under the finger, so the click missed the tapped action
+                   * and the panel fell back to the current one.
+                   */
+                  onPointerEnter={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(event.id)
+                    }
                   }}
-                  onMouseLeave={() => {
-                    setHoveredEventId(null)
+                  onPointerLeave={(pointerEvent) => {
+                    if (pointerEvent.pointerType !== 'touch') {
+                      setHoveredEventId(null)
+                    }
                   }}
-                  onFocus={() => {
-                    setHoveredEventId(event.id)
+                  onFocus={(focusEvent) => {
+                    if (focusEvent.currentTarget.matches(':focus-visible')) {
+                      setHoveredEventId(event.id)
+                    }
                   }}
                   onBlur={() => {
                     setHoveredEventId(null)
@@ -1316,7 +1292,15 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
             role="img"
             aria-label="Predicted battery state of charge"
             onPointerMove={updateSocHover}
-            onPointerLeave={() => setSocHover(null)}
+            // A completed tap places the readout; a swipe that scrolls the timeline ends in pointercancel instead.
+            onClick={updateSocHover}
+            onPointerCancel={() => setSocHover(null)}
+            onPointerLeave={(pointerEvent) => {
+              // A touch "leaves" as soon as the finger lifts: keep the tapped value on screen.
+              if (pointerEvent.pointerType !== 'touch') {
+                setSocHover(null)
+              }
+            }}
           >
             <defs>
               {/*
@@ -1526,7 +1510,7 @@ export default function PlanVisual({ plan, socBoundaries }: PlanVisualProps) {
       </div>
 
       <p className="plan-timeline-hint">
-        Hover or focus an action for details. On touch devices, tap an action to keep it selected.
+        Hover or focus an action for details. On touch devices, tap an action to keep it selected, or tap the SOC chart to read its value.
       </p>
     </section>
   )
