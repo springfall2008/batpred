@@ -35,7 +35,7 @@ from tests.test_dashboard_device_class import test_dashboard_device_class, test_
 from tests.test_inverter_config_sensor import test_inverter_config_sensor
 from tests.test_solar_surplus import run_solar_surplus_tests
 from tests.test_kernel_parity import run_kernel_parity_tests, run_model_kernel_tests
-from tests.test_fleet_power_curves import test_fleet_demand_sequence, test_fleet_power_curves, test_fleet_power_curves_log, test_fleet_power_curves_prediction, test_fleet_power_curves_kernel
+from tests.test_fleet_power_curves import test_fleet_demand_sequence, test_fleet_power_curves, test_fleet_power_curves_log, test_fleet_power_curves_prediction, test_fleet_power_curves_kernel, test_fleet_static_cache
 from tests.test_fleet_power_curves_edge import test_fleet_config_options, test_fleet_debug_dump, test_fleet_demand_sequence_random, test_fleet_planner_on_off, test_fleet_power_curves_edge, test_fleet_power_curves_options, test_fleet_reserve_reachable
 from tests.test_prediction_batch import run_prediction_batch_tests
 from tests.test_kernel_static_cache import run_kernel_static_cache_tests
@@ -759,6 +759,7 @@ def main():
         ("fleet_power_curves_log", test_fleet_power_curves_log, "Fleet power curve logging", False),
         ("fleet_demand_sequence", test_fleet_demand_sequence, "Fleet demand sequence setting and drift-aware curves", False),
         ("fleet_power_curves_kernel", test_fleet_power_curves_kernel, "Fleet curves change a whole prediction run and the kernel agrees with the Python engine", False),
+        ("fleet_static_cache", test_fleet_static_cache, "Fleet curves that depend on the load do not share the kernel static cache", False),
         ("fleet_config_options", test_fleet_config_options, "Fleet apps.yaml settings: missing, partial, full and wrong", False),
         ("fleet_demand_sequence_random", test_fleet_demand_sequence_random, "Random hostile demand_discharge_sequence values never raise", False),
         ("fleet_power_curves_edge", test_fleet_power_curves_edge, "Fleet curves for awkward fleets, drains and windows", False),

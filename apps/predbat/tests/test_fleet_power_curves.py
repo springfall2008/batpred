@@ -397,6 +397,48 @@ def test_fleet_demand_sequence(my_predbat):
     return failed
 
 
+def test_fleet_static_cache(my_predbat):
+    """
+    A kernel context's shared static cache must not be used when the fleet's discharge curves depend on the load: with a demand sequence set the house drain
+    before a far-off export comes from the load forecast, so marginal cost cells that differ in load would otherwise reuse the first cell's curves
+    """
+    available, required_failure = kernel_available()
+    if not available:
+        return required_failure
+    state = snapshot_scenario_state(my_predbat)
+    saved = (my_predbat.inverters, getattr(my_predbat, "fleet_power_curves_enable", False), getattr(my_predbat, "fleet_demand_sequence", []), my_predbat.prediction_kernel_enable)
+    saved_windows = (getattr(my_predbat, "charge_window_best", None), getattr(my_predbat, "export_window_best", None))
+    failed = required_failure
+    try:
+        reset_inverter(my_predbat)
+        reset_rates(my_predbat, 10.0, 5.0)
+        rate = 2.6 / 60.0
+        my_predbat.soc_max = 20.0
+        my_predbat.soc_kw = 10.4
+        my_predbat.inverters = [
+            SimpleNamespace(soc_kw=10.0, soc_max=10.0, reserve=0.4, battery_rate_max_charge=rate, battery_rate_max_discharge=rate),
+            SimpleNamespace(soc_kw=0.4, soc_max=10.0, reserve=0.4, battery_rate_max_charge=rate, battery_rate_max_discharge=rate),
+        ]
+        now = my_predbat.minutes_now
+        my_predbat.charge_window_best = [{"start": now + 60, "end": now + 300, "average": 10.0}]
+        my_predbat.export_window_best = [{"start": now + 600, "end": now + 720, "average": 20.0}]
+        pv_step, pv10_step, load_step, load10_step = make_step_data(my_predbat, pv_kw=0.0, load_kw=0.3)
+        my_predbat.fleet_power_curves_enable = True
+        my_predbat.prediction_kernel_enable = True
+        for sequence, expect_shared in (([{"inverter_num": 1, "sequence": 0, "weight": 100.0}, {"inverter_num": 0, "sequence": 1, "weight": 100.0}], False), ([], True)):
+            my_predbat.fleet_demand_sequence = sequence
+            shared = {}
+            Prediction(my_predbat, pv_step, pv10_step, load_step, load10_step, kernel_static_cache=shared)
+            if bool(shared) != expect_shared:
+                print("ERROR: With demand sequence {} the static cache should {}be used, got {}".format(sequence, "" if expect_shared else "not ", "used" if shared else "unused"))
+                failed = True
+    finally:
+        restore_scenario_state(my_predbat, state)
+        my_predbat.charge_window_best, my_predbat.export_window_best = saved_windows
+        my_predbat.inverters, my_predbat.fleet_power_curves_enable, my_predbat.fleet_demand_sequence, my_predbat.prediction_kernel_enable = saved
+    return failed
+
+
 def test_fleet_power_curves_kernel(my_predbat):
     """
     Test a whole prediction run with the option on: the staged curves change the result (the inverter that is full cannot take a charge and the one that is run down
