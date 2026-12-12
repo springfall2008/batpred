@@ -1974,11 +1974,11 @@ keep the curves they have rather than learn from the first inverter alone.
 
 #### Battery SoC
 
-- **soc_kw** - Entity name of the battery SoC in kWh, should be the inverter one not an individual battery
+- **soc_kw** - Entity name of the battery SoC in kWh, should be the inverter one not an individual battery. While this sensor does not report a number Predbat skips the run and logs `Warn: Inverter 0 battery SoC reads unknown, not using the inverter data this run`
 
 or
 
-- **soc_percent** Entity name of the battery SoC in percent of the maximum battery size, should be the inverter one not an individual battery
+- **soc_percent** Entity name of the battery SoC in percent of the maximum battery size, should be the inverter one not an individual battery. While this sensor does not report a number Predbat skips the run and logs `Warn: Inverter 0 battery SoC reads unknown, not using the inverter data this run`
 
 #### Inverter Info  
 
