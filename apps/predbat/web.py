@@ -6782,21 +6782,6 @@ location.replace(modern ? './ui/' : DESTINATION);
                 self.log("ERROR: Unknown action for rate override")
                 return web.json_response({"success": False, "message": "Unknown action"}, status=400)
 
-            # Refresh plan
-            # Setting a rate updates the manual rate input number,
-            # whose event already triggers a re-plan.
-            #
-            # Clearing a rate only updates the manual selector directly,
-            # so it needs to explicitly request a new plan here.
-            if action in [
-                "Clear Import",
-                "Clear Export",
-                "Clear Load",
-                "Clear SOC",
-            ]:
-                self.base.update_pending = True
-                self.base.plan_valid = False
-
             # Return html plan again
             self.log("Rate override processed successfully")
             return web.json_response({"success": True}, status=200)
@@ -6850,10 +6835,6 @@ location.replace(modern ? './ui/' : DESTINATION);
                     await self.base.async_manual_select("manual_freeze_export", selection_option)
                 else:
                     return web.json_response({"success": False, "message": "Unknown action"}, status=400)
-
-            # Refresh plan
-            # self.base.update_pending = True
-            # self.base.plan_valid = False
 
             # Return html plan again
             return web.json_response({"success": True}, status=200)

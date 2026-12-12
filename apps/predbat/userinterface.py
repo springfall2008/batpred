@@ -2164,6 +2164,10 @@ class UserInterface:
                 if value and value != "reset" and exclude_list:
                     self.manual_times(item["name"], exclude=exclude_list)
 
+        # Re-plan now the override is stored, so every caller (select entity, web page, agent) gets it straight away (#6597)
+        self.update_pending = True
+        self.plan_valid = False
+
     def api_select(self, config_item, value):
         """
         Selection on manual times dropdown
