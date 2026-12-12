@@ -429,6 +429,20 @@ def run_window_sort_tests(my_predbat):
     failed |= run_window_sort_test("single_charge_discharge3", my_predbat, charge_window_best, export_window_best, expected=["d_0_50.0", "df_0_50.0", "c_1_20.0", "cf_1_20.0", "d_1_15.0", "df_1_15.0", "c_0_10.0", "cf_0_10.0"])
     failed |= run_window_sort_test("single_charge_discharge3_c1", my_predbat, charge_window_best, export_window_best, expected=["df_0_50.0", "d_0_49.0", "c_1_21.0", "cf_1_20.0", "df_1_15.0", "d_1_14.0", "c_0_11.0", "cf_0_10.0"], metric_battery_cycle=1.0)
 
+    # Large values no longer wrap around the old numeric sort offset.
+    # Equal prices retain their normal or reversed time ordering.
+    prices = [-10000, 0, 363, 363, 5001, 100000]
+    windows = [{"start": my_predbat.minutes_now + index * 30, "end": my_predbat.minutes_now + (index + 1) * 30, "average": price} for index, price in enumerate(prices)]
+    failed |= run_window_sort_test(
+        "wide_price_range",
+        my_predbat,
+        windows,
+        [],
+        expected=["c_5_100000.0", "cf_5_100000.0", "c_4_5001.0", "cf_4_5001.0", "c_3_363.0", "cf_3_363.0", "c_2_363.0", "cf_2_363.0", "c_1_0.0", "cf_1_0.0", "c_0_-10000.0", "cf_0_-10000.0"],
+    )
+    assert my_predbat.sort_window_by_price(windows) == [5, 4, 2, 3, 1, 0]
+    assert my_predbat.sort_window_by_price(windows, reverse_time=True) == [5, 4, 3, 2, 1, 0]
+
     return failed
 
 

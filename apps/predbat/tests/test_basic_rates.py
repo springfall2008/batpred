@@ -387,4 +387,12 @@ def test_basic_rates(my_predbat):
         failed |= assert_rates(results, day * 24 * 60 + 17 * 60, day * 24 * 60 + 19 * 60, 15.0)
         failed |= assert_rates(results, day * 24 * 60 + 19 * 60, day * 24 * 60 + 20 * 60, 10.0)
 
+    # A missing forecast still uses the established empty-forecast placeholders.
+    start = my_predbat.minutes_now
+    negative_rates = {start: -30, start + 1: -10}
+    assert my_predbat.rate_minmax(negative_rates) == (-30, -10, -20, start, start + 1)
+    assert my_predbat.rate_minmax({start: 200000})[:3] == (200000, 200000, 200000)
+    assert my_predbat.rate_minmax({}) == (99999, 0, 0, 0, 0)
+    assert my_predbat.rate_minmax_excluding_saving({start: -30, start + 1: 100}, {start + 1}, negative_rates) == (-30, -10, -20)
+
     return failed
