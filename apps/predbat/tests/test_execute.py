@@ -15,7 +15,7 @@ from const import EXPORT_MODE_TARGET, EXPORT_MODE_FREEZE, EXPORT_LIMIT_IDLE, MIN
 from utils import pack_export_limit
 from utils import calc_percent_limit
 from utils import services_send_power
-from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE_S
+from control_monitor import ControlMonitor, MODE_CHARGING, MODE_EXPORTING, GRACE_S, DEMAND_WINDOW_S
 
 
 class ActiveTestInverter:
@@ -2168,6 +2168,218 @@ def test_control_monitor_invalid_battery_power_not_judged(my_predbat):
     finally:
         my_predbat.control_monitor = saved_monitor
         my_predbat.inverters = saved_inverters
+    return failed
+
+
+def demand_rate_setup(my_predbat):
+    """Flat curves on a 10kWh, 1kW fleet so the written 1000W rates are what the batteries can deliver."""
+    my_predbat.battery_charge_power_curve = {}
+    my_predbat.battery_discharge_power_curve = {}
+    my_predbat.battery_temperature_charge_curve = {}
+    my_predbat.battery_temperature_discharge_curve = {}
+    my_predbat.inverter_hybrid = True
+    my_predbat.soc_max = 10.0
+    my_predbat.battery_rate_max_charge = 1000 / MINUTE_WATT
+    my_predbat.battery_rate_max_discharge = 1000 / MINUTE_WATT
+    my_predbat.apply_rate_grids()
+
+
+def test_expected_battery_rates_no_export_headroom(my_predbat):
+    """Without export headroom the discharge rate is not capped by the AC or export limits, which only bind forced export."""
+    failed = False
+    saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
+    try:
+        demand_rate_setup(my_predbat)
+        inverter = expected_rate_inverter(my_predbat)
+        inverter.inverter_limit = 3600 / MINUTE_WATT
+        inverter.export_limit = 2000 / MINUTE_WATT
+        inverter.pv_power = 3500
+        inverter.load_power = 2000
+        if my_predbat.expected_battery_rates(inverter) != (1000, 100):
+            print("ERROR: setup - default expected_battery_rates should be headroom capped, got {}".format(my_predbat.expected_battery_rates(inverter)))
+            failed = True
+        got = my_predbat.expected_battery_rates(inverter, export_headroom=False)
+        if got != (1000, 1000):
+            print("ERROR: expected_battery_rates without export headroom gave {}, expected (1000, 1000)".format(got))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_capability_full_and_reserve(my_predbat):
+    """The fleet's Demand capability sums each inverter's rates, dropping charge when full and discharge near the reserve."""
+    failed = False
+    saved = {name: getattr(my_predbat, name) for name in EXPECTED_RATE_SETTINGS}
+    saved_inverters = my_predbat.inverters
+    try:
+        demand_rate_setup(my_predbat)
+        first = expected_rate_inverter(my_predbat)
+        second = expected_rate_inverter(my_predbat)
+        second.id = 1
+        second.reserve_percent = 10
+        my_predbat.inverters = [first, second]
+        cases = [
+            ("both mid SoC", 5.0, 5.0, (2000, 2000)),
+            ("first full", 9.9, 5.0, (1000, 2000)),
+            ("second near reserve", 5.0, 1.1, (2000, 1000)),
+        ]
+        for name, first_soc, second_soc, expected in cases:
+            for inverter, soc_kw in ((first, first_soc), (second, second_soc)):
+                inverter.soc_kw = soc_kw
+                inverter.soc_percent = calc_percent_limit(soc_kw, 10.0)
+            got = my_predbat.demand_battery_capability()
+            if got != expected:
+                print("ERROR: demand_battery_capability {}: got {} expected {}".format(name, got, expected))
+                failed = True
+    finally:
+        my_predbat.inverters = saved_inverters
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_expectation_set_and_cleared(my_predbat):
+    """record_control_expectations() starts Demand when told to, clears it when not, and never in read-only mode."""
+    saved_monitor = my_predbat.control_monitor
+    saved_read_only = my_predbat.set_read_only
+    failed = False
+    try:
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.set_read_only = False
+        my_predbat.record_control_expectations({}, {}, now=1000.0, demand=True)
+        if my_predbat.control_monitor.demand is None:
+            print("ERROR: Demand not recorded")
+            failed = True
+        my_predbat.record_control_expectations({}, {}, now=1060.0, demand=False)
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand not cleared")
+            failed = True
+        my_predbat.set_read_only = True
+        my_predbat.record_control_expectations({}, {}, now=1120.0, demand=True)
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand recorded in read-only mode")
+            failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
+        my_predbat.set_read_only = saved_read_only
+    return failed
+
+
+def demand_site(my_predbat, load, pv, battery):
+    """Set the site totals observe_control_failures() reads for Demand."""
+    my_predbat.load_power = load
+    my_predbat.pv_power = pv
+    my_predbat.battery_power = battery
+
+
+DEMAND_SITE_SETTINGS = ("control_monitor", "inverters", "set_read_only", "load_power", "pv_power", "battery_power", "log")
+
+
+def test_demand_cleared_by_read_only(my_predbat):
+    """Read-only switched on between plan runs stops Demand judgement at the next poll."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS}
+    failed = False
+    try:
+        my_predbat.inverters = [expected_rate_inverter(my_predbat)]
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        my_predbat.set_read_only = True
+        my_predbat.observe_control_failures(now=GRACE_S)
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand still judged after read-only was switched on")
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_observe_skips_invalid_battery(my_predbat):
+    """A reading where any inverter's battery power cannot be read is not integrated at all."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    failed = False
+    try:
+        demand_rate_setup(my_predbat)
+        good = expected_rate_inverter(my_predbat)
+        bad = expected_rate_inverter(my_predbat)
+        bad.id = 1
+        bad.battery_power_valid = False
+        my_predbat.inverters = [good, bad]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        demand_site(my_predbat, 2000, 0, 0)
+        for index in range(20):
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        if my_predbat.control_monitor.demand["window_start"] is not None or my_predbat.control_monitor.total != 0:
+            print("ERROR: an unreadable battery reading was integrated: {}".format(my_predbat.control_monitor.demand))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_demand_observe_logs_window(my_predbat):
+    """An idle battery against 2kW of house load fails one window: one window line and one Warn line, counted once."""
+    saved = {name: getattr(my_predbat, name) for name in DEMAND_SITE_SETTINGS + EXPECTED_RATE_SETTINGS}
+    failed = False
+    lines = []
+    try:
+        demand_rate_setup(my_predbat)
+        first = expected_rate_inverter(my_predbat)
+        second = expected_rate_inverter(my_predbat)
+        second.id = 1
+        my_predbat.inverters = [first, second]
+        my_predbat.set_read_only = False
+        my_predbat.control_monitor = ControlMonitor()
+        my_predbat.control_monitor.set_demand(0)
+        demand_site(my_predbat, 2000, 0, 0)
+        my_predbat.log = lambda message, *args, **kwargs: lines.append(message)
+        for index in range(DEMAND_WINDOW_S // 60 + 1):
+            my_predbat.observe_control_failures(now=GRACE_S + 60 * index)
+        windows = [line for line in lines if line.startswith("Control monitor: Demand window")]
+        warns = [line for line in lines if line.startswith("Warn: Control failure: site Demand")]
+        if len(windows) != 1 or len(warns) != 1 or my_predbat.control_monitor.total != 1:
+            print("ERROR: Demand window logging: windows {} warns {} total {}".format(windows, warns, my_predbat.control_monitor.total))
+            failed = True
+        elif "expected 2000W measured 0W" not in windows[0] or "too small" not in windows[0]:
+            print("ERROR: Demand window line missing its averages or verdict: {}".format(windows[0]))
+            failed = True
+    finally:
+        for name, value in saved.items():
+            setattr(my_predbat, name, value)
+    return failed
+
+
+def test_execute_plan_demand_flag(my_predbat):
+    """execute_plan() records Demand for a plain Demand plan and not while charging."""
+    saved_monitor = my_predbat.control_monitor
+    failed = False
+    try:
+        my_predbat.control_monitor = ControlMonitor()
+        if run_execute_test(my_predbat, "demand_flag_plain", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
+            return True
+        if my_predbat.control_monitor.demand is None:
+            print("ERROR: plain Demand did not record a Demand expectation")
+            failed = True
+        # Monitor mode straight after plain Demand, so the fixture's charge enable is still off
+        if run_execute_test(my_predbat, "demand_flag_monitor_mode", soc_kw=5, assert_status="Demand"):
+            return True
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand still recorded while Predbat controls neither charge nor export")
+            failed = True
+        if run_execute_test(my_predbat, "demand_flag_plain_again", set_charge_window=True, set_export_window=True, soc_kw=5, assert_status="Demand"):
+            return True
+        if control_monitor_charging_scenario(my_predbat, "demand_flag_charging"):
+            return True
+        if my_predbat.control_monitor.demand is not None:
+            print("ERROR: Demand still recorded while charging")
+            failed = True
+    finally:
+        my_predbat.control_monitor = saved_monitor
     return failed
 
 
@@ -6489,6 +6701,13 @@ def run_execute_tests(my_predbat):
         test_control_monitor_export_target_respects_inverter_reserve,
         test_control_monitor_slot_stops_at_freeze_window,
         test_control_monitor_calibration_seen_on_quick_poll,
+        test_expected_battery_rates_no_export_headroom,
+        test_demand_capability_full_and_reserve,
+        test_demand_expectation_set_and_cleared,
+        test_demand_cleared_by_read_only,
+        test_demand_observe_skips_invalid_battery,
+        test_demand_observe_logs_window,
+        test_execute_plan_demand_flag,
     ):
         failed |= control_monitor_test(my_predbat)
         if failed:
