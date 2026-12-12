@@ -1,0 +1,95 @@
+"""Regression checks for diagnostic export redaction and the prediction kernel's input guard."""
+
+import asyncio
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from web import WebInterface
+
+
+class DebugRedactionTests(unittest.TestCase):
+    """Diagnostics must not carry secrets, and invalid SoC must not reach the native kernel."""
+
+    def test_masked_yaml_parse_error(self):
+        """Malformed configuration must not quote credentials in a masked attachment."""
+        original = os.getcwd()
+        with tempfile.TemporaryDirectory() as root:
+            try:
+                os.chdir(root)
+                Path("apps.yaml").write_text('pred_bat:\n  ha_key: "DUMMY_PASSWORD_123456\n')
+                handler = WebInterface.__new__(WebInterface)
+                handler.log = lambda *args: None
+                response = asyncio.run(handler.html_debug_apps(SimpleNamespace(query={})))
+                self.assertEqual(response.status, 200)
+                self.assertNotIn(b"DUMMY_PASSWORD_123456", response.body)
+                self.assertIn(b"could not parse", response.body)
+            finally:
+                os.chdir(original)
+
+    def test_debug_denylist(self):
+        """Both stored and downloaded diagnostics scrub sensitive values under ordinary keys."""
+        from userinterface import UserInterface
+        import yaml
+
+        with tempfile.TemporaryDirectory() as root:
+            instance = UserInterface.__new__(UserInterface)
+            instance.now_utc = datetime(2026, 10, 24, tzinfo=timezone.utc)
+            instance.config_root = root
+            instance.config_root_p = root
+            instance.args = {"redact_strings": ["DUMMY_PRIVATE_METER_123456"]}
+            instance.sensor_note = "DUMMY_PRIVATE_METER_123456"
+            instance.inverters = []
+            instance.CONFIG_ITEMS = []
+            instance.components = None
+            instance.log = lambda *args: None
+            instance.manual_all_times = []
+            text = instance.create_debug_yaml(write_file=False)
+            instance.create_debug_yaml(write_file=True)
+            saved = next((Path(root) / "debug").glob("*.yaml")).read_text()
+            for value in (text, saved):
+                self.assertNotIn("DUMMY_PRIVATE_METER_123456", value)
+                self.assertIn("sensor_note", yaml.unsafe_load(value))
+            self.assertEqual(text, saved)
+            from utils import compile_log_secret_pattern
+            from userinterface import dump_debug_yaml
+            from io import StringIO
+
+            for secret in ("private\nmultiline", 'private "quoted" value', "private " * 30, "true"):
+                section = StringIO()
+                dump_debug_yaml({"sensor_note": "prefix " + secret + " suffix", "unrelated": True}, section, compile_log_secret_pattern({secret: "dummy"}))
+                loaded = yaml.safe_load(section.getvalue())
+                self.assertEqual(loaded["sensor_note"], "prefix <dummy> suffix")
+                self.assertEqual(loaded["unrelated"], "<dummy>" if secret == "true" else True)
+
+    def test_redact_debug_value_cycle(self):
+        """A value that holds itself is redacted without recursing for ever."""
+        from utils import compile_log_secret_pattern
+        from userinterface import redact_debug_value
+
+        value = {"note": "key DUMMY_SECRET_9876"}
+        value["self"] = value
+        value["list"] = [value]
+        redacted = redact_debug_value(value, compile_log_secret_pattern({"DUMMY_SECRET_9876": "dummy"}))
+        self.assertEqual(redacted["note"], "key <dummy>")
+        self.assertIs(redacted["self"], value)
+
+    def test_native_context_rejects_invalid_soc(self):
+        """Non-finite sensor values must fall back before a native pointer is constructed."""
+        import prediction_kernel
+
+        for soc, capacity in ((float("nan"), 10), (float("inf"), 10), (2, float("nan")), (2, float("-inf"))):
+            prediction = SimpleNamespace(log=lambda *args: None, soc_kw=soc, soc_max=capacity)
+            with patch("prediction_kernel.load_kernel", return_value=MagicMock()) as loader:
+                self.assertEqual(prediction_kernel.create_kernel_context(prediction), 0)
+                loader.return_value.pk_create_context.assert_not_called()
+
+
+def run_debug_redaction_tests(my_predbat):
+    """Run the diagnostic redaction suite through Predbat's test registry."""
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(DebugRedactionTests))
+    return not result.wasSuccessful()

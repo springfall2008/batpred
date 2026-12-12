@@ -216,6 +216,8 @@ from tests.test_web_power_flow import run_web_power_flow_tests
 from tests.test_web_theme import run_web_theme_tests
 from tests.test_web_house import run_web_house_tests
 from tests.test_web_curve_data import run_web_curve_data_tests
+from tests.test_interval_bounds import test_interval_bounds
+from tests.test_debug_redaction import run_debug_redaction_tests
 from tests.test_web_discovery import run_web_discovery_tests
 from tests.test_web_component_config import run_web_component_config_tests
 from tests.test_web_components_layout import run_web_components_layout_tests
@@ -918,6 +920,8 @@ def main():
         ("metrics_dashboard_soc_refresh", test_soc_chart_center_text_reads_live_data, "Metrics dashboard SoC chart live-refresh tests", False),
         ("metrics_dashboard_cost_colours", test_metrics_dashboard_cost_colours, "Metrics dashboard cost cards coloured by sign", False),
         ("web_functions", run_web_functions_tests, "Web function unit tests", False),
+        ("interval_bounds", test_interval_bounds, "Bounded provider time intervals", False),
+        ("debug_redaction", run_debug_redaction_tests, "Diagnostic export redaction and kernel input guard", False),
         ("web_power_flow", run_web_power_flow_tests, "Power flow diagram car charging tests", False),
         ("web_theme", run_web_theme_tests, "Shared theme settings tests", False),
         ("web_house", run_web_house_tests, "Custom house artwork storage and connector positions tests", False),

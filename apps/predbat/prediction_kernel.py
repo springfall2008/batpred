@@ -22,6 +22,7 @@ rejected at load time rather than producing divergent results.
 
 import array
 import ctypes
+import math
 import struct
 import os
 import platform
@@ -806,6 +807,9 @@ def create_kernel_context(pred, static_cache=None):
         return 0
 
     try:
+        # Only non-finite values: a SoC briefly over soc_max, or soc_max 0 (no battery, as annual.py passes), are normal inputs the kernel shares with the Python engine
+        if not math.isfinite(pred.soc_kw) or not math.isfinite(pred.soc_max):
+            return 0
         forecast_minutes = pred.forecast_minutes
         minutes_now = pred.minutes_now
         num_cars = pred.num_cars
