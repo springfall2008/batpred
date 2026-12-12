@@ -446,6 +446,8 @@ Docker users can change the web port for the Predbat web interface by setting **
   web_port: 5052
 ```
 
+**web_bind** selects the network address on which the web server listens. It defaults to `0.0.0.0` (all IPv4 interfaces) for compatibility. Set `web_bind: "127.0.0.1"` for access only from the same host, or use a specific private interface address. This restricts network reachability; it does not add authentication. Home Assistant ingress must be able to reach the selected address, so keep the default for the app unless you have verified its ingress networking. Restart Predbat after changing this setting.
+
 If you do not use the web interface you can turn it off entirely by setting **web_enable** to `false`. Predbat then does not start the web server or open its port, so nothing on your network can reach it.
 
 ```yaml
@@ -469,10 +471,12 @@ The views that only show data (Dash, Metrics, Plan, Charts, Entities, Compare an
 There is a single login with no different levels of access.
 
 - The login is HTTP Basic authentication, which is not encrypted, so on a network you do not trust put the web interface behind an HTTPS reverse proxy.
-- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, so a malicious web page you visit in the same browser could still submit a change (cross-site request forgery). Only a proxy with token-based authentication, or not exposing the web interface at all, closes that.
+- The login stops unauthenticated access, such as other devices on your network or a vulnerability scanner. Once you have logged in your browser re-sends the credentials automatically, but Predbat refuses a change a browser sends on behalf of another site (cross-site request forgery), using the `Sec-Fetch-Site` header that current browsers send.
 - If only one of the two is set then every protected page is refused until you set the other.
 - Leave both unset (the default) for no login, which is what you need when using Predbat through Home Assistant ingress or behind your own authentication proxy.
 - The `/api/ping`, `/api/status`, `/api/state` (read), `/api/log`, `/api/entities` and `/metrics` data endpoints are not protected, nor is the `/images` route.
+- Without a login (or Home Assistant ingress) those data endpoints, the Entities page and entity charts only show the entities Predbat publishes or that `apps.yaml` points it at, never the rest of Home Assistant, and `/api/service` and the entity page can only change those entities.
+- With or without a login, a change a browser sends on behalf of another site is refused.
 - The `/api/login` request, used to set a session cookie when Predbat is behind a reverse proxy, is also not protected. It does not change any setting.
 - Pages added by plugins are only protected for changes (POST), not for viewing.
 

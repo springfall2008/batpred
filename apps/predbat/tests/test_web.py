@@ -1195,7 +1195,9 @@ def test_web_entity_control_handlers(my_predbat):
                 print(f"  ERROR: html_entity({query}) returned no HTML")
                 failed = True
 
-        # html_entity_post always redirects back to the entity page, whatever the domain
+        # html_entity_post always redirects back to the entity page, whatever the domain. These entities are not
+        # Predbat's, so the request is logged in here; test_web_security covers the refusal without a login
+        web_iface.web_request_trusted = lambda request: True
         for form in (
             {"entity_id": "switch.task6_sw", "value": "on", "days": "7"},
             {"entity_id": "input_number.task6_n", "value": "abc", "days": "7"},
@@ -1274,6 +1276,13 @@ def test_web_browse_download_handlers(my_predbat):
         if "File not found" not in html:
             print("  ERROR: viewing a missing file should say so")
             failed = True
+        # The file and path query values are reflected, so markup in them must come back escaped (reflected XSS)
+        payload = "<script>alert(1)</script>"
+        for query in ({"path": ".", "file": payload}, {"path": "sub/" + payload}, {"path": ".", "file": '" onmouseover="x'}):
+            html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query=query))))
+            if "<script>alert" in html or '" onmouseover=' in html:
+                print(f"  ERROR: html_browse reflected {query} without escaping it")
+                failed = True
         html = _response_text(asyncio.run(web_iface.html_browse(_FakeRequest(query={"path": ".", "file": "../../etc/passwd"}))))
         if "Permission denied" not in html:
             print("  ERROR: viewing a file outside the cwd should be denied")

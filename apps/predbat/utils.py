@@ -2014,10 +2014,10 @@ def minute_data(
             state = last_state + state * total_minutes / 60.0
 
         if to_time:
-            minute = minutes
-            if minute == minutes_to:
-                if minute >= minute_min and minute <= minute_max:
-                    mdata[minute] = state
+            minute = max(minutes, minute_min)
+            if minutes == minutes_to:
+                if minute_min <= minutes <= minute_max:
+                    mdata[minutes] = state
             else:
                 if smoothing:
                     near_midnight = False
@@ -2030,7 +2030,7 @@ def minute_data(
                         # then smooth out the drop.
                         if debug:
                             print(f"Found drop at minute {minute}, where {state} < {last_state} (near midnight = {near_midnight}). Padding to {minutes_to}")
-                        while minute < minutes_to:
+                        while minute < min(minutes_to, minute_max + 1):
                             if minute >= minute_min and minute <= minute_max:
                                 mdata[minute] = state
                             minute += 1
@@ -2061,8 +2061,8 @@ def minute_data(
                             # Leave the rejected step at the sample it came in, not at the start of the held run
                             minutes_to = sample_minutes_to
 
-                        index = 0
-                        while minute < minutes_to:
+                        index = minute - minutes
+                        while minute < min(minutes_to, minute_max + 1):
                             if minute >= minute_min and minute <= minute_max:
                                 if backwards:
                                     mdata[minute] = state - diff * index
@@ -2077,15 +2077,15 @@ def minute_data(
                         # (minutes+1 to minutes_to inclusive) with `last_state` (the previous value).
                         if minutes >= minute_min and minutes <= minute_max:
                             mdata[minutes] = state
-                        minute = minutes + 1
-                        while minute <= minutes_to:
+                        minute = max(minutes + 1, minute_min)
+                        while minute <= min(minutes_to, minute_max):
                             if minute >= minute_min and minute <= minute_max:
                                 mdata[minute] = last_state
                                 if adjusted:
                                     adata[minute] = True
                             minute += 1
                     else:
-                        while minute < minutes_to:
+                        while minute < min(minutes_to, minute_max + 1):
                             if minute >= minute_min and minute <= minute_max:
                                 mdata[minute] = state
                                 if adjusted:
@@ -2093,7 +2093,7 @@ def minute_data(
                             minute += 1
         else:
             if spreading:
-                for minute in range(minutes, minutes + spreading):
+                for minute in range(max(minutes, minute_min), min(minutes + spreading, minute_max + 1)):
                     if minute >= minute_min and minute <= minute_max:
                         mdata[minute] = state
             else:

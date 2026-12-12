@@ -22,6 +22,7 @@ import os
 from datetime import timedelta
 from utils import get_override_time_from_string, mask_secret_args, is_debug_excluded_key, export_limits_from_stored, export_limits_to_stored, is_secret_key, SECRET_MASK, RepeatLogGate, MinuteArray, PackedRates
 import array
+from utils import collect_log_secret_values, compile_log_secret_pattern, redact_log_line
 import functools
 import io
 import itertools
@@ -308,10 +309,18 @@ class DebugYamlDumper(yaml.Dumper):
     ("found duplicate anchor"). Sharing the counter keeps every anchor in the stream unique.
     """
 
-    def __init__(self, stream, anchor_ids=None, **kwargs):
-        """anchor_ids is the shared itertools.count(); without one this is a plain yaml.Dumper"""
+    def __init__(self, stream, anchor_ids=None, secret_pattern=None, **kwargs):
+        """Configure shared anchor numbering and optional scalar redaction for diagnostic output."""
         super().__init__(stream, **kwargs)
         self.anchor_ids = anchor_ids
+        self.secret_pattern = secret_pattern
+
+    def represent_scalar(self, tag, value, style=None):
+        """Redact scalar contents before YAML quoting, escaping or wrapping can hide a match."""
+        redacted = redact_log_line(value, self.secret_pattern)
+        if redacted != value:
+            tag = "tag:yaml.org,2002:str"
+        return super().represent_scalar(tag, redacted, style)
 
     def generate_anchor(self, node):
         """Name the next anchor from the shared counter rather than this dumper's own"""
@@ -566,7 +575,51 @@ def write_debug_value(key, value, stream):
     return True
 
 
-def dump_debug_yaml(debug, stream):
+def redact_debug_value(value, secret_pattern, active=None):
+    """
+    Return value with secret_pattern matches redacted from every string inside it, dict keys included.
+
+    Containers are copied only where something inside them changed, so the large numeric series in a dump
+    are walked but never duplicated. Any other type is returned untouched, and DebugYamlDumper redacts what
+    yaml.dump writes for it. A container that holds itself is returned untouched at the repeat, as
+    dump_debug_yaml() hands a cycle to yaml.dump and DebugYamlDumper redacts it there.
+    """
+    kind = type(value)
+    if kind is str:
+        redacted = redact_log_line(value, secret_pattern)
+        return value if redacted == value else redacted
+    if kind is bool or kind is int or value is None:
+        # A secret can be written as a bare scalar (an all-digit account number); floats are skipped, as the
+        # dump holds millions of them and none is a credential
+        text = debug_yaml_scalar(value)
+        redacted = redact_log_line(text, secret_pattern)
+        return value if redacted == text else redacted
+    if kind is not dict and kind is not list and kind is not tuple:
+        return value
+    # ids of the containers on the path from the top, so a cycle stops instead of recursing until RecursionError
+    active = set() if active is None else active
+    if id(value) in active:
+        return value
+    active.add(id(value))
+    try:
+        if kind is dict:
+            changed = False
+            result = {}
+            for key, item in value.items():
+                new_key = redact_debug_value(key, secret_pattern, active) if type(key) is str else key
+                new_item = redact_debug_value(item, secret_pattern, active)
+                changed = changed or new_key is not key or new_item is not item
+                result[new_key] = new_item
+            return result if changed else value
+        items = [redact_debug_value(item, secret_pattern, active) for item in value]
+        if any(new is not old for new, old in zip(items, value)):
+            return items if kind is list else tuple(items)
+        return value
+    finally:
+        active.discard(id(value))
+
+
+def dump_debug_yaml(debug, stream, secret_pattern=None):
     """
     Write the debug dict to stream as one YAML document, one top-level key at a time.
 
@@ -585,9 +638,12 @@ def dump_debug_yaml(debug, stream):
     A packed rate series (PackedRates) is written as the minute -> rate dict it stands for, by either path, so the
     dump reads exactly as it did when those series were dicts.
     """
-    dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1))
+    dumper = functools.partial(DebugYamlDumper, anchor_ids=itertools.count(1), secret_pattern=secret_pattern)
     for key in sorted(debug):
         value = debug[key]
+        if secret_pattern:
+            # The direct writer below does not go through DebugYamlDumper, so redact its strings first
+            value = redact_debug_value(value, secret_pattern)
         if not write_debug_value(key, value, stream):
             yaml.dump({key: value}, stream, Dumper=dumper)
 
@@ -697,6 +753,8 @@ class UserInterface:
             if "$" in value:
                 value, attribute = value.split("$")
 
+            # The web API's boundary for requests without a login: entities apps.yaml points Predbat at
+            self.arg_entity_ids.add(value.lower())
             if attribute:
                 value = self.get_state_wrapper(entity_id=value, default=default, attribute=attribute, required_unit=required_unit)
             else:
@@ -1544,14 +1602,16 @@ class UserInterface:
             except Exception as e:
                 self.log("Warn: Failed to add the discovery catalogue to the debug dump: {}".format(e))
 
+        secret_values = collect_log_secret_values(self.args, getattr(self, "secrets", None), self.args.get("redact_strings"), self.args.get("redact_strings_labelled"))
+        secret_pattern = compile_log_secret_pattern(secret_values)
         if write_file:
             with open(filename, "w") as file:
-                dump_debug_yaml(debug, file)
+                dump_debug_yaml(debug, file, secret_pattern)
             self.log("Wrote debug yaml to {}".format(filename_p))
         else:
             # Return the debug yaml as a string
             text = io.StringIO()
-            dump_debug_yaml(debug, text)
+            dump_debug_yaml(debug, text, secret_pattern)
             return text.getvalue()
 
     def create_entity_list(self):
