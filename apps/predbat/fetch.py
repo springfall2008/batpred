@@ -4714,6 +4714,11 @@ class Fetch:
         The apps.yaml settings find_rate_grid_samples() reads for one direction, as configured (entity names, not their
         states): per inverter its SoC sensor, written rate, battery_power and battery_power_invert, plus grid_power, its
         invert (the first inverter's, which the scan reads), the battery temperature sensors and, for discharge, export_limit.
+
+        The scan reads the history of every entity here except export_limit, whose live value it applies to the days it reads
+        (load_curve_history()). Its name is still the right thing to key on: each stored day was measured against the limit
+        in force when it was scanned, so re-reading the window after the value moves would measure those days against a limit
+        they did not run under. A change of which entity it names is a fix to the setting, and re-reads.
         """
         soc_name = "soc_percent" if "soc_percent" in self.args else "soc_kw"
         rate_name = "discharge_rate" if discharge else "charge_rate"
