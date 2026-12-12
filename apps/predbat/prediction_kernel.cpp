@@ -67,7 +67,8 @@
 // ABI 12 (main): the charge and discharge curves are rate grid curve rows of PK_CURVE_WIDTH (the battery rate grids).
 // ABI 14: the car cancel branch's ABI 13 merged with main's ABI 12 - the cancel table and the PK_CURVE_WIDTH curve rows.
 // ABI 15: inverter_reserve_full_only_above_80 follows inverter_support_feedin_first in PkContext (#6423).
-#define PK_ABI_VERSION 15
+// ABI 16: curtail_mode (const.py CURTAIL_MODE_*) follows has_iboost_plan in PkContext (#3986).
+#define PK_ABI_VERSION 16
 #define PK_CURVE_WIDTH 103 // a rate grid curve row: 101 SoC percents, the rated rate, then the absolute temperature cap
 // Parity 14: the explicit (mode, target, power) fields replace the packed double throughout the hot
 // loop (see the ABI 6 note); the floor a target exports to now reads the target field, matching
@@ -93,11 +94,19 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-#define PK_PARITY_REVISION 25
+// Parity 26: curtailment on a negative export price (#3986) - the export limit is 0 in a step with a negative export
+// rate, PV is off there in solar_production_off, and in curtail_excess_and_negative_buy PV is off in a charge window
+// (charging or holding) at a negative import rate.
+// Parity 27: in curtail_excess_and_negative_buy, a hybrid charging with a DC charge limit above its AC one keeps the PV
+// that fills the DC headroom, when the grid alone would not reach the charge limit before the window ends (#3986).
+#define PK_PARITY_REVISION 27
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
 #define PK_KEEP_TARGET_MIN_RATE 1.0 // const.py KEEP_TARGET_MIN_RATE
+#define PK_CURTAIL_MODE_OFF 0 // const.py CURTAIL_MODE_OFF
+#define PK_CURTAIL_MODE_SOLAR_OFF 2 // const.py CURTAIL_MODE_SOLAR_OFF
+#define PK_CURTAIL_MODE_EXCESS_NEGATIVE_BUY 3 // const.py CURTAIL_MODE_EXCESS_NEGATIVE_BUY
 #define PK_BAND_HOLD_MIN_PERCENT 80 // prediction.py BAND_HOLD_MIN_PERCENT
 #define PK_BAND_HOLD_ROUND_UP_PERCENT 97 // prediction.py BAND_HOLD_ROUND_UP_PERCENT
 #define PK_EXPORT_MODE_TARGET 0 // const.py EXPORT_MODE_TARGET
@@ -402,6 +411,7 @@ struct PkContext {
     int32_t iboost_on_export;
     int32_t has_rate_gas;
     int32_t has_iboost_plan;
+    int32_t curtail_mode; // const.py CURTAIL_MODE_*, curtailment on a negative export price (#3986)
 };
 
 // Per-scenario inputs; field order MUST match the ctypes Structure in prediction_kernel.py.
@@ -1050,7 +1060,8 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
     const double inverter_loss_ac = inverter_hybrid ? inverter_loss : 1.0;
     const double inverter_loss_recp = 1.0 / inverter_loss;
     const double inverter_limit = c->inverter_limit * step;
-    const double export_limit = c->export_limit * step;
+    const double export_limit_configured = c->export_limit * step; // per step, before curtailment
+    const int32_t curtail_mode = c->curtail_mode;
     const double pv_ac_limit = c->pv_ac_limit * step;
     const double reserve = c->reserve;
     const double soc_max = c->soc_max;
@@ -1110,6 +1121,11 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
             import_rate = std::max(c->rate_max, import_rate);
         }
         const double export_rate = c->rate_export[k];
+
+        // Curtailment on a negative export price (#3986) - prediction.py export_curtailed / effective_export_limit.
+        // The curtailed limit applies everywhere the export limit does, including Freeze Export.
+        const bool export_curtailed = curtail_mode != PK_CURTAIL_MODE_OFF && export_rate < 0;
+        const double export_limit = export_curtailed ? 0.0 : export_limit_configured;
 
         // Alert - prediction.py:583
         const double alert_keep = c->alert_keep[k];
@@ -1200,6 +1216,24 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
         // Get load and pv forecast - prediction.py:657-659
         double pv_now = pv_step[k];
+        bool pv_dc_headroom = false;
+        // PV off in curtailed steps for solar_production_off, and while a charge window charges the battery at a
+        // negative import rate for curtail_excess_and_negative_buy - prediction.py where pv_now is read (#3986).
+        // Charging a hybrid whose DC charge limit is above its AC one keeps the PV that fills the DC headroom, when the
+        // grid alone would not fill the battery before the window ends.
+        if (export_curtailed && curtail_mode == PK_CURTAIL_MODE_SOLAR_OFF) {
+            pv_now = 0;
+        } else if (curtail_mode == PK_CURTAIL_MODE_EXCESS_NEGATIVE_BUY && import_rate < 0 && charge_window_active) {
+            // Only when the grid alone cannot reach the charge limit before the window ends - prediction.py
+            const int32_t charge_window_minutes_left = std::max(clipped_end[charge_window_n] - minute_absolute, 0);
+            const bool grid_fills = (charge_limit_n - soc) <= battery_rate_max_charge * battery_rate_max_scaling * battery_loss * charge_window_minutes_left;
+            if (inverter_hybrid && soc < charge_limit_n && battery_rate_max_charge_dc > battery_rate_max_charge && !grid_fills) {
+                pv_now = std::min(pv_now, (battery_rate_max_charge_dc - battery_rate_max_charge) * step);
+                pv_dc_headroom = true;
+            } else {
+                pv_now = 0;
+            }
+        }
         double load_yesterday = load_step[k];
 
         // Clip PV for AC-coupled inverters with a PV AC limit - prediction.py:664-668
@@ -1478,7 +1512,9 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
         } else if (charge_window_active && soc < charge_limit_n) {
             // Force charge - prediction.py:903-950
             double battery_rate_max_charge_combined;
-            if (inverter_hybrid && (battery_rate_max_charge_dc > battery_rate_max_charge)) {
+            if (pv_dc_headroom) {
+                battery_rate_max_charge_combined = battery_rate_max_charge + std::min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_now / step);
+            } else if (inverter_hybrid && (battery_rate_max_charge_dc > battery_rate_max_charge)) {
                 const double pv_above = std::max((pv_now / step) - battery_rate_max_charge, 0.0);
                 battery_rate_max_charge_combined = battery_rate_max_charge + std::min(battery_rate_max_charge_dc - battery_rate_max_charge, pv_above);
             } else {

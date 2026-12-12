@@ -20,6 +20,7 @@ dictionaries for use by the prediction engine.
 
 from datetime import datetime, timedelta, timezone
 from utils import (
+    curtail_mode_of,
     average_temperature_minutes,
     battery_temperature_entities,
     clock_change_minutes,
@@ -41,6 +42,7 @@ from utils import (
 from battery_rate_grid import clean_rate_grid_samples, combine_rate_grid, fit_rate_grid, manual_rate_grid, merge_rate_grid_samples, rate_grid_table
 from battery_curve import charge_day
 from const import (
+    CURTAIL_MODE_NAMES,
     MINUTE_WATT,
     PREDICT_STEP,
     TIME_FORMAT,
@@ -5389,6 +5391,12 @@ class Fetch:
         self.iboost_solar_excess = self.get_arg("iboost_solar_excess")
         self.iboost_rate_threshold = self.get_arg("iboost_rate_threshold")
         self.iboost_rate_threshold_export = self.get_arg("iboost_rate_threshold_export")
+        curtail_setting = self.get_arg("curtail_on_negative_export_price", "off")
+        self.curtail_mode, curtail_recognised = curtail_mode_of(curtail_setting)
+        if not curtail_recognised:
+            self.log("Warn: curtail_on_negative_export_price has an unknown value {} - curtailment is not modelled, use one of {} (or True/False in apps.yaml)".format(curtail_setting, ", ".join(CURTAIL_MODE_NAMES)))
+        self.curtail_on_negative_export_price = CURTAIL_MODE_NAMES[self.curtail_mode]
+        self.curtail_mode_known = True
         self.iboost_charging = self.get_arg("iboost_charging")
         self.iboost_gas_scale = self.get_arg("iboost_gas_scale")
         self.iboost_max_energy = self.get_arg("iboost_max_energy")

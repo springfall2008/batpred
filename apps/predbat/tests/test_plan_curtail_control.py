@@ -1,0 +1,300 @@
+# -----------------------------------------------------------------------------
+# Predbat Home Battery System
+# Copyright Trefor Southwell 2026 - All Rights Reserved
+# This application maybe used for personal use only and not for commercial use
+# -----------------------------------------------------------------------------
+# fmt off
+# pylint: disable=consider-using-f-string
+# pylint: disable=line-too-long
+# pylint: disable=attribute-defined-outside-init
+
+"""
+The curtail_export and curtail_solar sensors (issue #3986): what the plan wants done with export and solar now, for
+site automations to follow. Export fills an AC-coupled battery before it blocks; solar keeps a hybrid's DC headroom
+while the grid charges it at a negative buy price.
+"""
+
+from const import (
+    CURTAIL_EXPORT_BLOCK,
+    CURTAIL_EXPORT_FILLING,
+    CURTAIL_EXPORT_OFF,
+    CURTAIL_MODE_EXCESS,
+    CURTAIL_MODE_EXCESS_NEGATIVE_BUY,
+    CURTAIL_MODE_OFF,
+    CURTAIL_MODE_SOLAR_OFF,
+    CURTAIL_SOLAR_HEADROOM,
+    CURTAIL_SOLAR_OFF,
+    CURTAIL_SOLAR_OFF_FULL,
+)
+from prediction import Prediction
+from tests.test_infra import reset_inverter, reset_rates
+from utils import curtail_control_slot, pack_export_limit
+from const import EXPORT_MODE_FREEZE
+
+# The first two hours of the plan carry the negative price
+NEGATIVE_MINUTES = 120
+
+
+def _check_curtail_control_slot():
+    """The per-slot rule, case by case."""
+    failed = False
+    # (mode, export rate, import rate, in charge window, charging, SoC rising, hybrid, grid fills, DC headroom W, expected)
+    cases = [
+        (CURTAIL_MODE_OFF, -5, -5, True, True, True, True, False, 5.0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, 5, 10, False, False, True, False, True, 0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, -5, 10, False, False, True, False, True, 0, (CURTAIL_EXPORT_FILLING, None, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, -5, 10, False, False, False, False, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, -5, 10, False, False, True, True, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, 5, -5, True, True, True, True, False, 5.0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_SOLAR_OFF, -5, 10, False, False, False, True, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_SOLAR_OFF, 5, -5, True, True, True, True, False, 5.0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, True, False, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_HEADROOM, 5200)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, True, True, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, False, False, True, True, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, False, False, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, True, True, True, True, False, 0, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 5, -5, False, False, True, True, True, 5200, (CURTAIL_EXPORT_OFF, None, CURTAIL_SOLAR_OFF, None)),
+        # A charge window that is charging fills an AC-coupled battery from the grid, so export blocks
+        (CURTAIL_MODE_EXCESS_NEGATIVE_BUY, -5, -5, True, True, True, False, False, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF_FULL, 0)),
+        (CURTAIL_MODE_EXCESS, -5, 10, True, True, True, False, True, 0, (CURTAIL_EXPORT_BLOCK, 0, CURTAIL_SOLAR_OFF, None)),
+        (CURTAIL_MODE_EXCESS, -5, 10, True, False, True, False, True, 0, (CURTAIL_EXPORT_FILLING, None, CURTAIL_SOLAR_OFF, None)),
+    ]
+    for mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom, expected in cases:
+        got = curtail_control_slot(mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom)
+        if got != expected:
+            print("ERROR: curtail_control_slot{} should be {} got {}".format((mode, rate_export, rate_import, in_window, charging, soc_rising, hybrid, grid_fills, headroom), expected, got))
+            failed = True
+    return failed
+
+
+def _plan_sensors(my_predbat, curtail_mode, soc_kw, pv_kw, load_kw, hybrid, negative_export=False, negative_import=False, charge_window=False, ac_kw=1.0, dc_kw=2.0, export_rate=-5.0):
+    """
+    Plan 24 hours with a flat PV and load, negative prices in the first NEGATIVE_MINUTES, and optionally a charge window
+    over them; return the published (curtail_export, curtail_solar) items, None for one not published.
+    """
+    my_predbat.load_user_config()
+    my_predbat.fetch_config_options()
+    reset_inverter(my_predbat)
+    my_predbat.inverter_limit = 10 / 60.0
+    my_predbat.forecast_minutes = 24 * 60
+    my_predbat.end_record = 24 * 60
+    my_predbat.soc_max = 10.0
+    my_predbat.soc_kw = soc_kw
+    my_predbat.curtail_mode = curtail_mode
+    my_predbat.inverter_hybrid = hybrid
+    my_predbat.battery_rate_max_charge = ac_kw / 60.0
+    my_predbat.battery_rate_max_charge_dc = dc_kw / 60.0
+
+    pv_step = {minute: pv_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    load_step = {minute: load_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    reset_rates(my_predbat, 10.0, 5.0)
+    for minute in range(my_predbat.minutes_now, my_predbat.minutes_now + NEGATIVE_MINUTES):
+        if negative_export:
+            my_predbat.rate_export[minute] = export_rate
+        if negative_import:
+            my_predbat.rate_import[minute] = -5.0
+
+    if charge_window:
+        my_predbat.charge_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + NEGATIVE_MINUTES, "average": -5.0}]
+        my_predbat.charge_limit_best = [my_predbat.soc_max]
+    else:
+        my_predbat.charge_window_best = []
+        my_predbat.charge_limit_best = []
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    export_entity = "sensor." + my_predbat.prefix + "_curtail_export"
+    solar_entity = "sensor." + my_predbat.prefix + "_curtail_solar"
+    my_predbat.dashboard_values.pop(export_entity, None)
+    my_predbat.dashboard_values.pop(solar_entity, None)
+    my_predbat.prediction = Prediction(my_predbat, pv_step, pv_step, load_step, load_step)
+    my_predbat.run_prediction(my_predbat.charge_limit_best, my_predbat.charge_window_best, [], [], False, end_record=my_predbat.end_record, save="best")
+    return my_predbat.dashboard_values.get(export_entity), my_predbat.dashboard_values.get(solar_entity)
+
+
+def _plan_rows(my_predbat, pv_kw, load_kw, curtail_control=True):
+    """The live plan's JSON rows for the plan _plan_sensors() just made, as the web UI receives them."""
+    pv_step = {minute: pv_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    load_step = {minute: load_kw / (60 / 5) for minute in range(0, my_predbat.forecast_minutes, 5)}
+    _, raw_plan = my_predbat.publish_html_plan(pv_step, pv_step, load_step, load_step, my_predbat.end_record, publish=False, curtail_control=curtail_control)
+    return raw_plan["rows"]
+
+
+def _check_rows(name, rows, key, first, later):
+    """The first row carries the call `first`; rows after the negative price carry `later`."""
+    after = [row.get(key) for row in rows if row["slot_minute"] >= rows[0]["slot_minute"] + NEGATIVE_MINUTES + 60]
+    if not rows or rows[0].get(key) != first or not after or any(value != later for value in after):
+        print("ERROR: {}: {} first {} expected {}, later {} expected all {}".format(name, key, rows[0].get(key) if rows else None, first, sorted(set(map(str, after))), later))
+        return True
+    print("Test: {} - OK".format(name))
+    return False
+
+
+def _plan_text(my_predbat):
+    """The textual plan for the plan _plan_sensors() just made."""
+    flat = {minute: 0.1 for minute in range(0, my_predbat.forecast_minutes, 5)}
+    return my_predbat.short_textual_plan(0.0, 0, flat, flat, flat, flat, my_predbat.end_record, publish=False)
+
+
+def _check_text(name, text, expected, absent=None):
+    """The textual plan includes `expected` and, when given, not `absent`."""
+    if expected not in text or (absent is not None and absent in text):
+        print("ERROR: {}: textual plan should have {!r}{} - got {!r}".format(name, expected, "" if absent is None else " and not {!r}".format(absent), text))
+        return True
+    print("Test: {} - OK".format(name))
+    return False
+
+
+def _check(name, item, state, **attributes):
+    """Check a published sensor's state and some of its attributes."""
+    if item is None:
+        print("ERROR: {}: sensor not published".format(name))
+        return True
+    failed = False
+    if item["state"] != state:
+        print("ERROR: {}: state {} expected {}".format(name, item["state"], state))
+        failed = True
+    for key, value in attributes.items():
+        got = item["attributes"].get(key)
+        if callable(value):
+            if not value(got):
+                print("ERROR: {}: attribute {} = {} fails its check".format(name, key, got))
+                failed = True
+        elif got != value:
+            print("ERROR: {}: attribute {} = {} expected {}".format(name, key, got, value))
+            failed = True
+    if not failed:
+        print("Test: {} - OK".format(name))
+    return failed
+
+
+def test_plan_curtail_control(my_predbat):
+    """Check the curtail_export and curtail_solar sensors published from the plan."""
+    print("**** Running plan curtailment control sensor tests ****")
+    failed = _check_curtail_control_slot()
+
+    # AC-coupled, empty battery, 3 kW of PV over a 0.5 kW load at a negative export price: the battery is still taking
+    # PV, so export is left open (filling) rather than blocked; it blocks once the plan has the battery full
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, False, negative_export=True)
+    failed |= _check("AC-coupled filling", export, CURTAIL_EXPORT_FILLING, export_limit_w=None, mode="curtail_excess", inverter_hybrid=False, rate_export=-5.0, battery_charge_w=lambda v: v is not None and v > 0)
+    failed |= _check("AC-coupled filling, solar", solar, CURTAIL_SOLAR_OFF, pv_limit_w=None, planned=[])
+    failed |= _check("AC-coupled filling, planned", export, CURTAIL_EXPORT_FILLING, planned=lambda v: bool(v) and v[0]["state"] == CURTAIL_EXPORT_FILLING, next_change=lambda v: v is not None)
+
+    # The same with a full battery blocks export straight away
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True)
+    failed |= _check("AC-coupled full", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, soc_full_at=lambda v: v is not None, planned=lambda v: len(v) == 1 and v[0]["state"] == CURTAIL_EXPORT_BLOCK)
+
+    # A tiny negative export rate (Amber has sent -0.00106 c/kWh) still blocks, and the published rate is not rounded
+    # to -0.0, so an automation reading rate_export sees the same sign as the state
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True, export_rate=-0.00106)
+    failed |= _check("tiny negative rate", export, CURTAIL_EXPORT_BLOCK, rate_export=lambda v: v is not None and v < 0, soc_full_at=lambda v: v is not None)
+
+    # The lilac PV colour uses the same unrounded rate, so that row's PV is tinted too (dp2 would make it -0.0)
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    if rows[0].get("curtail_export") != CURTAIL_EXPORT_BLOCK or rows[0].get("pv_color") != "#C8A2C8":
+        print("ERROR: tiny negative rate row: curtail_export {} pv_color {}".format(rows[0].get("curtail_export"), rows[0].get("pv_color")))
+        failed = True
+    else:
+        print("Test: tiny negative rate, PV tinted - OK")
+
+    # AC-coupled, empty battery, a charge window charging it over the negative export price: the SoC rises from the
+    # grid, not PV, so export blocks rather than filling (the plan has export at 0 there)
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, False, negative_export=True, charge_window=True)
+    # The battery is still filling throughout, so soc_full_at isn't the window's start
+    failed |= _check("AC-coupled grid charge blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0, in_charge_window=True, soc_full_at=None)
+
+    # A hybrid charges ahead of its export limit, so it blocks even while the battery fills
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 0.0, 3.0, 0.5, True, negative_export=True)
+    failed |= _check("hybrid filling blocks", export, CURTAIL_EXPORT_BLOCK, export_limit_w=0)
+
+    # Positive prices: both off
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 5.0, 3.0, 0.5, True)
+    failed |= _check("positive prices, export", export, CURTAIL_EXPORT_OFF, export_limit_w=None, planned=[], soc_full_at=None)
+    failed |= _check("positive prices, solar", solar, CURTAIL_SOLAR_OFF, pv_limit_w=None)
+
+    # solar_production_off at a negative export price turns the solar off
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
+    failed |= _check("solar_production_off", solar, CURTAIL_SOLAR_OFF_FULL, pv_limit_w=0, next_change=lambda v: v is not None)
+
+    # Negative buy, hybrid AC 1 kW / DC 2 kW charging from empty: the grid alone cannot fill 10 kWh in 2 hours, so the
+    # solar is limited to the 1 kW of DC headroom
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 0.0, 3.0, 0.0, True, negative_import=True, charge_window=True)
+    failed |= _check("negative buy, hybrid headroom", solar, CURTAIL_SOLAR_HEADROOM, pv_limit_w=1000, in_charge_window=True, rate_import=-5.0)
+
+    # The same AC-coupled turns the solar off
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 0.0, 3.0, 0.0, False, negative_import=True, charge_window=True)
+    failed |= _check("negative buy, AC-coupled", solar, CURTAIL_SOLAR_OFF_FULL, pv_limit_w=0)
+
+    # Holding at a full battery turns the solar off on a hybrid too
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS_NEGATIVE_BUY, 10.0, 3.0, 0.0, True, negative_import=True, charge_window=True)
+    failed |= _check("negative buy, hybrid holding", solar, CURTAIL_SOLAR_OFF_FULL, pv_limit_w=0)
+
+    # The plan's JSON rows carry the same calls for the web UI's Action column
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 10.0, 3.0, 0.5, False, negative_export=True)
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    failed |= _check_rows("plan rows, export blocked", rows, "curtail_export", CURTAIL_EXPORT_BLOCK, CURTAIL_EXPORT_OFF)
+    failed |= _check_rows("plan rows, solar on", rows, "curtail_solar", CURTAIL_SOLAR_OFF, CURTAIL_SOLAR_OFF)
+    # The curtail reason comes first, so the explanation doesn't say the surplus goes to the grid
+    if rows[0]["reasons"][0] != {"code": "curtail_export_block", "params": {"curtail_rate": "-5.00"}} or any(reason["code"].startswith("curtail_") for row in rows[-3:] for reason in row["reasons"]):
+        print("ERROR: plan rows curtail reason {} / last rows {}".format(rows[0]["reasons"][:1], [row["reasons"] for row in rows[-3:]]))
+        failed = True
+    else:
+        print("Test: plan rows, curtail reason first - OK")
+    if any("curtail_export" in row for row in _plan_rows(my_predbat, 3.0, 0.5, curtail_control=False)):
+        print("ERROR: plan rows carry curtail calls when not asked for (History, compare)")
+        failed = True
+    failed |= _check_text("text, export curtailed now", _plan_text(my_predbat), "- Export is curtailed for the next 2 hours because the export rate is negative (-5.0")
+
+    # A freeze export while export is curtailed doesn't say the surplus goes to the grid
+    my_predbat.export_window_best = [{"start": my_predbat.minutes_now, "end": my_predbat.minutes_now + NEGATIVE_MINUTES, "average": -5.0}]
+    my_predbat.export_limits_best = [pack_export_limit(EXPORT_MODE_FREEZE)]
+    codes = [reason["code"] for reason in _plan_rows(my_predbat, 3.0, 0.5)[0]["reasons"]]
+    if codes[:2] != ["curtail_export_block", "freeze_export_curtailed"]:
+        print("ERROR: freeze export while curtailed, reasons {}".format(codes))
+        failed = True
+    else:
+        print("Test: freeze export while curtailed, reasons - OK")
+    my_predbat.export_window_best = []
+    my_predbat.export_limits_best = []
+
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
+    failed |= _check_text("text, solar off now", _plan_text(my_predbat), "- Solar is turned off for the next 2 hours because the export rate is negative (-5.0")
+    rows = _plan_rows(my_predbat, 3.0, 0.5)
+    failed |= _check_rows("plan rows, solar off", rows, "curtail_solar", CURTAIL_SOLAR_OFF_FULL, CURTAIL_SOLAR_OFF)
+    if rows[0]["reasons"][0]["code"] != "curtail_solar_off_full":
+        print("ERROR: solar off reason {}".format(rows[0]["reasons"][:1]))
+        failed = True
+
+    # Positive prices: nothing in the text
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_EXCESS, 5.0, 3.0, 0.5, True)
+    text = _plan_text(my_predbat)
+    if "curtail" in text.lower() or "Solar is" in text or "Solar will" in text:
+        print("ERROR: positive prices put curtailment in the text: {!r}".format(text))
+        failed = True
+
+    # Switching the mode off sets sensors left from when it was on to off, once
+    _plan_sensors(my_predbat, CURTAIL_MODE_SOLAR_OFF, 5.0, 3.0, 0.5, True, negative_export=True)
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_OFF, 0.0, 3.0, 0.5, False, negative_export=True)
+    failed |= _check("mode off clears export", export, CURTAIL_EXPORT_OFF, mode="off", planned=[])
+    failed |= _check("mode off clears solar", solar, CURTAIL_SOLAR_OFF, mode="off", planned=[])
+
+    # Once off, mode off publishes neither sensor
+    export, solar = _plan_sensors(my_predbat, CURTAIL_MODE_OFF, 0.0, 3.0, 0.5, False, negative_export=True)
+    if "curtail" in _plan_text(my_predbat).lower():
+        print("ERROR: mode off put curtailment in the text")
+        failed = True
+    if any("curtail_export" in row or "curtail_solar" in row for row in _plan_rows(my_predbat, 3.0, 0.5)):
+        print("ERROR: mode off put curtail calls in the plan rows")
+        failed = True
+    if export is not None or solar is not None:
+        print("ERROR: mode off published the curtailment sensors")
+        failed = True
+    else:
+        print("Test: mode off publishes nothing - OK")
+
+    my_predbat.curtail_mode = CURTAIL_MODE_OFF
+    if failed:
+        print("ERROR: test_plan_curtail_control FAILED")
+    else:
+        print("test_plan_curtail_control PASSED")
+    return failed

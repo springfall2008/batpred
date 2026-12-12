@@ -262,6 +262,26 @@ EXPORT_MODE_TARGET = 0  # Force export down to a target SoC percentage, optional
 EXPORT_MODE_FREEZE = 1  # Hold SoC, export only genuine PV surplus
 EXPORT_MODE_IDLE = 2  # Window disabled entirely
 
+# Curtailment on a negative export price (curtail_on_negative_export_price, issue #3986). The names are the select's
+# options; the numbers are what the prediction loop and the C++ kernel (PK_CURTAIL_* in prediction_kernel.cpp) compare
+# against, so a change here needs the kernel literals, KERNEL_ABI_VERSION and the parity revision changed with it.
+CURTAIL_MODE_OFF = 0  # No curtailment modelled
+CURTAIL_MODE_EXCESS = 1  # Negative export rate: grid export blocked, PV still charges the battery and serves the house
+CURTAIL_MODE_SOLAR_OFF = 2  # Negative export rate: PV off
+CURTAIL_MODE_EXCESS_NEGATIVE_BUY = 3  # As CURTAIL_MODE_EXCESS, and PV off in a charge window (charging or holding) at a negative import rate
+CURTAIL_MODE_NAMES = ["off", "curtail_excess", "solar_production_off", "curtail_excess_and_negative_buy"]
+# Curtailment control states (PR C prototype): what the plan wants an automation to do with export and with solar this
+# slot. Export: "filling" lets PV the battery is still taking pass (AC-coupled sites), "block" holds export at zero.
+# Solar: "headroom" limits PV to the DC charge headroom while the grid charges a hybrid, "off_full" turns PV off.
+CURTAIL_EXPORT_OFF = "off"
+CURTAIL_EXPORT_FILLING = "filling"
+CURTAIL_EXPORT_BLOCK = "block"
+CURTAIL_SOLAR_OFF = "off"
+CURTAIL_SOLAR_HEADROOM = "headroom"
+CURTAIL_SOLAR_OFF_FULL = "off_full"
+# Plan PV colour for a slot where solar is held back under curtail_on_negative_export_price (lilac; see docs/predbat-plan-card.md)
+PV_COLOR_CURTAILED = "#C8A2C8"
+
 # Full export power - the power level a target window exports at unless the planner has chosen a
 # reduced rate. 1.0 = the inverter's configured maximum export rate.
 FULL_EXPORT_POWER = 1.0

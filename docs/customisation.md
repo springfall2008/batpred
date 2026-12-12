@@ -336,6 +336,100 @@ so the forecast keeps the excess and Predbat can plan to make room in the batter
 
 Note: If you change the PV calibration enable switch (to On or Off), you will need to restart Predbat for the change to take effect.
 
+### Curtailment on a negative export price
+
+If your inverter or an automation curtails export when the export price goes negative (for example, setting the inverter export limit to zero whenever the export rate is below zero), Predbat can model this so that both the plan and the PV calibration match reality.
+Predbat does not perform the curtailment itself, it only models it - the actual curtailment stays with your inverter or automation.
+
+- **select.predbat_curtail_on_negative_export_price** (_expert mode_) Models curtailment of export during negative-price slots:
+    - **off** (the default) - no curtailment is modelled.
+    - **curtail_excess** - grid export is modelled as blocked whenever the export price is negative, while PV still charges the battery and supplies the house. Use this if your inverter or automation limits the export to zero.
+    - **solar_production_off** - the PV is modelled as fully off whenever the export price is negative (no generation, so the battery is not charged from PV and the house is not supplied from PV). Use this if your inverter can only disable generation rather than limit export.
+    - **curtail_excess_and_negative_buy** - as **curtail_excess**, and in addition the PV is modelled as off in any slot where the import price is negative and the plan has a charge window (charging the battery from the grid, or holding it once it reaches its charge target), so the house and the battery are paid to import instead of using free solar.
+      In a negative-import slot without a charge window the PV stays on and keeps charging the battery as normal. Use this if your automation turns the PV off when the import price is negative.
+
+If you set **curtail_on_negative_export_price** in `apps.yaml` instead, `True` means **curtail_excess** and `False` (or `off`) means off.
+
+When enabled, Predbat caps the modelled export during negative-price slots, so it no longer books a phantom export cost for energy you actually withhold.
+It also excludes those curtailed slots from the PV calibration input (using the recorded history of the export rate sensor), so you can keep **metric_pv_calibration_enable** turned On - the deliberate curtailment is no longer mistaken for panel underperformance.
+This is particularly useful for Forecast.Solar users, who have no auto-dampening to fall back on.
+Slots where solar is expected to be held back are shown in Lilac in the PV column of the Predbat plan (see [the plan card](predbat-plan-card.md#understanding-the-predbat-plan)).
+
+See [curtailment on a negative export price](energy-rates.md#curtailment-on-a-negative-export-price) in the energy rates documentation for more background.
+
+#### Curtailment control sensors
+
+When **curtail_on_negative_export_price** is not **off**, Predbat publishes what its plan wants done with export and solar in the current slot. Predbat still does not curtail anything itself: an automation reads these sensors and writes to your inverter.
+
+- **sensor.predbat_curtail_export**: `off`, `filling` or `block`.
+    - **filling** only appears when **inverter_hybrid** is off (an AC-coupled battery). The plan has the battery still charging from PV (outside a charge window that is charging it, where the charge could be from the grid). The plan books no export here, as in `block`: the house and the battery take what they can and the rest is clipped. The only difference is that an AC-coupled export trim needs a small margin, or the battery sees no surplus to charge from (see below). Its `battery_charge_w` attribute is the planned charge for the slot.
+    - **block** means hold export at zero: the plan has the battery full for this slot, a charge window is charging it, or the inverter is hybrid. Its `soc_full_at` attribute is the start of the first negative-export slot where the plan's SoC stops rising (the battery is full), or none if that doesn't happen in the next 24 hours.
+- **sensor.predbat_curtail_solar**: `off`, `headroom` or `off_full`. Its `pv_limit_w` attribute is the PV limit to write: the DC charge limit minus the AC charge limit for `headroom`, or 0 for `off_full`.
+
+Both sensors carry `rate_export`, `rate_import`, `next_change` and `planned` (the curtailed periods in the next 24 hours).
+
+Keep the live price as your automation's trigger and fallback. Amber-style 5-minute prices can change part-way through an interval, before Predbat's next cycle. Use the sensor only when it is fresh (for example `last_updated` within the last 15 minutes), and fall back to a price-only rule otherwise, so a Predbat restart never leaves your solar off.
+
+Convert prices with `| float` at the point where you compare them. Home Assistant keeps a variable such as `-1.06e-05` as text, so `fit < 0` raises an error on a template variable but `fit | float(0) < 0` works.
+
+Both examples write limits in watts. Check the unit of your inverter's limit entity: if it takes kW or a percentage of the inverter's rating, convert the value before writing it (for example `target / 1000` for kW).
+
+Example 1: export limit on a hybrid inverter. Replace `number.my_inverter_export_limit` and the price sensor with your own:
+
+```yaml
+alias: Predbat - export limit from curtail_export
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.predbat_curtail_export
+      - sensor.my_feed_in_price
+  - trigger: time_pattern
+    minutes: /5
+actions:
+  - variables:
+      feed_in: "{{ states('sensor.my_feed_in_price') | float(0) }}"
+      fresh: "{{ has_value('sensor.predbat_curtail_export') and (now() - states.sensor.predbat_curtail_export.last_updated).total_seconds() < 900 }}"
+      block: >-
+        {% if fresh %}{{ is_state('sensor.predbat_curtail_export', 'block') and feed_in | float(0) < 0 }}
+        {% else %}{{ feed_in | float(0) < 0 }}{% endif %}
+      target: "{{ 0 if block else 10000 }}"
+  - condition: template
+    value_template: "{{ states('number.my_inverter_export_limit') | float(-1) != target | float }}"
+  - action: number.set_value
+    target:
+      entity_id: number.my_inverter_export_limit
+    data:
+      value: "{{ target }}"
+mode: single
+```
+
+Example 2: PV limit from curtail_solar:
+
+```yaml
+alias: Predbat - PV limit from curtail_solar
+triggers:
+  - trigger: state
+    entity_id: sensor.predbat_curtail_solar
+  - trigger: time_pattern
+    minutes: /5
+actions:
+  - variables:
+      fresh: "{{ has_value('sensor.predbat_curtail_solar') and (now() - states.sensor.predbat_curtail_solar.last_updated).total_seconds() < 900 }}"
+      limit_w: >-
+        {% if fresh and not is_state('sensor.predbat_curtail_solar', 'off') %}{{ state_attr('sensor.predbat_curtail_solar', 'pv_limit_w') | int(0) }}
+        {% else %}{{ 30000 }}{% endif %}
+  - condition: template
+    value_template: "{{ states('number.my_inverter_pv_limit') | float(-1) != limit_w | float }}"
+  - action: number.set_value
+    target:
+      entity_id: number.my_inverter_pv_limit
+    data:
+      value: "{{ limit_w }}"
+mode: single
+```
+
+On an AC-coupled site the export automation usually trims a second inverter against the grid meter every minute. In `filling`, aim for a small export above the house load plus `battery_charge_w`. In `block`, aim for about zero.
+
 ## Historical load data
 
 The historical load data is taken from the load sensor as configured in `apps.yaml` with the days are selected using **days_previous**, and weighted using **days_previous_weight** in `apps.yaml`.

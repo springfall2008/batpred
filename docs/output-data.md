@@ -643,6 +643,13 @@ If no iBoost is imminent then the sensor is set to 100h, and if currently boosti
 
 Thanks to @mogons57 for the template sensor code.
 
+## Curtailment data
+
+Published only when **curtail_on_negative_export_price** is not **off** (see [Curtailment control sensors](customisation.md#curtailment-control-sensors)).
+
+- sensor.predbat_curtail_export - What the plan wants done with grid export now: `off`, `filling` (AC-coupled battery still charging; export allowed above house load and planned charge) or `block` (export at zero). Attributes include `export_limit_w`, `battery_charge_w`, `soc_full_at`, `next_change` and `planned`.
+- sensor.predbat_curtail_solar - What the plan wants done with solar now: `off`, `headroom` (limit PV to `pv_limit_w`, the DC minus AC charge headroom) or `off_full` (PV to 0). Attributes include `pv_limit_w`, `next_change` and `planned`.
+
 ## Carbon data
 
 The following sensors output by Predbat give historic and predicted carbon data.

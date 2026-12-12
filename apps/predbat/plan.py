@@ -20,6 +20,10 @@ call to the C++ prediction kernel, which is where the threading now lives.
 
 from datetime import datetime, timedelta, timezone
 from const import (
+    CURTAIL_EXPORT_BLOCK,
+    CURTAIL_EXPORT_OFF,
+    CURTAIL_MODE_NAMES,
+    CURTAIL_MODE_OFF,
     CLOUD_FACTOR_PV10,
     CLOUD_WINDOW_MINUTES,
     DYNAMIC_LOAD_CAR_CONFIRM_MINUTES,
@@ -42,6 +46,7 @@ from const import (
 )
 
 from utils import (
+    curtail_control_slot,
     available_cpu_count,
     calc_percent_limit,
     clone_windows,
@@ -3070,7 +3075,7 @@ class Plan:
                 text_lines = text.split("\n")
                 for line in text_lines:
                     self.log(line)
-                self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True)
+                self.publish_html_plan(pv_forecast_minute_step, pv_forecast_minute10_step, load_minutes_step, load_minutes_step10, self.end_record, show_scenarios=True, curtail_control=True)
 
         # Record planning duration for SLO metrics
         self.plan_last_duration_seconds = time.time() - plan_start_time
@@ -6268,6 +6273,132 @@ class Plan:
                 else:
                     self.export_limits_best[window_n] = pack_export_limit(EXPORT_MODE_IDLE)
 
+    def curtail_control_slots(self, hours=24):
+        """
+        Work out curtail_control_slot() for each 5-minute step of the best plan from now (issue #3986). Returns a list
+        of dicts, one per step, holding the states, limits and what produced them.
+        """
+        step = PREDICT_STEP
+        dc_headroom_w = max(self.battery_rate_max_charge_dc - self.battery_rate_max_charge, 0) * MINUTE_WATT
+        grid_rate = self.battery_rate_max_charge * self.battery_rate_max_scaling * self.battery_loss
+        slots = []
+        for minute_rel in range(0, min(hours * 60, self.forecast_minutes), step):
+            minute_abs = self.minutes_now + minute_rel
+            rate_export = self.rate_export.get(minute_abs, 0)
+            rate_import = self.rate_import.get(minute_abs, 0)
+            window_n = self.in_charge_window(self.charge_window_best, minute_abs)
+            if window_n >= 0 and self.charge_limit_best[window_n] == 0:
+                window_n = -1
+            soc = self.predict_soc_best.get(minute_rel, 0.0)
+            soc_next = self.predict_soc_best.get(minute_rel + step, soc)
+            charging = False
+            grid_fills = True
+            if window_n >= 0:
+                charge_limit = self.charge_limit_best[window_n]
+                charging = soc < charge_limit
+                minutes_left = max(self.charge_window_best[window_n]["end"] - minute_abs, 0)
+                grid_fills = (charge_limit - soc) <= grid_rate * minutes_left
+            battery_charge_w = max(soc_next - soc, 0) * 60.0 / step * 1000.0
+            soc_rising = soc_next > soc
+            export_state, export_limit_w, solar_state, pv_limit_w = curtail_control_slot(self.curtail_mode, rate_export, rate_import, window_n >= 0, charging, soc_rising, self.inverter_hybrid, grid_fills, dc_headroom_w)
+            slots.append(
+                {
+                    "minute": minute_abs,
+                    "export": export_state,
+                    "export_limit_w": export_limit_w,
+                    "solar": solar_state,
+                    "pv_limit_w": pv_limit_w,
+                    "rate_export": rate_export,
+                    "rate_import": rate_import,
+                    "in_charge_window": window_n >= 0,
+                    "battery_charge_w": int(round(battery_charge_w)),
+                    "soc_rising": soc_rising,
+                }
+            )
+        return slots
+
+    def curtail_control_periods(self, slots, key, limit_key):
+        """Merge consecutive slots with the same state (other than off) into periods for the sensors' planned list."""
+        periods = []
+        step = PREDICT_STEP
+        for slot in slots:
+            state = slot[key]
+            if state == CURTAIL_EXPORT_OFF:
+                continue
+            if periods and periods[-1]["state"] == state and periods[-1]["limit"] == slot[limit_key] and periods[-1]["end_minute"] == slot["minute"]:
+                periods[-1]["end_minute"] = slot["minute"] + step
+                continue
+            periods.append({"state": state, "limit": slot[limit_key], "start_minute": slot["minute"], "end_minute": slot["minute"] + step})
+        stamp = lambda minute: (self.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+        return [{"start": stamp(p["start_minute"]), "end": stamp(p["end_minute"]), "state": p["state"], limit_key: p["limit"]} for p in periods]
+
+    def publish_curtail_control(self):
+        """
+        Publish sensor.<prefix>_curtail_export and sensor.<prefix>_curtail_solar: what the plan wants done with export
+        and solar now, for site automations to write to the inverter (PR C prototype, issue #3986). Predbat writes
+        nothing itself. When curtail_on_negative_export_price is off they are not published, except that a sensor
+        still holding another state from when it was on (Home Assistant keeps it, across Predbat restarts too) is set
+        to off once, so an automation doesn't keep following a stale block.
+        """
+        if self.curtail_mode == CURTAIL_MODE_OFF:
+            for entity, name, icon in (("_curtail_export", "Curtail export", "mdi:transmission-tower-export"), ("_curtail_solar", "Curtail solar", "mdi:solar-power-variant-outline")):
+                entity_id = "sensor." + self.prefix + entity
+                if self.get_state_wrapper(entity_id=entity_id) not in (None, CURTAIL_EXPORT_OFF):
+                    self.dashboard_item(entity_id, state=CURTAIL_EXPORT_OFF, attributes={"mode": CURTAIL_MODE_NAMES[CURTAIL_MODE_OFF], "planned": [], "friendly_name": name, "icon": icon})
+            return
+        slots = self.curtail_control_slots()
+        if not slots:
+            return
+        now = slots[0]
+        stamp = lambda minute: (self.midnight_utc + timedelta(minutes=minute)).strftime(TIME_FORMAT)
+
+        def next_change(key):
+            for slot in slots[1:]:
+                if slot[key] != now[key]:
+                    return stamp(slot["minute"])
+            return None
+
+        soc_full_at = None
+        for slot in slots:
+            # The battery is full from the first negative-export slot where the plan's SoC stops rising
+            if slot["rate_export"] < 0 and not slot["soc_rising"]:
+                soc_full_at = stamp(slot["minute"])
+                break
+
+        common = {
+            "mode": CURTAIL_MODE_NAMES[self.curtail_mode],
+            "rate_export": now["rate_export"],
+            "rate_import": now["rate_import"],
+            "in_charge_window": now["in_charge_window"],
+            "inverter_hybrid": bool(self.inverter_hybrid),
+            "battery_charge_w": now["battery_charge_w"],
+        }
+        self.dashboard_item(
+            "sensor." + self.prefix + "_curtail_export",
+            state=now["export"],
+            attributes=dict(
+                common,
+                export_limit_w=now["export_limit_w"],
+                soc_full_at=soc_full_at,
+                next_change=next_change("export"),
+                planned=self.curtail_control_periods(slots, "export", "export_limit_w"),
+                friendly_name="Curtail export",
+                icon="mdi:transmission-tower-off" if now["export"] == CURTAIL_EXPORT_BLOCK else "mdi:transmission-tower-export",
+            ),
+        )
+        self.dashboard_item(
+            "sensor." + self.prefix + "_curtail_solar",
+            state=now["solar"],
+            attributes=dict(
+                common,
+                pv_limit_w=now["pv_limit_w"],
+                next_change=next_change("solar"),
+                planned=self.curtail_control_periods(slots, "solar", "pv_limit_w"),
+                friendly_name="Curtail solar",
+                icon="mdi:solar-power-variant-outline",
+            ),
+        )
+
     def run_prediction(self, charge_limit, charge_window, export_window, export_limits, pv_scenario, end_record, save=None, step=PREDICT_STEP, series=True):
         """
         Run a prediction scenario given a charge limit, options to save the results or not to HA entity
@@ -6815,6 +6946,7 @@ class Plan:
                     state=self.iboost_running,
                     attributes={"friendly_name": "iBoost active", "icon": "mdi:water-boiler", "solar": self.iboost_running_solar, "full": self.iboost_running_full},
                 )
+                self.publish_curtail_control()
                 self.find_spare_energy(self.predict_soc, predict_export, step, first_charge)
                 if self.carbon_enable:
                     self.dashboard_item(

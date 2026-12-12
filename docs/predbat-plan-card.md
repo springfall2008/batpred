@@ -127,7 +127,11 @@ If Predbat is planning a slow charge or slow export then the limit will be prece
 
 - **PV kWh** - The predicted solar forecast for the half-hour slot, estimated from the [Solcast Forecast](apps-yaml.md#solcast-solar-forecast).<BR>
 If the PV forecast is above 0.2kWh for the slot it will be coloured Melon Red with a little sun symbol, above 0.1kWh it will be Yellow with a sun symbol,
-otherwise, it will be Silver-Grey.
+otherwise, it will be Silver-Grey.<BR>
+With [curtail_on_negative_export_price](customisation.md#curtailment-on-a-negative-export-price) on, a slot where Predbat expects some of the solar to be held back is coloured Lilac instead, whatever its size.
+That is a slot with a negative export price where the export block leaves solar the house and battery can't take (or, in **solar_production_off**, where the PV is off),
+or in **curtail_excess_and_negative_buy**, a slot in a charge window with a negative import price, where the PV is off so the house and battery import at a rate that pays.
+A negative-price slot whose solar is all used is not coloured Lilac.
 
 - **Load kWh** - The predicted house load for the half-hour slot, estimated as a weighted average of the number of [days_previous](apps-yaml.md#basics)
 [Historical data](apps-yaml.md#historical-data) from your inverter or other house load sensor.<BR>

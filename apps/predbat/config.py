@@ -761,6 +761,23 @@ CONFIG_ITEMS = [
         "default": 0.0,
     },
     {
+        # Model curtailment of export when the export price is negative (issue #3986). Predbat does not drive
+        # the curtailment, it only models it - the actual curtailment stays with the user's inverter or automation.
+        # "off" (the default) disables the feature. "curtail_excess" models grid export as blocked while PV still
+        # charges the battery and supplies the house. "solar_production_off" models the PV as fully off, for
+        # inverters that can only disable generation rather than limit export. "curtail_excess_and_negative_buy"
+        # is curtail_excess, plus PV modelled as off while the battery charges from the grid at a negative import
+        # rate, so the house and battery are paid to import instead of being covered by solar.
+        # In apps.yaml it may also be given as False (off) or True (curtail_excess) - see curtail_mode_of().
+        "name": "curtail_on_negative_export_price",
+        "friendly_name": "Curtail on negative export price",
+        "type": "select",
+        "options": ["off", "curtail_excess", "solar_production_off", "curtail_excess_and_negative_buy"],
+        "icon": "mdi:transmission-tower-export",
+        "enable": "expert_mode",
+        "default": "off",
+    },
+    {
         "name": "car_charging_hold",
         "friendly_name": "Car charging hold (remove car charging energy from load data)",
         "description": "Removes identified historical EV charging from household load data so it is not forecast again as ordinary house consumption.",
