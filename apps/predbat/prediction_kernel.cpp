@@ -95,7 +95,8 @@
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 // Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
-#define PK_PARITY_REVISION 26
+// Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+#define PK_PARITY_REVISION 27
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -607,9 +608,15 @@ inline double get_total_inverted(double battery_draw, double pv_dc, double pv_ac
 }
 
 // Mirror of prediction.py clamp_battery_to_site_import(): reduce a battery charge (battery_draw < 0) so the
-// site's grid import stays within site_import_limit. site_load is the house and any car; neither is reduced (#5490)
-inline void clamp_battery_to_site_import(double &battery_draw, double &pv_dc, double &pv_ac, double pv_now, double site_load, double site_import_limit, double inverter_loss, double inverter_loss_recp, double inverter_loss_ac, bool inverter_hybrid)
+// site's grid import stays within site_import_limit. site_load is the house and any car; neither is reduced (#5490).
+// On a hybrid only as much PV moves to the AC side as the inverter passes; the rest stays in the battery, up to the
+// charge it started with (less would only clip PV), in which case nothing changes
+inline void clamp_battery_to_site_import(double &battery_draw, double &pv_dc, double &pv_ac, double pv_now, double site_load, double site_import_limit, double inverter_loss, double inverter_loss_recp, double inverter_loss_ac, bool inverter_hybrid, double inverter_limit)
 {
+    const double start_draw = battery_draw;
+    const double start_pv_dc = pv_dc;
+    const double start_pv_ac = pv_ac;
+    const double pv_ac_max = inverter_limit * inverter_loss;
     for (int attempt = 0; attempt < 3; attempt++) {
         const double grid_import = get_diff(battery_draw, pv_dc, pv_ac, site_load, inverter_loss, inverter_loss_recp);
         const double over_limit = grid_import - site_import_limit;
@@ -620,6 +627,19 @@ inline void clamp_battery_to_site_import(double &battery_draw, double &pv_dc, do
         if (inverter_hybrid) {
             pv_dc = std::min(std::fabs(battery_draw), pv_now);
             pv_ac = (pv_now - pv_dc) * inverter_loss_ac;
+            if (pv_ac > pv_ac_max) {
+                // Keep the PV the inverter cannot pass in the battery
+                battery_draw = battery_draw - (pv_ac - pv_ac_max) / inverter_loss_ac;
+                if (battery_draw <= start_draw) {
+                    battery_draw = start_draw;
+                    pv_dc = start_pv_dc;
+                    pv_ac = start_pv_ac;
+                    return;
+                }
+                pv_dc = std::min(std::fabs(battery_draw), pv_now);
+                pv_ac = pv_ac_max;
+                break;
+            }
         }
     }
 }
@@ -1685,7 +1705,7 @@ static int32_t pk_run_one(const ContextStore *store, const PkScenario *s, PkResu
 
         // Site import limit: the battery charges with whatever import is left after the house and car (#5490)
         if (site_import_limit > 0 && battery_draw < 0) {
-            clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid);
+            clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid, inverter_limit);
         }
 
         // Export limit, clip PV output - prediction.py:1051-1058

@@ -58,7 +58,7 @@ def get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter
     return diff
 
 
-def clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, site_load, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid):
+def clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, site_load, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid, inverter_limit):
     """
     Reduce a battery charge (battery_draw < 0) so the site's grid import stays within site_import_limit.
 
@@ -66,8 +66,13 @@ def clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, site_load, 
     including a car outside the CT clamp). House and car are never reduced: if they alone reach the
     limit the battery does not charge from the grid at all, though it can still take PV. On a hybrid
     inverter less battery charge also means less PV goes in on the DC side, so pv_dc and pv_ac are
-    recomputed with it. Returns (battery_draw, pv_dc, pv_ac).
+    recomputed with it - but only as much PV can move to the AC side as the inverter can pass
+    (inverter_limit), as the inverter limit clips have already run. PV the inverter cannot pass stays in
+    the battery, up to the charge it started with: taking less charge than that would only clip PV, not
+    lower the import. Returns (battery_draw, pv_dc, pv_ac).
     """
+    start_draw, start_pv_dc, start_pv_ac = battery_draw, pv_dc, pv_ac
+    pv_ac_max = inverter_limit * inverter_loss
     for _ in range(3):
         grid_import = get_diff(battery_draw, pv_dc, pv_ac, site_load, inverter_loss, inverter_loss_recp)
         over_limit = grid_import - site_import_limit
@@ -77,6 +82,14 @@ def clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, site_load, 
         if inverter_hybrid:
             pv_dc = min(abs(battery_draw), pv_now)
             pv_ac = (pv_now - pv_dc) * inverter_loss_ac
+            if pv_ac > pv_ac_max:
+                # Keep the PV the inverter cannot pass in the battery
+                battery_draw = battery_draw - (pv_ac - pv_ac_max) / inverter_loss_ac
+                if battery_draw <= start_draw:
+                    return start_draw, start_pv_dc, start_pv_ac
+                pv_dc = min(abs(battery_draw), pv_now)
+                pv_ac = pv_ac_max
+                break
     return battery_draw, pv_dc, pv_ac
 
 
@@ -1465,7 +1478,7 @@ class Prediction(PredictionBatch):
 
             # Site import limit: the battery charges with whatever import is left after the house and car (#5490)
             if site_import_limit > 0 and battery_draw < 0:
-                battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid)
+                battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(battery_draw, pv_dc, pv_ac, pv_now, load_yesterday + car_load_energy_bypass + car_gone_kwh, site_import_limit, inverter_loss, inverter_loss_recp, inverter_loss_ac, inverter_hybrid, inverter_limit)
 
             # Export limit, clip PV output
             diff = get_diff(battery_draw, pv_dc, pv_ac, load_yesterday, inverter_loss, inverter_loss_recp)

@@ -58,6 +58,7 @@ def _setup_cars(my_predbat, num_cars, house_kw, site_limit_kw, car_kwh=21.0, los
     my_predbat.car_charging_plan_time = ["{:02d}:{:02d}:00".format(ready // 60, ready % 60)] * num_cars
     my_predbat.car_charging_slots = [[] for _ in range(num_cars)]
     my_predbat.car_cancelled_for_export = {}
+    my_predbat.car_charging_now_slots = [[] for _ in range(num_cars)]
     my_predbat.site_import_limit = site_limit_kw / 60.0
     house_step = house_kw * PREDICT_STEP / 60.0
     first_hour_step = (house_kw if house_kw_first_hour is None else house_kw_first_hour) * PREDICT_STEP / 60.0
@@ -224,6 +225,23 @@ def run_site_import_limit_car_tests(my_predbat):
     failed |= _check("cancelled_car0", car1_peak >= CAR_KW - 0.01, "car 1 should have its full rate while car 0's slot is cancelled, peak {} kW".format(car1_peak))
     my_predbat.car_cancelled_for_export = {}
 
+    # A car 0 charging now outside its plan is modelled with a charging-now slot (car_charging_slots_model()), so it
+    # takes headroom from car 1 too: 7 kW for the first 30 minutes, where it also replaces car 0's planned 3 kW slot
+    _setup_cars(my_predbat, 2, house_kw=1.0, site_limit_kw=10.0)
+    my_predbat.car_charging_now_slots[0] = [{"start": now, "end": now + 30, "kwh": 3.5, "octopus": False}]
+    my_predbat.car_charging_slots[0] = [{"start": now, "end": now + 60, "kwh": 3.0, "average": CHEAP_RATE, "octopus": False}]
+    headroom = my_predbat.car_site_import_headroom(1)
+    to_kw = 60.0 / PREDICT_STEP
+    first = headroom[now] * to_kw
+    second = headroom[now + 30] * to_kw
+    later = headroom[now + 60] * to_kw
+    failed |= _check("now_slot_car0", abs(first - 2.0) < 1e-6, "car 1 headroom while car 0 charges now {} kW, expected 2".format(first))
+    failed |= _check("now_slot_car0_after", abs(second - 6.0) < 1e-6, "car 1 headroom after car 0's charging-now slot {} kW, expected 6 (car 0's planned 3 kW)".format(second))
+    failed |= _check("now_slot_car0_later", abs(later - 9.0) < 1e-6, "car 1 headroom with car 0 done {} kW, expected 9".format(later))
+    my_predbat.car_charging_slots[1] = my_predbat.plan_car_charging(1, my_predbat.low_rates)
+    car1_first = _max_step_kw(my_predbat, car_n=1, end=30)
+    failed |= _check("now_slot_car0_plan", car1_first <= 2.0 + 0.01, "car 1 planned above the 2 kW car 0 leaves while charging now, peak {} kW".format(car1_first))
+
     _restore(my_predbat)
     return failed
 
@@ -388,23 +406,38 @@ def run_site_import_limit_unit_tests():
     failed = False
 
     # AC charge of 1 kWh with 0.25 kWh of house load and a 0.75 kWh limit: the battery keeps 0.5 kWh
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False)
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False, 100.0)
     failed |= _check("clamp_ac", abs(battery_draw + 0.5) < 1e-6 and pv_dc == 0 and pv_ac == 0, "got {}".format((battery_draw, pv_dc, pv_ac)))
 
     # Inverter losses: 0.9 efficient, so 0.5 kWh of grid headroom stores 0.45 kWh
-    battery_draw, _, _ = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 0.9, 1 / 0.9, 1.0, False)
+    battery_draw, _, _ = clamp_battery_to_site_import(-1.0, 0, 0, 0, 0.25, 0.75, 0.9, 1 / 0.9, 1.0, False, 100.0)
     failed |= _check("clamp_loss", abs(battery_draw + 0.45) < 1e-6, "got {}".format(battery_draw))
 
     # Hybrid: 0.5 kWh of DC PV plus 0.25 kWh of grid headroom
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0, 0.25, 1.0, 1.0, 1.0, True)
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0, 0.25, 1.0, 1.0, 1.0, True, 100.0)
     failed |= _check("clamp_hybrid", abs(battery_draw + 0.75) < 1e-6 and abs(pv_dc - 0.5) < 1e-6 and pv_ac == 0, "got {}".format((battery_draw, pv_dc, pv_ac)))
 
     # Hybrid with the house over the limit: the battery gives up PV until the house is back under it
-    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0.75, 0.5, 1.0, 1.0, 1.0, True)
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-1.0, 0.5, 0, 0.5, 0.75, 0.5, 1.0, 1.0, 1.0, True, 100.0)
     failed |= _check("clamp_hybrid_house_over", abs(battery_draw + 0.25) < 1e-6 and abs(pv_ac - 0.25) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
 
+    # Hybrid at the inverter limit: 10 of PV charging the battery on the DC side, 12 of house load, a 5 limit and a 6
+    # inverter. Moving PV to the AC side can only bring 6 through the inverter, so the battery keeps the other 4 and the
+    # import settles at 6 - over the limit, but the best the battery can do - rather than pv_ac going past the inverter
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-10.0, 10.0, 0, 10.0, 12.0, 5.0, 1.0, 1.0, 1.0, True, 6.0)
+    failed |= _check("clamp_hybrid_inverter_limit", abs(battery_draw + 4) < 1e-6 and abs(pv_dc - 4) < 1e-6 and abs(pv_ac - 6) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
+
+    # Same, with inverter losses: the inverter passes 6 at 0.9 efficiency, so pv_ac tops out at 5.4
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-10.0, 10.0, 0, 10.0, 12.0, 5.0, 0.9, 1 / 0.9, 0.9, True, 6.0)
+    failed |= _check("clamp_hybrid_inverter_limit_loss", pv_ac <= 6.0 * 0.9 + 1e-6 and abs(pv_dc + pv_ac / 0.9 - 10) < 1e-6 and abs(battery_draw + pv_dc) < 1e-6, "got {}".format((battery_draw, pv_dc, pv_ac)))
+
+    # Hybrid where the inverter limit already clipped PV before the clamp: 5 of charge (its rate), 20 of PV, pv_ac clipped
+    # to the 6 the inverter passes. Less charge would only clip more PV without lowering the import, so nothing changes
+    battery_draw, pv_dc, pv_ac = clamp_battery_to_site_import(-5.0, 5.0, 6.0, 20.0, 12.0, 5.0, 1.0, 1.0, 1.0, True, 6.0)
+    failed |= _check("clamp_hybrid_already_clipped", (battery_draw, pv_dc, pv_ac) == (-5.0, 5.0, 6.0), "got {}".format((battery_draw, pv_dc, pv_ac)))
+
     # Already under the limit: untouched
-    battery_draw, _, _ = clamp_battery_to_site_import(-0.25, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False)
+    battery_draw, _, _ = clamp_battery_to_site_import(-0.25, 0, 0, 0, 0.25, 0.75, 1.0, 1.0, 1.0, False, 100.0)
     failed |= _check("clamp_under", battery_draw == -0.25, "got {}".format(battery_draw))
 
     # Merge: back-to-back slots at the same rate and price join, a different rate or a gap does not

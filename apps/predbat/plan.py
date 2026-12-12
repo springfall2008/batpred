@@ -7279,17 +7279,26 @@ class Plan:
         for minute in range(0, self.forecast_minutes, PREDICT_STEP):
             headroom[self.minutes_now + minute] = limit_step - load_step.get(minute, 0)
 
-        # Take off what the cars before this one plan to draw, slot by slot and without rounding
+        # Take off what the cars before this one will draw, slot by slot and without rounding. A car charging now
+        # outside its plan is modelled with a charging-now slot in front of its planned slots
+        # (car_charging_slots_model()), and in_car_slot() takes the first slot covering a minute, so over the
+        # minutes a charging-now slot covers it replaces any planned slot
+        now_slots = self.car_charging_now_slots
         for other_car in range(min(car_n, len(self.car_charging_slots))):
             cancelled = self.car_cancelled_for_export.get(other_car, [])
-            for slot in self.car_charging_slots[other_car]:
-                start = slot["start"]
-                end = slot["end"]
-                if end <= start or (start, end) in cancelled:
-                    continue
-                kwh_per_minute = slot["kwh"] / (end - start)
+            car_now = [(slot["start"], slot["end"], slot["kwh"]) for slot in (now_slots[other_car] if other_car < len(now_slots) else []) if slot["end"] > slot["start"]]
+            car_planned = [(slot["start"], slot["end"], slot["kwh"]) for slot in self.car_charging_slots[other_car] if slot["end"] > slot["start"] and (slot["start"], slot["end"]) not in cancelled]
+            for is_now, (start, end, kwh) in [(True, slot) for slot in car_now] + [(False, slot) for slot in car_planned]:
+                kwh_per_minute = kwh / (end - start)
                 for minute_absolute in headroom:
-                    overlap = min(end, minute_absolute + PREDICT_STEP) - max(start, minute_absolute)
+                    from_minute = max(start, minute_absolute)
+                    to_minute = min(end, minute_absolute + PREDICT_STEP)
+                    overlap = to_minute - from_minute
+                    if overlap <= 0:
+                        continue
+                    if not is_now:
+                        for now_start, now_end, _ in car_now:
+                            overlap -= max(min(to_minute, now_end) - max(from_minute, now_start), 0)
                     if overlap > 0:
                         headroom[minute_absolute] -= kwh_per_minute * overlap
 

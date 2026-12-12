@@ -42,7 +42,8 @@ KERNEL_ABI_VERSION = 16
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
 # Parity 26: a battery charge is clamped so the site's grid import stays within site_import_limit (#5490).
-KERNEL_PARITY_REVISION = 26
+# Parity 27: on a hybrid that clamp moves no more PV to the AC side than the inverter passes (#5490).
+KERNEL_PARITY_REVISION = 27
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
