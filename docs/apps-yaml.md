@@ -1703,7 +1703,8 @@ your EV charger's load balancing or your own automations to keep the site under 
 Predbat does not throttle the car to make room for the battery - if the car is stopping the battery charging enough, reduce the car's rate with your charger's own controls
 and set **input_number.predbat_car_charging_rate** to match.
 
-The cars are planned around the same house load forecast the rest of the plan uses, including its in-day adjustment, so in every slot the cars plus the house stay within the limit (unless the house alone is over it).
+The cars are planned around the same house load forecast the rest of the plan uses, including its in-day adjustment, so in every slot the cars Predbat plans plus the house stay within the limit (unless the house alone is over it).
+A car whose slots Predbat cannot move, such as one on Octopus Intelligent or one charging outside its plan, keeps its slots, so it can still take the site over the limit unless it is car 0.
 
 ### **export_limit**
 
