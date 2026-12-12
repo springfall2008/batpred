@@ -581,6 +581,7 @@ def run_solax_tests(my_predbat):
         if failed:
             assert not failed
         failed |= asyncio.run(test_write_setting_from_event(my_predbat))
+        failed |= asyncio.run(test_write_battery_schedule_event_guards(my_predbat))
         failed |= asyncio.run(test_fetch_controls_main(my_predbat))
         failed |= asyncio.run(test_apply_controls_main(my_predbat))
         failed |= asyncio.run(test_apply_controls_min_soc_main(my_predbat))
@@ -2520,6 +2521,115 @@ async def test_write_setting_from_event(my_predbat):
         failed = True
     else:
         print(f"✓ Export enable toggled off")
+
+    return failed
+
+
+async def test_write_battery_schedule_event_guards(my_predbat):
+    """
+    Test write_battery_schedule_event's guard branches - every way an entity id or a value can be
+    refused before the controls dictionary is touched, each with a named log line and the controls
+    left exactly as they were.
+    """
+    failed = False
+    solax_api = MockSolaxAPI(prefix="predbat")
+
+    # Set up test plant and controls
+    test_plant_id = "1618699116555534337"
+    solax_api.controls = {
+        test_plant_id: {
+            "reserve": 10,
+            "charge": {"start_time": "00:00:00", "end_time": "06:00:00", "enable": False, "target_soc": 100, "rate": 5000},
+            "export": {"start_time": "00:00:00", "end_time": "00:00:00", "enable": False, "target_soc": 10, "rate": 5000},
+        }
+    }
+
+    def logged(fragment):
+        """Whether any captured log line contains fragment."""
+        return any(fragment in message for message in solax_api.log_messages)
+
+    # Guard 1: an entity id carrying no direction part at all is refused before the controls move.
+    entity_id = f"select.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_reserve"
+    await solax_api.write_battery_schedule_event(entity_id, 20)
+    if solax_api.controls[test_plant_id]["reserve"] != 10:
+        print("**** ERROR: A direction-less entity id changed the reserve control ****")
+        failed = True
+    if not logged("Unable to parse direction"):
+        print("**** ERROR: The unparseable direction was not logged ****")
+        failed = True
+    else:
+        print(f"✓ Direction-less entity id refused: {entity_id}")
+
+    # Guard 2: an entity id that cannot be split into a plant at all is refused by the parse
+    # exception - both shapes that reach it, a missing "solax" part (ValueError) and "solax" as
+    # the final part (IndexError on the part after it).
+    await solax_api.write_battery_schedule_event("number.invalid_format", 30)
+    await solax_api.write_battery_schedule_event(f"select.{solax_api.prefix}_solax", 30)
+    if solax_api.controls[test_plant_id]["charge"]["rate"] != 5000:
+        print("**** ERROR: An unparseable entity id changed the controls ****")
+        failed = True
+    parse_logs = [message for message in solax_api.log_messages if "Unable to parse entity_id" in message]
+    if len(parse_logs) != 2:
+        print(f"**** ERROR: Both unparseable entity ids should have been logged, got {len(parse_logs)} ****")
+        failed = True
+    else:
+        print("✓ Unparseable entity ids refused (ValueError and IndexError shapes)")
+
+    # Guard 3: a plant that is not in controls is refused, and the plant is not invented.
+    missing_plant_id = "9999999999999999999"
+    result = await solax_api.write_battery_schedule_event(f"number.{solax_api.prefix}_solax_{missing_plant_id}_battery_schedule_charge_rate", 100)
+    if result is not False:
+        print(f"**** ERROR: A missing plant should refuse with False, got {result!r} ****")
+        failed = True
+    if missing_plant_id in solax_api.controls:
+        print("**** ERROR: The missing plant was incorrectly added to controls ****")
+        failed = True
+    if not logged(f"No controls found for plant {missing_plant_id}"):
+        print("**** ERROR: The missing plant was not logged ****")
+        failed = True
+    else:
+        print("✓ Missing plant refused")
+
+    # Guard 4: a plant that IS in controls but has no entry for the direction is refused. The plant
+    # id carries no underscore so the split yields it whole.
+    other_plant_id = "9999999999999999998"
+    solax_api.controls[other_plant_id] = {"reserve": 10}
+    result = await solax_api.write_battery_schedule_event(f"number.{solax_api.prefix}_solax_{other_plant_id}_battery_schedule_charge_rate", 100)
+    if result is not False:
+        print(f"**** ERROR: A missing direction should refuse with False, got {result!r} ****")
+        failed = True
+    if set(solax_api.controls[other_plant_id]) != {"reserve"}:
+        print(f"**** ERROR: The missing direction was incorrectly added: {solax_api.controls[other_plant_id]} ****")
+        failed = True
+    if not logged(f"No controls found for plant {other_plant_id} direction charge"):
+        print("**** ERROR: The missing direction was not logged ****")
+        failed = True
+    else:
+        print("✓ Missing direction refused")
+
+    # Guard 5: a time value that is not a real time of day is refused, leaving the control as it was.
+    entity_id = f"select.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_charge_start_time"
+    await solax_api.write_battery_schedule_event(entity_id, "25:00:00")
+    if solax_api.controls[test_plant_id]["charge"]["start_time"] != "00:00:00":
+        print(f"**** ERROR: An invalid time changed the control: {solax_api.controls[test_plant_id]['charge']['start_time']} ****")
+        failed = True
+    if not logged("Invalid time value"):
+        print("**** ERROR: The invalid time was not logged ****")
+        failed = True
+    else:
+        print("✓ Invalid time refused")
+
+    # Guard 6: a number field whose value will not convert is refused, leaving the control as it was.
+    entity_id = f"number.{solax_api.prefix}_solax_{test_plant_id}_battery_schedule_charge_rate"
+    await solax_api.write_battery_schedule_event(entity_id, "invalid")
+    if solax_api.controls[test_plant_id]["charge"]["rate"] != 5000:
+        print(f"**** ERROR: An invalid number changed the control: {solax_api.controls[test_plant_id]['charge']['rate']} ****")
+        failed = True
+    if not logged("Invalid number value"):
+        print("**** ERROR: The invalid number was not logged ****")
+        failed = True
+    else:
+        print("✓ Invalid number refused")
 
     return failed
 
