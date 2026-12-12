@@ -69,7 +69,7 @@ Battery SoC symbols:
 - &rarr; - Current SoC expected to remain level
 - &searr; - Current SoC expected to fall
 - &nearr; - Current SoC expected to rise
-- &#9888; - The slot is inside an active [weather alert](apps-yaml.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
+- &#9888; - The slot is inside an active [weather alert](apps-yaml-advanced.md#weather-alert-system), so Predbat will try to keep the battery at or above the alert's `keep` percentage
 - &#9998; - A [manual SoC target](customisation.md#manual-control) (minimum SoC, set with **select.predbat_manual_soc**) applies to the slot
 - &#11015; - A [manual SoC maximum](customisation.md#manual-control) (SoC ceiling, set with **select.predbat_manual_soc_max**) applies to the slot
 
@@ -125,7 +125,7 @@ charging and discharging activity - if Predbat plans this, the state will show a
 e.g. 'Charge&nearr; 70%' is charge to 70% SoC, and 'Exp&searr; 4%' is force exporting the battery to the 4% reserve level.<BR>
 If Predbat is planning a slow charge or slow export then the limit will be preceded by a snail symbol (&#x1F40C;) and will be shown as 'limit.tens_of_percentage_rate_reduction'. e.g.: 16.3 means limit of 16% and charge/discharge at 70% of normal rate.
 
-- **PV kWh** - The predicted solar forecast for the half-hour slot, estimated from the [Solcast Forecast](apps-yaml.md#solcast-solar-forecast).<BR>
+- **PV kWh** - The predicted solar forecast for the half-hour slot, estimated from the [Solcast Forecast](apps-yaml-forecasts.md#solcast-solar-forecast).<BR>
 If the PV forecast is above 0.2kWh for the slot it will be coloured Melon Red with a little sun symbol, above 0.1kWh it will be Yellow with a sun symbol,
 otherwise, it will be Silver-Grey.
 
@@ -152,7 +152,7 @@ If the solar diverter is planned to be on in that slot then the kWh will be colo
 together with an arrow pointing up, to the right or downwards to indicate whether the battery SoC is increasing, remaining constant or decreasing during the time slot.<BR>
 The 'SoC %' can be read in conjunction with the 'Limit %'; the SoC column gives the estimated SoC at the beginning of the slot,
 the Limit column the estimated SoC at the end of the slot.<BR>
-A warning triangle (&#9888;) before the arrow means the slot is inside an active [weather alert](apps-yaml.md#weather-alert-system),
+A warning triangle (&#9888;) before the arrow means the slot is inside an active [weather alert](apps-yaml-advanced.md#weather-alert-system),
 a pencil (&#9998;) means a manual SoC target applies to the slot, and a down arrow (&#11015;) means a manual SoC maximum applies to it.<BR>
 If the SoC is 50% or greater it will be coloured Green, 20% or greater, Yellow, and if less than 20%, Orangey-Red.
 
