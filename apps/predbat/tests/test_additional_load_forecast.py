@@ -829,6 +829,67 @@ def test_additional_load_numeric_and_blank_weighting(my_predbat):
     return failed
 
 
+def test_additional_load_api_start_day(my_predbat):
+    """Test an API start_time with a weekday ("Mon 13:00") is planned on that day, and is refused on a daily YAML entry."""
+    failed = 0
+    configure_additional_load_test(my_predbat)
+    my_predbat.forecast_minutes = 48 * 60
+    my_predbat.args["house_load_additional_forecast"] = []
+    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    today = my_predbat.midnight_utc.weekday()
+    tomorrow_name = day_names[(today + 1) % 7]
+    today_name = day_names[today]
+    yesterday_name = day_names[(today - 1) % 7]
+
+    # Tomorrow, given in lower case: planned tomorrow 13:00-15:00 and not today
+    my_predbat.api_select("load_forecast_delta_api", "dishwasher?start_time={} 13:00&duration=2&energy=1.2".format(tomorrow_name.lower()))
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts.get("dishwasher", {})
+    if forecast.get("state") != "on" or forecast.get("slots") != 4 or forecast.get("requested_start") != my_predbat.additional_load_minutes_to_iso(24 * 60 + 13 * 60):
+        print("ERROR: {} 13:00 should plan tomorrow 13:00 over 4 slots, got {}".format(tomorrow_name, forecast))
+        failed = 1
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 24 * 60 + 13 * 60, 0.3, "tomorrow's first slot")
+    failed |= check_slot(my_predbat.house_load_additional_forecast_adjust, 13 * 60, 0.0, "today at the same time")
+    my_predbat.api_select("load_forecast_delta_api", "off")
+
+    # Today's name, later today: today
+    my_predbat.api_select("load_forecast_delta_api", "dryer?start_time={} 20:00&duration=1&energy=1".format(today_name))
+    my_predbat.rebuild_additional_load_forecasts()
+    if my_predbat.house_load_additional_forecasts.get("dryer", {}).get("requested_start") != my_predbat.additional_load_minutes_to_iso(20 * 60):
+        print("ERROR: {} 20:00 sent at 10:00 the same day should plan today, got {}".format(today_name, my_predbat.house_load_additional_forecasts.get("dryer")))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+
+    # Today's name, window already over: the same day next week, kept (not expired) but outside the plan
+    my_predbat.api_select("load_forecast_delta_api", "oven?start_time={} 08:00&duration=1&energy=1".format(today_name))
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts.get("oven", {})
+    if forecast.get("requested_start") != my_predbat.additional_load_minutes_to_iso(7 * 24 * 60 + 8 * 60) or forecast.get("state") != "off" or not my_predbat.has_additional_load_api_command("oven"):
+        print("ERROR: {} 08:00 sent at 10:00 the same day should wait for next week, got {}".format(today_name, forecast))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+
+    # Yesterday's name, window crossing midnight and still running at 00:30: the running window
+    set_additional_load_test_clock(my_predbat, 30)
+    my_predbat.api_select("load_forecast_delta_api", "heater?start_time={} 23:00&end_time=01:00&energy=2".format(yesterday_name))
+    my_predbat.rebuild_additional_load_forecasts()
+    if my_predbat.house_load_additional_forecasts.get("heater", {}).get("requested_start") != my_predbat.additional_load_minutes_to_iso(-60):
+        print("ERROR: {} 23:00-01:00 seen at 00:30 should be the running window, got {}".format(yesterday_name, my_predbat.house_load_additional_forecasts.get("heater")))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
+    set_additional_load_test_clock(my_predbat, 10 * 60)
+
+    # A daily YAML entry cannot take a day: it stays off
+    my_predbat.args["house_load_additional_forecast"] = [{"name": "kettle", "start_time": "{} 13:00".format(tomorrow_name), "duration": 1, "energy": 1.0}]
+    load_adjust, forecasts = my_predbat.fetch_additional_load_forecast()
+    if forecasts.get("kettle", {}).get("state") != "off" or load_adjust:
+        print("ERROR: A YAML start_time with a day should leave the load off, got {}".format(forecasts.get("kettle")))
+        failed = 1
+    my_predbat.args["house_load_additional_forecast"] = []
+    my_predbat.forecast_minutes = 24 * 60
+    return failed
+
+
 def run_additional_load_forecast_tests(my_predbat):
     """Run named fixed-load forecast regressions."""
     failed = 0
@@ -870,6 +931,7 @@ def run_additional_load_forecast_tests(my_predbat):
         test_additional_load_case_variant_resend,
         test_additional_load_keeps_elapsed_today,
         test_additional_load_textual_plan_summary,
+        test_additional_load_api_start_day,
     ]:
         failed |= test(my_predbat)
     return failed
