@@ -209,6 +209,20 @@ def make_chat_page(web_interface):
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
+# Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
+# this map, so an extension cannot be served without a type
+UI_ASSET_CONTENT_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+UI_ASSET_FILENAME_PATTERN = re.compile(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:" + "|".join(re.escape(extension[1:]) for extension in UI_ASSET_CONTENT_TYPES) + ")")
+
+
 class UIFileResponse(web.FileResponse):
     """Keep compressed UI files safe for persistent ingress connections."""
 
@@ -228,6 +242,21 @@ def _optional_float(value):
     return result if result == result and abs(result) != float("inf") else None
 
 
+def _apps_schema_case_insensitive(word):
+    """Spell a word as a case-insensitive JSON Schema regex, which has no flags."""
+    return "".join("[{}{}]".format(char.lower(), char.upper()) if char.isalpha() else char for char in word)
+
+
+# A boolean setting read through get_arg() with a boolean default also takes text, which get_arg_bool()
+# converts ("on", "true", "yes", "enable(d)", "connected" are on, any other text is off), and an entity id,
+# which get_arg() resolves first. Accept those words and their opposites; other text is most likely a typo.
+APPS_SCHEMA_BOOLEAN_TEXT = "^(?:{}|[a-z_]+\\.[a-z0-9_{{}}]+)$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "yes", "no", "enable", "enabled", "disable", "disabled", "connected", "disconnected"]))
+
+# A CONFIG_ITEMS switch set in apps.yaml becomes the item's default, which the config loader reads as on only
+# for "on", "true" or "enable" and as off for any other text: so accept those and their opposites alone.
+APPS_SCHEMA_SWITCH_TEXT = "^(?:{})$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "enable", "disable"]))
+
+
 def _apps_schema_value(spec):
     """Convert one Predbat validation spec to JSON Schema."""
     scalar_types = {
@@ -235,13 +264,13 @@ def _apps_schema_value(spec):
         "integer": {"type": "integer"},
         "float": {"type": "number"},
         "string": {"type": "string"},
-        "boolean": {"type": "boolean"},
+        "boolean": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT},
         "dict": {"type": "object"},
         "sensor": {"type": ["string", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "integer_list": {"type": ["integer", "array"], "items": {"type": "integer"}},
         "float_list": {"type": ["number", "array"], "items": {"type": "number"}},
         "string_list": {"type": ["string", "array"], "items": {"type": "string"}},
-        "boolean_list": {"type": ["boolean", "array"], "items": {"type": "boolean"}},
+        "boolean_list": {"type": ["boolean", "string", "array"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT, "items": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT}},
         "dict_list": {"type": ["object", "array"], "items": {"type": "object"}},
         "sensor_list": {"type": ["string", "number", "boolean", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "int_float_dict": {"type": "object", "additionalProperties": {"type": "number"}},
@@ -251,7 +280,7 @@ def _apps_schema_value(spec):
         for choice in choices:
             if "items" not in choice:
                 choice["items"] = copy.deepcopy(choice)
-                choice["type"] = [choice["type"], "array"]
+                choice["type"] = (choice["type"] if isinstance(choice["type"], list) else [choice["type"]]) + ["array"]
     if spec.get("or_auto"):
         choices.append({"const": "auto"})
     schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
@@ -277,7 +306,7 @@ def build_apps_json_schema():
             "description": "Prefix added to every Home Assistant entity Predbat creates. Change it only when running multiple instances; use lowercase letters, numbers and underscores.",
         },
         "timezone": {"type": "string", "default": "Europe/London", "description": "IANA timezone used to align tariffs, forecasts and plan times, for example Europe/London."},
-        "template": {"type": "boolean", "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
+        "template": {**_apps_schema_value({"type": "boolean"}), "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
     }
     config_by_name = {item.get("name"): item for item in CONFIG_ITEMS if item.get("name")}
     for name, spec in APPS_SCHEMA.items():
@@ -291,7 +320,7 @@ def build_apps_json_schema():
         if value_schema is None:
             item_type = item.get("type")
             if item_type == "switch":
-                value_schema = {"type": "boolean"}
+                value_schema = {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_SWITCH_TEXT}
             elif item_type == "input_number":
                 value_schema = {"type": "number"}
             elif item_type == "select":
@@ -766,6 +795,7 @@ class WebInterface(ComponentBase):
 
         # Plugin registration system
         self.registered_endpoints = []
+        self.registered_pages = {}
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
@@ -820,6 +850,87 @@ class WebInterface(ComponentBase):
         """
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
+
+    def register_page(self, page_id, title, path, icon=None, handler=None):
+        """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
+        if not isinstance(path, str) or not path or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        path_parts = path.strip("/").split("/")
+        if not path_parts or any(part in ("", ".", "..") for part in path_parts):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        if not asyncio.iscoroutinefunction(handler):
+            raise ValueError("Plugin page handler must be asynchronous")
+        if not isinstance(page_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            raise ValueError("Plugin page IDs must contain only letters, numbers, underscores or hyphens")
+        if page_id in self.registered_pages:
+            raise ValueError("Plugin page IDs must be unique")
+        route_path = "/plugin/" + "/".join(path_parts)
+        if any(page["path"] == route_path for page in self.registered_pages.values()):
+            raise ValueError("Plugin page paths must be unique")
+        if any(endpoint["path"] == route_path for endpoint in self.registered_endpoints):
+            raise ValueError("Plugin page paths must not also be registered as an endpoint")
+        if icon is not None and (not isinstance(icon, str) or not icon or not icon.replace("-", "").isalnum()):
+            raise ValueError("Plugin page icons must be Material Design Icons names")
+        page = {"id": page_id, "title": title, "path": route_path, "icon": icon, "handler": handler}
+        self.registered_pages[page_id] = page
+        self.log(f"Registered plugin page: {title} ({route_path})")
+
+    async def plugin_page_fragment(self, request, page):
+        """Call a plugin page handler and check its result is an HTML fragment.
+
+        Returns (fragment, None) on success, or (None, response) when the handler's own non-200
+        response should be passed through or its result breaks the fragment contract. Shared by
+        the classic page shell and the modern interface's fragment API so both enforce one contract.
+        """
+        result = await page["handler"](request)
+
+        if isinstance(result, web.Response):
+            if result.status != 200:
+                return None, result
+            if result.content_type != "text/html":
+                return None, web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
+            fragment = result.text
+        elif isinstance(result, str):
+            fragment = result
+        else:
+            return None, web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
+
+        lowered = fragment.lower()
+        if re.search(r"<!doctype\b|<\s*(?:html|head|body)\b", lowered):
+            return None, web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+
+        return fragment, None
+
+    async def html_plugin_page(self, request, page):
+        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
+
+        return web.Response(
+            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            content_type="text/html",
+        )
+
+    async def html_api_plugin_page(self, request):
+        """Return a plugin page's bare HTML fragment for the modern interface to place in its own shell.
+
+        The page is chosen by ?id=<page_id>; the whole request, query string included, is passed to the
+        plugin's handler, so a plugin page reads its own query parameters the same way in either interface.
+        """
+        page = self.registered_pages.get(request.query.get("id", ""))
+        if page is None:
+            return web.Response(status=404, text="Plugin page not found")
+
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
+
+        return web.Response(text=fragment, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    def plugin_page_summaries(self):
+        """Return the registered plugin pages for the modern navigation, without their handlers."""
+        return [{"id": page["id"], "title": page["title"], "icon": page["icon"]} for page in self.registered_pages.values()]
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -1036,6 +1147,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/config", self.html_api_config)
         app.router.add_post("/api/config", self.html_config_post)
         app.router.add_get("/api/components", self.html_api_components)
+        app.router.add_get("/api/components/discovery", self.html_api_component_discovery)
         app.router.add_get("/api/browse", self.html_api_browse)
         app.router.add_post("/api/login", self.html_api_login)
         app.router.add_get("/browse", self.html_browse)
@@ -1059,6 +1171,10 @@ class WebInterface(ComponentBase):
         # Notify plugin system that web interface is ready
         if hasattr(self.base, "plugin_system") and self.base.plugin_system:
             self.base.plugin_system.call_hooks("on_web_start")
+
+        # Register plugin pages after plugins have declared them in on_web_start.
+        for page in self.registered_pages.values():
+            app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
 
         # Register any dynamically registered endpoints
         for endpoint in self.registered_endpoints:
@@ -2206,7 +2322,9 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(
+            title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values())
+        )
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
@@ -2987,6 +3105,7 @@ chart.render();
                 "read_only": read_only,
                 "active": predbat_active,
                 "chat_enabled": self.chat_enabled(),
+                "plugin_pages": self.plugin_page_summaries(),
                 "load_ml_enabled": bool(self.base.get_arg("load_ml_enable", False)),
                 "predheat_enabled": bool(getattr(self.base, "predheat", None) and self.base.get_arg("predheat_enable", False)),
                 # Configuration health
@@ -3921,6 +4040,9 @@ chart.render();
         app.router.add_get("/ui/", self.html_modern_ui)
         for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
+        # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
+        app.router.add_get("/ui/plugin", self.html_modern_ui)
+        app.router.add_get("/api/plugin_page", self.html_api_plugin_page)
         app.router.add_get("/ui/{filename:predbat_ui[^/]*}", self.html_modern_ui_asset)
 
     async def html_modern_ui_redirect(self, request):
@@ -3934,14 +4056,19 @@ chart.render();
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
-        if not re.fullmatch(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:html|js|css|webp|svg|png|woff2)", filename):
+        if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
         asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
         if os.path.islink(asset_path) or not os.path.isfile(asset_path):
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
-        response = UIFileResponse(asset_path, headers={"Cache-Control": "no-cache"})
+        # Name the type rather than leave it to aiohttp, which guesses from its own MimeTypes() table of Python's
+        # built-in types only (it reads no system mime.types file). That table depends on the interpreter: .woff2
+        # is in it from Python 3.14 and .webp (strict) from 3.13, so on older versions those went out as
+        # application/octet-stream (#6572)
+        headers = {"Cache-Control": "no-cache", "Content-Type": UI_ASSET_CONTENT_TYPES[os.path.splitext(filename)[1]]}
+        response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):
             response.headers["Vary"] = "Accept-Encoding"
             response.enable_compression()
@@ -6970,6 +7097,8 @@ location.replace(modern ? './ui/' : DESTINATION);
         from components import COMPONENT_LIST
 
         active_components = set(self.base.components.get_active())
+        # Discovery status per component: the ones listed here get the Discovery line and info button
+        discovery_status = self._discovery_status_map()
         result = []
 
         for component_name in self.base.components.get_all():
@@ -7008,6 +7137,7 @@ location.replace(modern ? './ui/' : DESTINATION);
                     "entity_count": self.count_entities_matching_filter(event_filter) if event_filter else None,
                     "event_filter": event_filter or None,
                     "settings": settings,
+                    "discovery": self._discovery_status_text(discovery_status[component_name]) if component_name in discovery_status else None,
                 }
             )
 
@@ -7076,10 +7206,6 @@ location.replace(modern ? './ui/' : DESTINATION);
         parts = ["{} {}".format(count, section[:-1] if count == 1 and section.endswith("s") else section) for section, count in counts.items()]
         return ", ".join(parts) if parts else "nothing reported"
 
-    def _discovery_label(self, key):
-        """A field name as a label: underscores become spaces, and the name is otherwise as reported."""
-        return html_module.escape(str(key).replace("_", " "))
-
     def _discovery_chips_html(self, items, off=()):
         """Render values as chips, struck through for any in `off`. Values are escaped."""
         return "".join("<span class='discovery-chip{}'>{}</span>".format(" discovery-chip-off" if item in off else "", html_module.escape(str(item))) for item in items)
@@ -7094,25 +7220,31 @@ location.replace(modern ? './ui/' : DESTINATION);
             return self._discovery_value_html(value)
         return html_module.escape(str(value))
 
-    def _discovery_glance_html(self, record):
-        """Render one record's at-a-glance summary: what it is, how big it is, and what it does.
+    def _discovery_glance_rows(self, record):
+        """Return one record's at-a-glance summary as (label, value, off) rows: what it is, how big it is, and what it does.
 
         Built by rule from the record's own shape, never from a list of field names, so a field a
         reporter adds later appears here with no change to this page. Identity containers come
         first (serial, account ids, model, firmware), then the record's own top-level facts and
         lists (type, composition, functions, flags), then its sizes and the rest of the summary
         containers in DISCOVERY_GLANCE_CONTAINERS order, then any container this page has never
-        been told about, and finally "Predbat controls": the entities it can write to. Field names
-        are shown with underscores as spaces; values are shown as reported.
+        been told about, and finally "Predbat controls": the entities it can write to. Labels are
+        field names with underscores as spaces, unescaped; values are as reported. `off` is None
+        except on the capabilities row, where it lists the capabilities reported false, so a
+        renderer can draw them struck through. Shared by the classic pop-up and /api/components/discovery.
         """
         placed = set(DISCOVERY_GLANCE_CONTAINERS) | set(DISCOVERY_FOLDED_CONTAINERS)
         identity = ("hardware_ids", "account_ids", "info")
         rows = []
 
+        def label(key):
+            """A field name as a label: underscores become spaces, and the name is otherwise as reported."""
+            return str(key).replace("_", " ")
+
         def add_container(container):
             """Add one summary row per key of a mapping-valued container."""
             for key, value in container.items():
-                rows.append((self._discovery_label(key), self._discovery_glance_value_html(value)))
+                rows.append((label(key), value, None))
 
         for name in identity:
             if isinstance(record.get(name), dict):
@@ -7120,13 +7252,13 @@ location.replace(modern ? './ui/' : DESTINATION);
         for key, value in record.items():
             if key in ("device_id", "source") or key in placed or isinstance(value, dict):
                 continue
-            rows.append((self._discovery_label(key), self._discovery_glance_value_html(value)))
+            rows.append((label(key), value, None))
         for name in DISCOVERY_GLANCE_CONTAINERS:
             value = record.get(name)
             if name in identity or not isinstance(value, dict):
                 continue
             if name == "capabilities":
-                rows.append((self._discovery_label(name), self._discovery_chips_html([str(key).replace("_", " ") for key in value], off={str(key).replace("_", " ") for key, flag in value.items() if not flag})))
+                rows.append((label(name), [label(key) for key in value], [label(key) for key, flag in value.items() if not flag]))
             else:
                 add_container(value)
         for key, value in record.items():
@@ -7134,15 +7266,50 @@ location.replace(modern ? './ui/' : DESTINATION);
                 add_container(value)
         entities = record.get("entities")
         if isinstance(entities, dict):
-            controls = [str(key).replace("_", " ") for key, descriptor in entities.items() if isinstance(descriptor, dict) and descriptor.get("access") == "rw"]
+            controls = [label(key) for key, descriptor in entities.items() if isinstance(descriptor, dict) and descriptor.get("access") == "rw"]
             if controls:
-                rows.append(("Predbat controls", self._discovery_chips_html(controls)))
+                rows.append(("Predbat controls", controls, None))
+        return rows
 
+    def _discovery_glance_html(self, record):
+        """Render one record's at-a-glance summary (see _discovery_glance_rows) as a table; labels and values are escaped."""
         text = "<table class='discovery-glance'>\n"
-        for label, value in rows:
-            text += "<tr><td>{}</td><td>{}</td></tr>\n".format(label, value)
+        for label, value, off in self._discovery_glance_rows(record):
+            rendered = self._discovery_chips_html(value, off=set(off)) if off is not None else self._discovery_glance_value_html(value)
+            text += "<tr><td>{}</td><td>{}</td></tr>\n".format(html_module.escape(label), rendered)
         text += "</table>\n"
         return text
+
+    def _discovery_component_meta(self, catalogue, name):
+        """The pop-up's status line for one component: when and what it reported, or why it has nothing to show."""
+        status = catalogue.get("components", {}).get(name)
+        if status is None:
+            return "This component has no discovery reporter."
+        if status.get("status") != "ok":
+            return DISCOVERY_STATUS_SENTENCE.get(status.get("status"), "This component's discovery status is {}.".format(status.get("status")))
+        meta = []
+        reported_at = status.get("reported_at")
+        if reported_at:
+            try:
+                meta.append("Reported {}".format(format_time_ago(datetime.fromisoformat(reported_at)).lower()))
+            except (TypeError, ValueError):
+                meta.append("Reported {}".format(reported_at))
+        if "automatic" in status:
+            meta.append("automatic: {}".format("yes" if status["automatic"] else "no"))
+        meta.append(self._discovery_status_text(status))
+        return " · ".join(meta)
+
+    def _discovery_component_records(self, catalogue, name):
+        """Every record the named component reported, as (section, record) with the section in the singular."""
+        meta_keys = ("schema_version", "generated", "components", "observations")
+        found = []
+        for section, records in catalogue.items():
+            if section in meta_keys or not isinstance(records, list):
+                continue
+            for record in records:
+                if isinstance(record, dict) and record.get("source") == name:
+                    found.append((section[:-1] if section.endswith("s") else section, record))
+        return found
 
     def _discovery_component_html(self, catalogue, name):
         """Render the Components page pop-up body for one component: its status, then each record it reported.
@@ -7154,40 +7321,14 @@ location.replace(modern ? './ui/' : DESTINATION);
 
         display_name = COMPONENT_LIST.get(name, {}).get("name", name)
         text = "<h2 class='discovery-modal-title'>{} · discovery</h2>\n".format(html_module.escape(str(display_name)))
+        text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(self._discovery_component_meta(catalogue, name)))
 
-        status = catalogue.get("components", {}).get(name)
-        if status is None:
-            text += "<div class='discovery-meta'>This component has no discovery reporter.</div>\n"
-        elif status.get("status") == "ok":
-            meta = []
-            reported_at = status.get("reported_at")
-            if reported_at:
-                try:
-                    meta.append("Reported {}".format(format_time_ago(datetime.fromisoformat(reported_at)).lower()))
-                except (TypeError, ValueError):
-                    meta.append("Reported {}".format(reported_at))
-            if "automatic" in status:
-                meta.append("automatic: {}".format("yes" if status["automatic"] else "no"))
-            meta.append(self._discovery_status_text(status))
-            text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(" · ".join(meta)))
-        else:
-            sentence = DISCOVERY_STATUS_SENTENCE.get(status.get("status"), "This component's discovery status is {}.".format(status.get("status")))
-            text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(sentence))
-
-        meta_keys = ("schema_version", "generated", "components", "observations")
-        for section, records in catalogue.items():
-            if section in meta_keys or not isinstance(records, list):
-                continue
-            for record in records:
-                if not isinstance(record, dict) or record.get("source") != name:
-                    continue
-                text += "<div class='discovery-card'>\n"
-                text += "<div class='discovery-card-title'>{}<span class='discovery-source'>{}</span></div>\n".format(
-                    html_module.escape(str(record.get("device_id", "(no device_id)"))), html_module.escape(section[:-1] if section.endswith("s") else section)
-                )
-                text += self._discovery_glance_html(record)
-                text += "<details><summary>Full record</summary>\n{}</details>\n".format(self._discovery_record_html(record))
-                text += "</div>\n"
+        for section, record in self._discovery_component_records(catalogue, name):
+            text += "<div class='discovery-card'>\n"
+            text += "<div class='discovery-card-title'>{}<span class='discovery-source'>{}</span></div>\n".format(html_module.escape(str(record.get("device_id", "(no device_id)"))), html_module.escape(section))
+            text += self._discovery_glance_html(record)
+            text += "<details><summary>Full record</summary>\n{}</details>\n".format(self._discovery_record_html(record))
+            text += "</div>\n"
 
         text += "<p><a href='./discovery'>Open the full discovery page &rarr;</a></p>\n"
         return text
@@ -7205,6 +7346,38 @@ location.replace(modern ? './ui/' : DESTINATION);
         if catalogue is None:
             return web.Response(content_type="text/html", text="<div class='discovery-empty'>Discovery is not available - no component coordinator is running yet.</div>\n")
         return web.Response(content_type="text/html", text=self._discovery_component_html(catalogue, name))
+
+    async def html_api_component_discovery(self, request):
+        """Return one component's discovery info as JSON, for the new interface's Components page pop-up.
+
+        Carries the same content as html_component_discovery: the status line, then per record its
+        glance rows (see _discovery_glance_rows) and the full record. Reads the redacted catalogue.
+        """
+        from components import COMPONENT_LIST
+
+        name = str(request.query.get("name", ""))
+        coordinator = self._coordinator()
+        catalogue = None
+        if coordinator is not None:
+            try:
+                catalogue = coordinator.catalogue()
+            except Exception as e:
+                self.log("Warn: Web: failed to read the discovery catalogue: {}".format(e))
+        if catalogue is None:
+            return web.json_response({"error": "Discovery is not available - no component coordinator is running yet."}, status=503)
+        records = [
+            {
+                "device_id": str(record.get("device_id", "(no device_id)")),
+                "section": section,
+                "glance": [{"label": label, "value": value, "off": off} for label, value, off in self._discovery_glance_rows(record)],
+                "record": record,
+            }
+            for section, record in self._discovery_component_records(catalogue, name)
+        ]
+        return web.json_response(
+            {"name": name, "display_name": COMPONENT_LIST.get(name, {}).get("name", name), "meta": self._discovery_component_meta(catalogue, name), "records": records},
+            dumps=lambda data: json.dumps(data, default=str),
+        )
 
     async def html_components(self, request):
         """
@@ -7612,7 +7785,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "current_value": current_value, "default": default, "type": field_type})
+                # A credential's registry default can itself be a credential (ha_key defaults to the
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                secret = bool(arg_info.get("secret"))
+                if secret:
+                    default = None
+
+                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 

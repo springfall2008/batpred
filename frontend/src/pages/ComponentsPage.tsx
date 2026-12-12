@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faPen, faRotate, faServer } from '@fortawesome/free-solid-svg-icons'
+import { faCircleInfo, faPen, faRotate, faServer } from '@fortawesome/free-solid-svg-icons'
+
+import ComponentDiscovery from '../components/ComponentDiscovery'
+import ComponentEditor from '../components/ComponentEditor'
 
 import './ComponentsPage.css'
 
@@ -24,6 +27,7 @@ type ComponentInfo = {
   entity_count: number | null
   event_filter: string | null
   settings: ComponentSetting[]
+  discovery: string | null
 }
 
 type ComponentsResponse = { components: ComponentInfo[] }
@@ -34,13 +38,16 @@ const STATUS_LABELS: Record<ComponentStatus, string> = {
   disabled: 'Disabled'
 }
 
-/** Show component health and link configuration to the schema-aware editor. */
+/** Show component health, edit each component's settings and show what it discovered. */
 export default function ComponentsPage() {
   const [components, setComponents] = useState<ComponentInfo[]>([])
   const [showDisabled, setShowDisabled] = useState(() => sessionStorage.getItem('showDisabledComponents') === 'true')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [restarting, setRestarting] = useState('')
+  const [notice, setNotice] = useState('')
+  const [editing, setEditing] = useState<ComponentInfo | null>(null)
+  const [discovering, setDiscovering] = useState<ComponentInfo | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -84,6 +91,16 @@ export default function ComponentsPage() {
     }
   }
 
+  const closeEditor = useCallback(() => setEditing(null), [])
+  const closeDiscovery = useCallback(() => setDiscovering(null), [])
+
+  function saved(message: string) {
+    setEditing(null)
+    setNotice(message)
+    // Predbat restarts to apply the change, so give it a moment before asking for fresh status
+    window.setTimeout(load, 1000)
+  }
+
   const counts = components.reduce<Record<ComponentStatus, number>>(
     (result, component) => ({ ...result, [component.status]: result[component.status] + 1 }),
     { active: 0, error: 0, disabled: 0 }
@@ -115,6 +132,7 @@ export default function ComponentsPage() {
         </label>
       </div>
 
+      {notice && <div className="components-notice" role="status">{notice}</div>}
       {error && <div className="components-error" role="alert">Unable to update components: {error}</div>}
       {loading ? <div className="components-empty">Loading components…</div> : (
         <div className="components-grid">
@@ -132,7 +150,14 @@ export default function ComponentsPage() {
                       <FontAwesomeIcon icon={faRotate} /> {restarting === component.id ? 'Restarting…' : 'Restart'}
                     </button>
                   )}
-                  <a href="./apps_editor"><FontAwesomeIcon icon={faPen} /> Edit</a>
+                  <button type="button" aria-label={`Edit ${component.name}`} title="Edit component configuration" onClick={() => setEditing(component)}>
+                    <FontAwesomeIcon icon={faPen} /> Edit
+                  </button>
+                  {component.discovery !== null && (
+                    <button type="button" className="is-icon" aria-label={`Discovery info for ${component.name}`} title="Show what this component discovered" onClick={() => setDiscovering(component)}>
+                      <FontAwesomeIcon icon={faCircleInfo} />
+                    </button>
+                  )}
                 </div>
               </header>
 
@@ -143,6 +168,13 @@ export default function ComponentsPage() {
               </dl>
 
               {component.error && <p className="component-error-detail">{component.error}</p>}
+
+              {component.discovery !== null && (
+                <p className="component-discovery-line">
+                  <span>Discovery</span>
+                  <button type="button" onClick={() => setDiscovering(component)}>{component.discovery}</button>
+                </p>
+              )}
 
               {component.settings.length > 0 && (
                 <details>
@@ -161,6 +193,9 @@ export default function ComponentsPage() {
           ))}
         </div>
       )}
+
+      {editing && <ComponentEditor componentId={editing.id} componentName={editing.name} onClose={closeEditor} onSaved={saved} />}
+      {discovering && <ComponentDiscovery componentId={discovering.id} componentName={discovering.name} onClose={closeDiscovery} />}
     </section>
   )
 }

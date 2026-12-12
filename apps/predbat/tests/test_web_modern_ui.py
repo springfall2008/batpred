@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import os
+from mimetypes import MimeTypes
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from web import WebInterface
+from web import UI_ASSET_CONTENT_TYPES, WebInterface
 
 
 async def check_empty_asset_responses(server, etag, modified):
@@ -51,6 +52,11 @@ async def check_modern_ui_assets():
         (root / "predbat_ui_style.css").write_text("body { color: black; }")
         (root / "predbat_ui_scene.webp").write_bytes(b"RIFF-webp-fixture")
         (root / "predbat_ui_retro.woff2").write_bytes(b"wOF2-font-fixture")
+        (root / "predbat_ui_icon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+        (root / "predbat_ui_logo.png").write_bytes(b"PNG-fixture")
+        # Near misses that exist on disk, so only the filename pattern can refuse them
+        for name in ("predbat_ui.jsx", "predbat_ui_font.woff", "predbat_ui.js.map"):
+            (root / name).write_text("not a served asset")
         for name in ("apps.yaml", "secrets.yaml", "web.py", "other.js", "predbat_ui_secrets.yaml"):
             (root / name).write_text("private configuration")
         (root / "predbat_ui_link.js").symlink_to(root / "secrets.yaml")
@@ -99,6 +105,28 @@ async def check_modern_ui_assets():
                     assert response.status == 200, name
                     if name.endswith(".woff2"):
                         assert response.content_type == "font/woff2"
+                # aiohttp's own MimeTypes() guesser holds only the interpreter's built-in types, which differ by
+                # Python version (.woff2 arrived in 3.14, strict .webp in 3.13), so the handler names every type
+                # itself (#6572). Check each with a guesser that knows none of them
+                guesser_knowing_nothing = MimeTypes()
+                for types_map in guesser_knowing_nothing.types_map:
+                    types_map.clear()
+                expected_types = {
+                    "predbat_ui.js": "text/javascript",
+                    "predbat_ui_style.css": "text/css",
+                    "predbat_ui_scene.webp": "image/webp",
+                    "predbat_ui_icon.svg": "image/svg+xml",
+                    "predbat_ui_logo.png": "image/png",
+                    "predbat_ui_retro.woff2": "font/woff2",
+                }
+                assert set(os.path.splitext(name)[1] for name in expected_types) | {".html"} == set(UI_ASSET_CONTENT_TYPES)
+                with patch("aiohttp.web_fileresponse.CONTENT_TYPES", guesser_knowing_nothing):
+                    response = await client.get("/ui/", headers={"Accept-Encoding": "identity"})
+                    assert response.status == 200 and response.content_type == "text/html", response.content_type
+                    for name, expected_type in expected_types.items():
+                        response = await client.get("/ui/" + name, headers={"Accept-Encoding": "identity"})
+                        assert response.status == 200, name
+                        assert response.content_type == expected_type, (name, response.content_type)
                 for name in (
                     "apps.yaml",
                     "secrets.yaml",
@@ -108,6 +136,9 @@ async def check_modern_ui_assets():
                     "predbat_ui_link.js",
                     "predbat_ui_directory.js",
                     "predbat_ui_missing.js",
+                    "predbat_ui.jsx",
+                    "predbat_ui_font.woff",
+                    "predbat_ui.js.map",
                     "../secrets.yaml",
                     "predbat_ui_../secrets.yaml",
                     "predbat_ui_%2f",
