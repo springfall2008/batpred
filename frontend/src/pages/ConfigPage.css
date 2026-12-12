@@ -58,14 +58,19 @@
 .config-table strong, .config-table small { display: block; }
 .config-table strong { color: var(--color-text); }
 .config-setting-name { display: flex; align-items: center; gap: 0.4rem; }
-.config-help { position: relative; color: var(--color-text-muted); cursor: help; }
-.config-help::after {
-  position: absolute; left: 0; bottom: calc(100% + 0.45rem); z-index: 20; display: none;
-  width: max-content; max-width: min(22rem, 70vw); padding: 0.55rem 0.65rem;
-  border-radius: 7px; background: var(--color-text); color: var(--color-surface);
-  box-shadow: var(--shadow-tooltip); content: attr(data-tooltip); font-size: 0.87rem; font-weight: 400; line-height: 1.35;
+.config-help {
+  display: grid; place-items: center; width: 1.5rem; height: 1.5rem; margin-block: -0.25rem;
+  padding: 0; border: 0; border-radius: 4px; background: none; color: var(--color-text-muted);
+  font: inherit; cursor: help;
 }
-.config-help:hover::after, .config-help:focus::after { display: block; }
+.config-help:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.config-help-tooltip {
+  position: fixed; top: 0; left: 0; z-index: 960; visibility: hidden;
+  box-sizing: border-box; width: max-content; max-width: min(22rem, var(--config-help-viewport-width, 100vw)); padding: 0.55rem 0.65rem;
+  overflow: auto; overflow-wrap: anywhere;
+  border-radius: 7px; background: var(--color-text); color: var(--color-surface);
+  box-shadow: var(--shadow-tooltip); font-size: 0.87rem; font-weight: 400; line-height: 1.35;
+}
 .config-table small { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.82rem; line-height: 1.4; }
 .config-table td.is-changed { color: var(--color-warning-text); font-weight: 700; }
 .config-mobile-label { display: none; }

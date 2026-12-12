@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faCircleInfo, faRotate } from '@fortawesome/free-solid-svg-icons'
+import { faRotate } from '@fortawesome/free-solid-svg-icons'
 
 import { CONFIG_GROUPS, configGroup } from '../utils/configGroups'
 import { analyseTariff, type TariffAnalysis } from '../utils/tariffHelper'
 import type { RatesChartData } from '../types/charts'
 
+import ConfigHelp from './ConfigHelp'
 import './ConfigPage.css'
 
 type ConfigItem = {
@@ -195,7 +196,7 @@ export default function ConfigPage({ onUpdatePendingChange }: { onUpdatePendingC
                 const disabled = saving === item.entity || saving === 'tariff-helper'
                 return (
                   <tr key={item.entity} className={validationErrors[item.name] ? 'has-error' : ''}>
-                    <td><div className="config-setting-name"><strong>{item.friendly_name}</strong><span className="config-help" tabIndex={0} aria-label={item.description} data-tooltip={item.description}><FontAwesomeIcon icon={faCircleInfo} /></span></div><small>{item.entity}</small>{validationErrors[item.name] && <span id={`config-error-${item.name}`} className="config-item-error">{validationErrors[item.name]}</span>}</td>
+                    <td><div className="config-setting-name"><strong>{item.friendly_name}</strong>{item.description && <ConfigHelp label={item.friendly_name} description={item.description} />}</div><small>{item.entity}</small>{validationErrors[item.name] && <span id={`config-error-${item.name}`} className="config-item-error">{validationErrors[item.name]}</span>}</td>
                     <td className={changed ? 'is-changed' : ''}><span className="config-mobile-label">Current: </span>{String(item.value)} {item.unit}</td>
                     <td><span className="config-mobile-label">Default: </span>{String(item.default)} {item.unit}</td>
                     <td>
