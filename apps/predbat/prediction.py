@@ -204,15 +204,15 @@ class Prediction(PredictionBatch):
             self.fleet_cache_stats = [0, 0]
             self.fleet_build_seconds = 0.0
             self.fleet_demand_load_dependent = False
-            if getattr(base, "fleet_power_curves_enable", False):
+            if base.fleet_power_curves_enable:
                 fleet_start = time.perf_counter()
-                inverters = getattr(base, "inverters", [])
-                stages = fleet_charge_windows_ahead(getattr(base, "charge_window_best", None), base.minutes_now)
-                charge_windows = getattr(base, "charge_window_best", None)
-                self.fleet_soon_minutes = getattr(base, "fleet_soon_intervals", FLEET_CHARGE_SOON_INTERVALS) * base.plan_interval_minutes
-                demand_sequence = list(getattr(base, "fleet_demand_sequence", None) or [])
+                inverters = base.inverters
+                stages = fleet_charge_windows_ahead(base.charge_window_best, base.minutes_now)
+                charge_windows = base.charge_window_best
+                self.fleet_soon_minutes = FLEET_CHARGE_SOON_INTERVALS * base.plan_interval_minutes
+                demand_sequence = list(base.fleet_demand_sequence)
                 self.fleet_demand_load_dependent = bool(demand_sequence)
-                export_windows = getattr(base, "export_window_best", None)
+                export_windows = base.export_window_best
 
                 def fleet_drain(offset):
                     """
@@ -283,7 +283,7 @@ class Prediction(PredictionBatch):
             if self.prediction_kernel_enable:
                 # The fleet's discharge curves allow for the house load running the fleet down before a far-off export, so with a demand
                 # sequence set they differ between contexts that differ in their load, which is what a shared static cache must not do
-                shared_cache = None if getattr(self, "fleet_demand_load_dependent", False) else kernel_static_cache
+                shared_cache = None if self.fleet_demand_load_dependent else kernel_static_cache
                 self.kernel_handle = create_kernel_context(self, static_cache=shared_cache)
 
         # Outside the `if base:` block on purpose: a Prediction built without a base is still a valid

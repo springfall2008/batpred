@@ -13,6 +13,7 @@ import random
 from types import SimpleNamespace
 
 from const import PREDICT_STEP
+import prediction as prediction_module
 from prediction import Prediction
 from tests.test_fleet_power_curves import _inverter
 from userinterface import DEBUG_YAML_LOADER
@@ -355,15 +356,14 @@ def test_fleet_power_curves_options(my_predbat):
         rates = rates or [rate] * len(socs)
         return [SimpleNamespace(soc_kw=soc, soc_max=cap, reserve=cap * 0.04, battery_rate_max_charge=r, battery_rate_max_discharge=r) for soc, cap, r in zip(socs, caps, rates)]
 
-    names = ("inverters", "soc_kw", "soc_max", "battery_rate_max_charge", "battery_rate_max_discharge", "fleet_power_curves_enable", "fleet_demand_sequence", "charge_window_best", "export_window_best", "fleet_soon_intervals")
+    names = ("inverters", "soc_kw", "soc_max", "battery_rate_max_charge", "battery_rate_max_discharge", "fleet_power_curves_enable", "fleet_demand_sequence", "charge_window_best", "export_window_best")
     missing = object()
     saved = {name: getattr(my_predbat, name, missing) for name in names}
 
     def curves(enable, inverters, sequence=(), charge_windows=None, export_windows=None, temperature=10):
         """The (charge, discharge) rate curves of a Prediction built with these settings"""
         if inverters is missing:
-            if hasattr(my_predbat, "inverters"):
-                del my_predbat.inverters
+            my_predbat.inverters = []
         else:
             my_predbat.inverters = inverters
         my_predbat.soc_kw = sum(i.soc_kw for i in inverters) if inverters is not missing else 5.0
@@ -440,13 +440,17 @@ def test_fleet_power_curves_options(my_predbat):
                     failed = True
 
         # The soon threshold at its extremes
-        for intervals in (0, 1, 1000, -1):
-            my_predbat.fleet_soon_intervals = intervals
-            try:
-                curves(True, make([8.0, 2.0]), charge_windows=[{"start": my_predbat.minutes_now + 30, "end": my_predbat.minutes_now + 150}])
-            except Exception as error:  # pylint: disable=broad-except
-                print("ERROR: A soon threshold of {} intervals raised {!r}".format(intervals, error))
-                failed = True
+        saved_intervals = prediction_module.FLEET_CHARGE_SOON_INTERVALS
+        try:
+            for intervals in (0, 1, 1000, -1):
+                prediction_module.FLEET_CHARGE_SOON_INTERVALS = intervals
+                try:
+                    curves(True, make([8.0, 2.0]), charge_windows=[{"start": my_predbat.minutes_now + 30, "end": my_predbat.minutes_now + 150}])
+                except Exception as error:  # pylint: disable=broad-except
+                    print("ERROR: A soon threshold of {} intervals raised {!r}".format(intervals, error))
+                    failed = True
+        finally:
+            prediction_module.FLEET_CHARGE_SOON_INTERVALS = saved_intervals
     finally:
         for name, value in saved.items():
             if value is missing:

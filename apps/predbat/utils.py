@@ -3314,7 +3314,8 @@ def fleet_limited_rate_curve(rate_curve, fractions):
     rate grid has learned about the battery is kept where it is already the lower.
     """
     rated = rate_curve[101]
-    limited = tuple(min(rate_curve[percent], fractions.get(percent, 1.0) * rated) for percent in range(101))
+    # A fraction of 1 (the fleet can deliver the rated rate) leaves the entry alone, as the grid may legitimately sit above the rated rate
+    limited = tuple(rate_curve[percent] if fractions.get(percent, 1.0) >= 1.0 else min(rate_curve[percent], fractions[percent] * rated) for percent in range(101))
     return limited + tuple(rate_curve[101:])
 
 

@@ -2507,14 +2507,18 @@ class Plan:
         if not self.fleet_power_curves_enable:
             return
         prediction = self.prediction
-        if getattr(prediction, "fleet_charge_fractions", None) is None:
-            self.log("Fleet power curves: enabled but not in use, they need more than one inverter with a charge and discharge rate (found {})".format(len(self.inverters)))
+        if prediction.fleet_charge_fractions is None:
+            # Said once, not every plan run: a single-inverter site with the option on would otherwise log it every cycle
+            if not self.fleet_power_curves_unused_logged:
+                self.fleet_power_curves_unused_logged = True
+                self.log("Fleet power curves: enabled but not in use, they need more than one inverter with a charge and discharge rate (found {})".format(len(self.inverters)))
             return
+        self.fleet_power_curves_unused_logged = False
         if not self.fleet_power_curves_logged:
             self.fleet_power_curves_logged = True
             self.log("Fleet power curves: enabled for {} inverters, the plan's rate curves are held under what the inverters can deliver".format(len(self.inverters)))
         sequence = ", ".join("inverter {} sequence {} weight {:g}".format(entry["inverter_num"], entry["sequence"], entry["weight"]) for entry in self.fleet_demand_sequence) or "not set"
-        hits, builds = getattr(prediction, "fleet_cache_stats", [0, 0])
+        hits, builds = prediction.fleet_cache_stats
         self.log(
             "Fleet power curves: {} stretches, a charge window counts as soon if it opens within {} minutes, demand discharge sequence {}; {} curves built and {} reused in {:.1f} ms".format(
                 len(prediction.fleet_stage_info), prediction.fleet_soon_minutes, sequence, builds, hits, prediction.fleet_build_seconds * 1000.0

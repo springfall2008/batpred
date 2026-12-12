@@ -14,7 +14,7 @@ from const import PREDICT_STEP, PV_SCENARIO_NOMINAL
 from prediction import Prediction
 from tests.test_infra import reset_inverter, reset_rates
 from tests.test_kernel_parity import dual_run, kernel_available, make_step_data, restore_scenario_state, snapshot_scenario_state
-from utils import _share_by_weight, derive_fleet_power_curves, describe_fleet_fractions, fleet_charge_opens_in, fleet_charge_windows_ahead, fleet_curves_cached, parse_demand_sequence
+from utils import _share_by_weight, derive_fleet_power_curves, describe_fleet_fractions, fleet_charge_opens_in, fleet_charge_windows_ahead, fleet_curves_cached, fleet_limited_rate_curve, parse_demand_sequence
 
 
 def _inverter(soc, cap, reserve_percent=4, rate_kw=2.6):
@@ -24,12 +24,30 @@ def _inverter(soc, cap, reserve_percent=4, rate_kw=2.6):
     return {"soc_kw": soc, "soc_max": cap, "reserve": cap * reserve_percent / 100.0, "battery_rate_max_charge": rate_kw / 60.0, "battery_rate_max_discharge": rate_kw / 60.0}
 
 
+def check_fleet_limited_rate_curve():
+    """
+    A fleet that can deliver the rated rate must leave a rate curve alone, including a learned grid that sits above the rated rate, and a lower fraction must
+    only ever lower an entry (a curve already under the fleet's limit keeps its own taper)
+    """
+    failed = False
+    rated = 1.0
+    curve = tuple([1.2 * rated] * 50 + [0.4 * rated] * 51) + (rated, 9.0)
+    if fleet_limited_rate_curve(curve, {}) != curve:
+        print("ERROR: A fleet that can deliver the full rate should leave a curve above the rated rate unchanged")
+        failed = True
+    limited = fleet_limited_rate_curve(curve, {10: 0.5, 60: 0.5, 70: 1.0})
+    if limited[10] != 0.5 * rated or limited[0] != 1.2 * rated or limited[60] != 0.4 * rated or limited[70] != 0.4 * rated or limited[101:] != curve[101:]:
+        print("ERROR: Unexpected limited curve {} {} {} {} {}".format(limited[0], limited[10], limited[60], limited[70], limited[101:]))
+        failed = True
+    return failed
+
+
 def test_fleet_power_curves(my_predbat):
     """
     Test the derived multi-inverter power curves: single inverter bypass, depleted inverters dropping out, full inverters
     dropping out, held inverters, the per-battery taper and the sparse output
     """
-    failed = False
+    failed = check_fleet_limited_rate_curve()
 
     # One inverter, nothing to derive
     charge, discharge = derive_fleet_power_curves([_inverter(5.0, 10.0)], 5.0)
@@ -245,7 +263,7 @@ def test_fleet_power_curves_log(my_predbat):
         failed = True
 
     messages = []
-    saved = (my_predbat.log, getattr(my_predbat, "prediction", None), my_predbat.inverters, getattr(my_predbat, "fleet_power_curves_enable", False), getattr(my_predbat, "fleet_power_curves_logged", False))
+    saved = (my_predbat.log, getattr(my_predbat, "prediction", None), my_predbat.inverters, getattr(my_predbat, "fleet_power_curves_enable", False), getattr(my_predbat, "fleet_power_curves_logged", False), my_predbat.fleet_power_curves_unused_logged)
     my_predbat.log = lambda text: messages.append(text)
     my_predbat.inverters = [SimpleNamespace(), SimpleNamespace()]
 
@@ -282,12 +300,14 @@ def test_fleet_power_curves_log(my_predbat):
 
     del messages[:]
     my_predbat.prediction = SimpleNamespace(fleet_charge_fractions=None, fleet_discharge_fractions=None)
-    my_predbat.log_fleet_power_curves()
+    my_predbat.fleet_power_curves_unused_logged = False
+    for _ in range(3):
+        my_predbat.log_fleet_power_curves()
     if len(messages) != 1 or "not in use" not in messages[0]:
-        print("ERROR: Expected a not in use notice, got {}".format(messages))
+        print("ERROR: Expected a not in use notice once, not every plan run, got {}".format(messages))
         failed = True
 
-    my_predbat.log, my_predbat.prediction, my_predbat.inverters, my_predbat.fleet_power_curves_enable, my_predbat.fleet_power_curves_logged = saved
+    my_predbat.log, my_predbat.prediction, my_predbat.inverters, my_predbat.fleet_power_curves_enable, my_predbat.fleet_power_curves_logged, my_predbat.fleet_power_curves_unused_logged = saved
     return failed
 
 
