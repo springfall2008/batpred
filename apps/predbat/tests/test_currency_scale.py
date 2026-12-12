@@ -55,6 +55,10 @@ def run_currency_scale_tests(my_predbat):
         _restart(my_predbat)
         failed |= _check("unset metric_min_improvement_export range", _range(my_predbat, "metric_min_improvement_export"), (-50, 50.0))
         failed |= _check("unset currency_scale attribute", getattr(my_predbat, "currency_scale", None), 1.0)
+        default_money_step = my_predbat.config_index["metric_battery_cycle"]["step"]
+        default_other_step = my_predbat.config_index["best_soc_keep"]["step"]
+        my_predbat.args.pop("metric_battery_cycle", None)
+        my_predbat.args.pop("metric_min_improvement_swap", None)
 
         print("  [currency_scale] 29 widens the money settings and nothing else")
         _restart(my_predbat, currency_scale=29, overrides={"expert_mode": True, "metric_min_improvement_export": 145})
@@ -72,18 +76,27 @@ def run_currency_scale_tests(my_predbat):
         failed |= _check("metric_min_improvement_export value", my_predbat.config_index["metric_min_improvement_export"]["value"], 145)
         entity = "input_number.{}_metric_min_improvement_export".format(my_predbat.prefix)
         failed |= _check("HA entity max attribute", my_predbat.get_state_wrapper(entity_id=entity, attribute="max"), 1450)
+        failed |= _check("HA monetary edit step", my_predbat.get_state_wrapper(entity_id=entity, attribute="step"), 1)
+        failed |= _check("non-money edit step", my_predbat.config_index["best_soc_keep"]["step"], default_other_step)
+        my_predbat.config_index["metric_battery_cycle"]["value"] = 75.5
+        my_predbat.config_index["metric_min_improvement_swap"]["value"] = -7.25
+        my_predbat.load_user_config()
+        failed |= _check("saved fractional cycle cost", my_predbat.get_arg("metric_battery_cycle"), 75.5)
+        failed |= _check("explicit integer fallback preserves fractional cost", my_predbat.get_arg("metric_min_improvement_swap", 0), -7.25)
 
         print("  [currency_scale] a fractional scale keeps fractional bounds")
         _restart(my_predbat, currency_scale=8.5)
         failed |= _check("metric_min_improvement range at 8.5", _range(my_predbat, "metric_min_improvement"), (-425, 425))
         failed |= _check("metric_min_improvement_plan range at 8.5", _range(my_predbat, "metric_min_improvement_plan"), (-425, 2125))
         failed |= _check("iboost_rate_threshold range at 8.5", _range(my_predbat, "iboost_rate_threshold"), (-85, 8500))
+        failed |= _check("monetary edit step at 8.5", my_predbat.config_index["metric_battery_cycle"]["step"], 1)
 
         for bad in ["twenty", 0.5, -3, "nan", "inf"]:
             print("  [currency_scale] {!r} is ignored".format(bad))
             _restart(my_predbat, currency_scale=bad)
             failed |= _check("metric_min_improvement_export range with {!r}".format(bad), _range(my_predbat, "metric_min_improvement_export"), (-50, 50.0))
             failed |= _check("currency_scale attribute with {!r}".format(bad), getattr(my_predbat, "currency_scale", None), 1.0)
+            failed |= _check("default monetary edit step with {!r}".format(bad), my_predbat.config_index["metric_battery_cycle"]["step"], default_money_step)
     finally:
         my_predbat.args.clear()
         my_predbat.args.update(saved_args)
