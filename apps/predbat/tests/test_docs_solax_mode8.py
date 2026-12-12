@@ -22,7 +22,7 @@ import os
 import re
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-INVERTER_SETUP = os.path.join(REPO_ROOT, "docs", "inverter-setup.md")
+SOLAX_DOC = os.path.join(REPO_ROOT, "docs", "inverter-solax.md")
 SOLAX_TEMPLATE = os.path.join(REPO_ROOT, "templates", "solax_sx4.yaml")
 MODE8_SENSORS = [
     "number.solax_remotecontrol_push_mode_power_8_9",
@@ -80,33 +80,33 @@ def test_docs_solax_mode8(my_predbat):
         print("ERROR: Mode 8 entity list parser returned {}".format(_mode8_entity_list(sample)))
         failed = True
 
-    with open(INVERTER_SETUP, "r", encoding="utf-8") as handle:
+    with open(SOLAX_DOC, "r", encoding="utf-8") as handle:
         docs_text = handle.read()
     entities = _mode8_entity_list(docs_text)
 
     if not entities:
-        print("ERROR: docs/inverter-setup.md has no Mode 8 entity list")
+        print("ERROR: docs/inverter-solax.md has no Mode 8 entity list")
         failed = True
     else:
         for sensor in MODE8_SENSORS:
             if sensor not in entities:
-                print("ERROR: docs/inverter-setup.md Mode 8 entity list is missing {}".format(sensor))
+                print("ERROR: docs/inverter-solax.md Mode 8 entity list is missing {}".format(sensor))
                 failed = True
     # The automation must target the entities the list tells users to enable, so the two can't drift apart
     automation_entities = _mode8_automation_entities(docs_text)
     if not automation_entities:
-        print("ERROR: docs/inverter-setup.md has no Mode 8 automation before the entity list")
+        print("ERROR: docs/inverter-solax.md has no Mode 8 automation before the entity list")
         failed = True
     elif entities:
         for entity in automation_entities:
             if entity not in entities:
-                print("ERROR: docs/inverter-setup.md Mode 8 automation targets {}, which the Mode 8 entity list does not name".format(entity))
+                print("ERROR: docs/inverter-solax.md Mode 8 automation targets {}, which the Mode 8 entity list does not name".format(entity))
                 failed = True
     if "is a required input to the Mode 8 trigger" not in docs_text:
-        print("ERROR: docs/inverter-setup.md does not explain the House Load Alt Mode 8 dependency")
+        print("ERROR: docs/inverter-solax.md does not explain the House Load Alt Mode 8 dependency")
         failed = True
     if "powercontrolmode8_trigger because a required control input is invalid" not in docs_text:
-        print("ERROR: docs/inverter-setup.md does not quote the Mode 8 trigger's House Load Alt log message")
+        print("ERROR: docs/inverter-solax.md does not quote the Mode 8 trigger's House Load Alt log message")
         failed = True
 
     with open(SOLAX_TEMPLATE, "r", encoding="utf-8") as handle:
