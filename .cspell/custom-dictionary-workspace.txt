@@ -180,6 +180,7 @@ denorm
 derate
 derated
 derating
+describedby
 dess
 desync
 desynced
@@ -324,6 +325,7 @@ getitem
 getmembers
 getpid
 getrusage
+gettempdir
 Ginlong
 githubusercontent
 gitnexus
@@ -388,6 +390,7 @@ idetails
 idxs
 IEND
 iess
+iface
 iflux
 IHDR
 IIBBBBB
@@ -625,6 +628,7 @@ peterhaban
 pgrid
 photovoltaics
 pipefail
+PIPESTATUS
 pitem
 pkwh
 plenticore
@@ -690,6 +694,7 @@ rarr
 reactivepower
 readback
 readbacks
+realpath
 reasoncodes
 rebooked
 recp
@@ -760,6 +765,7 @@ slugified
 slugifies
 slugify
 slugifying
+smarch
 smartflex
 snakeviz
 snprintf
