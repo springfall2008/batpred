@@ -25,6 +25,8 @@ import threading
 from db_engine import DatabaseEngine, TIME_FORMAT_DB, db_utc
 from component_base import ComponentBase
 
+# Commands whose caller waits in send_via_ipc() for a reply
+REPLY_COMMANDS = ("get_history", "delete_state", "get_all_entities", "get_state")
 IPC_TIMEOUT = 60.0  # Seconds to wait for IPC response
 MAINTENANCE_HOUR = 3  # Local hour at which nightly database maintenance runs
 IDLE_WAIT = 30.0  # Seconds to wait for new work before re-checking housekeeping
@@ -168,6 +170,10 @@ class DatabaseManager(ComponentBase):
             except Exception as e:
                 self.log(f"Error in database thread: {e}")
                 self.log("Error: " + traceback.format_exc())
+                if item[1] in REPLY_COMMANDS:
+                    # Answer the caller now rather than leave it waiting out IPC_TIMEOUT for a reply that won't come,
+                    # which would also leave its abandoned mark in queue_abandoned for good
+                    self.post_result(item[0], None)
                 self.recover_from_error(e)
 
         if hasattr(self.db_engine, "_commit_db"):
@@ -234,8 +240,10 @@ class DatabaseManager(ComponentBase):
             # 20-minute Predbat run cycles.
             return None
 
-        queue_id = self.queue_id
-        self.queue_id += 1
+        with self.queue_lock:
+            # Callers run on several threads: two must never share an id, or one gets the other's reply
+            queue_id = self.queue_id
+            self.queue_id += 1
         self.db_queue.append((queue_id, command, info))
         self.return_event.clear()  # Clear the event before waiting
         self.sync_event.set()  # Notify the thread to process the queue

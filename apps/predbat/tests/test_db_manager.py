@@ -1457,6 +1457,10 @@ def _test_db_manager_failure_paths(my_predbat=None):
                 raise sqlite3.DatabaseError("database disk image is malformed")
 
             def _get_state_db(self, entity_id):
+                if entity_id == "sensor.broken_read":
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+                if entity_id == "sensor.slow_read":
+                    time.sleep(0.8)
                 return {"state": "on"}
 
             def _commit_db(self):
@@ -1495,13 +1499,34 @@ def _test_db_manager_failure_paths(my_predbat=None):
                 state = await loop.run_in_executor(None, thread_mgr.get_state_db, "sensor.good")
                 assert state == {"state": "on"}, f"The thread should still serve requests after an error, got {state}"
                 assert thread_mgr.db_error_count == 0, "A successful request should clear the error count"
+
+                # A read that fails answers its caller at once with None, rather than leaving it to wait out IPC_TIMEOUT
+                started = time.monotonic()
+                state = await loop.run_in_executor(None, thread_mgr.get_state_db, "sensor.broken_read")
+                assert state is None, f"A failed read should return None, got {state}"
+                assert time.monotonic() - started < 5.0, "A failed read should not wait for IPC_TIMEOUT"
+                assert not thread_mgr.queue_abandoned and not thread_mgr.queue_results, "A failed read should leave nothing behind"
+
+                # A read that finishes after its caller gave up: the thread drops the late reply rather than keep it
+                db_manager_module.IPC_TIMEOUT = 0.2
+                try:
+                    state = await loop.run_in_executor(None, thread_mgr.get_state_db, "sensor.slow_read")
+                finally:
+                    db_manager_module.IPC_TIMEOUT = real_ipc_timeout
+                assert state is None, f"A read that outlives IPC_TIMEOUT should return None, got {state}"
+                # Requests are served in order, so once this one is answered the slow one has been posted
+                state = await loop.run_in_executor(None, thread_mgr.get_state_db, "sensor.good")
+                assert state == {"state": "on"}, f"The thread should serve the next request, got {state}"
+                assert not thread_mgr.queue_results, f"The late reply should have been dropped, got {thread_mgr.queue_results}"
+                assert not thread_mgr.queue_abandoned, "Dropping the late reply should clear its abandoned mark"
             finally:
                 await thread_mgr.stop()
                 await asyncio.wait_for(task, STOP_WAIT_SECONDS)
             assert failing_engine.closed, "Stopping should close the engine"
 
         run_async(run_thread_test())
-        print("✓ A request that fails in the database thread is logged and counted, and the thread keeps serving")
+        print("✓ A request that fails in the database thread is logged and counted, answered at once, and the thread keeps serving")
+        print("✓ A reply that arrives after its caller gave up is dropped by the database thread")
 
         # Test 5: with nothing serving the queue, a request that expects a reply gives up after IPC_TIMEOUT
         db_manager_module.IPC_TIMEOUT = 0.3
