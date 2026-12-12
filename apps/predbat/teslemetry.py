@@ -128,8 +128,9 @@ SLOT_MINUTES = 30
 # Signal-tariff control mode (GH#4892). In this mode the pushed tariff stops describing real prices
 # and becomes a control signal saying when Predbat wants energy moved, so Tesla's own optimiser runs
 # the charge and reaches the full rate that reserve-driven charging cannot. Three fixed bands,
-# written identically to every day of the week, which is what makes the tariff a pure function of the
-# two committed windows - no clock, no day-of-week arithmetic, and no re-push at midnight.
+# written identically to every day of the week, so there is no day-of-week arithmetic and no re-push at
+# midnight. The tariff is a function of the committed windows and, while an export runs, of the clock:
+# the export band reaches at most 30 minutes ahead and steps forward every 20 minutes (GH#4887).
 SIGNAL_CHEAP_TIER = "SUPER_OFF_PEAK"
 SIGNAL_BASE_TIER = "PARTIAL_PEAK"
 SIGNAL_PEAK_TIER = BOOST_TIER
@@ -1142,7 +1143,7 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
             return {"export_rule": "battery_ok" if soc > target else "pv_only", "grid_charging": bool(band_grid), "reserve": reserve, "mode": "autonomous"}
         reserve, band_grid = self._settable_reserve(self.schedule.get("reserve", 20), soc, kind="idle")
         grid_charging = bool(band_grid)
-        mode = "autonomous" if (charge_window or export_band) else "self_consumption"
+        mode = "autonomous" if charge_window else "self_consumption"
         return {"export_rule": "pv_only", "grid_charging": grid_charging, "reserve": reserve, "mode": mode}
 
     def publish_schedule_entities(self):
@@ -1971,8 +1972,9 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
     def build_signal_tariff(self, charge_window=None, export_window=None):
         """Build the signal tariff: fixed 0p/50p/100p bands over the committed windows (GH#4892).
 
-        Deliberately takes no clock, no day-of-week and no live SOC, so the serialised body changes
-        only when a window changes - which is what makes set_tariff's write-on-change dedupe mean
+        Deliberately reads no clock, no day-of-week and no live SOC itself, so the serialised body
+        changes only when a window changes or the caller's export band steps forward (every 20 minutes
+        during an export, GH#4887) - which is what makes set_tariff's write-on-change dedupe mean
         something rather than firing once a day on the calendar alone. One layout serves both sides
         and only the price map differs, so the buy and sell periods cannot drift apart.
         """
