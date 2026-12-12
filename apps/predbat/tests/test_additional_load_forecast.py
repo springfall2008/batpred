@@ -885,6 +885,16 @@ def test_additional_load_api_start_day(my_predbat):
     if forecasts.get("kettle", {}).get("state") != "off" or load_adjust:
         print("ERROR: A YAML start_time with a day should leave the load off, got {}".format(forecasts.get("kettle")))
         failed = 1
+
+    # An API command without a start_time does not inherit the YAML entry's day: it is not pinned to that day, and
+    # like the YAML entry itself it stays off
+    my_predbat.api_select("load_forecast_delta_api", "kettle?enabled=true")
+    my_predbat.rebuild_additional_load_forecasts()
+    forecast = my_predbat.house_load_additional_forecasts.get("kettle", {})
+    if forecast.get("requested_start") == my_predbat.additional_load_minutes_to_iso(24 * 60 + 13 * 60) or forecast.get("state") != "off" or forecast.get("target_times"):
+        print("ERROR: An API command inheriting a YAML start_time with a day should not be planned on that day, got {}".format(forecast))
+        failed = 1
+    my_predbat.api_select("load_forecast_delta_api", "off")
     my_predbat.args["house_load_additional_forecast"] = []
     my_predbat.forecast_minutes = 24 * 60
     return failed

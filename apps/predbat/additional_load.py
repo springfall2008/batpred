@@ -406,6 +406,7 @@ class AdditionalLoad:
                 break
         merged = self.additional_load_merge(item, args)
         merged["_source"] = "api"
+        merged["_api_start_time"] = "start_time" in args
         return merged
 
     def additional_load_anchor_command(self, name, args, previous_args=None):
@@ -425,7 +426,8 @@ class AdditionalLoad:
         args.pop("_requested_start", None)
         load_item = self.additional_load_api_item(name, args)
         minutes_now_slot = self.additional_load_now_slot()
-        start_day, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=True) if "start_time" in load_item else (None, None)
+        # A day is only honoured when this command gave the start_time: one inherited from the YAML entry is refused there too
+        start_day, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=load_item["_api_start_time"]) if "start_time" in load_item else (None, None)
         if start_time_minutes is None:
             start_minutes = minutes_now_slot
         else:
@@ -440,9 +442,8 @@ class AdditionalLoad:
                 midnight_utc, _ = self.additional_load_time_origin()
                 start_time_minutes += ((start_day - midnight_utc.weekday()) % 7) * 24 * 60
                 start_minutes, _ = self.additional_load_occurrence(start_time_minutes, start_time_minutes + span, minutes_now_slot, period=7 * 24 * 60)
-                forecast_minutes = getattr(self, "forecast_minutes", None)
-                if forecast_minutes and start_minutes - minutes_now_slot >= forecast_minutes:
-                    self.log("Additional load forecast {} starts at {}, beyond the {} hour plan; it will be planned once it is in range".format(name, self.additional_load_minutes_to_iso(start_minutes), dp2(forecast_minutes / 60.0)))
+                if self.forecast_minutes and start_minutes - minutes_now_slot >= self.forecast_minutes:
+                    self.log("Additional load forecast {} starts at {}, beyond the {} hour plan; it will be planned once it is in range".format(name, self.additional_load_minutes_to_iso(start_minutes), dp2(self.forecast_minutes / 60.0)))
         args["_requested_start"] = self.additional_load_minutes_to_stamp(start_minutes)
         return args
 
@@ -507,7 +508,8 @@ class AdditionalLoad:
 
         A YAML load repeats daily; an API load is pinned to the absolute start it was given on receipt.
         """
-        allow_day = load_item.get("_source", "yaml") != "yaml"
+        # Only an API command's own start_time may carry a day, not one inherited from the YAML entry it overrides
+        allow_day = load_item.get("_source", "yaml") != "yaml" and load_item.get("_api_start_time", False)
         _, start_time_minutes = self.get_additional_load_day_and_time(load_item, "start_time", allow_day=allow_day) if "start_time" in load_item else (None, None)
         end_time_minutes = self.get_additional_load_time_minutes(load_item, "end_time") if "end_time" in load_item else None
         duration_minutes = self.additional_load_duration_minutes(duration)
@@ -615,9 +617,10 @@ class AdditionalLoad:
                 if str(load_item.get("name", "")) == str(name):
                     forecast_items[index] = self.additional_load_merge(load_item, args)
                     forecast_items[index]["_source"] = "api"
+                    forecast_items[index]["_api_start_time"] = "start_time" in args
                     break
             else:
-                forecast_items.append(dict(args, name=name, _source="api"))
+                forecast_items.append(dict(args, name=name, _source="api", _api_start_time="start_time" in args))
                 safe_names[safe_name] = name
         return forecast_items
 
