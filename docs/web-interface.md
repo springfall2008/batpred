@@ -84,8 +84,6 @@ Solar status shows Solcast API calls (Predbat Solcast direct only) and PV Calibr
 - **Control Conflicts** - shows how many inverter settings were changed outside Predbat in the last 24 hours and which controls are being changed repeatedly (sustained controls), with a table of recent changes showing what Predbat set and what the setting now reads
 - **Control Failures** - shows how many charge, export and freeze slots in the last 24 hours (and in total) the battery did not follow Predbat's command, with a table of recent failures - see [control failure data](output-data.md#control-failure-data)
 
-![image](images/web-interface-metrics-view.png)
-
 ### Plan View
 
 This view provides an easy way to see what Predbat is planning for your battery/inverter. It displays the current Predbat plan in (by default) 30 minute segments showing import and export rates,
@@ -94,7 +92,7 @@ Predbat's planned state for the battery (charging, discharging, etc), predicted 
 ![image](images/web-interface-plan-view.png)
 
 Buttons enable you to easily swap between 'Plan' which shows the current Predbat Plan from now going forwards, a 'History' view of the plan from Midnight yesterday up to now,
-and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml.md#savings-max-charge-slots).
+and 'Yesterday without Predbat' which is a simulated plan without any Predbat battery optimisation and an [assumed number of charging periods](apps-yaml-advanced.md#savings-max-charge-slots).
 The starting battery SoC for this simulation is carried forward from the end of the previous day's 'Without Predbat' simulation (not the actual midnight SoC), so that the simulated
 'without Predbat' universe remains self-consistent — i.e. if Predbat had not been running, the battery may have had a different SoC at midnight than it actually did.
 This means the starting SoC shown in the 'Yesterday without Predbat' view can differ significantly from the 'History' view, which reflects what actually happened.
@@ -152,13 +150,13 @@ There is no predicted SoC per battery, as Predbat plans all your batteries as on
     - A status table for the charge and discharge grids: whether a learned grid is in use, where the grid in use came from, how much evidence it has, its temperature range, when it was learned and when the history was last scanned
     - Each grid drawn in 3D (SoC, battery temperature and the rate as a fraction of the rated rate), with the evidence from the last 90 days as dots; drag to turn it
     - A short table of each grid at every 10% SoC and 5 degrees
-    See [Checking the grids](apps-yaml.md#checking-the-grids)
+    See [Checking the grids](apps-yaml-advanced.md#checking-the-grids)
 - **Savings** - Shows, as bars for each of the last 28 days, the daily Predbat saving (`predbat.savings_yesterday_predbat`), the daily PV/Battery saving (`predbat.savings_yesterday_pvbat`) and the daily actual cost (`predbat.cost_yesterday`), with the running Predbat and PV/Battery saving totals drawn as lines against a second axis on the right.
 The **Daily Actual Cost** bar is what your electricity actually cost that day: the import cost less export income, including the standing charge.
 It is `predbat.cost_today` as it stood at 23:59, which Predbat publishes as `predbat.cost_yesterday` from midnight; the chart puts it back on the day it covers, so today has no bar until tomorrow.
 A negative bar is a day on which you earned more from export than you spent on import
 - **BatteryDegradation** - Shows, for each inverter, the battery's nominal capacity, the usable capacity Predbat has calculated from your charging history (`sensor.predbat_soc_max_calculated`) and the difference as a degradation percentage, over the last 28 days.
-Below the chart it says whether [battery_scaling_auto](apps-yaml.md#battery-size-scaling) is enabled, which is what makes Predbat plan with the calculated capacity
+Below the chart it says whether [battery_scaling_auto](apps-yaml-advanced.md#battery-size-scaling) is enabled, which is what makes Predbat plan with the calculated capacity
 - **PredHeat**, **PredHeatCost** and **PredHeatCalibration** - Shown only when [Predheat](predheat.md) is configured and **switch.predbat_predheat_enable** is on. These are the charts in the [Predheat chart template](https://raw.githubusercontent.com/springfall2008/batpred/refs/heads/main/templates/example_chart_predheat.yaml_template):
     - **PredHeat** - actual and predicted internal, external, target and volume temperatures, the predicted heat-to temperature, and actual and predicted heating energy on a second kWh axis
     - **PredHeatCost** - the heating cost so far today against Predheat's predicted cost, in the same units as your energy rates
@@ -211,7 +209,7 @@ A banner across the top of the page is a standing reminder that tool results - i
 lines and configuration - are sent to whichever provider you have configured, and on to whoever
 serves the model you choose; dismissing it persists in that browser (via `localStorage`) until its
 site data is cleared, not just for the current session. Read the
-[chat component's security note](components.md#security-note-chat) before enabling the feature -
+[chat component's security note](components-ai.md#security-note-chat) before enabling the feature -
 in particular, unless you set `web_username` and `web_password` (see
 [Web interface in apps.yaml](apps-yaml.md#web-interface)) the web interface has no login, so
 anyone who can reach it can use the chat and read every saved conversation.
@@ -287,7 +285,7 @@ and **HA state access**. They are the same switches as `switch.predbat_chat_conf
 [Config](#config-view), not a per-tab copy of them: a change here takes effect everywhere, which
 for HA state access includes the MCP server, and applies the moment you make it rather than
 waiting for the Save button. See the
-[chat component's switch table](components.md#ai-chat-agent-chat) for what each one allows.
+[chat component's switch table](components-ai.md#ai-chat-agent-chat) for what each one allows.
 
 #### Choosing a provider and a model
 
@@ -412,7 +410,7 @@ These are intended for debugging and developer activities, in normal use you can
 
 #### Kraken API Key
 
-The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
+The Kraken API key generator creates an API key for an E.ON Next or EDF account, for use with the [Kraken component](components-energy.md#kraken-energy-kraken). E.ON Next customers currently need one, because E.ON Next no longer accepts email/password sign-in for the Kraken API and its website does not offer a key.
 
 In the modern interface, open **System → Kraken API Key**.
 

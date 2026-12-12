@@ -17,7 +17,7 @@ There are a number of different ways of configuring your Energy rates in `apps.y
 - [Octopus Rates URL's](#octopus-rates-url), configuring Predbat to directly use the correct URL's for your Octopus tariff (not recommended as can stop working when you change tariff)
 - [Kraken component](#kraken-integration-for-edf-or-eonnext), Predbat getting rates directly from Kraken for EDF or Eon.Next customers
 - [Energidataservice Integration](#energidataservice-integration), Predbat getting rates from the Energidataservice integration
-- [Strømligning Integration](#strømligning-integration), Predbat getting rates from the Strømligning integration
+- [Strømligning Integration](#strmligning-integration), Predbat getting rates from the Strømligning integration
 - [Spot rates](#other-energy-spot-rate-sensor-integrations), Predbat retrieves spot rates from correctly formatted import and export rate sensors
 - [Manually defining your rates and time periods](#rate-bands-to-manually-configure-energy-rates).
 
@@ -357,7 +357,7 @@ Configuring the Octopus rates URL is an expert feature as Octopus change the ava
 
 ## Kraken integration for EDF or Eon.Next
 
-If you are a customer or EDF or Eon.Next, you can use the [Kraken component](components.md#kraken-energy-kraken) to auto-discover your energy rates.
+If you are a customer or EDF or Eon.Next, you can use the [Kraken component](components-energy.md#kraken-energy-kraken) to auto-discover your energy rates.
 
 The following entries are required for the Kraken component in `apps.yaml`:
 
@@ -371,7 +371,7 @@ The following entries are required for the Kraken component in `apps.yaml`:
   kraken_password: !secret kraken_password
 ```
 
-Full details of what to configure are given in the [component documentation](components.md#kraken-energy-kraken)
+Full details of what to configure are given in the [component documentation](components-energy.md#kraken-energy-kraken)
 
 As with Octopus, Predbat reads your half-hourly billing every few hours and shows it on the [History view](web-interface.md#plan-view) and in `sensor.predbat_billing`.
 E.ON Next publishes each half hour as a single charge rather than split into rate buckets.
@@ -764,13 +764,13 @@ If you sign up to the Axle VPP service, Predbat can automatically retrieve detai
 
 When you sign up, the Axle app asks how it should control your battery: 'Optimiser', 'Events Only' or 'Self Despatch'. Don't choose 'Optimiser', which provides a service similar to Predbat (except not as good of course !). 'Self Despatch' is recommended, and 'Events Only' also works; see [who controls your inverter during an Axle event](#who-controls-your-inverter-during-an-axle-event).
 
-Once signed up to Axle, Predbat's [Axle Energy VPP component](components.md#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
+Once signed up to Axle, Predbat's [Axle Energy VPP component](components-energy.md#axle-energy-vpp-axle) polls the Axle API to obtain details of future events and add Axle event details to **binary_sensor.predbat_axle_event**.
 
 During an Axle export event, **axle_pence_per_kwh** is added to both your export rate and your import rate for the event period. This reflects that importing (charging) instead of exporting during the event carries the same opportunity cost as missing out on the payment, so Predbat will not plan to charge cheaply through an event just because your normal import rate happens to be low at that time.
 
 The same boost is applied to every tariff in the [tariff comparison](compare.md#running-a-comparison), so an Axle event doesn't make your current tariff look better than the others.
 
-To use the Axle VPP service only **axle_api_key** is required to be configured in `apps.yaml`. The other options (**axle_pence_per_kwh**, **axle_automatic** and **axle_control**) are optional and are described in the [Axle component's configuration options](components.md#configuration-options-axle).
+To use the Axle VPP service only **axle_api_key** is required to be configured in `apps.yaml`. The other options (**axle_pence_per_kwh**, **axle_automatic** and **axle_control**) are optional and are described in the [Axle component's configuration options](components-energy.md#configuration-options-axle).
 
 ### Who controls your inverter during an Axle event
 
