@@ -1431,12 +1431,16 @@ def run_clipping_parity_tests(my_predbat, count=250):
     """
     failed = False
     split_layouts = 0
+    slot_clipped_layouts = 0
+    saved_oncharge = my_predbat.calculate_export_oncharge
     for seed in range(count):
         rng = random.Random(500000 + seed)
         reset_inverter(my_predbat)
         reset_rates(my_predbat, 10.0, 5.0)
         my_predbat.battery_rate_max_export = my_predbat.battery_rate_max_discharge
         apply_random_scenario(my_predbat, rng)
+        # Odd seeds turn export-on-charge off, so exports clip charges out to whole plan slots in both engines (#6553)
+        my_predbat.calculate_export_oncharge = seed % 2 == 0
         pv_step, pv10_step, load_step, load10_step = make_step_data(my_predbat, rng=rng)
 
         charge_window, export_window = make_intersecting_windows(rng, my_predbat.minutes_now, my_predbat.forecast_minutes)
@@ -1449,6 +1453,9 @@ def run_clipping_parity_tests(my_predbat, count=250):
         clipped_limits, clipped_windows = remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window)
         if len(clipped_windows) > len(charge_window):
             split_layouts += 1
+        slot_minutes = my_predbat.export_charge_slot_minutes()
+        if slot_minutes and remove_intersecting_windows(charge_limit, charge_window, export_limits, export_window, slot_minutes) != (clipped_limits, clipped_windows):
+            slot_clipped_layouts += 1
 
         for pv_scenario in (PV_SCENARIO_NOMINAL, PV_SCENARIO_PV10):
             failed |= dual_run(
@@ -1472,9 +1479,13 @@ def run_clipping_parity_tests(my_predbat, count=250):
                 break
         if failed:
             break
-    print("Clipping sweep ran {} layouts, {} of which split a charge window".format(count, split_layouts))
+    my_predbat.calculate_export_oncharge = saved_oncharge
+    print("Clipping sweep ran {} layouts, {} of which split a charge window, {} clipped further by whole slots".format(count, split_layouts, slot_clipped_layouts))
     if split_layouts == 0:
         print("ERROR: clipping sweep generated no window splits - the sweep is not exercising the split path")
+        failed = True
+    if slot_clipped_layouts == 0:
+        print("ERROR: clipping sweep generated no slot clipping - the sweep is not exercising export_charge_slot_minutes")
         failed = True
     return failed
 
