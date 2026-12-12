@@ -241,7 +241,7 @@ Octopus rewards a Power Down session on the *change* in your net energy use (imp
 the average over the last 10 weekdays for a weekday session, or the last 4 weekend days for a weekend or bank holiday session
 (see the [Octopus Saving Sessions FAQ](https://octopus.energy/blog/saving-sessions-faqs/#down)).
 
-Predbat cannot know that baseline, so it values every kWh exported (or import avoided) during the session at the full reward rate, as if your typical use at that time were zero.
+Predbat estimates that baseline (see [Predbat's saving session baseline](#predbats-saving-session-baseline) below), but unless you turn on **switch.predbat_octopus_saving_session_baseline** it still values every kWh exported (or import avoided) during the session at the full reward rate, as if your typical use at that time were zero.
 If your battery normally covers your evening peak, or Predbat normally exports at that time, your baseline is already low and the reward you actually receive can be much
 smaller than the plan assumes. Predbat may then hold the battery charged for hours before the session, importing at your normal rate meanwhile, for income that does not arrive.
 
