@@ -181,9 +181,11 @@ function App() {
    */
   function recordFetchFailure(source: ApiSource, error: unknown) {
     failedFetchesRef.current[source] += 1
-    setRequestAvailability((current) => current[source] === false ? current : { ...current, [source]: false })
 
     const failureCount = failedFetchesRef.current[source]
+
+    // A source that has loaded before rides out one missed poll, like apiErrors below.
+    setRequestAvailability((current) => current[source] === false || (current[source] === true && failureCount < API_FAILURE_THRESHOLD) ? current : { ...current, [source]: false })
 
     console.error(`Unable to fetch Predbat ${API_SOURCE_NAMES[source]}:`, error)
 
@@ -521,14 +523,15 @@ function App() {
 
   // Keep navigation and diagnostics available before a plan exists.
   if (!planData?.plan || !statusData) {
+    const loadFailed = requestAvailability.plan === false || requestAvailability.status === false
     return renderShell(
             <main id="main-content" tabIndex={-1} className="dashboard-main">
               {!initialLoadComplete ? (
                 <div className="dashboard-loading-status" role="status">Loading Predbat dashboard…</div>
               ) : (
                 <div className="dashboard-load-error" role="status">
-                  <strong>{requestAvailability.plan === false || requestAvailability.status === false ? 'Unable to load Predbat data' : 'No plan available'}</strong>
-                  <span>{requestAvailability.plan === false || requestAvailability.status === false ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
+                  <strong>{loadFailed ? 'Unable to load Predbat data' : 'No plan available'}</strong>
+                  <span>{loadFailed ? 'Predbat dashboard data could not be loaded. Predbat may still be starting.' : 'Predbat has not published a plan yet. Check the status and log for more information.'}</span>
                   <button type="button" onClick={retryAll}>Retry</button>
                 </div>
               )}

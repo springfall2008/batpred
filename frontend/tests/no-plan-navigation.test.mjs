@@ -137,4 +137,13 @@ test('polling clears a startup failure after both endpoints recover without a pl
   const recovered = text(update())
   assert.match(recovered, /No plan available/)
   assert.doesNotMatch(recovered, /Unable to load Predbat data/)
+  online = false
+  for (const callback of timers.get(5000)) callback()
+  await new Promise(resolve => setImmediate(resolve))
+  const oneMissedPoll = text(update())
+  assert.match(oneMissedPoll, /No plan available/)
+  assert.doesNotMatch(oneMissedPoll, /Unable to load Predbat data/)
+  for (const callback of timers.get(5000)) callback()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(text(update()), /Unable to load Predbat data/)
 })
