@@ -1625,7 +1625,7 @@ class PredbatTools:
             # event loop that would freeze the component - and with it every chat and MCP request
             # awaiting run_on_agent_loop - for the whole fetch.
             loop = asyncio.get_running_loop()
-            history = await loop.run_in_executor(None, functools.partial(self.base.get_history_wrapper, entity_id, days=days_needed, required=False, tracked=False))
+            history = await loop.run_in_executor(None, functools.partial(self.base.get_history_wrapper, entity_id, days=days_needed, required=False, tracked=False, recorder_check=False))
             records = history[0] if history and history[0] else []
 
             windowed_records = []

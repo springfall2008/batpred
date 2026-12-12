@@ -1219,7 +1219,7 @@ class WebInterface(ComponentBase):
         attributes = {}
         if from_db:
             # Untracked: a tracked entity is re-read every 2 minutes until restart, and the entity pages call this for every entity they list
-            history = self.get_history_wrapper(entity, 1, required=False, tracked=False)
+            history = self.get_history_wrapper(entity, 1, required=False, tracked=False, recorder_check=False)
             if history and len(history) >= 1:
                 history = history[0]
                 if history:
@@ -1846,7 +1846,7 @@ class WebInterface(ComponentBase):
         (attribute=None) it carries the current attributes too, so an attribute read from it is current
         rather than missing.
         """
-        history = copy.deepcopy(self.get_history_wrapper(entity_id, days, required=False, tracked=False))  # Copy to avoid modifying original history
+        history = copy.deepcopy(self.get_history_wrapper(entity_id, days, required=False, tracked=False, recorder_check=False))  # Copy to avoid modifying original history
         current_value = self.get_state_wrapper(entity_id=entity_id, attribute=attribute)
         if current_value is not None:
             if attribute:

@@ -294,15 +294,21 @@ recorder:
     entities: #The history of these entities is used by Predbat
       - predbat.car_charging_power
       - predbat.carbon_today
+      - predbat.carbon_total
+      - predbat.control_conflicts
       - predbat.cost_today
+      - predbat.cost_today_import
       - predbat.cost_today_car
+      - predbat.cost_total_car
       - predbat.cost_yesterday
       - predbat.cost_yesterday_car
+      - predbat.inverter_register_writes
       - predbat.load_ml_stats
       - predbat.load_power
       - predbat.load_energy_actual
       - predbat.load_energy_predicted
       - predbat.load_energy_adjusted
+      - predbat.load_energy_h0
       - predbat.load_inday_adjustment
       - predbat.ppkwh_today
       - predbat.ppkwh_hour
@@ -317,10 +323,18 @@ recorder:
       - predbat.status
       - predbat.savings_total_predbat
       - predbat.savings_total_pvbat
-      - predheat.external_temperature
-      - predheat.heating_energy
-      - predheat.internal_temperature
-      - predheat.target_temperature
+      - predbat.savings_total_soc
+      - predbat.savings_total_actual
+      - predheat.external_temp
+      - predheat.heat_energy
+      - predheat.heat_energy_h1
+      - predheat.heat_energy_h8
+      - predheat.internal_temp
+      - predheat.internal_temp_h1
+      - predheat.internal_temp_h2
+      - predheat.internal_temp_h8
+      - predheat.target_temp
+      - predheat.volume_temp
 
 ```
 
@@ -335,6 +349,17 @@ sensors are what the [Compare tab](compare.md) builds its day-by-day history fro
 calibration, the PV chart and the PV accuracy chart compare against their history. Adding a `sensor.*` entity to
 `exclude` and to `include` does not rescue it either - an entry under `include` only overrides the exclusion of its
 whole *domain*, which here is `predbat`, not `sensor`.
+
+Predbat checks this for you on Home Assistant 2026.7 or later. After its first plan cycle, and then once a day, it asks
+Home Assistant's recorder about every entity it has read history from since it started (including those its web pages
+chart, once a page has been opened), and logs `Warn: Recorder check: Home Assistant's recorder doesn't record <entity>`
+for each one the recorder's `include` and `exclude` settings leave out. Add those to `include`, or take them off
+`exclude`, and restart Home Assistant. When all are recorded it logs
+`Info: Recorder check: all N entities Predbat reads history from are recorded by Home Assistant`. On older Home Assistant
+versions, when `ha_key` belongs to a user who isn't an administrator, or with `db_primary`, the check is skipped and an
+`Info: Recorder check: skipped` line says why. The check does not cover how long the recorder keeps history: an entity
+that is recorded but purged sooner than a feature needs, such as the battery rate grid's 28 days against the recorder's
+default `purge_keep_days` of 10, is not reported.
 
 When the serialized attributes payload for a Predbat entity state exceeds 16384 bytes, the recorder will not store any attributes for that state (only the state value itself is stored). States whose serialized attributes payload is below this limit are stored normally.
 You can suppress these warnings by adding the following to your `configuration.yaml` file:

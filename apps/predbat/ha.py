@@ -39,6 +39,8 @@ HA_STARTUP_API_RETRY_INTERVAL = 5
 HA_STARTUP_API_RETRY_TIMEOUT = 10 * 60
 # How long a service call waits to complete, over the websocket or looped back to a Predbat-published control
 HA_SERVICE_CALL_TIMEOUT = 2 * 60
+# Queue marker for a Home Assistant web socket command sent as given (a frame), rather than a service call or fired event
+WS_REQUEST = "ws_request"
 
 # How long Home Assistant may be continuously unreachable before Predbat gives up and stops (#5437).
 # A Home Assistant restart takes minutes to serve its API again, so the limit is a duration,
@@ -736,6 +738,59 @@ class HAInterface(ComponentBase):
 
         return True
 
+    def ws_request(self, frame, timeout=HA_SERVICE_CALL_TIMEOUT):
+        """
+        Send one Home Assistant web socket command and wait for its result.
+
+        :param frame: The command without its id, e.g. {"type": "recorder/entity_options/get", "entity_id": "sensor.x"}.
+        :param timeout: How long to wait for the result, in seconds.
+        :return: {"success": bool, "result": the command's result, "error": Home Assistant's error ({"code", "message"}) when it failed},
+                 or None when there is no web socket or no answer came back (send failure, lost connection, timeout).
+                 A failed result is the caller's to report: it isn't logged here or counted as a web socket error.
+        """
+        if not self.ha_key or not self.websocket_active:
+            return None
+        event = threading.Event()
+        result_holder = {"response": None, "success": None, "error": None, "ha_error": None}
+        with self.ws_pending_lock:
+            self.ws_command_queue.append((WS_REQUEST, None, dict(frame), False, event, result_holder))
+        self.ws_sync_event.set()
+        if not event.wait(timeout=timeout):
+            # Not answered in time; socketLoop may still be filling result_holder, so it isn't read
+            return None
+        if result_holder.get("error") or result_holder.get("success") is None:
+            return None
+        return {"success": result_holder["success"], "result": result_holder.get("response"), "error": result_holder.get("ha_error")}
+
+    def recorder_records_entity(self, entity_id, timeout=HA_SERVICE_CALL_TIMEOUT):
+        """
+        Ask Home Assistant's recorder whether it records an entity, from its include and exclude settings (#6288).
+
+        Uses the recorder/entity_options/get web socket command, added in Home Assistant 2026.7, which answers
+        from the recorder's own entity filter. It needs an admin user, which the Supervisor's own user is.
+
+        :param entity_id: The entity to ask about, in lower case (Home Assistant rejects capitals here).
+        :param timeout: How long to wait for the answer, in seconds.
+        :return: (recorded, reason): recorded is True or False when Home Assistant answered, else None with reason
+                 "unsupported" (Home Assistant older than 2026.7), "unauthorized" (ha_key isn't an admin's),
+                 "no_answer", or Home Assistant's error message.
+        """
+        response = self.ws_request({"type": "recorder/entity_options/get", "entity_id": entity_id}, timeout=timeout)
+        if response is None:
+            return None, "no_answer"
+        if not response["success"]:
+            error = response["error"] if isinstance(response["error"], dict) else {}
+            code = error.get("code")
+            if code in ("unknown_command", "unauthorized"):
+                return None, "unsupported" if code == "unknown_command" else "unauthorized"
+            return None, error.get("message") or code or "failed"
+        result = response["result"]
+        if not isinstance(result, dict) or "recording_disabled_by" not in result:
+            return None, "unexpected answer {}".format(result)
+        # Documented as null or a reason string ("user"); any empty answer is read as recorded too, so a
+        # differently shaped "nothing disables it" can't turn into a warning for every entity
+        return not result["recording_disabled_by"], None
+
     def dispatch_service_callback(self, service_data):
         """
         Run the handler for an HA call_service event as its own task, so socketLoop keeps going.
@@ -863,10 +918,12 @@ class HAInterface(ComponentBase):
                                         elif message_type == "result":
                                             # Route result to waiting thread
                                             result_id = data.get("id")
+                                            raw_request = False
                                             if result_id:
                                                 with self.ws_pending_lock:
                                                     if result_id in self.ws_pending_requests:
                                                         request_info = self.ws_pending_requests.pop(result_id)
+                                                        raw_request = request_info.get("raw", False)
                                                         result_holder = request_info["result_holder"]
                                                         # #3460: .get()'s default only covers a *missing* key - some
                                                         # services (observed for notify.notify) return a "result"
@@ -876,7 +933,11 @@ class HAInterface(ComponentBase):
                                                         # from a genuine 2-minute timeout to the caller and producing
                                                         # a misleading "failed or timed out" warning immediately.
                                                         result_holder["success"] = bool(data.get("success"))
-                                                        result_holder["response"] = data.get("result", {}).get("response", None)
+                                                        if raw_request:
+                                                            # A ws_request() command: its result is the answer itself, not a service response
+                                                            result_holder["response"] = data.get("result")
+                                                        else:
+                                                            result_holder["response"] = data.get("result", {}).get("response", None)
                                                         result_holder["error"] = None
                                                         # HA's own reported reason when success is False (e.g. {"code": "not_found", "message": "..."})
                                                         # - distinct from "error" above, which is reserved for a local send/transport failure.
@@ -884,7 +945,12 @@ class HAInterface(ComponentBase):
                                                         request_info["event"].set()
 
                                             success = data.get("success", False)
-                                            if not success:
+                                            if raw_request:
+                                                # ws_request()'s caller reports its own failures (e.g. a command an older Home Assistant doesn't know)
+                                                self.update_success_timestamp()
+                                                if success:
+                                                    error_count = 0  # Reset error count on successful result
+                                            elif not success:
                                                 self.log("Warn: Web Socket result failed {}".format(data))
                                                 error_count += 1
                                             else:
@@ -930,7 +996,9 @@ class HAInterface(ComponentBase):
 
                                 # Send command with current sid
                                 try:
-                                    if domain == "fire_event":
+                                    if domain == WS_REQUEST:
+                                        await websocket.send_json({**service_data, "id": sid})
+                                    elif domain == "fire_event":
                                         await websocket.send_json({"id": sid, "type": domain, "event_type": service, "event_data": {"service": service_data["event_service"], "domain": service_data["event_domain"]}})
                                     else:
                                         # HA's call_service command expects 'target' (entity_id/device_id/area_id
@@ -952,14 +1020,18 @@ class HAInterface(ComponentBase):
 
                                     # Track pending request (only if send succeeded)
                                     with self.ws_pending_lock:
-                                        self.ws_pending_requests[sid] = {"event": event, "result_holder": result_holder, "timestamp": time.time()}
+                                        self.ws_pending_requests[sid] = {"event": event, "result_holder": result_holder, "timestamp": time.time(), "raw": domain == WS_REQUEST}
 
                                     sid += 1
                                     self.update_success_timestamp()
                                     error_count = 0  # Reset error count on successful result
                                 except Exception as e:
-                                    # Failed to send - notify caller immediately
-                                    self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
+                                    # Failed to send - notify caller immediately. The socket itself has failed, so a
+                                    # ws_request() counts towards the reconnect limit like any other command
+                                    if domain == WS_REQUEST:
+                                        self.log("Warn: Failed to send web socket request {}: exception: {}".format(service_data.get("type"), e))
+                                    else:
+                                        self.log("Warn: Failed to send service call {}/{}: exception: {}".format(domain, service, e))
                                     error_count += 1
                                     result_holder["error"] = "send_failed: {}".format(e)
                                     result_holder["success"] = False
@@ -984,8 +1056,10 @@ class HAInterface(ComponentBase):
                                         req_info["result_holder"]["error"] = "timeout"
                                         req_info["result_holder"]["success"] = False
                                         req_info["event"].set()
-                                        self.log("Warn: Service call timeout for request id {}".format(req_id))
-                                        error_count += 1
+                                        if not req_info.get("raw"):
+                                            # A ws_request() caller has given up already and reports it itself
+                                            self.log("Warn: Service call timeout for request id {}".format(req_id))
+                                            error_count += 1
 
                 except (ClientError, asyncio.TimeoutError, ConnectionError) as e:
                     if isinstance(e, WSServerHandshakeError) and e.status not in HA_RESTARTING_STATUSES:

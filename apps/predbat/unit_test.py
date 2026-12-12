@@ -175,6 +175,7 @@ from tests.test_gateway import run_gateway_tests
 from tests.test_axle import test_axle
 from tests.test_db_manager import test_db_manager
 from tests.test_hahistory import run_hahistory_tests
+from tests.test_recorder_check import run_recorder_check_tests
 from tests.test_hainterface_state import run_hainterface_state_tests
 from tests.test_hainterface_api import run_hainterface_api_tests
 from tests.test_hainterface_service import run_hainterface_service_tests
@@ -1111,6 +1112,7 @@ def main():
         ("db_manager", test_db_manager, "DatabaseManager comprehensive tests (state ops, entities/history, error handling, persistence, commit throttling)", False),
         # HAHistory component tests
         ("hahistory", run_hahistory_tests, "HAHistory component tests", False),
+        ("recorder_check", run_recorder_check_tests, "Recorder check tests (#6288)", False),
         # HAInterface state management tests
         ("hainterface_state", run_hainterface_state_tests, "HAInterface state management tests", False),
         # HAInterface API tests

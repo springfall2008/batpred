@@ -31,18 +31,25 @@ FAQ_PATH = os.path.join(REPO_ROOT, "docs", "faq.md")
 PREFIX = "predbat"
 
 # Entities reached through a local variable rather than written inline at the history call, so the
-# source scan below can't see them - the ML load model builds these two from self.prefix before
-# handing them to minute_data_import_export()
-INDIRECT_HISTORY_ENTITIES = ["{}.rates".format(PREFIX), "{}.rates_export".format(PREFIX)]
+# source scan below can't see them - the ML load model builds the rates two from self.prefix before
+# handing them to minute_data_import_export(), the load-gap fallback builds load_energy_h0 into a local
+# (fetch.py), and supplier billing reads cost_today_import through history_minute_data(".cost_today_import")
+INDIRECT_HISTORY_ENTITIES = ["{}.{}".format(PREFIX, name) for name in ("rates", "rates_export", "load_energy_h0", "cost_today_import")]
 
-# First argument of a history call, i.e. the entity being asked for. Both readers count:
+# First argument of a history call, i.e. the entity being asked for. All three readers count:
 # get_history_with_now_attrs() wraps get_history_wrapper() but is written as its own call, so
 # scanning only the inner name silently misses every chart that uses the wrapper - which is how
-# predbat.soc_kw_best came to be read without being recorded.
-HISTORY_CALL_RE = re.compile(r"get_history_(?:wrapper|with_now_attrs)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
+# predbat.soc_kw_best came to be read without being recorded. load_previous_value_from_ha() falls back
+# to get_history_wrapper() when an entity has no state, which is how the running totals (savings,
+# carbon, register writes...) survive a Home Assistant restart (#6288).
+HISTORY_CALL_RE = re.compile(r"(?:get_history_(?:wrapper|with_now_attrs)|load_previous_value_from_ha)\(\s*(?:entity_id\s*=\s*)?([^,)]+)")
 # Predbat's own entities, written as self.prefix + ".name" / "sensor." + self.prefix + "_name"
 OWN_DOMAIN_RE = re.compile(r'self\.prefix\s*\+\s*"\.([a-z0-9_]+)"')
 OWN_SENSOR_RE = re.compile(r'"sensor\."\s*\+\s*self\.prefix\s*\+\s*"_([a-z0-9_]+)"')
+# PredHeat's entities, which the web PredHeat charts read as get_predheat_history(prefix + "name"), with
+# prefix being PredHeat's own ("predheat.") - those reads are noted by the recorder check too (#6288)
+PREDHEAT_PREFIX = "predheat"
+PREDHEAT_HISTORY_RE = re.compile(r'get_predheat_history\(\s*prefix\s*\+\s*"([a-z0-9_]+)"')
 
 
 def _load_recorder_example():
@@ -57,13 +64,15 @@ def _load_recorder_example():
 
 
 def _entities_read_from_history():
-    """Return the set of Predbat owned entities whose history the Predbat source reads."""
+    """Return the set of Predbat and PredHeat owned entities whose history the Predbat source reads."""
     entities = set(INDIRECT_HISTORY_ENTITIES)
     for name in sorted(os.listdir(SOURCE_DIR)):
         if not name.endswith(".py"):
             continue
         with open(os.path.join(SOURCE_DIR, name), "r") as handle:
             source = handle.read()
+        for match in PREDHEAT_HISTORY_RE.findall(source):
+            entities.add("{}.{}".format(PREDHEAT_PREFIX, match))
         for argument in HISTORY_CALL_RE.findall(source):
             for match in OWN_DOMAIN_RE.findall(argument):
                 entities.add("{}.{}".format(PREFIX, match))
