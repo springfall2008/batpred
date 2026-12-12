@@ -317,7 +317,23 @@ class HAHistory(ComponentBase):
         self.history_data = {}
         # Epoch time each tracked entity's history was last read successfully, up to which it is known
         self.history_checked = {}
+        # Untracked entities whose empty reads may be cached (allow_empty_cache), and for each one found empty,
+        # (epoch it was checked, days it was checked over)
+        self.empty_cacheable = set()
+        self.untracked_empty = {}
         self.history_lock = threading.Lock()
+
+    def allow_empty_cache(self, entity_id):
+        """
+        Let an untracked read of entity_id that finds no history be cached as empty for HISTORY_EMPTY_RECHECK_SECONDS.
+
+        For a caller that reads a rarely-set entity untracked on every rebuild of a view, such as the History view's event
+        and rate override sensors. Without it each rebuild reads the entity's whole window again, and a history store that
+        has to scan the window to prove it empty (Loki) is slow, and times out under load. Other untracked reads, such as a
+        chart or an ad hoc lookup, are not cached: an entity that has just had its first value must show it at once.
+        """
+        with self.history_lock:
+            self.empty_cacheable.add(entity_id)
 
     def add_entity(self, entity_id, days):
         """
@@ -335,8 +351,12 @@ class HAHistory(ComponentBase):
 
         An entity found to have no history is a cache hit too, answered [[]], until a recheck finds some.
         A failed read (None from the interface) is not cached, so it is tried again.
+
+        An untracked read is not cached, except that one of an entity passed to allow_empty_cache that finds no history
+        is answered [[]] from then on, for HISTORY_EMPTY_RECHECK_SECONDS and for up to as many days as it was read over.
         """
         result = None
+        now = datetime.now(self.local_tz)
 
         with self.history_lock:
             store = self.history_data.get(entity_id, None)
@@ -347,6 +367,10 @@ class HAHistory(ComponentBase):
                 # corrupting the cache, but must not mutate a returned attributes dict in place
                 # (see EntityHistory.to_records docstring: it may be shared across records)
                 result = [store.to_records()]
+            elif not tracked and entity_id in self.empty_cacheable:
+                empty = self.untracked_empty.get(entity_id, None)
+                if empty and empty[1] >= days and 0 <= now.timestamp() - empty[0] < HISTORY_EMPTY_RECHECK_SECONDS:
+                    result = [[]]
 
         if result is None:
             ha_interface = self.base.components.get_component("ha")
@@ -356,12 +380,17 @@ class HAHistory(ComponentBase):
             if tracked:
                 self.add_entity(entity_id, days)
                 days = self.history_entities[entity_id]
-            now = datetime.now(self.local_tz)
             history_data = ha_interface.get_history(entity_id, now, days=days)
             if history_data and len(history_data) > 0:
                 history_data = history_data[0]
                 if tracked:
                     self.update_entity(entity_id, history_data, checked_time=now)
+                else:
+                    with self.history_lock:
+                        if not history_data and entity_id in self.empty_cacheable:
+                            self.untracked_empty[entity_id] = (now.timestamp(), days)
+                        else:
+                            self.untracked_empty.pop(entity_id, None)
                 # The store keeps its own compact copy of the data, so the fetched records
                 # can be handed to the caller directly
                 result = [history_data]

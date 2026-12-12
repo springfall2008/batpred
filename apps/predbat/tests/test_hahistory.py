@@ -1214,6 +1214,79 @@ def test_hahistory_empty_vs_failed_reads(my_predbat=None):
     return failed
 
 
+def test_hahistory_untracked_empty_cache(my_predbat=None):
+    """An untracked read of an entity passed to allow_empty_cache that finds nothing is answered [[]] from a cache for HISTORY_EMPTY_RECHECK_SECONDS; other untracked reads are not cached"""
+    from ha import HISTORY_EMPTY_RECHECK_SECONDS
+
+    print("\n=== Testing HAHistory untracked empty cache ===")
+    failed = 0
+
+    def check(condition, message):
+        """Count and report one expectation"""
+        nonlocal failed
+        if condition:
+            print("✓ " + message)
+        else:
+            print("ERROR: " + message)
+            failed += 1
+
+    def calls_for(ha, entity_id):
+        """The interface calls made for one entity"""
+        return [call for call in ha.get_history_calls if call["entity_id"] == entity_id]
+
+    mock_base = MockBase()
+    ha_history = HAHistory(mock_base)
+    ha_history.initialize()
+    ha = ScriptedHAInterface()
+    mock_base.components.register_component("ha", ha)
+
+    event_id = "binary_sensor.predbat_rate_override_export"
+    chart_id = "sensor.chart_only"
+    ha.answers[event_id] = [[]]
+    ha.answers[chart_id] = [[]]
+    ha_history.allow_empty_cache(event_id)
+
+    # An opted-in entity found empty is answered from the cache, without becoming tracked
+    check(ha_history.get_history(event_id, days=2, tracked=False) == [[]], "an empty untracked read answers [[]]")
+    check(ha_history.get_history(event_id, days=2, tracked=False) == [[]] and len(calls_for(ha, event_id)) == 1, "a second untracked read of an opted-in empty entity is a cache hit")
+    check(event_id not in ha_history.history_entities and event_id not in ha_history.history_data, "the cache does not make the entity tracked")
+    check(ha_history.get_history(event_id, days=1, tracked=False) == [[]] and len(calls_for(ha, event_id)) == 1, "a read over fewer days is a cache hit")
+    ha_history.get_history(event_id, days=9, tracked=False)
+    check(len(calls_for(ha, event_id)) == 2, "a read over more days than were checked reads again")
+    check(ha_history.untracked_empty[event_id][1] == 9, "the cache then covers the longer read")
+
+    # Once the recheck is due it is read again
+    checked_epoch, checked_days = ha_history.untracked_empty[event_id]
+    ha_history.untracked_empty[event_id] = (checked_epoch - HISTORY_EMPTY_RECHECK_SECONDS - 60, checked_days)
+    ha_history.get_history(event_id, days=2, tracked=False)
+    check(len(calls_for(ha, event_id)) == 3, "an expired empty entry is read again")
+
+    # A read that finds history drops the empty entry, so the history is never hidden
+    event_time = datetime.now(pytz.UTC) - timedelta(minutes=5)
+    ha.answers[event_id] = [[{"state": "on", "last_updated": event_time.isoformat(), "attributes": {}}]]
+    ha_history.untracked_empty[event_id] = (checked_epoch - HISTORY_EMPTY_RECHECK_SECONDS - 60, checked_days)
+    result = ha_history.get_history(event_id, days=2, tracked=False)
+    check(result and result[0] and result[0][0]["state"] == "on", "a read that finds a record returns it")
+    check(event_id not in ha_history.untracked_empty, "a read that finds a record drops the empty entry")
+    ha_history.get_history(event_id, days=2, tracked=False)
+    check(len(calls_for(ha, event_id)) == 5, "with history, each untracked read goes to the store as before")
+
+    # A failed read caches nothing
+    failing_id = "binary_sensor.saving_session_failing"
+    ha.answers[failing_id] = None
+    ha_history.allow_empty_cache(failing_id)
+    check(ha_history.get_history(failing_id, days=2, tracked=False) is None, "a failed read answers None")
+    ha_history.get_history(failing_id, days=2, tracked=False)
+    check(len(calls_for(ha, failing_id)) == 2 and failing_id not in ha_history.untracked_empty, "a failed read is not cached, so it is tried again")
+
+    # An entity that was not opted in is never cached
+    ha_history.get_history(chart_id, days=2, tracked=False)
+    ha_history.get_history(chart_id, days=2, tracked=False)
+    check(len(calls_for(ha, chart_id)) == 2 and chart_id not in ha_history.untracked_empty, "an untracked read of an entity not opted in is not cached")
+
+    return failed
+
+
 def test_hahistory_refresh_window_quiet_store(my_predbat=None):
     """A tracked store refreshes from its last record or its last check less the overlap, whichever is later"""
     from ha import HISTORY_REFRESH_OVERLAP_SECONDS
@@ -1463,6 +1536,7 @@ def run_hahistory_tests(my_predbat):
     failed += test_hahistory_get_history_untracked(my_predbat)
     failed += test_hahistory_expand_from_7_to_30_days(my_predbat)
     failed += test_hahistory_empty_vs_failed_reads(my_predbat)
+    failed += test_hahistory_untracked_empty_cache(my_predbat)
     failed += test_hahistory_refresh_window_quiet_store(my_predbat)
     failed += test_held_lifetime_counter_history_counts_every_increment()
 
