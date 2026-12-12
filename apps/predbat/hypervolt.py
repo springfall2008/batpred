@@ -35,6 +35,7 @@ import aiohttp
 
 from car_charger_control import CarChargerControl, ChargerControlDeferred, parse_control_setting
 from component_base import ComponentBase, new_http_session, writes
+from utils import in_car_plan_window
 from const import PREDBAT_MAX_CARS
 from coordinator import charger_with_stub_car
 from predbat_metrics import record_api_call
@@ -897,7 +898,6 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.hypervolt_car_index = hypervolt_car_index
         self.explicit_car_index = hypervolt_car_index is not None or "hypervolt_car_index" in (getattr(self.base, "args_from_apps_yaml", None) or {})
         self.explicit_car_assignment = None
-        self.explicit_car_wired_id = None
         self.explicit_car_hand_back = set()
         self.listed_charger_ids = set()
         self.explicit_car_bound_at = None
@@ -918,6 +918,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         self.api_2_noted = set()
         # Chargers Predbat stopped and still owes a release
         self.released_by_predbat = set()
+        self.held_cars = {}
         self.control_state_loaded = False
         # The force hold part of the last document saved, so charger_control_save() only writes when it changes
         self.force_state_saved = {}
@@ -1096,12 +1097,17 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             "car_charging_now": "sensor.{}_power".format(prefix),
         }
 
+    def explicit_car_number(self):
+        """Return the configured index only if it is an in-range integer."""
+        car = self.hypervolt_car_index
+        return car if type(car) is int and 0 <= car < PREDBAT_MAX_CARS else None
+
     def explicit_car_binding(self):
         """Validate the explicit mapping and prepare all sensor lists before writing any of them."""
-        car_n = self.hypervolt_car_index
+        car_n = self.explicit_car_number()
         if not self.automatic:
             return "requires hypervolt_automatic", None, None
-        if not isinstance(car_n, int) or isinstance(car_n, bool) or not 0 <= car_n < PREDBAT_MAX_CARS:
+        if car_n is None:
             return "must be an integer from 0 to {}".format(PREDBAT_MAX_CARS - 1), None, None
         chargers = self.charger_control_chargers()
         if len(self.listed_charger_ids) != 1 or len(chargers) != 1:
@@ -1111,8 +1117,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             return "car {} is already assigned to {}".format(car_n, conflict), None, None
 
         key, charger = chargers[0]
-        previous_sensors = self.explicit_car_sensors(self.explicit_car_wired_id) if self.explicit_car_wired_id is not None else {}
-        raw_args = getattr(self.base, "args_from_apps_yaml", None) or {}
+        previous_sensors = self.charger_auto_wiring().get(car_n, {})
         car_count = max(car_n + 1, self.get_arg("num_cars", 0) or 0)
         bindings = {}
         for arg, entity in self.explicit_car_sensors(key).items():
@@ -1121,12 +1126,12 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             if any(index != car_n and value == entity for index, value in enumerate(values)):
                 return "{} already uses this charger at another car index".format(arg), None, None
             values.extend([None] * (min(PREDBAT_MAX_CARS, car_count) - len(values)))
-            raw_values = self.charger_config_entries(raw_args.get(arg))
+            raw_values = self.charger_config_entries(self.apps_yaml_value(arg))
             user_value = raw_values[car_n] if car_n < len(raw_values) else None
             keep_user_value = arg == "car_charging_now" and user_value is not None
             if not keep_user_value:
                 # A replacement may take over automatic wiring for the old unit, but never a user's sensor.
-                old_binding = user_value is None and values[car_n] == previous_sensors.get(arg)
+                old_binding = user_value is None and arg in previous_sensors and values[car_n] == previous_sensors[arg]
                 if values[car_n] not in (None, "", False, entity) and not old_binding:
                     return "car {} already has a different {} binding".format(car_n, arg), None, None
                 values[car_n] = entity
@@ -1152,10 +1157,14 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
 
         previous = self.explicit_car_assignment
         self.explicit_car_assignment = assignment
-        self.explicit_car_wired_id = assignment[1]
         self.explicit_car_error = None
         if previous is None or previous[:2] != assignment[:2] or bindings:
+            owned = self.charger_auto_wiring().setdefault(assignment[0], {})
             for arg, value in bindings.items():
+                if arg != "num_cars":
+                    current = self.charger_config_entries(self.get_arg(arg, None, indirect=False))
+                    if assignment[0] >= len(current) or current[assignment[0]] != value[assignment[0]]:
+                        owned[arg] = value[assignment[0]]
                 self.set_arg(arg, value)
             self.explicit_car_bound_at = now
             self.charger_control_windows.clear()
@@ -1163,7 +1172,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         # A restored plan predates the binding. The calculation's rounded timestamp must move
         # strictly past the binding time so an in-flight calculation cannot enable the charger.
         updated = getattr(self.base, "plan_last_updated", None)
-        return bool(updated and updated > self.explicit_car_bound_at and self.base.plan_valid and not getattr(self.base, "prediction_started", False))
+        return bool(updated and updated > self.explicit_car_bound_at and self.base.plan_valid and not self.prediction_in_progress())
 
     async def refresh_charger_list(self, seconds, first):
         """Read the account's chargers on the first run and every CHARGER_LIST_SECONDS, connecting any new one."""
@@ -1388,6 +1397,11 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.charger_control_enabled = bool(saved["control_enabled"])
         if isinstance(saved.get("released"), list):
             self.released_by_predbat.update(str(charger_id) for charger_id in saved["released"])
+        held_cars = saved.get("held_cars")
+        if isinstance(held_cars, dict):
+            for key, car in held_cars.items():
+                if key in self.released_by_predbat and type(car) is int and 0 <= car < PREDBAT_MAX_CARS:
+                    self.held_cars.setdefault(key, car)
         # Holds for a slot cancelled for an export, so one under way at a restart is still handed back
         self.charger_control_restore_force_holds(saved.get("force_holds"))
         self.charger_control_restore_force_hold_ended(saved.get("force_hold_ended"))
@@ -1398,6 +1412,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
             self.control_state_dirty = False
             return True
         state = {"control_enabled": self.charger_control_enabled, "released": sorted(self.released_by_predbat)}
+        if self.held_cars:
+            state["held_cars"] = dict(self.held_cars)
         # As charger_control_save() writes them, and only while there is one, so the document is unchanged otherwise
         force_state = self.force_hold_state()
         state.update(force_state)
@@ -1507,6 +1523,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         # Recorded and stored before it is sent: a stop whose reply is lost may still have been applied
         if charger.charger_id not in self.released_by_predbat:
             self.released_by_predbat.add(charger.charger_id)
+            if self.explicit_car_index:
+                self.held_cars[charger.charger_id] = car_n
             await self.save_control_state()
         await self.send_command(charger, release_command(False))
 
@@ -1514,30 +1532,52 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     async def charger_control_release_one(self, charger, charge):
         """Hand a charger back: let it charge again if Predbat stopped it, and forget it once nothing is owed.
 
-        One not heard from recently cannot be trusted or sent anything, so it stays owed whatever it
-        last read; control_tick() retries it each cycle. Otherwise a charger back in "default" is owed
-        nothing, and one whose state is unknown since a restart is sent the release anyway - letting
-        a charger charge is harmless if it already can - rather than waiting on a report that may
-        never come.
+        If the charger has gone quiet, keep the stop record and retry hand-back later. Once a fresh
+        charger reports "default", no release is owed. For an explicit assignment, releasing a
+        charger that might still be stopped also requires an eligible supplier hand-back.
         """
         if charger.charger_id in self.released_by_predbat:
             if is_stale(charger, time.time()):
                 # Even one that last read "default": a stop whose reply was lost may still have landed
+                if self.explicit_car_index:
+                    raise ChargerControlDeferred()
                 return
         if charger.charger_id in self.released_by_predbat and charger.release_state != "default":
+            if self.explicit_car_index:
+                self.check_supplier_hand_back(charger.charger_id, self.held_cars.get(charger.charger_id))
             # Even when unplugged: whether a stop survives the cable coming out is not known
             self.log("Info: hypervolt: releasing {}".format(charger.name or charger.charger_id))
             await self.send_command(charger, release_command(True))
         self.forget(charger)
 
+    def check_supplier_hand_back(self, key, car, *, held_until=None):
+        """A release can start charging, so wait for an eligible dispatch if the supplier may own the charger."""
+        candidate = self.explicit_car_number() if self.listed_charger_ids == {key} else None
+        if car is None:
+            car = candidate
+        elif candidate is not None and candidate != car:
+            # The saved stop still belongs to this hardware, but neither car's dispatch can authorise a release for the other.
+            if any(self.charger_control_octopus_drives_charger(index) is not False for index in (car, candidate)):
+                raise ChargerControlDeferred()
+            return
+        if car is None:
+            slots = self.get_arg("octopus_intelligent_slot", None, indirect=False)
+            if any(self.charger_config_entries(slots)) or self.charger_control_slots_claimed() or self.charger_control_octopus_discovering():
+                raise ChargerControlDeferred()
+            return
+        supplier = self.charger_control_octopus_drives_charger(car)
+        if supplier is False:
+            return
+        now = self.now_utc_exact
+        if supplier is None or (held_until is not None and now < held_until) or not self.charger_control_dispatch_active(car, now) or in_car_plan_window(self.charger_control_cancelled_windows(car, now), now):
+            raise ChargerControlDeferred()
+
     @writes
     async def charger_control_hand_to_octopus(self, charger, charge):
         """Hand a charger to Octopus, letting it charge again if Predbat had stopped it.
 
-        The shared default leaves a charger Predbat stopped for Octopus to start. Whether Octopus
-        can undo a Hypervolt stop is not known, and a stop it cannot undo would hold the car off
-        for good, so a Hypervolt is released instead: the cost is that it may draw until Octopus
-        next sets it, rather than a car left unable to charge.
+        Hypervolt has no neutral hand-back command. Explicit assignments use the same supplier
+        guard as a normal release. Positional control still releases the charger immediately.
         """
         await self.charger_control_release_one(charger, charge)
 
@@ -1580,6 +1620,10 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         if is_stale(charger, time.time()):
             raise ChargerControlDeferred()
         if charger.release_state == "released":
+            if self.explicit_car_index:
+                hold = self.charger_control_force_holds.get(charger.charger_id)
+                if hold:
+                    self.check_supplier_hand_back(charger.charger_id, hold["car"], held_until=self.charger_control_force_hold_end(hold))
             self.log("Info: hypervolt: letting {} charge again after its hold for an export".format(charger.name or charger.charger_id))
             await self.send_command(charger, release_command(True))
 
@@ -1593,6 +1637,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """Drop a charger from the released list."""
         if charger.charger_id in self.released_by_predbat:
             self.released_by_predbat.discard(charger.charger_id)
+            self.held_cars.pop(charger.charger_id, None)
             self.control_state_dirty = True
 
     def sync_held(self):
@@ -1636,6 +1681,8 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
         """
         try:
             await action
+        except ChargerControlDeferred:
+            return
         except HypervoltRefusedError as exc:
             if not self.refusal_warned:
                 self.log("Warn: hypervolt: charge control refused: {}. Monitoring continues".format(exc))
@@ -1646,8 +1693,7 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
     async def control_tick(self, now):
         """Run one cycle of charge control on the shared loop.
 
-        With control off, chargers Predbat stopped in an earlier session are still released, so
-        turning hypervolt_control off can never strand a car.
+        With control off, continue trying eligible hand-backs for stops Predbat owns.
         """
         try:
             if self.explicit_car_index:
@@ -1660,6 +1706,9 @@ class HypervoltAPI(ComponentBase, CarChargerControl):
                         self.explicit_car_hand_back.intersection_update(self.released_by_predbat | self.charger_control_force_holds.keys())
                     return
                 if not ready:
+                    if self.charger_control_windows and self.prediction_in_progress() and self.charger_control_active and self.charger_control_enabled and not self.charger_control_read_only_now() and not self.charger_control_guest:
+                        car, key, handle = self.explicit_car_assignment
+                        await self.guarded(self.charger_control_drive_one(car, key, handle, now, stop_only=True), handle)
                     return
             await self.settle_released()
             self.sync_held()

@@ -79,6 +79,8 @@ class MockBase:
         # What the user wrote in apps.yaml, as PredBat keeps it before any component configures anything: the
         # discovery coordinator and set_arg_auto() decide by it
         self.args_from_apps_yaml = copy.deepcopy(self.args)
+        self.charger_auto_wired_sensors = {}
+        self.prediction_started = False
         self.apps_yaml_override_warned = set()
         self.ha_interface = MockHAInterface()
 

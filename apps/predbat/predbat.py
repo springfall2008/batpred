@@ -649,6 +649,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         # does not cover octopus_intelligent_slot: Octopus goes on wiring its dispatch sensor there
         # as the record of completed dispatches, and Ohme adds octopus_intelligent_planned_slot (#5413).
         self.car_slot_owner = None
+        self.charger_auto_wired_sensors = {}
         # Cars a charger component is force-holding off: car_n -> end of the hold (UTC, aware). Empty when none
         self.car_force_hold_until = {}
         # Cars whose slots Predbat planned this cycle (plan_car_charging), so an export may cancel them

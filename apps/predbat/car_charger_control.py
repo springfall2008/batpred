@@ -882,11 +882,13 @@ class CarChargerControl:
             self.log("Info: {}: {} {} no longer has a car to follow, releasing it".format(self.charger_control_log_name, self.charger_control_noun, key))
             await self.charger_control_release_held(key, handle)
 
-    async def charger_control_drive_one(self, car_n, key, handle, now):
-        """Drive one charger from car car_n's plan, or leave it to Octopus - not one force-held, which the hold drives."""
+    async def charger_control_drive_one(self, car_n, key, handle, now, *, stop_only=False):
+        """Drive the charger from the car's plan, or only stop a previously controlled session using cached windows."""
         if key in self.charger_control_force_holds:
             return
         drives = self.charger_control_octopus_drives_charger(car_n)
+        if stop_only and (drives is not False or key not in self.charger_control_state or car_n not in self.charger_control_windows):
+            return
         if drives is not None:
             # Known either way, so a later wait for discovery starts its clock afresh
             self.charger_control_discovery_since.pop(car_n, None)
@@ -897,6 +899,8 @@ class CarChargerControl:
         # An explicit control: true is the user saying their charger is not the Octopus
         # device, so it overrides "cannot tell" - but never a known charge point
         if drives is True or car_driven or (drives is None and self.charger_control_config is not True):
+            if stop_only:
+                return
             if drives:
                 why = "octopus"
             elif car_driven:
@@ -923,7 +927,7 @@ class CarChargerControl:
             self.log("Info: {}: car {} is no longer left to Octopus, Predbat drives the {}".format(self.charger_control_log_name, car_n, self.charger_control_noun))
             del self.charger_control_octopus_cars[car_n]
         if self.charger_control_unplugged(handle):
-            if key in self.charger_control_state:
+            if not stop_only and key in self.charger_control_state:
                 # Handed back when the car goes: a stop that outlived the unplug would hold the next car,
                 # and a charger left allowed would charge it outside the plan
                 self.log("Info: {}: car {} was unplugged from {} {}, releasing it".format(self.charger_control_log_name, car_n, self.charger_control_noun, key))
@@ -941,6 +945,8 @@ class CarChargerControl:
             # restored after a restart, which waits for its plan like any other
             return
         charge = self.charger_control_should_charge(car_n, now)
+        if stop_only and charge:
+            return
         last = self.charger_control_state.get(key, None)
         drifted = self.charger_control_drifted(handle, charge)
         unconfirmed = key in self.charger_control_unconfirmed
