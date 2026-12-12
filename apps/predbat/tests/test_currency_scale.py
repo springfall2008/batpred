@@ -64,7 +64,7 @@ def _check_classic_config(my_predbat):
 
     failed = False
     response = run_async(interface.html_config(None))
-    row = response.text.split(f"./entity?entity_id={entity}\"", 1)[-1].split("</tr>", 1)[0]
+    row = response.text.split(f'./entity?entity_id={entity}"', 1)[-1].split("</tr>", 1)[0]
     failed |= _check("classic Config current fractional value", '<td class="cfg_default">-0.25 ' in row, True)
     failed |= _check("classic Config fractional form value", f'name="{form_id}" value="-0.25"' in response.text, True)
 
