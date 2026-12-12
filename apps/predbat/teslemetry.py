@@ -139,6 +139,14 @@ SIGNAL_PEAK_TIER = BOOST_TIER
 # window end earns nothing at all, rather than merely less.
 SIGNAL_BUY_PRICES = {SIGNAL_CHEAP_TIER: 0.0, SIGNAL_BASE_TIER: 0.5, SIGNAL_PEAK_TIER: 1.0}
 SIGNAL_SELL_PRICES = {SIGNAL_CHEAP_TIER: 0.0, SIGNAL_BASE_TIER: 0.0, SIGNAL_PEAK_TIER: 1.0}
+# A running export window goes into the signal tariff at most this far ahead (GH#4887). Given a long
+# flat band, Tesla's optimiser can cover the house first and leave the export until the end, losing
+# part of it; it does not do that within a short one.
+EXPORT_BAND_LOOKAHEAD_MINUTES = 30
+# The band end moves forward this much at a time, i.e. once only LOOKAHEAD - STEP (10) minutes are left.
+EXPORT_BAND_STEP_MINUTES = 20
+# Every export band edge sits on a boundary of this many minutes.
+BAND_ALIGN_MINUTES = 5
 # Percent below the charge target that still counts as being at it. A freeze charge arrives as a
 # charge window whose target is the SOC at the moment execute.py wrote it, so house load can drop SOC
 # a fraction below that before the next cycle - without a deadband the state would flip out of hold
@@ -1874,32 +1882,47 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         return self._committed_window("discharge")
 
     @staticmethod
-    def _export_window_active(window, minutes_now):
-        """Return the export window while it is running, else None, so its boost band is only pushed once it starts (GH#5960).
+    def _export_band(window, minutes_now):
+        """Return the part of a running export window that goes into the signal tariff now, else None.
 
-        Pushed any earlier, Tesla's optimiser sees an upcoming sale worth more than covering house load
-        and holds the battery through the run-up, so the house imports while Predbat's plan has the
-        battery serving it. The device acts on a tariff push within a couple of minutes, so starting
-        the band at the window start costs only that much of the export. Midnight wrap is supported.
+        Only once the window starts (GH#5960): pushed any earlier, Tesla's optimiser sees an upcoming
+        sale worth more than covering house load and holds the battery through the run-up, so the house
+        imports while Predbat's plan has the battery serving it.
+
+        Never more than EXPORT_BAND_LOOKAHEAD_MINUTES ahead (GH#4887): a long flat band leaves the
+        optimiser free to cover the house first and export at the end, so part of the export is lost.
+        The band end moves forward EXPORT_BAND_STEP_MINUTES at a time, counted from the window start,
+        which keeps 10-30 minutes ahead and caps at the window end. It is worked out from the window and
+        the clock alone, so a restart builds the same band and set_tariff's dedupe pushes once per step.
+
+        Both edges are rounded down to BAND_ALIGN_MINUTES, which matters only when an inverter clock skew
+        moves the committed window off a 5-minute boundary; the band then ends at the rounded end.
+        Midnight wrap is supported (the returned end may be numerically before the start).
         """
         if not window:
             return None
         start, end = window
-        if (minutes_now - start) % 1440 < (end - start) % 1440:
-            return window
-        return None
+        if (minutes_now - start) % 1440 >= (end - start) % 1440:
+            return None
+        band_start = start - start % BAND_ALIGN_MINUTES
+        length = (end - end % BAND_ALIGN_MINUTES - band_start) % 1440
+        elapsed = (minutes_now - band_start) % 1440
+        if elapsed >= length:
+            return None
+        reach = min(length, EXPORT_BAND_LOOKAHEAD_MINUTES + EXPORT_BAND_STEP_MINUTES * (elapsed // EXPORT_BAND_STEP_MINUTES))
+        return (band_start, (band_start + reach) % 1440)
 
     def _charge_window(self):
         """Return (start_min, end_min) for the committed charge window when enabled, else None."""
         return self._committed_window("charge")
 
     def _signal_windows(self, minutes_now):
-        """Return (charge_window, export_window) as they go into the signal tariff at minutes_now.
+        """Return (charge_window, export_band) as they go into the signal tariff at minutes_now.
 
         sync_tariff builds the tariff from these and evaluate_schedule_tbc picks the idle mode from
         them, so the mode and the tariff cannot disagree about whether there is a band to act on.
         """
-        return self._charge_window(), self._export_window_active(self._discharge_window(), minutes_now)
+        return self._charge_window(), self._export_band(self._discharge_window(), minutes_now)
 
     @staticmethod
     def _window_intervals(window):
@@ -2050,9 +2073,10 @@ class TeslemetryAPI(ComponentBase, OAuthMixin):
         `force=True` bypasses that dedupe, for run()'s FORCED_ASSERT_SECONDS re-assert.
 
         With teslemetry_tbc_control set the signal tariff is pushed instead of the real-rate one. Its
-        discharge window only reaches the tariff while it is running (see _export_window_active), so it
-        depends on the committed windows and on whether the export window is live, which costs up to
-        two extra pushes per export window: one as the band appears and one as it is withdrawn.
+        discharge window only reaches the tariff while it is running, and then at most 30 minutes ahead
+        (see _export_band), so it depends on the committed windows and the clock. That costs a push as
+        the band appears, one per 20-minute extension of a window longer than 30 minutes, and one as it
+        is withdrawn.
 
         The real-rate path keeps the whole committed window: it also uses it to keep the export slots
         out of the band quantisation, and outside the window the device is in self_consumption, which
